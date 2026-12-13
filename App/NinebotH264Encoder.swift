@@ -103,20 +103,15 @@ final class H264Encoder {
     private var session: VTCompressionSession?
     private let callbackBox = H264CallbackBox()
     private let fps: Int
-    /// nil = 沿用共享默认（1 秒关键帧）；NIU Android 预设传 2 秒。
-    private let maxKeyFrameInterval: Int?
-    private let maxKeyFrameIntervalDurationSeconds: Int
     /// 高像素密度仪表（2048×968 的 2 倍屏）文字边缘对量化更敏感；打开后不再让编码器优先速度。
     private let prioritizeQuality: Bool
 
     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeQuality: Bool = false,
          profileLevel: CFString = kVTProfileLevel_H264_Baseline_AutoLevel,
-         maxKeyFrameInterval: Int? = nil, maxKeyFrameIntervalDurationSeconds: Int = 1,
+         keyframeInterval: Int = 1,
          output: @escaping (Result<H264EncodedFrame, Error>) -> Void) throws {
         self.fps = fps
         self.prioritizeQuality = prioritizeQuality
-        self.maxKeyFrameInterval = maxKeyFrameInterval
-        self.maxKeyFrameIntervalDurationSeconds = max(1, maxKeyFrameIntervalDurationSeconds)
         callbackBox.handler = output
 
         let attributes: [CFString: Any] = [
@@ -148,7 +143,7 @@ final class H264Encoder {
         guard status == noErr, let created else { throw H264EncoderError.create(status) }
         session = created
         do {
-            try configure(created, bitrate: bitrate, profileLevel: profileLevel)
+            try configure(created, bitrate: bitrate, profileLevel: profileLevel, keyframeInterval: keyframeInterval)
         } catch {
             VTCompressionSessionInvalidate(created)
             session = nil
@@ -156,20 +151,15 @@ final class H264Encoder {
         }
     }
 
-    private func configure(_ created: VTCompressionSession, bitrate: Int, profileLevel: CFString) throws {
+    private func configure(_ created: VTCompressionSession, bitrate: Int, profileLevel: CFString, keyframeInterval: Int) throws {
         do {
             try set(kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
             try set(kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
             try set(kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
             try set(kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
             try set(kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-            // 关键帧节奏由 MirrorSession 每 0.5 秒强制请求（与官方 iOS 抓包、Android 版一致）；
-            // 这里的 1 秒只是兜底，避免两套计时错开导致每秒 3–4 个关键帧。NIU Android 预设
-            // 显式要求 2 秒，其他输出仍沿用 1 秒。
-            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                    value: (maxKeyFrameInterval ?? fps) as CFNumber)
-            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
-                    value: maxKeyFrameIntervalDurationSeconds as CFNumber)
+            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * keyframeInterval) as CFNumber)
+            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: keyframeInterval as CFNumber)
             // 硬上限等于平均码率时，每秒一次的关键帧会把预算吃光，紧随其后的帧被丢弃，
             // 表现为每秒卡顿一下。留 1.5 倍余量吸收关键帧峰值。
             let byteLimit = max(1, bitrate * 3 / 2 / 8)

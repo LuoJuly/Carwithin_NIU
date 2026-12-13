@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "五羊本田 NWT150 Pro（2025 款）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wuyang Honda NWT150 Pro (2025)"
+          }
+        }
+      }
+    },
+    "停车后打开仪表的手机互联页面，让 iPhone 连接仪表 Wi-Fi。结束五羊本田 App 的投屏后，启动 CarPlay。仪表 IP 可留空自动查找，或填写同网段内的实际 IP。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Park the motorcycle and open Phone Link on the dashboard. Join the dashboard Wi-Fi on iPhone. Stop projection in the Wuyang Honda app before starting CarPlay. Leave Dashboard IP blank for automatic discovery, or enter the dashboard address on the same subnet."
+          }
+        }
+      }
+    },
     "可将触发条件改为「无线局域网」，选定车辆 Wi-Fi，再添加 CarWithin 的「启动本机 CarPlay」。动作会沿用 App 当前选中的输出档位。": {
       "extractionState": "manual",
       "localizations": {
@@ -25365,19 +25387,19 @@
         }
       }
     },
-    "停车后彻底退出官方春风 App。使用左手把菜单按键（短按 ENT → 选择「手机互联」→ 短按 ENT）打开 800MT-X 仪表的 MotoPlay 二维码页面，可在此页「扫码仪表二维码」导入 Wi-Fi 信息，再在 iPhone 系统设置加入仪表 Wi-Fi 后启动 CarPlay。默认画布 448×736 竖屏（匹配实车 460×750 按 16 像素对齐，亦兼容更高竖屏动态协商），可在设置调整「图标大小」或「CarPlay 显示区域」底部边距避让车速浮窗；声音走 iPhone 或头盔蓝牙，操作在手机端完成。": {
+    "停车后彻底退出官方春风 App。使用左手把菜单按键（短按 ENT → 选择「手机互联」→ 短按 ENT）打开 800MT-X 仪表的 MotoPlay 二维码页面，可在此页「扫码仪表二维码」导入 Wi-Fi 信息，再在 iPhone 系统设置加入仪表 Wi-Fi 后启动 CarPlay。源画布为 672×1104 竖屏（按实车 460×750 对齐后的 448×736 等比 1.5 倍输出，兼顾 iOS 16+ 图标间距与满屏无黑边，亦兼容更高竖屏动态协商），可在设置调整「图标大小」或「CarPlay 显示区域」底部边距避让车速浮窗；声音走 iPhone 或头盔蓝牙，操作在手机端完成。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When parked, force-quit the official CFMOTO app. Use the left handlebar menu switch (press ENT → select Phone Link / MotoPlay → press ENT) to open the 800MT-X MotoPlay QR page, optionally scan the QR here to fill Wi-Fi settings, join the instrument Wi-Fi in iPhone Settings, then start CarPlay. Default canvas is 448×736 portrait (matching the bike's 460×750 aligned to 16 px, while also negotiating taller portrait panels). Use Icon Size or CarPlay View Area bottom margin in Settings if you want extra clearance above the floating speedometer bubble; audio stays on iPhone or helmet Bluetooth and CarPlay is operated on iPhone."
+            "value": "When parked, force-quit the official CFMOTO app. Use the left handlebar menu switch (press ENT → select Phone Link / MotoPlay → press ENT) to open the 800MT-X MotoPlay QR page, optionally scan the QR here to fill Wi-Fi settings, join the instrument Wi-Fi in iPhone Settings, then start CarPlay. Source canvas is 672×1104 portrait (exact 1.5× of the bike's 16-px-aligned 448×736 output for clean icon spacing across iOS 16+ with zero black bars, while also negotiating taller portrait panels). Use Icon Size or CarPlay View Area bottom margin in Settings if you want extra clearance above the floating speedometer bubble; audio stays on iPhone or helmet Bluetooth and CarPlay is operated on iPhone."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "停车后彻底退出官方春风 App。使用左手把菜单按键（短按 ENT → 选择「手机互联」→ 短按 ENT）打开 800MT-X 仪表的 MotoPlay 二维码页面，可在此页「扫码仪表二维码」导入 Wi-Fi 信息，再在 iPhone 系统设置加入仪表 Wi-Fi 后启动 CarPlay。默认画布 448×736 竖屏（匹配实车 460×750 按 16 像素对齐，亦兼容更高竖屏动态协商），可在设置调整「图标大小」或「CarPlay 显示区域」底部边距避让车速浮窗；声音走 iPhone 或头盔蓝牙，操作在手机端完成。"
+            "value": "停车后彻底退出官方春风 App。使用左手把菜单按键（短按 ENT → 选择「手机互联」→ 短按 ENT）打开 800MT-X 仪表的 MotoPlay 二维码页面，可在此页「扫码仪表二维码」导入 Wi-Fi 信息，再在 iPhone 系统设置加入仪表 Wi-Fi 后启动 CarPlay。源画布为 672×1104 竖屏（按实车 460×750 对齐后的 448×736 等比 1.5 倍输出，兼顾 iOS 16+ 图标间距与满屏无黑边，亦兼容更高竖屏动态协商），可在设置调整「图标大小」或「CarPlay 显示区域」底部边距避让车速浮窗；声音走 iPhone 或头盔蓝牙，操作在手机端完成。"
           }
         }
       }
@@ -25993,6 +26015,499 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义协议仪表连接失败：{1}"
+          }
+        }
+      }
+    },
+    "0 字节": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 bytes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 字节"
+          }
+        }
+      }
+    },
+    "{1} 个文件": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} file(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} 个文件"
+          }
+        }
+      }
+    },
+    "一键清理日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Stored Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键清理日志"
+          }
+        }
+      }
+    },
+    "分享": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享"
+          }
+        }
+      }
+    },
+    "分享全部日志（{1} 个文件）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share All Logs ({1} files)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享全部日志（{1} 个文件）"
+          }
+        }
+      }
+    },
+    "分享当前文件（{1}）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Current File ({1})"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享当前文件（{1}）"
+          }
+        }
+      }
+    },
+    "分享日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享日志"
+          }
+        }
+      }
+    },
+    "已开启": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启"
+          }
+        }
+      }
+    },
+    "已清理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理"
+          }
+        }
+      }
+    },
+    "已清空全部存储日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All stored diagnostic logs have been deleted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空全部存储日志。"
+          }
+        }
+      }
+    },
+    "开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While enabled, the app keeps up to four days of logs, with up to 4 MB per day. Older entries are trimmed. A shorter diagnostic log continues when disabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。"
+          }
+        }
+      }
+    },
+    "当前没有可导出的日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are currently no logs to export."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前没有可导出的日志。"
+          }
+        }
+      }
+    },
+    "文件共 {1}，此处预览末尾内容。点按「分享」可导出此文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is {1}. The preview shows its most recent entries. Tap Share to export it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件共 {1}，此处预览末尾内容。点按「分享」可导出此文件。"
+          }
+        }
+      }
+    },
+    "无法读取日志文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read the log file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取日志文件。"
+          }
+        }
+      }
+    },
+    "日志存储": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Log Storage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日志存储"
+          }
+        }
+      }
+    },
+    "日志存储占用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Log Storage Usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日志存储占用"
+          }
+        }
+      }
+    },
+    "暂无已存储的日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Stored Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无已存储的日志"
+          }
+        }
+      }
+    },
+    "暂无已存储的日志。\n开启「调试模式」可保留更多诊断日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No logs have been stored yet.\\nEnable Debug Mode to keep more diagnostic history."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无已存储的日志。\n开启「调试模式」可保留更多诊断日志。"
+          }
+        }
+      }
+    },
+    "暂无文件": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无文件"
+          }
+        }
+      }
+    },
+    "暂无日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无日志"
+          }
+        }
+      }
+    },
+    "最近 200 条。调试模式已关闭，诊断日志仍可导出。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last 200 entries. Diagnostic logs can still be exported while Debug Mode is off."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 200 条。调试模式已关闭，诊断日志仍可导出。"
+          }
+        }
+      }
+    },
+    "最近 200 条。调试模式已开启，可以查看和分享已存储的日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last 200 entries. Debug Mode is on, and stored logs can be viewed and shared."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 200 条。调试模式已开启，可以查看和分享已存储的日志。"
+          }
+        }
+      }
+    },
+    "查看日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看日志"
+          }
+        }
+      }
+    },
+    "清理将删除已保留在存储中的全部日志文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing removes all log files saved in storage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理将删除已保留在存储中的全部日志文件。"
+          }
+        }
+      }
+    },
+    "请先开启「调试模式」并运行后再分享，或在「日志」页面复制当前会话日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Debug Mode and capture logs first, or copy the current session logs from the Logs page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先开启「调试模式」并运行后再分享，或在「日志」页面复制当前会话日志。"
+          }
+        }
+      }
+    },
+    "调试模式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式"
+          }
+        }
+      }
+    },
+    "调试模式已关闭，继续保留简短的诊断日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Mode is off. A shorter diagnostic log remains enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式已关闭，继续保留简短的诊断日志"
+          }
+        }
+      }
+    },
+    "调试模式已开启": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Mode Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式已开启"
+          }
+        }
+      }
+    },
+    "调试模式已开启，正在保留更多诊断日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debug Mode is on. More diagnostic history will be kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式已开启，正在保留更多诊断日志"
           }
         }
       }

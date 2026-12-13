@@ -52,7 +52,7 @@ This guide summarizes connection steps, default IPs, and verification scope for 
 - **CFMOTO 5-inch and 6.2-inch**:
   - Join the dashboard Wi-Fi, close official CFMOTO casting, enable projection on the dashboard, and start CarPlay. Uses an independent PXC session (`10920/10921/10922` + probe `10930`); blank IP tries `.1` on the local subnet.
 - **CFMOTO 800MT-X (Experimental, portrait)**:
-  - Force-quit the official CFMOTO app, open the MotoPlay QR screen on the dashboard, optionally scan the QR code in CarWithin to import Wi-Fi credentials, join the Wi-Fi (`192.168.49.1`), and start CarPlay (448×736 portrait canvas). See [800MT-X adaptation notes](../cfmoto-800mtx-adaptation.md).
+  - Force-quit the official CFMOTO app, open the MotoPlay QR screen on the dashboard, optionally scan the QR code in CarWithin to import Wi-Fi credentials, join the Wi-Fi (`192.168.49.1`), and start CarPlay (672×1104 portrait source canvas scaled to the negotiated dashboard size). See [800MT-X adaptation notes](../cfmoto-800mtx-adaptation.md).
 
 ---
 
@@ -70,6 +70,7 @@ This guide summarizes connection steps, default IPs, and verification scope for 
 - **Honda NS150LA & NS150GX (2025)**: Join the `DIRECT-go-SDH-` dashboard hotspot, **force-quit the official Sundiro Honda app**, open the dashboard connection page, and start CarPlay (subnet `.1`). Both confirmed on-vehicle.
 - **Honda NS125LA ABS 5-inch TFT** (default `192.168.13.1`): Only for 2025/2026 **ABS 5-inch TFT** models (CBS LCD lacks video). Join `DIRECT-LA-xxxxxx`, **force-quit the Sundiro Honda app** (which otherwise holds ports 10920–10922), and start CarPlay ([adaptation notes](../ns125la-adaptation.md)).
 - **Wuyang Honda NWG150 (Experimental)**: Join `NWG150-` Wi-Fi, stop official casting, and start CarPlay (1024×600).
+- **Wuyang Honda NWT150 Pro (2025, 7-inch, Experimental)**: Join the dashboard Wi-Fi, stop casting from the Wuyang Honda app, and start CarPlay with the dedicated preset (1024×608 source canvas).
 - **Cyclone RT150E**: Join `ZS_xxxx` hotspot, keep the dashboard on the QR page for ~10s, force-quit the Cyclone app, and start CarPlay (480×720@24 portrait). Confirmed on-vehicle.
 
 ---

@@ -6,7 +6,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-当前公开版本为 **1.1.0（构建 7）**。下载 APK 后在手机上打开并按系统提示安装。最低安装目标为 Android 8.0（API 26）。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。本次在 Redmi K30 5G（Android 13）搭配独立百度 CarLife+ 8.9.5 和普通九号五寸仪表验证出画、音乐有声和停止后恢复。其他宿主与机型组合请按实际设备验证。 [下载 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.0/CarWithin-Android-1.1.0.apk) · [发布说明](https://github.com/xmz28/CarWithin/releases/tag/android-v1.1.0)
+当前公开版本为 **1.1.3（构建 9）**。下载 APK 后在手机上打开并按系统提示安装。最低安装目标为 Android 8.0（API 26）。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。此前在 Redmi K30 5G（Android 13）搭配独立百度 CarLife+ 8.9.5 和普通九号五寸仪表验证出画、音乐有声和停止后恢复。其他宿主与机型组合请按实际设备验证。 [下载 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3.apk) · [发布说明](https://github.com/xmz28/CarWithin/releases/tag/android-v1.1.3)
 
 已安装公开版的用户可从「设置 → 关于 → 检查更新」升级，也可以下载本页 APK 覆盖安装。应用支持检查独立 Android Release 和含 Android 清单的双端 Release。点「下载 APK」会打开浏览器，再由 Android 确认安装。
 
@@ -19,6 +19,8 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 3. 回首页点「启动本机 CarLife」。可在「设置 → CarLife → 本机车联组件」保留自动识别或手动选择已安装的组件。按所选组件的提示开始连接，然后返回 CarWithin 查看界面或切换全屏。应用会向已连接的仪表发送画面，后续启动也会尝试重连上次成功连接的仪表。
 4. 无画面时，从「当前输出」先测试动态测试图。使用结束后，在首页停止 CarLife。
 
+首次打开应用后，也可以长按桌面 CarWithin 图标，选择「启动 CarLife」或「停止 CarLife」。
+
 「设置 → 画面帧率」可选 20、30 或 60 FPS，用于本机 CarLife。实际帧率取决于手机和仪表。其他仪表沿用各自的投屏预设。
 
 在「输出设置 → 显示区域」可以按仪表型号调整四边留白、预览并恢复默认。
@@ -27,6 +29,27 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 - 本田 NWG150 七寸、极核 AE3／AE3i 五寸（1600×770）、春风 800MT-X 竖屏。
 - 凯越 450RR 曼岛一代（亿连 BLE）和凯越 450R 曼岛一代（ThinkerRide）。请按具体车型和仪表协议选择，两个档位分别保留。
+
+### 小牛 Wi-Fi 仪表（实验）
+
+「当前输出 → 小牛」提供四个标准实验档，均使用 TCP 11119：
+
+- 2024 NXT Hyper 5 寸：800×336，优先试用。
+- NIU OS / Hyper 5 寸备选：800×480。
+- 480×272 仪表：编码流 480×192。
+- 1024×600 仪表：1024×600。
+
+标准四档固定 H.264 High / Level 3.1、无 B 帧、15 FPS、约 1000 kbps、约 2 秒一个 IDR。视频流按档位的实际尺寸发送，默认使用完整画面，可在「显示区域」调整。标准视频分片使用官方 CRC-16（从 `5A A5` 到分片数据末尾，未做最终异或），不再填 `00 00`。
+
+另有「2025 NX 5 寸（实验）」档：800×480、15 FPS、约 1000 kbps，仅作为未验证的起点。它与标准四档共用控制帧和端口，但视频外层改为 `5A A5 | u16BE(分片长度+16) | 03 05 | u32BE(毫秒时间戳低 32 位) | 4C | u32BE(整帧长度) | u32BE(分片偏移) | 分片 | 96`，没有 CRC 和倒计数；同一帧的所有分片共用同一个时间戳。两种视频格式互不复用，请按仪表实际固件选择。
+
+使用步骤：
+
+1. 在系统 Wi-Fi 中加入仪表热点（通常为 `NIU Link+`）。小牛档不使用 P2P 扫描、蓝牙、九号 UDP 或其他传输。
+2. 打开「当前输出」选择小牛档位，再点「使用当前 Wi-Fi 热点（AP）」。应用只接受当前 Wi-Fi 的真实 IPv4 默认路由网关（排除未指定地址和本机地址），没有可用网关时才回退到 `192.168.1.1:11119`，并把 TCP 流量绑定到该 Wi-Fi 网络。此时界面只显示“路由已就绪”，不会提前声称仪表已连接。
+3. 回首页启动本机 CarLife。TCP 11119 建立后界面才显示已连接。CarLife 输入画布低于 320 px 时只在来源侧放大，小牛编码流仍保持上表尺寸。
+
+限制：截至本版本未在小牛实车或实表上验证，画面是否可用取决于仪表固件、热点网关和 11119 端口。标准四档与 2025 NX 档的视频封装不同，选错档位时通常只能看到黑屏或连接后无画面。若连接失败，先确认手机仍连接小牛热点、仪表处于投屏页面，并查看应用日志中的 TCP 结果。本档不读取或修改车辆数据，也不做 GPS 或速度限制。
 
 高德完整地图位于「设置 → CarLife」，按需开启。仪表出画和触控表现取决于手机车联组件和仪表固件。
 
@@ -65,11 +88,12 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 | 九号 KZ110 5 寸 | 已验证 OPPO 同机 CarLife 到仪表出画 |
 | 九号 4.3 寸 | Redmi K30 5G（Android 13）与一台实车已验证配对、自动唤醒与投屏 |
 | 九号 7 寸 | 实验模式，待对应仪表验证 |
+| 小牛 Wi-Fi 仪表 | 实验模式（TCP 11119），待实车／实表验证 |
 | 台铃 4.3 寸、极核 6.2 寸 | 已接入协议预设，待 CarWithin 真机验证 |
 
 ## 从源码构建
 
-复现公开 APK 时，从 `android-v1.1.0` 标签取得源码，再用 Android Studio 打开其中的 `android/`。需要 JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载对应版本和依赖。 [对应源码](https://github.com/xmz28/CarWithin/tree/android-v1.1.0/android) · [源码 ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.0/CarWithin-Android-1.1.0-source.zip)
+复现公开 APK 时，从 `android-v1.1.3` 标签取得源码，再用 Android Studio 打开其中的 `android/`。需要 JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载对应版本和依赖。 [对应源码](https://github.com/xmz28/CarWithin/tree/android-v1.1.3/android) · [源码 ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3-source.zip)
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
@@ -77,4 +101,4 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 
 Linux 或 macOS 使用 ./gradlew，参数相同。Debug APK 位于 app/build/outputs/apk/debug/。正式发行包使用发布者自己的发行签名；应用版本和构建号定义在 app/build.gradle.kts。
 
-代码按仓库的 [AGPL-3.0](../LICENSE) 发布。复用模块和第三方文本见 [Android 第三方声明](https://github.com/xmz28/CarWithin/blob/android-v1.1.0/android/THIRD_PARTY_NOTICES.md)。
+代码按仓库的 [AGPL-3.0](../LICENSE) 发布。复用模块和第三方文本见 [Android 第三方声明](https://github.com/xmz28/CarWithin/blob/android-v1.1.3/android/THIRD_PARTY_NOTICES.md)。

@@ -25,6 +25,7 @@ struct CfmotoProfile: Equatable {
     var requiresFreshVideoAfterCodecFailure = false
     /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
     var packageOverride: String? = nil
+    var usesAdvancedEasyConnProfile = false
 
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
@@ -59,12 +60,13 @@ final class CfmotoOutput {
     func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
-               onReconnected: ((String) -> Void)? = nil, testPattern: Bool = false) {
+               onReconnected: ((String) -> Void)? = nil, testPattern: Bool = false,
+               onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)? = nil) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                            phone: phone, profile: profile, testPattern: testPattern,
                            onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
-                           onReconnected: onReconnected)
+                           onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas)
         session = next
         next.start()
     }
@@ -89,6 +91,7 @@ final class CfmotoOutput {
         let requestKeyframe: () -> Void
         let onGiveUp: (() -> Void)?
         let onReconnected: ((String) -> Void)?
+        let onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -130,7 +133,7 @@ final class CfmotoOutput {
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
              profile: CfmotoProfile, testPattern: Bool, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)?,
-             onReconnected: ((String) -> Void)?) {
+             onReconnected: ((String) -> Void)?, onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
@@ -146,11 +149,16 @@ final class CfmotoOutput {
             self.requestKeyframe = requestKeyframe
             self.onGiveUp = onGiveUp
             self.onReconnected = onReconnected
+            self.onNegotiatedCanvas = onNegotiatedCanvas
         }
 
         func start() {
             let isVoge250RR = profile.pxcVariant == .voge250RR
+            let isNWT150 = profile.pxcVariant == .nwt150Pro2025
             report("正在连接\(profile.label)仪表…")
+            if onNegotiatedCanvas != nil {
+                onLog("\(profile.label) · 已取得本机 Wi-Fi IPv4，开始连接仪表")
+            }
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var retryAttempt = 0
                 let retryDelays = isVoge250RR ? [3.0, 5.0, 10.0, 30.0] : [1.5, 3.0, 5.0]
@@ -171,7 +179,7 @@ final class CfmotoOutput {
                             continue
                         }
                     }
-                    if let since = disconnectedSince, profile.pxcVariant.usesWakeProbe || onReconnected != nil {
+                    if let since = disconnectedSince, profile.pxcVariant.usesWakeProbe || onReconnected != nil || isNWT150 {
                         if reconnectExpired(since: since) { break }
                         let current = ReceiverConfiguration.wifiIPv4Address()
                         let retryAddress = profile.pxcVariant.usesWakeProbe
@@ -200,13 +208,15 @@ final class CfmotoOutput {
                                              variant: profile.pxcVariant,
                                              acknowledgesChannelAuth: profile.acknowledgesChannelAuth,
                                              acknowledgesInstrumentLog: profile.acknowledgesInstrumentLog,
-                                             packageOverride: profile.packageOverride, log: onLog)
+                                             packageOverride: profile.packageOverride,
+                                             usesAdvancedEasyConnProfile: profile.usesAdvancedEasyConnProfile, log: onLog)
                     guard installConnection(conn) else { break }
                     do {
                         try conn.start()
                         guard active else { break }
                         let size = conn.mediaSize
-                        let recovered = disconnectedSince != nil && onReconnected != nil
+                        onNegotiatedCanvas?(size)
+                        let recovered = disconnectedSince != nil && (onReconnected != nil || isNWT150)
                         queue.sync {
                             if recovered {
                                 latest = nil
@@ -223,22 +233,32 @@ final class CfmotoOutput {
                             lastKeyframe = -.infinity
                         }
                         onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s")
-                        report(testPattern ? CWL("仪表已连接，正在准备测试图案…") : "仪表已连接，等待 CarPlay 画面…")
+                        if onNegotiatedCanvas != nil {
+                            report(CWL("控制已连接，等待仪表拉帧…"))
+                        } else {
+                            report(testPattern ? CWL("仪表已连接，正在准备测试图案…") : "仪表已连接，等待 CarPlay 画面…")
+                        }
                         if recovered {
                             onLog("\(profile.label)已重新握手（本机 Wi-Fi \(attemptAddress)），等待新画面")
                             onReconnected?(attemptAddress)
+                            if isNWT150 { requestKeyframe() }
                         }
                         if isVoge250RR {
                             try pumpVoge250RR(conn)
                             break
                         }
                         var first = true
+                        var reportedFirstWrite = false
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
                         let usesPacedFrameReplies = usesFreshVideoRecovery
                         let interval = 1.0 / Double(effectiveFps)
                         while active {
                             try conn.checkHealth()
+                            if onNegotiatedCanvas != nil, !reportedFirstWrite, conn.hasWrittenLegacyVideo {
+                                reportedFirstWrite = true
+                                report(CWL("正在向仪表发帧 · {1}", ["\(encodeWidth)×\(encodeHeight) · H.264"]))
+                            }
                             if respondsToEveryPull { try conn.waitForH264Request() }
                             let ready = queue.sync { profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil }
                             if usesPacedFrameReplies {
@@ -286,17 +306,18 @@ final class CfmotoOutput {
                                 try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false
-                                report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                                if !reportedFirstWrite { reportVideoSubmitted() }
                                 continue
                             }
                             try conn.sendH264(result.data, keyframe: result.isKeyframe)
                             retryAttempt = 0; disconnectedSince = nil
                             first = false
-                            report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                            if !reportedFirstWrite { reportVideoSubmitted() }
                         }
                     } catch {
                         if active {
-                            if profile.discoversEasyConn && !profile.pxcVariant.respondsToEveryPull && profile.pxcVariant != .easyConnLegacy && profile.pxcVariant != .cfmoto800MTX {
+                            if profile.discoversEasyConn && !profile.pxcVariant.respondsToEveryPull
+                                && profile.pxcVariant != .easyConnLegacy && profile.pxcVariant != .cfmoto800MTX && !isNWT150 {
                                 onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                 break
                             }
@@ -307,6 +328,7 @@ final class CfmotoOutput {
                             if !isVoge250RR, let since = disconnectedSince, reconnectExpired(since: since, now: now) { break }
                             let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                             retryAttempt += 1
+                            if onNegotiatedCanvas != nil { onLog("\(profile.label) · 失败前阶段：\(status)") }
                             onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
                             report("\(profile.label)断开，正在重连…")
                             sleepWhileActive(delay)
@@ -329,7 +351,7 @@ final class CfmotoOutput {
             while active {
                 if queue.sync(execute: { latest != nil }) { return active }
                 if ProcessInfo.processInfo.systemUptime >= deadline {
-                    onLog("552X：45 秒内未收到可解码的 CarPlay 首帧，尚未连接仪表")
+                    onLog("\(profile.label)：45 秒内未收到可解码的 CarPlay 首帧，尚未连接仪表")
                     report("CarPlay 未提供可用画面，请重新启动")
                     onGiveUp?()
                     return false
@@ -710,6 +732,15 @@ final class CfmotoOutput {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
             lastCodecFailure = now
+        }
+
+        private func reportVideoSubmitted() {
+            let size = "\(encodeWidth)×\(encodeHeight) · H.264"
+            if onNegotiatedCanvas != nil {
+                report(CWL("画面已提交到发送队列 · {1}", [size]))
+            } else {
+                report("正在投屏 · \(size)")
+            }
         }
 
         private func report(_ message: String) {

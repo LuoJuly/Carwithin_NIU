@@ -226,7 +226,9 @@ final class NinebotOutput {
             guard timer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(sevenInch ? 10 : usesJPEG ? 20 : 33), leeway: .milliseconds(3))
-            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.setEventHandler { [weak self] in
+                autoreleasepool { self?.tick() }
+            }
             self.timer = timer
             timer.resume()
         }
@@ -313,7 +315,7 @@ final class NinebotOutput {
                     if needsKeyframe { requestKeyframe() }
                 }
                 guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
-                decode(data, keyframe: keyframe, inputTime: inputTime)
+                autoreleasepool { decode(data, keyframe: keyframe, inputTime: inputTime) }
             }
         }
 
@@ -559,7 +561,11 @@ final class NinebotOutput {
                 guard let self else { return }
                 self.jpegSendScheduled = false
                 guard self.active, self.fresh, let video = self.video else { return }
-                do { try self.sendJPEGFrame(to: video, at: ProcessInfo.processInfo.systemUptime) }
+                do {
+                    try autoreleasepool {
+                        try self.sendJPEGFrame(to: video, at: ProcessInfo.processInfo.systemUptime)
+                    }
+                }
                 catch { self.handleTransportError(error) }
             }
         }

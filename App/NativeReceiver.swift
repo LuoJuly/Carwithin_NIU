@@ -298,9 +298,20 @@ final class NativeReceiver {
                     let onReconnected: ((String) -> Void)? = profile == .cfmoto800MTX
                         ? { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: generation) }
                         : nil
+                    let onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?
+                    if profile.motoplayInitialCanvas != nil {
+                        onNegotiatedCanvas = { [weak self] size in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                profile.rememberMotoplayCanvas(width: size.width, height: size.height, ssid: configuration.ssid)
+                            }
+                        }
+                    } else {
+                        onNegotiatedCanvas = nil
+                    }
                     self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
                         profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe,
-                        onGiveUp: onGiveUp, onReconnected: onReconnected)
+                        onGiveUp: onGiveUp, onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas)
                 } else if profile.transport == .kove450RRH264 {
                     // Connect this push sender only when an authenticated video source exists.
                     let token = self.koveVideoSource.currentRevision

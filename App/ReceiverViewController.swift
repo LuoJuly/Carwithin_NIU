@@ -361,8 +361,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let settings = NiuVideoSettings.load()
         return settings.preset.viewAreaVariant(resolution: settings.resolution)
     }
+    /// NIU 使用画面尺寸分组；上游仪表沿用 motoplay 的 SSID / 仪表 key。
+    private var viewAreaInstrumentKey: String? {
+        outputMode == .niu ? niuViewAreaVariant : motoplaySettingsKey
+    }
     private func loadViewArea(output: Int) -> DisplayViewArea {
-        DisplayViewArea.load(output: output, variant: output == HeadUnitOutput.niu.rawValue ? niuViewAreaVariant : nil)
+        DisplayViewArea.load(output: output, instrument: viewAreaInstrumentKey)
     }
     private let zxmotoAddressField = UITextField()
     private let zxmotoPortField = UITextField()
@@ -390,6 +394,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var startupHintGeneration = UUID()
     private let connectionHelp = UILabel()
     private let logView = UITextView()
+    private let debugModeSwitch = UISwitch()
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
@@ -418,10 +423,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case voge250RR = 62
         /// 小牛 NX 风速 Pro 5 寸：TCP 11119 推流。
         case niu = 63
+        case cfmoto450MT = 64, cfmoto450NK = 65, cfmoto675NK = 66, cfmoto800NKAdvanced = 67
+        case nwt150Pro2025 = 68
         case carLinkDirect = 201
         case declaredProtocol = 202
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .niu, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .niu, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -485,6 +492,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .cfmoto700MT: return .cfmoto700MT
             case .cfmoto800MT: return .cfmoto800MT
             case .cfmoto800MTX: return .cfmoto800MTX
+            case .cfmoto450MT: return .cfmoto450MT
+            case .cfmoto450NK: return .cfmoto450NK
+            case .cfmoto675NK: return .cfmoto675NK
+            case .cfmoto800NKAdvanced: return .cfmoto800NKAdvanced
             case .cfmoto675SRR: return .cfmoto675SRR
             case .benelli552X2024: return .benelli552X2024
             case .benelli552X2024Test2: return .benelli552X2024Test2
@@ -512,6 +523,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .sundiroNS125LA: return .sundiroNS125LA
             case .ns150gx25: return .ns150gx25
             case .wuyangNWG150: return .wuyangNWG150
+            case .nwt150Pro2025: return .nwt150Pro2025
             case .zongshenRT150E: return .zongshenRT150E
             case .kove650: return .kove650
             case .qjSaisai600RS: return .qjSaisai600RS
@@ -826,7 +838,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 "display": displayPage, "screens": screensPage, "wifi": wifiPage, "presets": presetsPage,
                 "vehicle": vehiclePage, "sound": soundPage, "output": headUnitPage,
                 "tailing": { [unowned self] in self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.tailing.menuIndex; self.refreshVideoOutputSummary(); return self.headUnitPage() },
-                "web": headUnitPage, "log": logPage, "lab": diagnosticsPage, "about": aboutPage,
+                "web": headUnitPage, "log": logPage, "debug": debugModePage, "lab": diagnosticsPage, "about": aboutPage,
                 "usage": usagePage, "updates": aboutPage, "https": httpsSettingsPage,
                 "thanks": { ContributionsViewController() }, "support": { DeveloperSupportViewController(openAlipayOnEntry: false) }, "support-auto": { DeveloperSupportViewController() },
                 "support-info": { SupportInformationViewController() }]
@@ -1540,12 +1552,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                fps: settings.sourceFrameRate.rawValue, codec: .h264, iconWidthMM: icon)
         }
         if let profile = outputMode.motorcycleProfile {
-            let baseIcon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            // 800MT-X 为 7 寸竖屏，将横屏语义的图标宽度按比例折算为竖屏物理宽，避免 CarPlay 按 15 寸竖屏缩小图标与字号。
-            let icon = profile == .cfmoto800MTX
-                ? max(100, min(400, Int((Double(baseIcon) * Double(profile.width) / Double(profile.height)).rounded())))
-                : baseIcon
-            return DisplayPlan(width: profile.width, height: profile.height, fps: 30, codec: .h264, iconWidthMM: icon)
+            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            let learned = profile.motoplaySourceCanvas(ssid: ssidField.text ?? "")
+            return DisplayPlan(width: learned?.width ?? profile.width, height: learned?.height ?? profile.height,
+                               fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if let cfmoto = cfmotoProfile {
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -2769,6 +2779,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return nil
         }
         guard !targets.isEmpty else { return nil }
+        if outputMode == .nwt150Pro2025,
+           !targets.allSatisfy({ $0 != local && TailingDiscovery.isOnSameSubnet(localIP: local, peerIP: $0) }) { return nil }
         return (local, targets, "\(outputMode.rawValue):\(local):\(targets.joined(separator: ","))",
                 outputMode.cfmoto ? .android : .iOS, ninebot, shouqu, easyConn)
     }
@@ -3132,15 +3144,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stop()
         }
     }
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard running else { return }
+        let state = UIApplication.shared.applicationState
+        log("iOS 内存警告 · 投屏运行中 · 前台=\(state == .active)")
+    }
+
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
     private func log(_ message: String) {
+        log(message, completion: nil)
+    }
+    private func log(_ message: String, completion: (() -> Void)?) {
         let timestamp = logClock.string(from: Date())
         lines.append("\(timestamp)  \(message)"); if lines.count > 200 { lines.removeFirst(lines.count - 200) }
         if logView.window != nil {
             logView.text = lines.joined(separator: "\n")
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
         }
-        LocalDiagnosticLog.append("\(timestamp)  \(message)")
+        LocalDiagnosticLog.append("\(timestamp)  \(message)", completion: completion)
         NSLog("[CarWithin] %@", message)
     }
 }
@@ -3155,9 +3177,9 @@ extension ReceiverViewController {
             (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
             (CWL("台铃"), [.tailing, .tailingSeven]),
             (CWL("极核"), [.zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3]),
-            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .cfmoto500SR]),
+            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .cfmoto500SR]),
             (CWL("首驱"), [.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]),
-            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150]),
+            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025]),
             (CWL("赛科龙"), [.zongshenRT150E]),
             (CWL("豪爵"), [.ufr150vvl]),
             (CWL("张雪"), [.zxmoto820r, .zxmoto25, .zxmoto26]),
@@ -3174,6 +3196,8 @@ extension ReceiverViewController {
             control.isOn = automaticStartEnabled
             control.addTarget(self, action: #selector(instrumentAutoStartChanged(_:)), for: .valueChanged)
         }
+        debugModeSwitch.isOn = LocalDiagnosticLog.isDebugModeEnabled
+        debugModeSwitch.addTarget(self, action: #selector(debugModeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
             defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
@@ -3851,7 +3875,9 @@ extension ReceiverViewController {
                     .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemOrange)) {
                         DeveloperSupportViewController()
                     },
-                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
+                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal), detail: {
+                        LocalDiagnosticLog.isDebugModeEnabled ? CWL("调试模式已开启") : nil
+                    }) { [unowned self] in self.diagnosticsPage() },
                     .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                         UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
                     },
@@ -3965,6 +3991,10 @@ extension ReceiverViewController {
     }
 
     /// Row on the display page that opens the CarPlay area editor for the current output.
+    private var motoplaySettingsKey: String? {
+        outputMode.motorcycleProfile?.motoplaySettingsKey(ssid: ssidField.text ?? "")
+    }
+
     private func viewAreaSection() -> SettingsSection {
         SettingsSection(footer: CWL("只让 CarPlay 画在输出画面的一部分，其余留黑。用于只显示画面一部分的仪表或自定义仪表布局。"), [
             .page(CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
@@ -3980,7 +4010,7 @@ extension ReceiverViewController {
     /// Margins of the CarPlay area inside the output frame, saved per output (and NIU sending size).
     fileprivate func viewAreaPage() -> SettingsPageController {
         let output = outputMode.rawValue
-        let variant = output == HeadUnitOutput.niu.rawValue ? niuViewAreaVariant : nil
+        let instrument = viewAreaInstrumentKey
         let preview = ViewAreaPreview()
         let summary = StatusLabel()
         summary.numberOfLines = 0
@@ -3989,22 +4019,22 @@ extension ReceiverViewController {
         return page(CWL("CarPlay 显示区域")) { [unowned self] in
             let plan = self.planDisplay(for: self.targetScreen)
             func refresh() {
-                let rect = DisplayViewArea.load(output: output, variant: variant).rect(width: plan.width, height: plan.height)
+                let rect = DisplayViewArea.load(output: output, instrument: instrument).rect(width: plan.width, height: plan.height)
                 preview.update(width: plan.width, height: plan.height, area: rect)
                 summary.text = CWL("输出画面 {1}×{2}；CarPlay 区域 {3}×{4}，起点 ({5}, {6})。", [
                     String(plan.width), String(plan.height), String(rect.width), String(rect.height),
                     String(rect.x), String(rect.y)])
             }
             refresh()
-            let current = DisplayViewArea.load(output: output, variant: variant)
+            let current = DisplayViewArea.load(output: output, instrument: instrument)
             func margin(_ title: String, _ side: WritableKeyPath<DisplayViewArea, Int>, limit: Int) -> SettingsRow {
                 let stepper = MarginStepper(maximum: limit)
                 stepper.value = current[keyPath: side]
                 stepper.isEnabled = !self.running
                 stepper.addAction(UIAction { _ in
-                    var area = DisplayViewArea.load(output: output, variant: variant)
+                    var area = DisplayViewArea.load(output: output, instrument: instrument)
                     area[keyPath: side] = stepper.value
-                    area.save(output: output, variant: variant)
+                    area.save(output: output, instrument: instrument)
                     refresh()
                 }, for: .valueChanged)
                 return .control(title, stepper)
@@ -4026,17 +4056,17 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
                     guard !self.running else { return }
-                    DisplayViewArea.full.save(output: output, variant: variant)
+                    DisplayViewArea.full.save(output: output, instrument: instrument)
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }])
             ]
-            if output == HeadUnitOutput.niu.rawValue, variant == nil {
+            if output == HeadUnitOutput.niu.rawValue, instrument == nil {
                 sections.append(SettingsSection(footer: CWL("NX 风速 Pro 5 寸的顶部状态栏会盖住画面上沿约 48 px；800×480/720×432/640×384 旧档共享这组边距。建议先确认「全屏」下 CarPlay 能正常启动，再套用这个预设；重启 CarPlay 后生效。"), [
                     .action(CWL("避让仪表顶部状态栏（上 48 px）"), icon: ("arrow.down.to.line", .systemGreen)) { [unowned self] in
                         guard !self.running else { return }
-                        var area = DisplayViewArea.load(output: output, variant: variant)
+                        var area = DisplayViewArea.load(output: output, instrument: instrument)
                         area.top = 48
-                        area.save(output: output, variant: variant)
+                        area.save(output: output, instrument: instrument)
                         (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                     }
                 ]))
@@ -4053,9 +4083,9 @@ extension ReceiverViewController {
                 var settings = NiuVideoSettings.load()
                 settings.preset = preset
                 settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-                if preset.isAndroidOfficial {
-                    // Android 5.20.8 官方 Wi-Fi 投屏：H.264、15 FPS、1,000,000 bit/s、
-                    // High@3.1、2 秒关键帧；选择预设时一次性套用。
+                if preset.isAndroidOfficial || preset.isExperimentalNX2025 {
+                    // Android 5.20.8 官方 / 2025 NX 实验档起始参数：H.264、15 FPS、
+                    // 1,000,000 bit/s、High@3.1、2 秒关键帧；选择预设时一次性套用。
                     settings.frameRate = .fps15
                     settings.bitrateLimit = .mbps1
                 }
@@ -4063,7 +4093,7 @@ extension ReceiverViewController {
                 self.refreshNiuIdleStatus()
                 (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
             }
-            func officialRow(_ preset: NiuPreset) -> SettingsRow {
+            func presetRow(_ preset: NiuPreset) -> SettingsRow {
                 var row = SettingsRow.action(preset.title) { apply(preset) }
                 row.subtitle = { preset.detail }
                 row.checked = { NiuVideoSettings.load().preset == preset }
@@ -4101,7 +4131,8 @@ extension ReceiverViewController {
                 return settings.preset == .custom && !NiuResolution.experimental.contains(settings.resolution)
             }
             return [
-                SettingsSection(CWL("Android 官方预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会同时套用 15 FPS、1 Mbps、High 3.1、2 秒关键帧，且不改写 SPS；四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(officialRow)),
+                SettingsSection(CWL("Android 官方预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会同时套用 15 FPS、1 Mbps、High 3.1、2 秒关键帧，且不改写 SPS；四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("实验协议（未验证）"), footer: CWL("2025 NX 5 寸使用手动实验分片格式：800×480、15 FPS、1 Mbps、High 3.1、2 秒关键帧，独立显示区域。该映射未实车验证，也不代表仪表型号会自动识别。"), NiuPreset.experimentalCases.map(presetRow)),
                 SettingsSection(CWL("旧 NX 模式"), footer: CWL("保留原有 800×480 / 720×432 / 640×384 行为：共享顶部 48 px 默认边距，发送前按分辨率改写 SPS 等级。800×480 有 NX 风速 Pro 5 寸实车记录；720×432、640×384 仅协议可发送。"), legacyRows),
                 SettingsSection(CWL("其他实验尺寸"), footer: CWL("以下只说明 TCP 11119 / H.264 协议能发送这些尺寸，没有验证过具体仪表；仪表可能不缩放、裁切或拒收。480×272 仪表对应的视频尺寸是上方的 480×192。"), experimentalRows),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080，长宽比不超过 3:1。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。"), [custom])
@@ -5500,21 +5531,25 @@ extension ReceiverViewController {
 
     fileprivate func logPage() -> SettingsPageController {
         let controller = page(CWL("日志")) { [unowned self] in
-            [
-                SettingsSection(footer: CWL("最近 200 条，不含 Wi-Fi 密码和 MFi 私钥。"), [.view(logView)]),
-                SettingsSection([.action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
-                    self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
-                }, .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                    LocalDiagnosticLog.export { [weak self] url in
-                        guard let self, let url else { return }
-                        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                        sheet.popoverPresentationController?.sourceView = self.view
-                        sheet.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
-                        var presenter: UIViewController = self
-                        while let next = presenter.presentedViewController { presenter = next }
-                        presenter.present(sheet, animated: true)
+            let debugEnabled = LocalDiagnosticLog.isDebugModeEnabled
+            let footer = debugEnabled
+                ? CWL("最近 200 条。调试模式已开启，可以查看和分享已存储的日志。")
+                : CWL("最近 200 条。调试模式已关闭，诊断日志仍可导出。")
+            return [
+                SettingsSection(footer: footer, [.view(logView)]),
+                SettingsSection([
+                    .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
+                        self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
+                    },
+                    .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                        self.exportOrShareSessionLogs()
+                    },
+                    .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
+                        LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
+                    }) { [unowned self] in
+                        self.debugModePage()
                     }
-                }])
+                ])
             ]
         }
         logView.constraints.filter { $0.firstAttribute == .height }.forEach { $0.constant = 380 }
@@ -5523,6 +5558,114 @@ extension ReceiverViewController {
             if !self.logView.text.isEmpty { self.logView.scrollRangeToVisible(NSRange(location: self.logView.text.utf16.count - 1, length: 1)) }
         }
         return controller
+    }
+
+    fileprivate func debugModePage() -> SettingsPageController {
+        page(CWL("调试模式")) { [unowned self] in
+            let sizeDetail: () -> String? = {
+                DiagnosticLogStore.formatByteCount(LocalDiagnosticLog.storageSummary().totalBytes)
+            }
+            let fileDetail: () -> String? = {
+                let count = LocalDiagnosticLog.storageSummary().fileCount
+                return count > 0 ? CWL("{1} 个文件", [String(count)]) : CWL("暂无文件")
+            }
+            return [
+                SettingsSection(
+                    footer: CWL("开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。"),
+                    [
+                        .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), self.debugModeSwitch)
+                    ]
+                ),
+                SettingsSection(
+                    CWL("日志存储"),
+                    footer: CWL("清理将删除已保留在存储中的全部日志文件。"),
+                    [
+                        SettingsRow(title: CWL("日志存储占用"), detail: sizeDetail, kind: .info),
+                        .page(CWL("查看日志"), icon: ("doc.text.magnifyingglass", .systemBlue), detail: fileDetail) {
+                            DebugLogViewerController()
+                        },
+                        .action(CWL("分享日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                            self.shareStoredLogs()
+                        },
+                        .action(CWL("一键清理日志"), icon: ("trash.fill", .systemRed), destructive: true) { [unowned self] in
+                            self.clearStoredLogs()
+                        }
+                    ]
+                )
+            ]
+        }
+    }
+
+    @objc private func debugModeChanged() {
+        let enabled = debugModeSwitch.isOn
+        LocalDiagnosticLog.isDebugModeEnabled = enabled
+        if enabled {
+            log(CWL("调试模式已开启，正在保留更多诊断日志")) { [weak self] in
+                (self?.settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()
+            }
+        } else {
+            log(CWL("调试模式已关闭，继续保留简短的诊断日志"))
+            (settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()
+        }
+    }
+
+    private func shareStoredLogs() {
+        LocalDiagnosticLog.export { [weak self] url in
+            guard let self else { return }
+            guard let url else {
+                self.alert(CWL("暂无已存储的日志"), CWL("请先开启「调试模式」并运行后再分享，或在「日志」页面复制当前会话日志。"))
+                return
+            }
+            self.presentShareSheet(for: url)
+        }
+    }
+
+    private func exportOrShareSessionLogs() {
+        if outputMode.motorcycleProfile?.motoplayInitialCanvas != nil {
+            let plan = (running ? liveDisplay : nil) ?? planDisplay(for: targetScreen)
+            log("\(outputMode.title) · 诊断摘要 · 源画布 \(plan.width)×\(plan.height) · \(motorcycleStatus.text ?? "")") {
+                self.shareExportedSessionLogs()
+            }
+        } else {
+            shareExportedSessionLogs()
+        }
+    }
+
+    private func shareExportedSessionLogs() {
+        LocalDiagnosticLog.export { [weak self] url in
+            guard let self else { return }
+            if let url {
+                self.presentShareSheet(for: url)
+                return
+            }
+            LocalDiagnosticLog.exportTransientLines(self.lines) { [weak self] transientURL in
+                guard let self else { return }
+                guard let transientURL else {
+                    self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
+                    return
+                }
+                self.presentShareSheet(for: transientURL)
+            }
+        }
+    }
+
+    private func presentShareSheet(for url: URL) {
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        sheet.popoverPresentationController?.sourceView = presenter.view
+        sheet.popoverPresentationController?.sourceRect = CGRect(
+            x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1
+        )
+        presenter.present(sheet, animated: true)
+    }
+
+    private func clearStoredLogs() {
+        LocalDiagnosticLog.clear { [weak self] in
+            guard let self else { return }
+            self.reloadVisibleSettings()
+            self.alert(CWL("已清理"), CWL("已清空全部存储日志。"))
+        }
     }
 
     private func instrumentAutoStartSection(control: UISwitch) -> SettingsSection {
@@ -5554,6 +5697,14 @@ extension ReceiverViewController {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
         var rows: [SettingsRow] = [
+            .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
+                let summary = LocalDiagnosticLog.storageSummary()
+                let state = LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
+                if summary.totalBytes > 0 {
+                    return "\(state) · \(DiagnosticLogStore.formatByteCount(summary.totalBytes))"
+                }
+                return state
+            }) { [unowned self] in self.debugModePage() },
             .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() }
         ]
         if supportsNinebotVehicle {

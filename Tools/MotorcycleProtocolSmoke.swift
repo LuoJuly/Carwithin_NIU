@@ -11,7 +11,7 @@ private final class Box<T>: @unchecked Sendable {
     func set(_ value: T) { lock.lock(); self.value = value; lock.unlock() }
 }
 enum PxcConnection {
-    enum Variant { case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR }
+    enum Variant { case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025 }
 }
 struct CfmotoProfile {
     let width: Int; let height: Int; let fps: Int; let bitrate: Int; let label: String
@@ -21,6 +21,7 @@ struct CfmotoProfile {
     var acknowledgesInstrumentLog = false
     var requiresFreshVideoAfterCodecFailure = false
     var packageOverride: String? = nil
+    var usesAdvancedEasyConnProfile = false
 }
 struct ConfigurationError: Error { let message: String; init(_ message: String) { self.message = message } }
 final class ThinkerRideBLE {
@@ -30,11 +31,13 @@ final class ThinkerRideBLE {
 }
 @main struct MotorcycleProtocolTests {
     static func main() throws {
+        let motoplay: [MotorcycleProfile] = [.cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced]
         let profilesByTransport: [(MotorcycleProfile.Transport, Set<MotorcycleProfile>)] = [
             (.easyConn, [.cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .benelliTRK, .vogeDS800X,
                          .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .ns150la, .sundiroNS125LA,
-                         .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR,
-                         .kove800XEasyConn, .kove450RRHighPerf, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D]),
+                         .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR,
+                         .kove800XEasyConn, .kove450RRHighPerf, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D,
+                         .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced]),
             (.yunmo, [.kove625X, .moriniXCape1200]),
             (.thinkerRide, [.kove450Rally, .kove800X, .kove450R]),
             (.shouqu, [.shouqu, .shouqu5, .shouqu62, .shouqu5JPEG]),
@@ -62,15 +65,42 @@ final class ThinkerRideBLE {
             try expect(profile.defaultAddress == "192.168.0.1", "552X default dashboard address")
         }
         try expect(benelli.allSatisfy(\.isExperimental), "new upstream integration requires vehicle retesting")
-        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant == .easyConnLegacy } == Array(benelli.dropFirst()),
-                   "legacy engine is restricted to the three explicit 552X compatibility presets")
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant == .easyConnLegacy } == Array(benelli.dropFirst()) + motoplay,
+                   "OpenCfMoto engine remains limited to explicit 552X and MotoPlay presets")
+        try expect(motoplay.allSatisfy { $0.isExperimental && $0.defaultAddress.isEmpty && $0.autoStartPxcProfile == nil },
+                   "MotoPlay profiles are opt-in and require a verified vehicle hotspot")
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.usesAdvancedEasyConnProfile } == [.cfmoto800NKAdvanced],
+                   "800NK Advanced selects the distinct CFDL26 profile")
+        let defaultsName = "carwithin-motoplay-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let mt450 = MotorcycleProfile.cfmoto450MT
+        mt450.rememberMotoplayCanvas(width: 1024, height: 576, ssid: "dash-a", defaults: defaults)
+        mt450.rememberMotoplayCanvas(width: 1023, height: 576, ssid: "dash-a", defaults: defaults)
+        try expect(mt450.motoplaySourceCanvas(ssid: "dash-a", defaults: defaults)?.width == 1024 &&
+                   mt450.motoplaySourceCanvas(ssid: "dash-b", defaults: defaults)?.width == 800 &&
+                   MotorcycleProfile.cfmoto800NKAdvanced.motoplaySourceCanvas(ssid: "dash-a", defaults: defaults)?.height == 712,
+                   "valid learned canvases stay isolated by model and dashboard network")
+        DisplayViewArea(left: 16).save(output: 67, instrument: "dash-a", defaults: defaults)
+        try expect(DisplayViewArea.load(output: 67, instrument: "dash-a", defaults: defaults).left == 16 &&
+                   DisplayViewArea.load(output: 67, instrument: "dash-b", defaults: defaults).top == 22 &&
+                   DisplayViewArea.load(output: 46, defaults: defaults).bottom == 30,
+                   "MotoPlay margins stay per dashboard and preserve the older Kove default")
+        DisplayViewArea.full.save(output: 67, instrument: "dash-b", defaults: defaults)
+        try expect(DisplayViewArea.load(output: 67, instrument: "dash-b", defaults: defaults).isFull,
+                   "800NK Advanced can opt out of its default top margin")
         let mtx800 = MotorcycleProfile.cfmoto800MTX.pxcProfile
-        try expect(mtx800.width == 448 && mtx800.height == 736 && mtx800.fps == 30 && mtx800.bitrate == 3_500_000
+        try expect(mtx800.width == 672 && mtx800.height == 1104 && mtx800.fps == 30 && mtx800.bitrate == 3_500_000
                    && mtx800.discoversEasyConn && mtx800.pxcVariant == .cfmoto800MTX
                    && !mtx800.acknowledgesInstrumentLog && mtx800.packageOverride == nil,
-                   "800MT-X uses 448x736 portrait PXC settings")
+                   "800MT-X uses 672x1104 (1.5x of 448x736) portrait PXC settings")
         try expect(MotorcycleProfile.cfmoto800MTX.menuTitle.hasSuffix(CWL("（实验）")),
                    "800MT-X remains marked experimental until verified on vehicle")
+        let nwt = MotorcycleProfile.nwt150Pro2025
+        try expect(nwt.isExperimental && nwt.defaultAddress.isEmpty && nwt.pxcProfile.discoversEasyConn
+                   && nwt.pxcProfile.width == 1024 && nwt.pxcProfile.height == 608
+                   && nwt.pxcProfile.pxcVariant == .nwt150Pro2025,
+                   "NWT150 requires its own experimental EasyConn preset")
         let nwg = MotorcycleProfile.wuyangNWG150.pxcProfile
         try expect(nwg.width == 1024 && nwg.height == 600 && nwg.pxcVariant == .ns150la && nwg.discoversEasyConn,
                    "NWG150 uses its instrument canvas and the handshake tested on the vehicle")
@@ -89,7 +119,7 @@ final class ThinkerRideBLE {
         let rt150e = MotorcycleProfile.zongshenRT150E.pxcProfile
         try expect(rt150e.width == 480 && rt150e.height == 720 && rt150e.fps == 24 && rt150e.pxcVariant == .ns125la && rt150e.packageOverride == "net.easyconn.carman.easyride", "RT150E portrait PXC settings")
         try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.packageOverride != nil } == [.zongshenRT150E, .ufr150vvl, .zontes150D], "PXC package override limited to the designated profiles")
-        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant != .standard } == [.cfmoto800MTX, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .kove800XEasyConn, .voge250RR, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D],
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant != .standard } == [.cfmoto800MTX, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .kove800XEasyConn, .voge250RR, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D] + motoplay,
                    "only known profiles use nonstandard PXC variants")
         try expect(MotorcycleProfile.cfmoto700MT.autoStartPxcProfile != nil
                    && MotorcycleProfile.benelli552X2025.autoStartPxcProfile == nil

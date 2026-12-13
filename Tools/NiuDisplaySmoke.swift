@@ -18,8 +18,9 @@ struct NiuDisplaySmoke {
         validationBounds()
         sourceCanvas()
         presets(defaults)
+        packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: legacy width-only, size persistence, four Android presets/mode, validation, source canvas and margins")
+        print("NIU display smoke passed: legacy width-only, presets/mode, packet lengths/CRC/NX2025, source canvas and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three NX presets must survive, anything else falls back.
@@ -134,6 +135,15 @@ struct NiuDisplaySmoke {
         }
         precondition(NiuPreset.legacyNX.resolution == nil)
         precondition(NiuPreset.custom.resolution == nil)
+        precondition(NiuPreset.experimentalCases == [.nx2025Experimental])
+        precondition(!NiuPreset.nx2025Experimental.isAndroidOfficial)
+        precondition(NiuPreset.nx2025Experimental.usesNX2025Framing)
+        precondition(NiuPreset.nx2025Experimental.usesTwoSecondKeyframes)
+        precondition(NiuPreset.nx2025Experimental.resolution == .w800)
+        precondition(NiuPreset.nx2025Experimental.viewAreaVariant(resolution: .w800)
+                     != NiuPreset.niuOS800x480.viewAreaVariant(resolution: .w800))
+        NiuPresetStore.save(.nx2025Experimental, defaults: defaults)
+        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == .nx2025Experimental)
 
         // Old installs without a mode key infer legacy NX for 800×480/720×432/640×384, custom otherwise.
         defaults.removeObject(forKey: NiuPresetStore.key)
@@ -146,32 +156,132 @@ struct NiuDisplaySmoke {
         precondition(NiuPresetStore.load(defaults: defaults, resolution: .w192) == .custom)
     }
 
+    private static func packetVectors() {
+        let accessUnit = hexBytes("0000000165")
+        let standard = NiuPacketBuilder.standardPackets(for: accessUnit, checksum: true)
+        precondition(standard.count == 1)
+        precondition(standard[0] == hexBytes("5aa50015030500000000000000000500000000000165c65196"),
+                     "standard CRC packet vector mismatch")
+        precondition(uint16(standard[0], at: 2) == 21)
+        precondition(standard[0].count == 4 + 21)
+
+        let legacy = NiuPacketBuilder.standardPackets(for: accessUnit, checksum: false)
+        precondition(legacy[0] == hexBytes("5aa50015030500000000000000000500000000000165000096"),
+                     "legacy trailer must stay 00 00 96")
+
+        var slicedBase = Data([0xee])
+        slicedBase.append(contentsOf: accessUnit)
+        let sliced = slicedBase[1...]
+        precondition(NiuPacketBuilder.standardPackets(for: sliced, checksum: true)[0] == standard[0],
+                     "packet builder must honor a non-zero startIndex")
+
+        for (hex, expected) in [("5aa50006050700", UInt16(0x3468)),
+                                ("5aa50006050800", UInt16(0x60b2)),
+                                ("5aa5000a05090000000001", UInt16(0x1cd3)),
+                                ("5aa50015030500000000000000000500000000000165", UInt16(0xc651))] {
+            precondition(NiuPacketBuilder.crc16(hexBytes(hex)) == expected, "CRC vector \(hex) mismatch")
+        }
+
+        let standard4096 = NiuPacketBuilder.standardPackets(for: Data(repeating: 0x5a, count: 4096), checksum: false)
+        precondition(standard4096.count == 1)
+        precondition(uint16(standard4096[0], at: 2) == 4112)
+        precondition(standard4096[0].count == 4 + 4112)
+
+        let standard4097 = NiuPacketBuilder.standardPackets(for: Data(repeating: 0x5a, count: 4097), checksum: false)
+        precondition(standard4097.count == 2)
+        precondition(uint16(standard4097[0], at: 2) == 4112)
+        precondition(uint16(standard4097[1], at: 2) == 17)
+        precondition(standard4097.allSatisfy { $0.count == 4 + Int(uint16($0, at: 2)) })
+
+        let nx = NiuPacketBuilder.nx2025Packets(for: accessUnit, timestampMilliseconds: 0x1234_5678)
+        precondition(nx.count == 1)
+        precondition(nx[0] == hexBytes("5aa500150305123456784c0000000500000000000000016596"),
+                     "2025 NX packet vector mismatch")
+        precondition(uint16(nx[0], at: 2) == 21)
+        precondition(nx[0].count == 4 + 21)
+
+        let truncated = NiuPacketBuilder.nx2025Packets(for: accessUnit, timestampMilliseconds: 0x1_0000_0001)
+        precondition(uint32(truncated[0], at: 6) == 1, "timestamp must truncate to low 32 bits")
+
+        let nx4096 = NiuPacketBuilder.nx2025Packets(for: Data(repeating: 0x5a, count: 4096),
+                                                    timestampMilliseconds: 0x1_0000_0001)
+        precondition(nx4096.count == 1)
+        precondition(uint32(nx4096[0], at: 6) == 1)
+        precondition(uint16(nx4096[0], at: 2) == 4112)
+        precondition(nx4096[0].count == 4 + 4112)
+
+        let nx4097 = NiuPacketBuilder.nx2025Packets(for: Data(repeating: 0x5a, count: 4097),
+                                                    timestampMilliseconds: 0x1_2345_6789)
+        precondition(nx4097.count == 2)
+        precondition(uint32(nx4097[0], at: 6) == 0x2345_6789)
+        precondition(uint32(nx4097[0], at: 11) == 4097)
+        precondition(uint32(nx4097[1], at: 6) == 0x2345_6789)
+        precondition(uint32(nx4097[1], at: 11) == 4097)
+        precondition(uint32(nx4097[0], at: 15) == 0)
+        precondition(uint32(nx4097[1], at: 15) == 4096)
+        precondition(uint16(nx4097[0], at: 2) == 4112)
+        precondition(uint16(nx4097[1], at: 2) == 17)
+        precondition(nx4097.allSatisfy { $0.count == 4 + Int(uint16($0, at: 2)) })
+        precondition(nx4097[1][19] == 0x5a && nx4097[1].last == 0x96)
+    }
+
+    private static func uint16(_ data: Data, at offset: Int) -> UInt16 {
+        let base = data.startIndex + offset
+        return UInt16(data[base]) << 8 | UInt16(data[base + 1])
+    }
+
+    private static func uint32(_ data: Data, at offset: Int) -> UInt32 {
+        let base = data.startIndex + offset
+        return UInt32(data[base]) << 24 | UInt32(data[base + 1]) << 16
+            | UInt32(data[base + 2]) << 8 | UInt32(data[base + 3])
+    }
+
+    private static func hexBytes(_ text: String) -> Data {
+        var result = Data()
+        var index = text.startIndex
+        while index < text.endIndex {
+            let end = text.index(index, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+            guard let byte = UInt8(text[index..<end], radix: 16) else {
+                preconditionFailure("invalid hex \(text)")
+            }
+            result.append(byte)
+            index = end
+        }
+        return result
+    }
+
     private static func margins(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         // Android official presets default to full screen and never inherit the legacy 48 px top margin.
-        for variant in ["800x336", "800x480", "480x192", "1024x600"] {
-            precondition(DisplayViewArea.load(output: 63, variant: variant, defaults: defaults) == .full,
-                         "\(variant) must default to full screen")
+        for instrument in ["800x336", "800x480", "480x192", "1024x600"] {
+            precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == .full,
+                         "\(instrument) must default to full screen")
         }
         // First legacy NX load applies the verified 48 px top margin once.
         precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
         precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
 
         // Non-legacy NIU sizes are stored separately and default to full screen.
-        let variant = "480x272"
-        precondition(DisplayViewArea.load(output: 63, variant: variant, defaults: defaults) == .full)
-        DisplayViewArea(top: 8, bottom: 4).save(output: 63, variant: variant, defaults: defaults)
-        precondition(DisplayViewArea.load(output: 63, variant: variant, defaults: defaults) == DisplayViewArea(top: 8, bottom: 4))
+        let instrument = "480x272"
+        precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == .full)
+        DisplayViewArea(top: 8, bottom: 4).save(output: 63, instrument: instrument, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == DisplayViewArea(top: 8, bottom: 4))
         // The legacy NX margins are untouched by a size-specific save.
         precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
 
         // Restoring the size-specific area to full removes its key and reloads as full.
-        DisplayViewArea.full.save(output: 63, variant: variant, defaults: defaults)
-        precondition(DisplayViewArea.load(output: 63, variant: variant, defaults: defaults) == .full)
+        DisplayViewArea.full.save(output: 63, instrument: instrument, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == .full)
 
         // Unrelated outputs keep their own defaults and none gains NIU's top margin.
         precondition(DisplayViewArea.load(output: 46, defaults: defaults) == DisplayViewArea(bottom: 30))
-        precondition(DisplayViewArea.load(output: 46, variant: "x", defaults: defaults) == .full)
+        precondition(DisplayViewArea.load(output: 46, instrument: "x", defaults: defaults) == DisplayViewArea(bottom: 30))
         precondition(DisplayViewArea.load(output: 1, defaults: defaults) == .full)
+
+        // Upstream 800NK Advanced default and per-instrument override stay intact.
+        precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
+        DisplayViewArea(top: 30).save(output: 67, instrument: "nwt150", defaults: defaults)
+        precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
+        precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
     }
 }

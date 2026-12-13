@@ -376,6 +376,7 @@ struct TailingTests {
         let stableIdentity = try TailingIdentity.generate()
         try ns150gx25Session(identity: stableIdentity)
         try cfmoto800MTXSession(identity: stableIdentity)
+        try qj600RSHeartbeatSession(identity: stableIdentity)
         try voge250RRSession()
         try ns150laSession(delayedProbe: true)
         try cancelNS150LAWakeProbe()
@@ -413,6 +414,11 @@ struct TailingTests {
         try expect(try TailingProtocol.readControl(reader.read).identifier == 3 && reader.data.isEmpty, "连续控制帧合包")
         var bad = first; bad[8] ^= 1
         try rejects("错误异或校验") { _ = try TailingProtocol.readControl(ByteReader(bad).read) }
+        let unchecked = try TailingProtocol.readControl(requiresXORTag: false, ByteReader(bad).read)
+        try expect(unchecked.payload == json, "显式跳过异或校验时仍读取原始载荷")
+        try rejects("显式长度上限在关闭异或校验时仍生效") {
+            _ = try TailingProtocol.readControl(maximumLength: 16, requiresXORTag: false, ByteReader(first).read)
+        }
         try rejects("截断载荷") { _ = try TailingProtocol.readControl(ByteReader(Data(first.dropLast())).read) }
         var oversized = Data()
         for v: UInt32 in [0x10000, 65_537, 0x10000 ^ 65_537, 0] { oversized.appendLE(v) }

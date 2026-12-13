@@ -1,18 +1,26 @@
 # CarWithin · 小牛 Wi-Fi 仪表投屏
 
-> 基于 [CarWithin](https://github.com/xmz28/CarWithin) 的 iOS 修改版，向兼容 TCP 11119 的小牛仪表推送 H.264 视频。多尺寸选择需要从本版源码构建。仓库中的 1.5.31 IPA 对应此前的 5 寸版本。
+> 基于 [CarWithin 8faf3c2](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545)，支持 iPhone 本机 CarPlay 与 Android 本机 CarLife 向小牛仪表发送 H.264。新功能需要从源码构建。仓库已有的 1.5.31 IPA 仍是此前的 5 寸版本。
 >
-> 当前版本：**1.5.31（35）**
+> iOS 保留分支版本 **1.5.31（35）**，Android 基于上游 **1.1.3**。
 > 许可证：**AGPL-3.0**（见 `LICENSE`）
 > 上游说明：原始 `README.md` / `README.en.md` 保留为 `README.upstream.md` / `README.upstream.en.md`
 >
-> 注意：`android/` 是上游 CarWithin 的 Android 端源码，**不包含**小牛 NX 输出；本项目的小牛功能仅 iOS。
+> **2024 NXT Hyper 5 寸** 建议先试 800×336，再试 800×480。**2025 NX 5 寸（实验）** 使用独立的分片格式。两款都需要实车验证。
 >
 > 本修改版由 **DeepSeek V4.1 Flash** 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
 
 ---
 
-## 功能
+## Android 使用方法
+
+1. 手机加入仪表 Wi-Fi，退出占用投屏的其他应用。
+2. 在 [Android 端](android/README.md) 选择小牛和对应仪表，使用当前 Wi-Fi 热点（AP），启动本机 CarLife 投屏。通过仪表网关连接 TCP 11119。
+3. 四档可选 800×336、800×480、480×192、1024×600。2025 NX 另有同为 800×480 的实验选项，参考 [SakanaToT 的分片实现](https://github.com/SakanaToT/Carwithin-NX2025pro5inch/commit/bd76a3a0)。该格式也可在 iOS 单独选择。
+
+两端都需要仪表提供兼容的视频接收服务。仅支持蓝牙导航的仪表尚不能使用此功能。[蓝牙图片模块](docs/小牛蓝牙图片本地验证.md)只做离线验证。
+
+## iOS 功能
 
 - 本机 CarPlay 画面投到小牛 Wi-Fi 仪表。NX 风速 Pro 5 寸有实车记录，2024 NXT Hyper 5 寸等仍待实车验证。[车型与投屏能力清单](docs/小牛GO投屏与仪表适配.md)
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
@@ -27,7 +35,7 @@
 - 断线自动重连；本机 Wi-Fi 地址变化自动重新解析
 - 不请求 GPS，也不在缺少车速数据时实现按速度降帧
 
-## 兼容性
+## iOS 兼容性
 
 | 项 | 要求 |
 |---|---|
@@ -40,7 +48,7 @@
 
 ---
 
-## 快速开始
+## iOS 快速开始
 
 1. 安装 App（见「签名与安装」）。
 2. 仪表通电，手机在系统设置加入仪表热点。

@@ -11,6 +11,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.graphics.Bitmap
@@ -39,9 +40,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -130,18 +133,21 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
+    "小牛" to listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_480, InstrumentModel.NIU_1024, InstrumentModel.NIU_NX_2025),
     "台铃" to listOf(InstrumentModel.TAILING),
     "极核" to listOf(InstrumentModel.ZEEHO, InstrumentModel.ZEEHO_AE5I, InstrumentModel.ZEEHO_SEPLUS, InstrumentModel.ZEEHO_AE2, InstrumentModel.ZEEHO_AE4I, InstrumentModel.ZEEHO_AE6, InstrumentModel.ZEEHO_AE3),
     "春风" to listOf(InstrumentModel.CFMOTO_5, InstrumentModel.CFMOTO_62, InstrumentModel.CFMOTO_700MT,
         InstrumentModel.CFMOTO_800MT, InstrumentModel.CFMOTO_800MTX, InstrumentModel.CFMOTO_675SRR, InstrumentModel.CFMOTO_500SR),
-    "本田" to listOf(InstrumentModel.HONDA_NS150LA, InstrumentModel.HONDA_NS125LA, InstrumentModel.HONDA_NS150GX, InstrumentModel.HONDA_NWG150),
+    "本田" to listOf(InstrumentModel.HONDA_NS150LA, InstrumentModel.HONDA_NS125LA, InstrumentModel.HONDA_NS150GX, InstrumentModel.HONDA_NWG150, InstrumentModel.HONDA_NWF150, InstrumentModel.WUYANG_NWT150_PRO_2025),
     "赛科龙" to listOf(InstrumentModel.ZONGSHEN_RT150E),
     "贝纳利" to listOf(InstrumentModel.BENELLI_TRK, InstrumentModel.BENELLI_552X_2024),
     "无极" to listOf(InstrumentModel.VOGE_DS800X, InstrumentModel.VOGE_SR150C),
     "升仕" to listOf(InstrumentModel.ZONTES_150D, InstrumentModel.ZONTES_368E, InstrumentModel.ZONTES_368G, InstrumentModel.ZONTES_703RR),
-    "钱江" to listOf(InstrumentModel.QJ_SRT550, InstrumentModel.QJ_SAISA_450),
+    "豪爵" to listOf(InstrumentModel.HAOJUE_UFR150_VVL),
+    "钱江" to listOf(InstrumentModel.QJ_SRT550, InstrumentModel.QJ_SAISA_450, InstrumentModel.QJ_SAISA_550_ES, InstrumentModel.QJ_SAI_600_RS),
     "首驱" to listOf(InstrumentModel.SHOUQU_43, InstrumentModel.SHOUQU_FIVE, InstrumentModel.SHOUQU_FIVE_JPEG, InstrumentModel.SHOUQU_62),
-    "凯越" to listOf(InstrumentModel.KOVE_625X, InstrumentModel.KOVE_450RR_MAN_ISLAND_1, InstrumentModel.KOVE_450RR_MAN_ISLAND_2, InstrumentModel.KOVE_450RR_HP, InstrumentModel.KOVE_450R, InstrumentModel.KOVE_450_RALLY, InstrumentModel.KOVE_800X, InstrumentModel.KOVE_800X_HARD),
+    "张雪" to listOf(InstrumentModel.ZXMOTO_820R),
+    "凯越" to listOf(InstrumentModel.KOVE_625X, InstrumentModel.KOVE_450RR_MAN_ISLAND_1, InstrumentModel.KOVE_450R_2024, InstrumentModel.KOVE_450RR_MAN_ISLAND_2, InstrumentModel.KOVE_450RR_HP, InstrumentModel.KOVE_450R, InstrumentModel.KOVE_450_RALLY, InstrumentModel.KOVE_800X, InstrumentModel.KOVE_800X_HARD, InstrumentModel.KOVE_800X_TRAVEL_2023),
     "摩托莫里尼" to listOf(InstrumentModel.MORINI_XCAPE_1200),
 )
 
@@ -164,6 +170,7 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
             if (resumed) projection?.resumeAntBattery()
+            runCarLifeShortcut()
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -284,6 +291,7 @@ class MainActivity : ComponentActivity() {
         preferredHost = LocalCarLifeHost.entries.firstOrNull { it.name == savedHost }
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
+        CarLifeShortcut.publish(this)
     }
 
     override fun onResume() {
@@ -295,6 +303,32 @@ class MainActivity : ComponentActivity() {
         honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
             runCatching { packageManager.getPackageInfo(name, 0) }.isSuccess
         }
+        runCarLifeShortcut()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        runCarLifeShortcut()
+    }
+
+    private fun runCarLifeShortcut() {
+        val service = projection ?: return
+        if (!resumed) return
+        when (CarLifeShortcut.consume(intent)) {
+            CarLifeShortcut.START -> startLocalCarLife(service)
+            CarLifeShortcut.STOP -> service.stopCarLife()
+            null -> Unit
+        }
+    }
+
+    private fun startLocalCarLife(service: ProjectionService) {
+        val host = selectedHost
+        if (!service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) return
+        service.setFullAmapPending(fullAmapEnabled)
+        if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
+        if (host == null) service.record("请手动打开系统车联组件或独立百度 CarLife+")
+        else host.launch(this, service::record)
     }
 
     override fun onPause() {
@@ -411,32 +445,52 @@ class MainActivity : ComponentActivity() {
         }
         BackHandler(page != Page.HOME) { back() }
         val inFullscreen = (page == Page.FULLSCREEN || floatingPreview) && service != null
-        val preserveVirtualIme = inFullscreen && fullAmapEnabled
-        DisposableEffect(preserveVirtualIme) {
-            if (preserveVirtualIme) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        val previewVisible = inFullscreen ||
+            (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
+        val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
+        val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
+        // Keep Home eligible for Back while the preview's input method belongs to the virtual display.
+        val previewFocusFlag = if (inFullscreen) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            else WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        DisposableEffect(preserveVirtualIme, previewFocusFlag) {
+            if (preserveVirtualIme) window.addFlags(previewFocusFlag)
+            onDispose {
+                if (preserveVirtualIme) window.clearFlags(previewFocusFlag)
+            }
+        }
+        val fullscreenLandscape = page == Page.FULLSCREEN && !floatingPreview && service != null && state.width >= state.height
+        DisposableEffect(fullscreenLandscape) {
+            requestedOrientation = if (fullscreenLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             onDispose {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
         if (inFullscreen) {
-            Box(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
-                Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)) {
+            BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
+                val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
+                val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else videoRatio
+                val fit = if (containerRatio > videoRatio) {
+                    Modifier.fillMaxHeight().aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
+                } else {
+                    Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                }
+                Box(fit.align(Alignment.Center)) {
                     AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
                     val card by service.batteryCard.frame.collectAsState()
                     BatteryOverlay(card, Modifier.fillMaxSize())
                 }
                 if (!floatingPreview) {
-                    TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
+                    TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding()) {
                         Text("‹ 完成", color = UiColor.White)
                     }
                     if (state.carLifeRunning && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
                         TextButton(onClick = {
                             openFloatingWindow(state)
-                        }, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()) {
+                        }, modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding()) {
                             Text("悬浮窗", color = UiColor.White)
                         }
                     }
@@ -913,8 +967,10 @@ class MainActivity : ComponentActivity() {
                         Text(
                             when {
                                 state.carLifeRunning -> state.source
-                                else -> selectedHost?.title ?: if (honorAdapterNeedsHost)
-                                    "荣耀内置转换盒不支持同机连接" else "需要兼容车联组件"
+                                selectedHost != null -> selectedHost?.title.orEmpty()
+                                LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
+                                honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
+                                else -> "需要兼容车联组件"
                             },
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                         )
@@ -922,7 +978,8 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost) {
                     Text(
-                        "请在荣耀应用市场安装独立百度 CarLife+（包名 com.baidu.carlife），再返回重试。",
+                        if (LocalCarLifeHost.HONOR in installedHosts) "可手动选择荣耀车联，也可安装独立百度 CarLife+。"
+                        else "请在荣耀应用市场安装独立百度 CarLife+（包名 com.baidu.carlife），再返回重试。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -930,15 +987,7 @@ class MainActivity : ComponentActivity() {
                 Button(
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
-                        else {
-                            val host = selectedHost
-                            if (service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) {
-                                service.setFullAmapPending(fullAmapEnabled)
-                                if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
-                                if (host == null) service.record("请手动打开系统车联组件或独立百度 CarLife+")
-                                else host.launch(this@MainActivity, service::record)
-                            }
-                        }
+                        else startLocalCarLife(service)
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(15.dp),
@@ -1029,6 +1078,7 @@ class MainActivity : ComponentActivity() {
                     when {
                         state.connecting -> "连接期间请保持仪表在投屏页面。"
                         state.connected -> state.output
+                        state.model.usesNiu -> "先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+，再到连接设置使用当前 Wi-Fi 热点（AP）。"
                         else -> "让仪表进入投屏模式，再到连接设置扫描并选择仪表。"
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -1124,24 +1174,35 @@ class MainActivity : ComponentActivity() {
             return
         }
         var editingArea by remember(state.model) { mutableStateOf(false) }
+        var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
+        if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
         Group("输出设置") {
             ModelSelector(service, state)
             Rule()
             Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
+            Rule()
+            Setting(Icons.Outlined.Share, Indigo, "仪表二维码") { readingInstrumentQr = true }
             if (!state.connected && !state.connecting && !state.model.usesEasyConnBle) {
-                Rule()
-                Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
-                Rule()
-                Setting(Icons.Outlined.Settings, Gray, "显示全部 P2P 设备", trailing = {
-                    Switch(state.showAllP2pDevices, onCheckedChange = service::setShowAllP2pDevices)
-                })
-                if (state.showAllP2pDevices) {
-                    Text("请核对设备名称和 MAC 地址，再选择与当前输出型号对应的仪表。",
+                if (state.model.usesWifiApOnly) {
+                    Text("小牛仪表使用手机已加入的 Wi-Fi 热点。请先在系统 Wi-Fi 加入 NIU Link+，不要使用 P2P 扫描或蓝牙连接。",
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Rule()
+                    Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
+                    Rule()
+                    Setting(Icons.Outlined.Settings, Gray, "显示全部 P2P 设备", trailing = {
+                        Switch(state.showAllP2pDevices, onCheckedChange = service::setShowAllP2pDevices)
+                    })
+                    if (state.showAllP2pDevices) {
+                        Text("请核对设备名称和 MAC 地址，再选择与当前输出型号对应的仪表。",
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 if (state.model.supportsAp) {
                     Rule()
@@ -1152,7 +1213,7 @@ class MainActivity : ComponentActivity() {
                         } else service.connectInstrumentAp()
                     }
                 }
-                if (wifiPermissionDenied) {
+                if (!state.model.usesWifiApOnly && wifiPermissionDenied) {
                     Text("请在应用权限中允许附近 Wi-Fi 设备或精确位置，然后重新扫描。",
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         color = MaterialTheme.colorScheme.error)
@@ -1160,13 +1221,15 @@ class MainActivity : ComponentActivity() {
                         open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("打开应用权限设置") }
                 }
-                state.peers.filter { state.model.matchesP2p(it.deviceName, state.showAllP2pDevices) }
-                    .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
-                        Rule()
-                        Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
-                            service.connect(device)
+                if (!state.model.usesWifiApOnly) {
+                    state.peers.filter { state.model.matchesP2p(it.deviceName, state.showAllP2pDevices) }
+                        .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
+                            Rule()
+                            Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
+                                service.connect(device)
+                            }
                         }
-                    }
+                }
             }
             if (state.connected || state.connecting) {
                 Rule()

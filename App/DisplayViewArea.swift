@@ -36,43 +36,48 @@ struct DisplayViewArea: Equatable {
 
     // Persisted output ID for the 800X Hard instrument, whose own bar covers the bottom 30 pixels.
     private static let kove800XHardOutputID = 46
+    // 春风 800NK Advanced 的仪表顶部栏约盖住 22 px。
+    private static let cfmoto800NKAdvancedOutputID = 67
     // 小牛 Wi-Fi 投屏（63）：仅旧 NX 模式沿用 NX 风速 Pro 5 寸顶部状态栏 48 px 默认边距。
     private static let niuOutputID = 63
     private static let niuDefaultAppliedKey = "carPlayViewArea.niuTop48.1_5_31"
-    private static func key(_ output: Int, variant: String? = nil) -> String {
-        variant.map { "carPlayViewArea.\(output).\($0)" } ?? "carPlayViewArea.\(output)"
+
+    /// `instrument` 区分同一输出的不同仪表/画面尺寸，留空表示沿用按输出保存的边距。
+    private static func key(_ output: Int, instrument: String?) -> String {
+        "carPlayViewArea.\(output)" + (instrument.map { "." + $0 } ?? "")
     }
 
-    /// 出厂默认显示区域；用户保存过的值优先。非默认尺寸默认全屏，仅旧 NX 预设带顶部边距。
-    private static func defaultArea(output: Int, variant: String? = nil) -> DisplayViewArea {
-        guard variant == nil else { return .full }
+    /// 出厂默认显示区域；用户保存过的值优先。
+    /// Android 官方 NIU 预设按画面尺寸传入 instrument，默认全屏；旧 NX 留空且默认上 48 px。
+    private static func defaultArea(output: Int, instrument: String? = nil) -> DisplayViewArea {
+        if output == niuOutputID, instrument != nil { return .full }
         switch output {
-        case kove800XHardOutputID: DisplayViewArea(bottom: 30)
-        case niuOutputID: DisplayViewArea(top: 48)
-        default: .full
+        case kove800XHardOutputID: return DisplayViewArea(bottom: 30)
+        case cfmoto800NKAdvancedOutputID: return DisplayViewArea(top: 22)
+        case niuOutputID: return DisplayViewArea(top: 48)
+        default: return .full
         }
     }
 
-    /// `variant` 区分同一输出的不同画面尺寸，留空表示沿用原有（按输出保存）的边距。
-    static func load(output: Int, variant: String? = nil, defaults: UserDefaults = .standard) -> DisplayViewArea {
-        // 1.5.31 首次启动把小牛默认上边距设为 48 px；只执行一次，之后尊重用户调整。
-        if variant == nil, output == niuOutputID, !defaults.bool(forKey: niuDefaultAppliedKey) {
+    static func load(output: Int, instrument: String? = nil, defaults: UserDefaults = .standard) -> DisplayViewArea {
+        // 1.5.31 首次启动把小牛旧 NX 默认上边距设为 48 px；只执行一次，之后尊重用户调整。
+        if instrument == nil, output == niuOutputID, !defaults.bool(forKey: niuDefaultAppliedKey) {
             let area = DisplayViewArea(top: 48)
-            area.save(output: output, defaults: defaults)
+            area.save(output: output, instrument: instrument, defaults: defaults)
             defaults.set(true, forKey: niuDefaultAppliedKey)
             return area
         }
-        guard let values = defaults.array(forKey: key(output, variant: variant)) as? [Int], values.count == 4 else {
-            return defaultArea(output: output, variant: variant)
+        guard let values = defaults.array(forKey: key(output, instrument: instrument)) as? [Int], values.count == 4 else {
+            return defaultArea(output: output, instrument: instrument)
         }
         return DisplayViewArea(left: values[0], right: values[1], top: values[2], bottom: values[3])
     }
 
-    func save(output: Int, variant: String? = nil, defaults: UserDefaults = .standard) {
-        if isFull && Self.defaultArea(output: output, variant: variant).isFull {
-            defaults.removeObject(forKey: Self.key(output, variant: variant))
+    func save(output: Int, instrument: String? = nil, defaults: UserDefaults = .standard) {
+        if self == Self.defaultArea(output: output, instrument: instrument) {
+            defaults.removeObject(forKey: Self.key(output, instrument: instrument))
         } else {
-            defaults.set([left, right, top, bottom], forKey: Self.key(output, variant: variant))
+            defaults.set([left, right, top, bottom], forKey: Self.key(output, instrument: instrument))
         }
     }
 }
@@ -166,12 +171,18 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case niuOS800x480 = "android.800x480"
     case niuOS480x192 = "android.480x192"
     case niuOS1024x600 = "android.1024x600"
+    case nx2025Experimental = "experimental.nx2025pro5"
     case legacyNX = "legacy.nx"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
+    static let experimentalCases: [NiuPreset] = [.nx2025Experimental]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
+    var isExperimentalNX2025: Bool { self == .nx2025Experimental }
+    var usesNX2025Framing: Bool { isExperimentalNX2025 }
+    /// Android 官方预设和 2025 NX 实验档都从 15 FPS / 2 秒关键帧开始。
+    var usesTwoSecondKeyframes: Bool { isAndroidOfficial || isExperimentalNX2025 }
 
     var resolution: NiuResolution? {
         switch self {
@@ -179,6 +190,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return .w800
         case .niuOS480x192: return .w192
         case .niuOS1024x600: return .w1024
+        case .nx2025Experimental: return .w800
         case .legacyNX, .custom: return nil
         }
     }
@@ -189,6 +201,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · NIU OS / Hyper 备选")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
+        case .nx2025Experimental: return CWL("800×480 · 2025 NX 5 寸（实验）")
         case .legacyNX: return CWL("旧 NX 模式")
         case .custom: return CWL("自定义尺寸…")
         }
@@ -200,14 +213,115 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("NIU OS 或 NXT Hyper 备选 · 同样套用 Android 预设 · 未实车验证")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 同样套用 Android 预设 · 未实车验证")
+        case .nx2025Experimental: return CWL("手动实验分片格式 · 15 FPS / 1 Mbps · 映射未验证")
         case .legacyNX: return CWL("800×480 / 720×432 / 640×384 · 默认上 48 px · SPS 2.2/3.0 改写")
         case .custom: return CWL("手动填写宽度和高度；保留实验尺寸")
         }
     }
 
     /// 旧 NX 模式沿用按输出保存的边距；其他模式按画面尺寸分别保存。
+    /// 2025 NX 实验档使用独立 variant，避免和官方 800×480 共用边距。
     func viewAreaVariant(resolution: NiuResolution) -> String? {
-        self == .legacyNX ? nil : "\(resolution.width)x\(resolution.height)"
+        if self == .legacyNX { return nil }
+        if self == .nx2025Experimental {
+            return "experimental.nx2025.\(resolution.width)x\(resolution.height)"
+        }
+        return "\(resolution.width)x\(resolution.height)"
+    }
+}
+
+enum NiuPacketBuilder {
+    static let maximumFragment = 4096
+
+    /// 标准 / 旧 NX 分片：`5A A5 | u16BE(13+fragment+3) | 03 05 | 6B 保留 |
+    /// u24BE(整帧长度) | u16BE(倒计数分片号) | chunk | u16BE 校验 | 96`。
+    /// `checksum` 为 true 时写 Android 官方 CRC16，否则保留旧 NX 的 `00 00`。
+    static func standardPackets(for accessUnit: Data, checksum: Bool) -> [Data] {
+        guard !accessUnit.isEmpty, accessUnit.count <= 0xFF_FFFF else { return [] }
+        let count = (accessUnit.count + maximumFragment - 1) / maximumFragment
+        let base = accessUnit.startIndex
+        var result: [Data] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let start = base + index * maximumFragment
+            let end = min(start + maximumFragment, accessUnit.endIndex)
+            let fragmentLength = end - start
+            let wireLength = 13 + fragmentLength + 3
+            var packet = Data(capacity: 4 + wireLength)
+            packet.append(contentsOf: [0x5a, 0xa5])
+            appendUInt16(wireLength, to: &packet)
+            packet.append(contentsOf: [0x03, 0x05])
+            packet.append(contentsOf: [0, 0, 0, 0, 0, 0])
+            appendUInt24(accessUnit.count, to: &packet)
+            appendUInt16(count - 1 - index, to: &packet)
+            packet.append(accessUnit[start..<end])
+            let sum = checksum ? crc16(packet) : 0
+            appendUInt16(Int(sum), to: &packet)
+            packet.append(0x96)
+            result.append(packet)
+        }
+        return result
+    }
+
+    /// 2025 NX 实验分片：`5A A5 | u16BE(chunk+16) | 03 05 | u32BE(毫秒时间戳) |
+    /// 4C | u32BE(整帧长度) | u32BE(偏移) | chunk | 96`，无 CRC、无倒计数。
+    static func nx2025Packets(for accessUnit: Data, timestampMilliseconds: UInt64) -> [Data] {
+        guard !accessUnit.isEmpty, accessUnit.count <= Int(UInt32.max) else { return [] }
+        let count = (accessUnit.count + maximumFragment - 1) / maximumFragment
+        let base = accessUnit.startIndex
+        let timestamp = UInt32(truncatingIfNeeded: timestampMilliseconds)
+        let fullLength = UInt32(truncatingIfNeeded: accessUnit.count)
+        var result: [Data] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let offset = index * maximumFragment
+            let start = base + offset
+            let end = min(start + maximumFragment, accessUnit.endIndex)
+            let chunkLength = end - start
+            let wireLength = 16 + chunkLength
+            var packet = Data(capacity: 4 + wireLength)
+            packet.append(contentsOf: [0x5a, 0xa5])
+            appendUInt16(wireLength, to: &packet)
+            packet.append(contentsOf: [0x03, 0x05])
+            appendUInt32(timestamp, to: &packet)
+            packet.append(0x4c)
+            appendUInt32(fullLength, to: &packet)
+            appendUInt32(UInt32(truncatingIfNeeded: offset), to: &packet)
+            packet.append(accessUnit[start..<end])
+            packet.append(0x96)
+            result.append(packet)
+        }
+        return result
+    }
+
+    /// Android 5.20.8 Li3/h.b 使用的 CRC16：初值 0xFFFF，低位优先，多项式 0xE32A，无最终异或。
+    static func crc16(_ data: Data) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in data {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xE32A : crc >> 1
+            }
+        }
+        return crc
+    }
+
+    private static func appendUInt16(_ value: Int, to data: inout Data) {
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
+    }
+
+    private static func appendUInt24(_ value: Int, to data: inout Data) {
+        data.append(UInt8((value >> 16) & 0xff))
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
+    }
+
+    private static func appendUInt32(_ value: UInt32, to data: inout Data) {
+        data.append(UInt8((value >> 24) & 0xff))
+        data.append(UInt8((value >> 16) & 0xff))
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
     }
 }
 

@@ -1,0 +1,79 @@
+package com.example.carwithin
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NiuInstrumentTest {
+    @Test
+    fun fourNiuPresetsUseTheSharedExperimentalTransport() {
+        val expected = mapOf(
+            InstrumentModel.NIU_NXT_HYPER to (800 to 336),
+            InstrumentModel.NIU_OS_FIVE to (800 to 480),
+            InstrumentModel.NIU_480 to (480 to 192),
+            InstrumentModel.NIU_1024 to (1024 to 600),
+        )
+        for ((model, size) in expected) {
+            val profile = requireNotNull(model.profile)
+            assertEquals(size.first, profile.width())
+            assertEquals(size.second, profile.height())
+            assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
+            assertEquals(StreamProfile.Codec.H264, profile.codec())
+            assertEquals(StreamProfile.Scale.FIT, profile.scale())
+            assertEquals(15, profile.fps())
+            assertEquals(1_000_000, profile.bitrate())
+            assertTrue(model.usesNiu)
+            assertFalse(model.usesNiuNx2025)
+            assertTrue(model.usesWifiApOnly)
+            assertTrue(model.supportsAp)
+            assertEquals("192.168.1.1", model.apGateway)
+            assertFalse(model.usesNamedAp)
+            assertFalse(model.supportsVehicleBle)
+            assertFalse(model.matches("NIU Link+ 1234"))
+            assertFalse(model.matchesP2p("NIU Link+ 1234", false))
+            assertEquals(profile, StreamProfile.decode(profile.encode()))
+        }
+    }
+
+    @Test
+    fun experimentalNx2025PresetIsSeparateFromTheStandardFour() {
+        val model = InstrumentModel.NIU_NX_2025
+        val profile = requireNotNull(model.profile)
+        assertEquals(800, profile.width())
+        assertEquals(480, profile.height())
+        assertEquals(15, profile.fps())
+        assertEquals(1_000_000, profile.bitrate())
+        assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, profile.transport())
+        assertTrue(model.usesNiu)
+        assertTrue(model.usesNiuNx2025)
+        assertTrue(model.usesWifiApOnly)
+        assertTrue(model.supportsAp)
+        assertEquals(profile, StreamProfile.decode(profile.encode()))
+        assertEquals(StreamProfile.Transport.NIU_TCP, InstrumentModel.NIU_NXT_HYPER.profile?.transport())
+        assertFalse(InstrumentModel.NIU_NXT_HYPER.usesNiuNx2025)
+    }
+
+    @Test
+    fun sourceCanvasKeepsNiuStreamAtItsActualSize() {
+        val phoneWidth = 1220
+        val phoneHeight = 2656
+        assertEquals(800 to 336, resolveCarLifeCanvas(
+            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_NXT_HYPER, phoneWidth, phoneHeight))
+        assertEquals(800 to 320, resolveCarLifeCanvas(
+            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_480, phoneWidth, phoneHeight))
+        assertEquals(1024 to 600, resolveCarLifeCanvas(
+            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_1024, phoneWidth, phoneHeight))
+        assertEquals(800 to 320, niuCarLifeCanvas(480, 192))
+        assertEquals(480, InstrumentModel.NIU_480.profile?.width())
+        assertEquals(192, InstrumentModel.NIU_480.profile?.height())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun niuTransportRejectsJpeg() {
+        StreamProfile(
+            480, 192, 15, 1_000_000, 0, StreamProfile.Scale.FIT,
+            StreamProfile.Codec.JPEG, 80, StreamProfile.Transport.NIU_TCP,
+        )
+    }
+}

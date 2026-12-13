@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/tag/v1.1.1)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/tag/v1.1.2)
 
 CarWithin runs CarPlay on the same iPhone that generates its interface. Use CarPlay directly on your iPhone for navigation and music, or send the display to a head unit browser, tablet, computer, wireless CarLife receiver, or compatible scooter/motorcycle dashboard on the local network. Browser and CarLife outputs support touch input back to CarPlay.
 
@@ -12,25 +12,27 @@ CarWithin runs CarPlay on the same iPhone that generates its interface. Use CarP
 
 **Official CarWithin downloads:** Get the app from this repository’s [GitHub Releases](https://github.com/xmz28/CarWithin/releases) or [project website](https://www.carwithin.top/#download). Release assets include the APK, IPA, and matching source archives.
 
+[Quark backup download (Android APK / iOS IPA)](https://pan.quark.cn/s/4672153beb39)
+
 ### iPhone / iPad
 
-[Download iOS 1.1.1 (build 25)](https://github.com/xmz28/CarWithin/releases/tag/v1.1.1)
+[Download iOS 1.1.2 (build 26)](https://github.com/xmz28/CarWithin/releases/tag/v1.1.2)
 
-- Download `CarWithin-1.1.1-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
+- Download `CarWithin-1.1.2-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
 - Requires iOS/iPadOS 16.0+ on arm64. On-device CarPlay, audio, and background behavior are not fully tested on iOS 16.x. CarWithin uses private iOS interfaces, so compatibility may need re-verification after an OS update.
 
 ### Android
 
-[Download Android 1.1.0 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.0/CarWithin-Android-1.1.0.apk) · [Release notes](https://github.com/xmz28/CarWithin/releases/tag/android-v1.1.0) · [Matching source](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.0/CarWithin-Android-1.1.0-source.zip) · [Setup and dashboard compatibility](android/README.en.md)
+[Download Android 1.1.3 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3.apk) · [Release notes](https://github.com/xmz28/CarWithin/releases/tag/android-v1.1.3) · [Matching source](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3-source.zip) · [Setup and dashboard compatibility](android/README.en.md)
 
 - Requires Android 8.0+. Running CarLife on the same phone requires a compatible CarLife component. Existing users can update under Settings → About → Check for updates.
 
-## 1.1.1 Updates
+## 1.1.2 Updates
 
-- **Importable vehicle presets:** Import `.cwprofile` packages from files, GitHub links, or QR codes under Settings → Vehicle Presets, with single or grouped menus, swipe-to-delete, and automatic GitHub Release update checks.
-- **Declarative protocol engine:** Describe bounded TCP/UDP control handshakes, heartbeats, length-framed replies, UDP video packetization (H.264 or JPEG), and an independent CarPlay source canvas. See the [vehicle preset specification](docs/vehicle-presets.md).
-- Verified on-vehicle video output with a declarative preset on a Ninebot 5-inch dashboard. Reconnection, extended sessions, and other models and display sizes still need testing.
-- For earlier releases, see the [Release Changelog (CHANGELOG.en.md)](CHANGELOG.en.md).
+- Added an experimental preset for the 2025 Wuyang Honda NWT150 Pro 7-inch dashboard.
+- Fixed reconnect loops on the NWG150, improved frame pacing on the Voge 250RR, and adjusted the CFMOTO 800MT-X portrait layout.
+- Added Debug Mode for viewing, exporting, and clearing diagnostic logs. Fixed stale primary data after an auxiliary read times out on YanYang BMS.
+- For earlier releases, see the [release changelog](CHANGELOG.en.md).
 
 ## Start in 3 steps
 
@@ -99,14 +101,15 @@ For step-by-step connection instructions, startup order, and port details per br
 | **KOVE** · 450RR Isle of Man II (H.264) | Video confirmed | Dashboard Wi-Fi (TCP 11111 / 11113) (IP: 192.168.13.1) | None (force-quit official KOVE app first) | `v1.0.10+` | 640×352 H.264 verified on-vehicle; automatic disconnect recovery improved in 1.0.10. [Test guide](docs/dashboards/README.en.md#kove-dashboards) |
 | **KOVE** · 450 Rally, 450R Gen 1, 800X Travel (23/24), 450RR HP, 650 | Experimental | ThinkerRide (BLE + Wi-Fi) / EasyConn / Erya (IP: Subnet .1 (per preset)) | None (hold UP key on 450 Rally / 450R when pairing) | `v1.0.8+` | Separate experimental presets per OEM dashboard supplier; awaiting hardware verification. [Setup notes](docs/dashboards/README.en.md#kove-dashboards) |
 | **Honda** · NS150LA, NS150GX (2025), NS125LA ABS 5-inch TFT | Video confirmed | Dashboard AP Wi-Fi (EasyConn / PXC H.264) (IP: NS125LA: 192.168.13.1 / others: subnet .1) | None (force-quit Sundiro Honda app to free TCP ports) | `v1.0.8+` | All three verified on-vehicle by contributors; NS125LA requires the ABS 5-inch TFT edition. [Adaptation doc](docs/ns125la-adaptation.md) |
-| **Wuyang Honda** · NWG150 | Experimental | Dashboard AP Wi-Fi (NWG150-*, PXC H.264) (IP: Subnet .1) | None (stop Wuyang Honda app casting first) | `v1.0.10+` | 1024×600 canvas; passed phone-side compatibility check in 1.0.10, awaiting long road test. [Setup guide](docs/dashboards/README.en.md#honda-cyclone-and-other-motorcycles) |
+| **Wuyang Honda** · NWG150 | Experimental | Dashboard AP Wi-Fi (NWG150-*, PXC H.264) (IP: Subnet .1) | None (stop Wuyang Honda app casting first) | `v1.0.10+` | 1024×600 source canvas. Version 1.1.2 fixes a reconnect loop caused by a missing channel acknowledgement. [Setup guide](docs/dashboards/README.en.md#honda-cyclone-and-other-motorcycles) |
+| **Wuyang Honda** · NWT150 Pro (2025), 7-inch | Experimental | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: Auto-discover) | None (stop Wuyang Honda app casting first) | `v1.1.2+` | 1024×608 source canvas, with control acknowledgement, time replies, and a keyframe request after reconnect. [Setup guide](docs/dashboards/README.en.md#honda-cyclone-and-other-motorcycles) |
 | **Cyclone** · RT150E (5-inch portrait TFT) | Video confirmed | Dashboard AP Wi-Fi (ZS_*, PXC 480×720 portrait) (IP: Subnet .1 / mDNS) | None (force-quit Cyclone app; stay on QR page ~10s) | `v1.0.8+` | 480×720@24 portrait preset added in 1.0.8 with contributor confirmation. [Setup guide](docs/dashboards/README.en.md#honda-cyclone-and-other-motorcycles) |
 | **ZXMOTO** · 820R (Adapted), 500RR 25/26 (Experimental) | Adapted | Dashboard AP Wi-Fi (EYLink TCP 11111/11113) (IP: 820R: 192.168.43.1 / 500RR: 192.168.13.1 or 21.1) | None (join iteAP hotspot and start) | `v1.0.10+` | 820R preset added in 1.0.10 with contributor vehicle testing; 500RR presets remain experimental. [Protocol doc](docs/ZXMOTO-EYLINK-PROTOCOL.md) |
 | **CFMOTO** · 5-inch & 6.2-inch dashboards | Adapted | Dashboard Wi-Fi (PXC TCP 10920–10922 + 10930 probe) (IP: Subnet .1 (enter actual IP if needed)) | None (exit official CFMOTO casting) | `v1.0.5+` | Supports negotiated dimensions, reconnect retries, and auto-start. [Setup guide](docs/dashboards/README.en.md#cfmoto-dashboards) |
-| **CFMOTO** · 800MT-X (portrait), 700MT-ADV, 800MT, 675SRR, 500SR | Experimental | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: 800MT-X: 192.168.49.1 / others: mDNS or .1) | None (quit CFMOTO app; 800MT-X supports dashboard Wi-Fi QR import) | `v1.1.0+` | 800MT-X 448×736 portrait added in 1.1.0; some 675SRR firmware uses Wi-Fi Direct. [800MT-X doc](docs/cfmoto-800mtx-adaptation.md) |
+| **CFMOTO** · 800MT-X (portrait), 700MT-ADV, 800MT, 675SRR, 500SR | Experimental | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: 800MT-X: 192.168.49.1 / others: mDNS or .1) | None (quit CFMOTO app; 800MT-X supports dashboard Wi-Fi QR import) | `v1.1.0+` | Version 1.1.2 uses a 672×1104 source canvas on the 800MT-X and scales to the negotiated dashboard size. Some 675SRR firmware uses Wi-Fi Direct. [800MT-X doc](docs/cfmoto-800mtx-adaptation.md) |
 | **QJMOTOR** · 2026 SRK 600RS (confirmed), SRT550, SRK 450 / SVT 650 (exp.) | Video confirmed | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: mDNS / subnet .1) | None (quit official QJMOTOR app) | `v1.0.8+` | 2026 SRK 600RS confirmed; SRT550 and SRK 450 / SVT 650 remain experimental. [Setup guide](docs/dashboards/README.en.md#other-motorcycle-presets) |
 | **Haojue** · UFR150 VVL | Experimental | Dashboard Wi-Fi (PXC H.264 800×384) (IP: mDNS / subnet .1) | None (quit official app) | `v1.0.10+` | 800×384 preset added in 1.0.10; awaiting extended navigation and recovery testing. [Adaptation doc](docs/ufr150vvl-adaptation.md) |
-| **Voge** · 250RR, DS800X, SR150C | Experimental | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: Auto-discover / subnet .1) | None (select Apple mode on 250RR dashboard) | `v1.1.0+` | 250RR added in 1.1.0 (test pattern verified on-bike); full sessions awaiting verification. [Setup guide](docs/dashboards/README.en.md#other-motorcycle-presets) |
+| **Voge** · 250RR, DS800X, SR150C | Experimental | Dashboard Wi-Fi (EasyConn / PXC H.264) (IP: Auto-discover / subnet .1) | None (select Apple mode on 250RR dashboard) | `v1.1.0+` | Video has been reported on the 250RR. Version 1.1.2 addresses frame request backlog and repeated video frames. [Setup guide](docs/dashboards/README.en.md#other-motorcycle-presets) |
 | **Benelli** · 552X (2024–2026 presets), TRK 502/702/702X | Experimental | Dashboard Wi-Fi (EasyConn / Legacy PXC H.264) (IP: 552X: 192.168.0.1 / TRK: subnet .1) | None (quit official app) | `v1.0.11+` | Four 552X presets refined in 1.0.11 alongside TRK; awaiting vehicle re-verification. [552X notes](docs/benelli-552x.md) |
 | **Zontes / Moto Morini** · Zontes 150D, 368E, 368G, 703RR; Moto Morini X-Cape 1200 | Experimental | Dashboard Wi-Fi (Zontes EasyConn / Morini Yunmo JPEG) (IP: 150D: 192.168.13.1 / Morini: 192.168.4.1 / others: .1) | None (close official casting app) | `v1.0.11+` | Zontes 150D added in 1.0.11; awaiting on-vehicle verification. [Setup guide](docs/dashboards/README.en.md#other-motorcycle-presets) |
 | **Shouqu** · 4.3-inch, 5-inch (H.264 / JPEG), 6.2-inch | Experimental | Dashboard AP Wi-Fi (DIRECT-WJMT_ / SQ_, TCP 10710/10920) (IP: Subnet .1 (enter actual IP if needed)) | None | `v1.0.9+` | 480×208 tested on one unit; 5-inch offers H.264 and JPEG presets, disconnect handling improved in 1.0.11. [Setup notes](docs/dashboards/README.en.md#zxmoto-and-shouqu-dashboards) |

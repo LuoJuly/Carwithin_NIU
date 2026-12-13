@@ -11,6 +11,7 @@ import android.net.wifi.p2p.WifiP2pDevice
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.net.InetAddress
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -70,13 +71,26 @@ internal fun resolveCarLifeCanvas(
         proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
     CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL -> {
         val profile = model.profile
-        if (profile != null) proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
-        else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+        if (profile != null) {
+            if (model.usesNiu) niuCarLifeCanvas(profile.width(), profile.height())
+            else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
+        } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
     }
     CarLifeResolutionMode.HD_1080 -> 1920 to 1080
     CarLifeResolutionMode.HD_900 -> 1600 to 900
     CarLifeResolutionMode.HD_720 -> 1280 to 720
     CarLifeResolutionMode.SD_480 -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
+}
+
+/**
+ * CarLife hosts reject canvases below 320 px. Scale only the source canvas; the NIU
+ * encoder still streams the preset's actual size.
+ */
+internal fun niuCarLifeCanvas(width: Int, height: Int): Pair<Int, Int> {
+    val shortSide = minOf(width, height).coerceAtLeast(1)
+    val factor = if (shortSide < 320) 320.0 / shortSide else 1.0
+    fun align8(value: Double) = ((value / 8.0) + 0.5).toInt() * 8
+    return align8(width * factor) to align8(height * factor)
 }
 
 internal fun browserCanvasSize(width: Int, height: Int): Pair<Int, Int>? {
@@ -312,7 +326,7 @@ class ProjectionService : Service() {
             override fun log(message: String) = record(message)
             override fun peers(peers: List<WifiP2pDevice>) = mutableState.update { it.copy(peers = peers) }
             override fun route(next: P2pController.Route?) {
-                if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
+                if (apRoute || state.value.model.usesEasyConnBle || state.value.model.usesNiu || !state.value.model.isInstrument) return
                 if (next != route) stopOutput()
                 route = next
                 mutableState.update { it.copy(
@@ -333,7 +347,7 @@ class ProjectionService : Service() {
                 }
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
-                if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
+                if (apRoute || state.value.model.usesEasyConnBle || state.value.model.usesNiu || !state.value.model.isInstrument) return
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
             }
         })
@@ -356,7 +370,7 @@ class ProjectionService : Service() {
     }
 
     internal fun scan() {
-        if (state.value.model.isInstrument && !apRoute) p2p.scan()
+        if (state.value.model.isInstrument && !state.value.model.usesNiu && !apRoute) p2p.scan()
     }
 
     internal fun setShowAllP2pDevices(enabled: Boolean) {
@@ -488,6 +502,10 @@ class ProjectionService : Service() {
     internal fun connectInstrumentAp() {
         val model = state.value.model
         if (!model.supportsAp || route != null || state.value.connecting) return
+        if (model.usesNiu) {
+            connectNiuAp()
+            return
+        }
         val address = model.apGateway
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val candidates = connectivity.allNetworks.mapNotNull { network ->
@@ -523,6 +541,47 @@ class ProjectionService : Service() {
         apRoute = true
         route = target
         mutableState.update { it.copy(connected = true, connection = "已连接仪表热点 · AP") }
+        if (autoOutput) startOutput(false)
+    }
+
+    /**
+     * NIU dashboards expose TCP 11119 on their own Wi-Fi gateway. Only accept a real
+     * IPv4 default-route gateway that is neither unspecified nor the phone address;
+     * otherwise fall back to 192.168.1.1. All traffic is bound to this Network.
+     */
+    private fun connectNiuAp() {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val active = connectivity.activeNetwork
+        val fallback = InetAddress.getByAddress(
+            byteArrayOf(192.toByte(), 168.toByte(), 1.toByte(), 1.toByte())
+        ) as Inet4Address
+        val candidates = connectivity.allNetworks.mapNotNull { network ->
+            if (connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true)
+                return@mapNotNull null
+            val properties = connectivity.getLinkProperties(network) ?: return@mapNotNull null
+            val local = properties.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address }
+                ?: return@mapNotNull null
+            val gateway = properties.routes.firstNotNullOfOrNull { route ->
+                (route.gateway as? Inet4Address)?.takeIf {
+                    route.isDefaultRoute && !it.isAnyLocalAddress && it != local
+                }
+            } ?: fallback.takeIf { it != local }
+                ?: return@mapNotNull null
+            P2pController.Route(null, properties.interfaceName.orEmpty(), local, gateway, network)
+        }
+        val target = candidates.firstOrNull { it.network() == active } ?: candidates.firstOrNull()
+        if (target == null) {
+            val message = "请先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+"
+            mutableState.update { it.copy(connected = false, connecting = false, connection = message, output = message) }
+            return
+        }
+        apRoute = true
+        route = target
+        mutableState.update {
+            it.copy(connected = false, connecting = true,
+                connection = "Wi-Fi 路由已就绪（${target.remote().hostAddress}:11119），等待小牛 TCP 连接…",
+                output = "正在连接小牛仪表 TCP 11119…")
+        }
         if (autoOutput) startOutput(false)
     }
 
@@ -674,6 +733,15 @@ class ProjectionService : Service() {
     }
 
     private fun prepareInstrument(canReconnect: Boolean) {
+        if (state.value.model.usesNiu) {
+            if (route != null) {
+                startOutput(false)
+            } else {
+                mutableState.update { it.copy(output = "正在使用当前 Wi-Fi 查找小牛仪表热点…") }
+                connectInstrumentAp()
+            }
+            return
+        }
         if (state.value.model.usesEasyConnBle) {
             if (route != null) {
                 startOutput(false)
@@ -746,7 +814,9 @@ class ProjectionService : Service() {
         val target = route ?: return
         if (apRoute) {
             val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(target.network())
-            if (link == null || state.value.model.usesThinkerRide && link.linkAddresses.none { it.address == target.local() }) {
+            if (link == null ||
+                (state.value.model.usesThinkerRide || state.value.model.usesNiu) &&
+                link.linkAddresses.none { it.address == target.local() }) {
                 disconnect()
                 return
             }
@@ -823,6 +893,14 @@ class ProjectionService : Service() {
                     }
                 }
             },
+            onLinkReady = {
+                main.post {
+                    if (output === session) mutableState.update {
+                        it.copy(connected = true, connecting = false,
+                            connection = "小牛仪表 TCP 已连接")
+                    }
+                }
+            },
         )
         output = session
         if (!testPattern) source?.enableInstrument(true)
@@ -832,6 +910,7 @@ class ProjectionService : Service() {
             output = when {
                 model == InstrumentModel.NINEBOT_JPEG -> "等待九号 4.3 寸仪表回应…"
                 model.usesThinkerRide -> "正在连接仪表蓝牙，请在仪表上确认配对并长按向上键（UP）"
+                model.usesNiu -> "正在连接小牛仪表 TCP 11119…"
                 testPattern -> "正在发送动态测试图"
                 else -> "等待 CarLife 画面"
             },
@@ -854,10 +933,20 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止") {
         val session = output ?: return
+        val niu = state.value.model.usesNiu
         output = null
         session.stop()
+        if (niu) {
+            apRoute = false
+            route = null
+        }
         source?.enableInstrument(browserUsesJpeg)
-        mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
+        mutableState.update {
+            it.copy(outputRunning = false, testPattern = false, output = message,
+                connected = if (niu) false else it.connected,
+                connecting = if (niu) false else it.connecting,
+                connection = if (niu) "小牛仪表 TCP 已断开" else it.connection)
+        }
         releaseForegroundIfIdle()
     }
 

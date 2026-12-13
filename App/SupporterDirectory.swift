@@ -8,8 +8,15 @@ struct SupporterDirectory: Codable {
     let supporters: [Supporter]
     let contributors: [Contributor]
 
+    let emberSupporterIDs: Set<String>?
+
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version", revision, updatedAt = "updated_at", supporters, contributors
+        case emberSupporterIDs = "ember_supporter_ids"
+    }
+
+    func displayTier(for supporter: Supporter) -> Int {
+        supporter.color == .gold && emberSupporterIDs?.contains(supporter.id) == true ? 6 : supporter.tier
     }
 
     struct Supporter: Codable {
