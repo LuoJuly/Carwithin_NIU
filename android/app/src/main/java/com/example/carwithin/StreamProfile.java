@@ -55,13 +55,9 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public static StreamProfile zeehoAe2(){
         return new StreamProfile(1024,480,25,2500000,0,Scale.FIT,Codec.H264,80,Transport.ZEEHO_AE2_TCP);
     }
-    /** 小牛 Wi-Fi 仪表：H.264 High、无 B 帧、15 FPS、1000 kbps，流尺寸保持仪表实际分辨率。 */
+    /** 小牛 Wi-Fi 仪表：H.264 High、无 B 帧、60 FPS、6 Mbps，流尺寸保持仪表实际分辨率。 */
     public static StreamProfile niu(int width,int height){
-        return new StreamProfile(width,height,15,1000000,0,Scale.FIT,Codec.H264,80,Transport.NIU_TCP);
-    }
-    /** 2025 NX 5 寸实验档：同一 TCP 11119 控制通道，视频使用独立的无 CRC 版本头。 */
-    public static StreamProfile niuNx2025(){
-        return new StreamProfile(800,480,15,1000000,0,Scale.FIT,Codec.H264,80,Transport.NIU_NX2025_TCP);
+        return new StreamProfile(width,height,60,6000000,0,Scale.FIT,Codec.H264,80,Transport.NIU_TCP);
     }
     public static StreamProfile easyConn(int width,int height,int fps,int bitrate) {
         return new StreamProfile(width,height,fps,bitrate,0,Scale.FIT,Codec.H264,80,Transport.EASYCONN_TCP);
@@ -135,7 +131,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
         if(usesNewZeehoMedia()) return reportedWidth==width && reportedHeight==height;
         return reportedWidth==1024 && (reportedHeight==480 || reportedHeight==488);
     }
-    public String label(){return transport==Transport.NIU_NX2025_TCP?"小牛 2025 NX 5 寸实验 H.264 / TCP":transport==Transport.NIU_TCP?"小牛 Wi-Fi H.264 / TCP":transport==Transport.EASYCONN_BLE_TCP?"EasyConn BLE H.264 / TCP":transport==Transport.THINKERRIDE_TCP?"ThinkerRide H.264 / TCP":transport==Transport.ZEEHO_SE_PLUS_TCP?"极核 SE+ 5/5.5 寸 H.264 / TCP":transport==Transport.ZEEHO_AE2_TCP?"极核 AE2 Pro 5 寸 H.264 / TCP":transport==Transport.ZEEHO_TCP?(width==1600?"极核 AE3 / AE3i 5 寸 H.264 / TCP":"极核 6.2 寸 H.264 / TCP"):transport==Transport.TAILING_TCP?"台铃 4.3 寸 JPEG / TCP":codec==Codec.JPEG?"九号 4.3 寸 JPEG（测试）":transport==Transport.KCP?"九号 7 寸 H.264 / KCP（实验）":"九号 H.264";}
+    public String label(){return transport==Transport.NIU_NX2025_TCP?"小牛 Wi-Fi 时间戳分片 H.264 / TCP":transport==Transport.NIU_TCP?"小牛 Wi-Fi H.264 / TCP":transport==Transport.EASYCONN_BLE_TCP?"EasyConn BLE H.264 / TCP":transport==Transport.THINKERRIDE_TCP?"ThinkerRide H.264 / TCP":transport==Transport.ZEEHO_SE_PLUS_TCP?"极核 SE+ 5/5.5 寸 H.264 / TCP":transport==Transport.ZEEHO_AE2_TCP?"极核 AE2 Pro 5 寸 H.264 / TCP":transport==Transport.ZEEHO_TCP?(width==1600?"极核 AE3 / AE3i 5 寸 H.264 / TCP":"极核 6.2 寸 H.264 / TCP"):transport==Transport.TAILING_TCP?"台铃 4.3 寸 JPEG / TCP":codec==Codec.JPEG?"九号 4.3 寸 JPEG（测试）":transport==Transport.KCP?"九号 7 寸 H.264 / KCP（实验）":"九号 H.264";}
     public String encode(){return width+","+height+","+fps+","+bitrate+","+rotation+","+scale.ordinal()+","+codec.ordinal()+","+jpegQuality+","+transport.ordinal()+(qj550Es?",1":"");}
     public static StreamProfile decode(String text) {
         String[] v=text.split(",");
@@ -155,6 +151,21 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
         if(mb<=3600 && mb*fps<=108000 && w*w<=3600*8 && h*h<=3600*8)return 31;
         return 40;
     }
+    /**
+     * Lowest sufficient H.264 level for NIU, including 3.2 and 4.2. Returns 0 for an
+     * unsupported combination so the caller can leave the level to the codec instead
+     * of forcing a level that contradicts the resolution/frame rate.
+     */
+    static int avcLevelForNiu(int width,int height,int fps) {
+        long macroblocks=((width+15L)/16)*((height+15L)/16);
+        long perSecond=macroblocks*fps;
+        if(macroblocks<=1620 && perSecond<=40500)return 30;
+        if(macroblocks<=3600 && perSecond<=108000)return 31;
+        if(macroblocks<=5120 && perSecond<=216000)return 32;
+        if(macroblocks<=8192 && perSecond<=245760)return 40;
+        if(macroblocks<=8192 && perSecond<=522240)return 42;
+        return 0;
+    }
     public StreamProfile {
         if(qj550Es && transport!=Transport.ZEEHO_SE_PLUS_TCP)
             throw new IllegalArgumentException("赛 550ES 档需要 SE+ 传输");
@@ -170,12 +181,13 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
         if(transport==Transport.NIU_TCP && codec!=Codec.H264)
             throw new IllegalArgumentException("小牛 TCP 模式需要 H.264");
         if(transport==Transport.NIU_NX2025_TCP && codec!=Codec.H264)
-            throw new IllegalArgumentException("小牛 2025 NX 实验模式需要 H.264");
+            throw new IllegalArgumentException("小牛时间戳分片模式需要 H.264");
         int maxWidth=transport==Transport.ZEEHO_TCP?2048:1920;
         if(width<64||height<64||width>maxWidth||height>1920||(long)width*height>2073600||width%2!=0||height%2!=0)
             throw new IllegalArgumentException("宽高须为允许范围内的偶数，总像素不超过1920×1080");
-        if(fps<5||fps>30||bitrate<250000||bitrate>8000000||rotation%90!=0||rotation<0||rotation>270||scale==null||codec==null||transport==null||jpegQuality<30||jpegQuality>95)
-            throw new IllegalArgumentException("帧率5–30，码率250–8000kbps，旋转0/90/180/270度");
+        boolean niu = transport==Transport.NIU_TCP || transport==Transport.NIU_NX2025_TCP;
+        if(fps<5||fps>(niu?60:30)||bitrate<250000||bitrate>8000000||rotation%90!=0||rotation<0||rotation>270||scale==null||codec==null||transport==null||jpegQuality<30||jpegQuality>95)
+            throw new IllegalArgumentException(niu?"小牛帧率5–60，码率250–8000kbps，旋转0/90/180/270度":"帧率5–30，码率250–8000kbps，旋转0/90/180/270度");
     }
     /** Output placement in display coordinates, independent of Android so scaling can be tested. */
     public float[] rect(int sourceWidth,int sourceHeight) {

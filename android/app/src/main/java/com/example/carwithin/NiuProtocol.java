@@ -57,7 +57,17 @@ final class NiuProtocol {
 
     static byte[] stop() { return STOP.clone(); }
 
+    /** Standard NIU framing with the official CRC-16 trailer by default. */
     static List<byte[]> videoPackets(byte[] accessUnit) {
+        return videoPackets(accessUnit, true);
+    }
+
+    /**
+     * Standard NIU framing. {@code checksum=true} writes the official CRC-16;
+     * {@code false} writes {@code 00 00} in the same two trailer bytes. Header,
+     * fragmentation and countdown stay identical.
+     */
+    static List<byte[]> videoPackets(byte[] accessUnit, boolean checksum) {
         if (accessUnit == null || accessUnit.length == 0) return Collections.emptyList();
         if (accessUnit.length > 0xffffff) throw new IllegalArgumentException("NIU access unit too large");
         int count = (accessUnit.length + MAX_FRAGMENT - 1) / MAX_FRAGMENT;
@@ -83,7 +93,7 @@ final class NiuProtocol {
             checked.write(remaining & 0xff);
             checked.write(accessUnit, start, chunk);
             byte[] body = checked.toByteArray();
-            int crc = crc16(body);
+            int crc = checksum ? crc16(body) : 0;
             ByteArrayOutputStream packet = new ByteArrayOutputStream(body.length + 3);
             packet.write(body, 0, body.length);
             packet.write((crc >>> 8) & 0xff);
@@ -92,6 +102,41 @@ final class NiuProtocol {
             packets.add(packet.toByteArray());
         }
         return packets;
+    }
+
+    /**
+     * Patches only the {@code level_idc} byte of SPS NAL units. The input is never
+     * mutated and is returned by reference when no change is needed. Clone-on-change
+     * preserves the original 3/4-byte Annex-B prefixes, trailing zeros and every other
+     * byte. Level 0 means automatic and leaves the encoder SPS untouched.
+     */
+    static byte[] patchSpsLevel(byte[] accessUnit, int level) {
+        if (level == 0 || accessUnit == null || accessUnit.length < 5) return accessUnit;
+        byte[] patched = null;
+        int at = 0;
+        while (true) {
+            int start = findStartCode(accessUnit, at);
+            if (start < 0) break;
+            int prefix = Avc.startLength(accessUnit, start);
+            int payload = start + prefix;
+            int next = findStartCode(accessUnit, payload);
+            int end = next < 0 ? accessUnit.length : next;
+            if (payload + 4 <= end && (accessUnit[payload] & 31) == 7
+                && (accessUnit[payload + 3] & 0xff) != level) {
+                if (patched == null) patched = accessUnit.clone();
+                patched[payload + 3] = (byte) level;
+            }
+            if (next < 0) break;
+            at = next;
+        }
+        return patched != null ? patched : accessUnit;
+    }
+
+    private static int findStartCode(byte[] data, int from) {
+        for (int index = Math.max(0, from); index + 2 < data.length; index++) {
+            if (data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1) return index;
+        }
+        return -1;
     }
 
     /**

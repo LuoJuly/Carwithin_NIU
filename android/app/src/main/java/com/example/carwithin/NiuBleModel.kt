@@ -1,0 +1,271 @@
+package com.example.carwithin
+
+/**
+ * Pure bookkeeping for the standalone NIU BLE screen. It deliberately holds no Android
+ * types so duplicate/stale-callback behavior can be covered by JVM tests.
+ */
+internal const val NiuBleMaxDevices = 40
+internal const val NiuBleMaxServices = 24
+internal const val NiuBleMaxCharacteristics = 32
+internal const val NiuBleScanTimeoutMs = 12_000L
+internal const val NiuBleConnectTimeoutMs = 12_000L
+internal const val NiuBleDiscoveryTimeoutMs = 8_000L
+
+internal const val NiuBlePropertyBroadcast = 0x01
+internal const val NiuBlePropertyRead = 0x02
+internal const val NiuBlePropertyWriteNoResponse = 0x04
+internal const val NiuBlePropertyWrite = 0x08
+internal const val NiuBlePropertyNotify = 0x10
+internal const val NiuBlePropertyIndicate = 0x20
+internal const val NiuBlePropertySignedWrite = 0x40
+internal const val NiuBlePropertyExtended = 0x80
+
+internal const val NiuBleImageWidth = 345
+internal const val NiuBleImageHeight = 255
+internal const val NiuBleImageMinBytes = 2048
+internal const val NiuBleExampleProtocolVersion = 21
+internal const val NiuBleExampleMtu = 100
+
+internal data class NiuBleDevice(
+    val address: String,
+    val name: String?,
+    val rssi: Int,
+) {
+    val displayName: String get() = niuBleDisplayName(name)
+    val shortId: String get() = niuBleShortId(address)
+}
+
+internal data class NiuBleCharacteristic(
+    val uuid: String,
+    val properties: Int,
+)
+
+internal data class NiuBleService(
+    val uuid: String,
+    val characteristics: List<NiuBleCharacteristic>,
+    val characteristicsChecked: Boolean = true,
+)
+
+internal data class NiuBleServiceMatch(
+    val serviceUuid: String,
+    val protocolVersion: Int,
+    val requiredCharacteristicUuids: List<String>,
+    val hasBothCharacteristics: Boolean?,
+)
+
+private data class NiuBleProtocolService(
+    val serviceUuid: String,
+    val protocolVersion: Int,
+    val characteristicUuids: List<String>,
+)
+
+private val niuBleProtocolServices = listOf(
+    NiuBleProtocolService(
+        "8ec94e30-f315-4f60-9fb8-838830daea50",
+        10,
+        listOf(
+            "8ec94e31-f315-4f60-9fb8-838830daea50",
+            "8ec94e32-f315-4f60-9fb8-838830daea50",
+        ),
+    ),
+    NiuBleProtocolService(
+        "8ec94e30-f315-4f60-9fb8-838830daea51",
+        20,
+        listOf(
+            "8ec94e31-f315-4f60-9fb8-838830daea51",
+            "8ec94e32-f315-4f60-9fb8-838830daea51",
+        ),
+    ),
+    NiuBleProtocolService(
+        "8ec94e30-f315-4f60-9fb8-838830daea52",
+        21,
+        listOf(
+            "8ec94e31-f315-4f60-9fb8-838830daea52",
+            "8ec94e32-f315-4f60-9fb8-838830daea52",
+        ),
+    ),
+)
+
+/**
+ * Exact, case-insensitive service match in version priority order. Only the 8ec94e30
+ * service families identify an NIU protocol; HID 1812 and wrong suffixes never do.
+ */
+internal fun niuBleDetectServices(services: List<NiuBleService>): List<NiuBleServiceMatch> {
+    return niuBleProtocolServices.mapNotNull { definition ->
+        val service = services.firstOrNull {
+            it.uuid.trim().equals(definition.serviceUuid, ignoreCase = true)
+        } ?: return@mapNotNull null
+        val checked = service.characteristicsChecked
+        val characteristicUuids = service.characteristics
+            .map { it.uuid.trim().lowercase() }
+            .toSet()
+        val hasBoth = if (!checked) null else definition.characteristicUuids.all {
+            characteristicUuids.contains(it.lowercase())
+        }
+        NiuBleServiceMatch(
+            serviceUuid = definition.serviceUuid,
+            protocolVersion = definition.protocolVersion,
+            requiredCharacteristicUuids = definition.characteristicUuids,
+            hasBothCharacteristics = hasBoth,
+        )
+    }
+}
+
+internal fun niuBleDetectedProtocolVersion(matches: List<NiuBleServiceMatch>): Int? =
+    matches.firstOrNull()?.protocolVersion
+
+internal fun niuBleMatchStatus(match: NiuBleServiceMatch): String = when (match.hasBothCharacteristics) {
+    null -> "配套特征：还未检查"
+    true -> "配套特征：齐全"
+    false -> "配套特征：缺少配套特征"
+}
+
+/** Discovery-only property flags; this never reads or subscribes to a characteristic. */
+internal fun niuBlePropertyLabels(properties: Int): List<String> {
+    val labels = mutableListOf<String>()
+    if (properties and NiuBlePropertyRead != 0) labels += "读取"
+    if (properties and NiuBlePropertyWrite != 0) labels += "写入"
+    if (properties and NiuBlePropertyWriteNoResponse != 0) labels += "无响应写入"
+    if (properties and NiuBlePropertyNotify != 0) labels += "通知"
+    if (properties and NiuBlePropertyIndicate != 0) labels += "指示"
+    if (properties and NiuBlePropertyBroadcast != 0) labels += "广播"
+    if (properties and NiuBlePropertySignedWrite != 0) labels += "签名写入"
+    if (properties and NiuBlePropertyExtended != 0) labels += "扩展属性"
+    return if (labels.isEmpty()) listOf("无标准属性") else labels
+}
+
+internal data class NiuBleImageSummary(
+    val quality: Int,
+    val byteCount: Int,
+    val tooSmall: Boolean,
+    val metadataHex: String,
+    val payloadBudget: Int,
+    val chunkCount: Int,
+    val lastChunkBytes: Int,
+    val ackBatches: Int,
+    val sum16: Int,
+)
+
+/** 12-byte big-endian navigation-image metadata from the offline reference format. */
+internal fun niuBleMetadata(
+    width: Int = NiuBleImageWidth,
+    height: Int = NiuBleImageHeight,
+    length: Int,
+): ByteArray {
+    val safeWidth = width.coerceIn(0, 0xFFFF)
+    val safeHeight = height.coerceIn(0, 0xFFFF)
+    val safeLength = length.coerceAtLeast(0)
+    return byteArrayOf(
+        (safeWidth ushr 8).toByte(),
+        safeWidth.toByte(),
+        (safeHeight ushr 8).toByte(),
+        safeHeight.toByte(),
+        (safeLength ushr 24).toByte(),
+        (safeLength ushr 16).toByte(),
+        (safeLength ushr 8).toByte(),
+        safeLength.toByte(),
+        0,
+        1,
+        0,
+        0,
+    )
+}
+
+internal fun niuBleHex(bytes: ByteArray): String =
+    bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+
+/** Example payload budget formula, kept independent of any real negotiated MTU. */
+internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int =
+    mtu - (if (protocolVersion >= 21) 15 else 8) - (if (mtu > 23) 3 else 0)
+
+internal fun niuBleChunkCount(byteCount: Int, payloadBudget: Int): Int {
+    if (byteCount <= 0 || payloadBudget <= 0) return 0
+    return (byteCount + payloadBudget - 1) / payloadBudget
+}
+
+internal fun niuBleLastChunkBytes(byteCount: Int, payloadBudget: Int): Int {
+    if (byteCount <= 0 || payloadBudget <= 0) return 0
+    val remainder = byteCount % payloadBudget
+    return if (remainder == 0) payloadBudget else remainder
+}
+
+/** The tail group is acknowledged too, so a non-empty run always has at least one batch. */
+internal fun niuBleAckBatches(chunkCount: Int): Int =
+    if (chunkCount <= 0) 0 else (chunkCount + 29) / 30
+
+internal fun niuBleSum16(bytes: ByteArray): Int {
+    var sum = 0
+    for (byte in bytes) sum = (sum + (byte.toInt() and 0xFF)) and 0xFFFF
+    return sum
+}
+
+/** Speed is intentionally absent offline; null means the safe 3 s interval. */
+internal fun niuBleImageIntervalMillis(speedKmh: Double?): Long =
+    if (speedKmh != null && speedKmh < 30.0) 2_000L else 3_000L
+
+internal fun niuBleImageSummary(
+    jpeg: ByteArray,
+    quality: Int,
+    mtu: Int = NiuBleExampleMtu,
+    protocolVersion: Int = NiuBleExampleProtocolVersion,
+): NiuBleImageSummary {
+    val budget = niuBlePayloadBudget(mtu, protocolVersion)
+    val chunks = niuBleChunkCount(jpeg.size, budget)
+    return NiuBleImageSummary(
+        quality = quality,
+        byteCount = jpeg.size,
+        tooSmall = jpeg.size < NiuBleImageMinBytes,
+        metadataHex = niuBleHex(niuBleMetadata(length = jpeg.size)),
+        payloadBudget = budget,
+        chunkCount = chunks,
+        lastChunkBytes = niuBleLastChunkBytes(jpeg.size, budget),
+        ackBatches = niuBleAckBatches(chunks),
+        sum16 = niuBleSum16(jpeg),
+    )
+}
+
+internal fun niuBleDisplayName(name: String?): String =
+    name?.trim()?.takeIf { it.isNotEmpty() } ?: "未命名设备"
+
+/** Last four address characters are enough to tell nearby devices apart on screen. */
+internal fun niuBleShortId(address: String): String {
+    val compact = address.filter { it.isLetterOrDigit() }.uppercase()
+    return when {
+        compact.isEmpty() -> "----"
+        compact.length <= 4 -> compact
+        else -> "…" + compact.takeLast(4)
+    }
+}
+
+/**
+ * Merges one scan result by address while preserving discovery order. A later unnamed
+ * advertisement keeps the previously seen name; duplicates replace RSSI in place and the
+ * list never grows past [max].
+ */
+internal fun niuBleMergeDevice(
+    devices: List<NiuBleDevice>,
+    candidate: NiuBleDevice,
+    max: Int = NiuBleMaxDevices,
+): List<NiuBleDevice> {
+    if (candidate.address.isBlank() || max <= 0) return devices
+    val index = devices.indexOfFirst { it.address.equals(candidate.address, ignoreCase = true) }
+    if (index >= 0) {
+        val previous = devices[index]
+        val merged = candidate.copy(
+            address = previous.address,
+            name = candidate.name?.takeIf { it.isNotBlank() } ?: previous.name,
+        )
+        if (merged == previous) return devices
+        return devices.toMutableList().also { it[index] = merged }
+    }
+    if (devices.size >= max) return devices
+    return devices + candidate
+}
+
+/** Monotonic token used to discard callbacks from an older scan/connect attempt. */
+internal class NiuBleGeneration {
+    private var current = 0L
+    fun next(): Long = ++current
+    fun isCurrent(token: Long): Boolean = token == current
+    fun invalidate() { current++ }
+}

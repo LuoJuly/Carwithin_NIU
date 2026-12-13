@@ -20,7 +20,12 @@ final class NiuConnection implements AutoCloseable {
     private final Socket socket = new Socket();
     private final P2pController.Route route;
     private final boolean nx2025;
+    private final boolean checksum;
+    private final int spsLevel;
+    private final boolean fragmentedWrite;
+    private final int fragmentDelayMs;
     private final Object writeLock = new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile OutputStream out;
     private volatile boolean closed;
     private volatile boolean cancelled;
@@ -29,8 +34,17 @@ final class NiuConnection implements AutoCloseable {
     private Thread reader;
 
     NiuConnection(P2pController.Route route, boolean nx2025) {
+        this(route, nx2025, null);
+    }
+
+    NiuConnection(P2pController.Route route, boolean nx2025, NiuStreamOptions options) {
+        NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
         this.nx2025 = nx2025;
+        this.checksum = !nx2025 && settings.checksum();
+        this.spsLevel = settings.spsLevel();
+        this.fragmentedWrite = settings.fragmentedWrite();
+        this.fragmentDelayMs = settings.fragmentDelayMs();
     }
 
     void start() throws IOException {
@@ -63,11 +77,15 @@ final class NiuConnection implements AutoCloseable {
 
     void send(byte[] accessUnit) throws IOException {
         checkHealth();
+        byte[] framed = NiuProtocol.patchSpsLevel(accessUnit, spsLevel);
         List<byte[]> packets = nx2025
-            ? NiuProtocol.nx2025Packets(accessUnit, System.currentTimeMillis())
-            : NiuProtocol.videoPackets(accessUnit);
+            ? NiuProtocol.nx2025Packets(framed, System.currentTimeMillis())
+            : NiuProtocol.videoPackets(framed, checksum);
+        if (packets.isEmpty()) return;
         synchronized (writeLock) {
-            for (byte[] packet : packets) out.write(packet);
+            if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+            if (out == null) throw new IOException("小牛仪表连接尚未建立");
+            NiuPacketWriter.write(out, packets, fragmentedWrite, fragmentDelayMs, () -> closed || cancelled);
         }
     }
 
@@ -124,11 +142,13 @@ final class NiuConnection implements AutoCloseable {
         return text == null || text.isEmpty() ? error.getClass().getSimpleName() : text;
     }
 
-    /** Immediate stop path: bounded best-effort STOP frame, then close unblocks a stalled write. */
+    /** Immediate stop path: never blocks the caller while a STOP frame is attempted. */
     void cancel() {
-        if (closed) return;
+        if (closed || closing.get()) return;
         cancelled = true;
-        stopAndClose();
+        Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
+        end.setDaemon(true);
+        end.start();
     }
 
     @Override
@@ -138,6 +158,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void stopAndClose() {
+        if (!closing.compareAndSet(false, true)) return;
         Thread end = new Thread(() -> {
             try {
                 writeStop();

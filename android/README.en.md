@@ -6,11 +6,11 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Download and install
 
-The current public version is **1.1.3 (build 9)**. Download and open the APK, then follow the Android installation prompts. The minimum installation target is Android 8.0 (API 26). Same-phone CarLife can use OPPO Car+, Xiaomi CarWith, vivo Jovi InCar, or standalone Baidu CarLife+. Projection, music playback, and restart recovery were previously tested with a Redmi K30 5G on Android 13, standalone Baidu CarLife+ 8.9.5, and a standard 5-inch Ninebot dashboard. Other combinations require device testing. [Download the APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3.apk) · [Release notes](https://github.com/xmz28/CarWithin/releases/tag/android-v1.1.3)
+[Download the NIU build 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
 
-If a public version is installed, open Settings → About → Check for updates or install this APK over it. The app checks both standalone Android releases and shared releases with Android update metadata. Download APK opens a browser, and Android prompts you to confirm installation.
+The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
 
-Improves audio playback with vivo Jovi InCar and Xiaomi CarWith, Ninebot recovery, and ANT reconnects. Adds six experimental dashboard profiles.
+The four NIU presets request 60 FPS, 6 Mbps and a one-second keyframe interval. You can change resolution, frame rate, bitrate, margins, keyframe interval, SPS level and packet format separately. Countdown packets support CRC16 or zeroes. Timestamp and byte offset packets omit the checksum field.
 
 ## Quick start
 
@@ -70,7 +70,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-To reproduce the public APK, get the source from the `android-v1.1.3` tag and open its `android/` directory in Android Studio with JDK 21 and Android SDK 37. On the first build, the Gradle Wrapper downloads its configured Gradle version and dependencies. [Tagged source](https://github.com/xmz28/CarWithin/tree/android-v1.1.3/android) · [Source ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.1.3/CarWithin-Android-1.1.3-source.zip)
+Open `android/` from `android-v1.1.4-niu.1` in Android Studio with JDK 21 and Android SDK 37.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
@@ -78,4 +78,4 @@ To reproduce the public APK, get the source from the `android-v1.1.3` tag and op
 
 Use gradlew.bat on Windows. The Debug APK is under app/build/outputs/apk/debug/. Sign distributable builds with your own release key. Version name and build number are defined in app/build.gradle.kts.
 
-The project is distributed under the repository's [AGPL-3.0](../LICENSE). See the [Android third-party notices](https://github.com/xmz28/CarWithin/blob/android-v1.1.3/android/THIRD_PARTY_NOTICES.md).
+The project is distributed under [AGPL-3.0](../LICENSE). See the [Android third-party notices](THIRD_PARTY_NOTICES.md).

@@ -2,8 +2,11 @@ package com.example.carwithin
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,23 +39,44 @@ internal fun OutputDisplayAreaDialog(
     initial: OutputDisplayArea,
     dismiss: () -> Unit,
     apply: (OutputDisplayArea) -> Unit,
+    profile: StreamProfile = requireNotNull(model.profile),
+    summary: String? = null,
 ) {
-    val profile = requireNotNull(model.profile)
     val width = profile.width()
     val height = profile.height()
-    var area by remember(model, initial) { mutableStateOf(initial) }
+    var area by remember(model, initial, profile) { mutableStateOf(initial) }
     val green = MaterialTheme.colorScheme.tertiary
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("显示区域 · ${model.title}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Canvas(Modifier.fillMaxWidth().aspectRatio(width.toFloat() / height)) {
-                    val x = size.width / width
-                    val y = size.height / height
-                    drawRect(Color.Black)
-                    drawRect(green, Offset(area.left * x, area.top * y),
-                        Size((width - area.left - area.right) * x, (height - area.top - area.bottom) * y))
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (summary != null) {
+                    Text(summary, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val ratio = width.toFloat() / height.coerceAtLeast(1)
+                    val heightLimit = if (maxHeight < 260.dp) maxHeight else 260.dp
+                    var previewWidth = maxWidth
+                    var previewHeight = previewWidth / ratio
+                    if (previewHeight > heightLimit) {
+                        previewHeight = heightLimit
+                        previewWidth = previewHeight * ratio
+                    }
+                    Canvas(Modifier.size(previewWidth, previewHeight)) {
+                        val x = size.width / width
+                        val y = size.height / height
+                        drawRect(Color.Black)
+                        drawRect(green, Offset(area.left * x, area.top * y),
+                            Size((width - area.left - area.right) * x, (height - area.top - area.bottom) * y))
+                    }
                 }
                 MarginControl("左", area.left, width - area.right - OutputDisplayArea.MIN_SIZE) { area = area.copy(left = it) }
                 MarginControl("右", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }

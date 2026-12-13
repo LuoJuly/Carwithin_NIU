@@ -133,7 +133,7 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
-    "小牛" to listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_480, InstrumentModel.NIU_1024, InstrumentModel.NIU_NX_2025),
+    "小牛" to listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_480, InstrumentModel.NIU_1024),
     "台铃" to listOf(InstrumentModel.TAILING),
     "极核" to listOf(InstrumentModel.ZEEHO, InstrumentModel.ZEEHO_AE5I, InstrumentModel.ZEEHO_SEPLUS, InstrumentModel.ZEEHO_AE2, InstrumentModel.ZEEHO_AE4I, InstrumentModel.ZEEHO_AE6, InstrumentModel.ZEEHO_AE3),
     "春风" to listOf(InstrumentModel.CFMOTO_5, InstrumentModel.CFMOTO_62, InstrumentModel.CFMOTO_700MT,
@@ -665,7 +665,9 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        Text("本机 CarLife 请求的帧率。九号 5 寸投屏最高 30 FPS，其他仪表使用各自的预设。",
+                                        Text(if (state.model.usesNiu)
+                                            "本机 CarLife 请求的源帧率。小牛 H.264 发送帧率在「小牛投屏设置」中独立设置。"
+                                        else "本机 CarLife 请求的帧率。九号 5 寸投屏最高 30 FPS，其他仪表使用各自的预设。",
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -795,6 +797,17 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Group("连接日志") {
+                                        NiuDiagnosticLogActions(
+                                            logs = state.logs,
+                                            appVersion = BuildConfig.VERSION_NAME,
+                                            settingsSummary = service?.let { current ->
+                                                if (state.model.usesNiu) niuDiagnosticSettingsSummary(
+                                                    current.niuSettings(state.model),
+                                                    current.effectiveProfile(state.model),
+                                                ) else null
+                                            },
+                                        )
+                                        Rule()
                                         if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
                                         else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodySmall) }
@@ -1174,10 +1187,17 @@ class MainActivity : ComponentActivity() {
             return
         }
         var editingArea by remember(state.model) { mutableStateOf(false) }
+        var editingNiu by remember(state.model) { mutableStateOf(false) }
         var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
         if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
         Group("输出设置") {
             ModelSelector(service, state)
+            if (state.model.usesNiu) {
+                Rule()
+                Setting(Icons.Outlined.Settings, Indigo, "小牛投屏设置",
+                    service.niuSettings(state.model).shortSummary(state.model),
+                    enabled = !state.connecting) { editingNiu = true }
+            }
             Rule()
             Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
             Rule()
@@ -1186,7 +1206,7 @@ class MainActivity : ComponentActivity() {
             Setting(Icons.Outlined.Share, Indigo, "仪表二维码") { readingInstrumentQr = true }
             if (!state.connected && !state.connecting && !state.model.usesEasyConnBle) {
                 if (state.model.usesWifiApOnly) {
-                    Text("小牛仪表使用手机已加入的 Wi-Fi 热点。请先在系统 Wi-Fi 加入 NIU Link+，不要使用 P2P 扫描或蓝牙连接。",
+                    Text("小牛 Wi-Fi 投屏使用手机已加入的 NIU Link+ 热点；Wi-Fi 投屏与蓝牙连接互不影响。",
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1251,11 +1271,38 @@ class MainActivity : ComponentActivity() {
                 Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
             }
         }
-        if (editingArea) {
-            OutputDisplayAreaDialog(state.model, service.displayArea(state.model), dismiss = { editingArea = false }) {
-                service.saveDisplayArea(state.model, it)
-                editingArea = false
+        if (state.model.usesNiu) {
+            Group("小牛投屏") {
+                Setting(Icons.Outlined.Refresh, Green, "刷新画面（不重连）",
+                    "请求新关键帧，保持当前 TCP 连接",
+                    enabled = state.outputRunning) { service.requestNiuRefresh() }
+                Rule()
+                Setting(Icons.Outlined.Settings, Orange, "重连仪表（深度刷新）",
+                    "重新查找当前 Wi-Fi、重新绑定 TCP，保留 CarLife 或测试图",
+                    enabled = state.outputRunning) { service.reconnectNiuOutput() }
+                Rule()
+                NiuBleSection()
             }
+        }
+        if (editingArea) {
+            OutputDisplayAreaDialog(
+                state.model,
+                service.displayArea(state.model),
+                dismiss = { editingArea = false },
+                apply = {
+                    service.saveDisplayArea(state.model, it)
+                    editingArea = false
+                },
+                profile = service.effectiveProfile(state.model) ?: requireNotNull(state.model.profile),
+                summary = if (state.model.usesNiu)
+                    service.niuSettings(state.model).detailSummary(state.model, state.fps) else null,
+            )
+        }
+        if (editingNiu) {
+            NiuSettingsDialog(service, state, dismiss = { editingNiu = false }, editDisplayArea = {
+                editingNiu = false
+                editingArea = true
+            })
         }
     }
 

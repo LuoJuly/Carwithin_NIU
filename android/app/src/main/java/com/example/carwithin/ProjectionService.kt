@@ -40,6 +40,10 @@ internal enum class CarLifeResolutionMode(val title: String, val note: String) {
 
 private val DEFAULT_CARLIFE_RESOLUTION_MODE = CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL
 
+/** Migration only: the removed experimental model maps to the standard 800×480 five-inch preset. */
+internal fun niuMigratedModel(savedName: String?): InstrumentModel? =
+    if (savedName == "NIU_NX_2025") InstrumentModel.NIU_OS_FIVE else null
+
 internal fun proportionalCanvasSize(
     sourceWidth: Int,
     sourceHeight: Int,
@@ -66,14 +70,17 @@ internal fun resolveCarLifeCanvas(
     model: InstrumentModel,
     phoneWidth: Int,
     phoneHeight: Int,
+    niuProfile: StreamProfile? = null,
 ): Pair<Int, Int> = when (mode) {
     CarLifeResolutionMode.PHONE_PROPORTIONAL ->
         proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
     CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL -> {
         val profile = model.profile
         if (profile != null) {
-            if (model.usesNiu) niuCarLifeCanvas(profile.width(), profile.height())
-            else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
+            if (model.usesNiu) {
+                val effective = niuProfile ?: profile
+                niuCarLifeCanvas(effective.width(), effective.height())
+            } else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
         } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
     }
     CarLifeResolutionMode.HD_1080 -> 1920 to 1080
@@ -292,18 +299,27 @@ class ProjectionService : Service() {
     private var canReconnectVehicleWifi = false
     private var pendingVehicleTarget: Target? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
+    private var niuReconnectToken = 0
+    private var niuReconnectAttempts = 0
 
     override fun onCreate() {
         super.onCreate()
 
         val savedName = settings.getString("model", null)
+        val migratedModel = niuMigratedModel(savedName)
         val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
             else InstrumentModel.entries.find { it.name == savedName }
+        val initialModel = migratedModel ?: savedModel ?: state.value.model
+        if (migratedModel != null) {
+            settings.edit().putString("model", initialModel.name).apply()
+            NiuSettingsStore.seedIfAbsent(settings, initialModel, niuMigrationSettings(initialModel))
+        }
         val savedResKey = settings.getString("carlife_resolution_mode", null)
         val savedResMode = CarLifeResolutionMode.entries.find { it.name == savedResKey } ?: DEFAULT_CARLIFE_RESOLUTION_MODE
-        val initialModel = savedModel ?: state.value.model
         val (phoneW, phoneH) = phoneScreenSize()
-        val (canvasW, canvasH) = resolveCarLifeCanvas(savedResMode, initialModel, phoneW, phoneH)
+        val (canvasW, canvasH) = resolveCarLifeCanvas(
+            savedResMode, initialModel, phoneW, phoneH, niuEffectiveProfile(initialModel),
+        )
         mutableState.update {
             it.copy(fps = settings.getInt("fps", DEFAULT_CARLIFE_FPS).takeIf { fps -> fps in carLifeFrameRates } ?: DEFAULT_CARLIFE_FPS,
                 resolutionMode = savedResMode,
@@ -381,6 +397,7 @@ class ProjectionService : Service() {
     internal fun selectModel(model: InstrumentModel) {
         if (source != null || state.value.connecting || route != null || output != null) return
         if (state.value.model == model) return
+        niuReconnectToken++
         if (state.value.model.usesThinkerRide) thinkerRideScanner.stop()
         if (state.value.model.usesEasyConnBle) easyConnBleScanner.stop()
         val (canvasW, canvasH) = resolvedCanvasFor(state.value.resolutionMode, model)
@@ -545,44 +562,71 @@ class ProjectionService : Service() {
     }
 
     /**
-     * NIU dashboards expose TCP 11119 on their own Wi-Fi gateway. Only accept a real
-     * IPv4 default-route gateway that is neither unspecified nor the phone address;
-     * otherwise fall back to 192.168.1.1. All traffic is bound to this Network.
+     * NIU dashboards expose TCP 11119 on their own Wi-Fi gateway. A saved IPv4 override
+     * replaces the gateway only after strict literal validation. All traffic is bound to
+     * the resolved Wi-Fi Network, and no DNS lookup is ever performed.
      */
-    private fun connectNiuAp() {
+    private fun connectNiuAp(startTestPattern: Boolean? = null): Boolean {
+        val niu = niuSettings(state.value.model)
+        val configured = niu.ipOverride.takeIf { it.isNotBlank() }?.let { NiuIpv4.parse(it) }
+        if (niu.ipOverride.isNotBlank() && configured == null) {
+            val message = "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用网关。"
+            mutableState.update { it.copy(connected = false, connecting = false, connection = message, output = message) }
+            return false
+        }
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val active = connectivity.activeNetwork
         val fallback = InetAddress.getByAddress(
             byteArrayOf(192.toByte(), 168.toByte(), 1.toByte(), 1.toByte())
         ) as Inet4Address
+        var failure: String? = null
         val candidates = connectivity.allNetworks.mapNotNull { network ->
             if (connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true)
                 return@mapNotNull null
             val properties = connectivity.getLinkProperties(network) ?: return@mapNotNull null
             val local = properties.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address }
                 ?: return@mapNotNull null
-            val gateway = properties.routes.firstNotNullOfOrNull { route ->
-                (route.gateway as? Inet4Address)?.takeIf {
-                    route.isDefaultRoute && !it.isAnyLocalAddress && it != local
-                }
-            } ?: fallback.takeIf { it != local }
-                ?: return@mapNotNull null
-            P2pController.Route(null, properties.interfaceName.orEmpty(), local, gateway, network)
+            val prefix = properties.linkAddresses.firstOrNull { it.address == local }?.prefixLength ?: 24
+            val remote = if (configured != null) configured.toInet4Address() else {
+                properties.routes.firstNotNullOfOrNull { route ->
+                    (route.gateway as? Inet4Address)?.takeIf {
+                        route.isDefaultRoute && !it.isAnyLocalAddress && it != local
+                    }
+                } ?: fallback.takeIf { it != local } ?: return@mapNotNull null
+            }
+            val problem = niuAddressProblem(NiuIpv4.of(local), NiuIpv4.of(remote), prefix)
+            if (problem != null) {
+                failure = problem
+                return@mapNotNull null
+            }
+            P2pController.Route(null, properties.interfaceName.orEmpty(), local, remote, network)
         }
         val target = candidates.firstOrNull { it.network() == active } ?: candidates.firstOrNull()
         if (target == null) {
-            val message = "请先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+"
+            val message = failure ?: if (configured != null) {
+                "未找到与仪表 IP ${configured} 同网段的 Wi-Fi，请检查仪表 IPv4 覆盖设置。"
+            } else {
+                "请先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+"
+            }
             mutableState.update { it.copy(connected = false, connecting = false, connection = message, output = message) }
-            return
+            return false
         }
         apRoute = true
         route = target
+        val willConnect = startTestPattern != null || autoOutput
         mutableState.update {
-            it.copy(connected = false, connecting = true,
-                connection = "Wi-Fi 路由已就绪（${target.remote().hostAddress}:11119），等待小牛 TCP 连接…",
-                output = "正在连接小牛仪表 TCP 11119…")
+            it.copy(
+                connected = !willConnect,
+                connecting = willConnect,
+                connection = "Wi-Fi 路由已就绪（${target.remote().hostAddress}:11119）" +
+                    if (willConnect) "，等待小牛 TCP 连接…" else "，等待投屏",
+                output = if (willConnect) "正在连接小牛仪表 TCP 11119…"
+                else "Wi-Fi 路由已就绪，可调整小牛设置或启动 CarLife",
+            )
         }
-        if (autoOutput) startOutput(false)
+        if (startTestPattern != null) startOutput(startTestPattern)
+        else if (autoOutput) startOutput(false)
+        return true
     }
 
     private fun vehicleTargetKey(): String? = vehicleBle.state.value.saved?.let {
@@ -622,8 +666,7 @@ class ProjectionService : Service() {
 
     internal fun selectResolutionMode(mode: CarLifeResolutionMode) {
         if (source != null || output != null) return
-        val (phoneW, phoneH) = phoneScreenSize()
-        val (canvasW, canvasH) = resolveCarLifeCanvas(mode, state.value.model, phoneW, phoneH)
+        val (canvasW, canvasH) = resolvedCanvasFor(mode)
         mutableState.update {
             it.copy(resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH)
         }
@@ -632,7 +675,82 @@ class ProjectionService : Service() {
 
     internal fun resolvedCanvasFor(mode: CarLifeResolutionMode, model: InstrumentModel = state.value.model): Pair<Int, Int> {
         val (phoneW, phoneH) = phoneScreenSize()
-        return resolveCarLifeCanvas(mode, model, phoneW, phoneH)
+        return resolveCarLifeCanvas(mode, model, phoneW, phoneH, niuEffectiveProfile(model))
+    }
+
+    internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings {
+        require(model.usesNiu) { "当前输出不是小牛仪表" }
+        return NiuSettingsStore.load(settings, model)
+    }
+
+    internal fun effectiveProfile(model: InstrumentModel = state.value.model): StreamProfile? =
+        niuEffectiveProfile(model) ?: model.profile
+
+    private fun niuEffectiveProfile(model: InstrumentModel): StreamProfile? =
+        if (model.usesNiu) niuSettings(model).toStreamProfile(model) else null
+
+    internal fun applyNiuSettings(model: InstrumentModel, next: NiuSettings, resetDisplayArea: Boolean): Boolean {
+        if (!model.usesNiu || model != state.value.model) return false
+        if (source != null || output != null || state.value.connecting) return false
+        val current = niuSettings(model)
+        val saved = next.sanitizedFor(model)
+        NiuSettingsStore.save(settings, model, saved)
+        if (current.ipOverride != saved.ipOverride && route != null) {
+            route = null
+            apRoute = false
+            mutableState.update {
+                it.copy(connected = false, connecting = false,
+                    connection = "仪表 IP 已更改，请重新连接小牛仪表",
+                    output = if (autoOutput) "等待连接仪表" else it.output)
+            }
+        }
+        if (resetDisplayArea) settings.edit().remove(niuDisplayAreaKey(model, saved)).apply()
+        val (canvasW, canvasH) = resolvedCanvasFor(state.value.resolutionMode, model)
+        mutableState.update { it.copy(resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH) }
+        return true
+    }
+
+    internal fun requestNiuRefresh() {
+        if (state.value.model.usesNiu) output?.requestNiuRefresh()
+    }
+
+    /** Deep refresh: re-resolve the current Wi-Fi route and re-bind TCP, keeping source/test mode. */
+    internal fun reconnectNiuOutput() {
+        val model = state.value.model
+        if (!model.usesNiu || output == null) return
+        val wasTest = state.value.testPattern
+        val activeSource = source
+        niuReconnectAttempts = 0
+        stopOutput("正在重连小牛仪表…")
+        val token = niuReconnectToken
+        if (!wasTest && source !== activeSource) return
+        if (!connectNiuAp(wasTest)) scheduleNiuRetry(model, wasTest, activeSource, token)
+    }
+
+    private fun scheduleNiuRetry(
+        model: InstrumentModel,
+        testPattern: Boolean,
+        activeSource: CarLifeSession?,
+        token: Int,
+    ) {
+        if (niuReconnectAttempts >= 5) {
+            mutableState.update { it.copy(output = "小牛仪表连接多次失败，请检查 Wi-Fi 后手动重连") }
+            return
+        }
+        val delay = (500L shl niuReconnectAttempts).coerceAtMost(8000L)
+        niuReconnectAttempts++
+        main.postDelayed({
+            if (token != niuReconnectToken || state.value.model != model || output != null) return@postDelayed
+            if (!testPattern && source !== activeSource) return@postDelayed
+            if (!connectNiuAp(testPattern)) scheduleNiuRetry(model, testPattern, activeSource, token)
+        }, delay)
+    }
+
+    private fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): String {
+        val profile = model.profile
+        return if (profile != null && settings.width == profile.width() && settings.height == profile.height())
+            "output_area_${model.name}"
+        else "output_area_niu_${settings.width}x${settings.height}"
     }
 
     private fun phoneScreenSize(): Pair<Int, Int> {
@@ -645,19 +763,26 @@ class ProjectionService : Service() {
         return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
     }
 
-    internal fun displayArea(model: InstrumentModel) =
-        requireNotNull(model.profile).let { profile ->
-            val saved = settings.getString("output_area_${model.name}", null)
-            if (saved == null && model == InstrumentModel.KOVE_800X_HARD) OutputDisplayArea(bottom = 30)
-            else OutputDisplayArea.decode(saved)
+    internal fun displayArea(model: InstrumentModel): OutputDisplayArea {
+        val profile = effectiveProfile(model) ?: return OutputDisplayArea()
+        if (model.usesNiu) {
+            val niu = niuSettings(model)
+            val key = niuDisplayAreaKey(model, niu)
+            return OutputDisplayArea.decode(settings.getString(key, null))
                 .bounded(profile.width(), profile.height())
         }
+        val saved = settings.getString("output_area_${model.name}", null)
+        return if (saved == null && model == InstrumentModel.KOVE_800X_HARD) OutputDisplayArea(bottom = 30)
+        else OutputDisplayArea.decode(saved).bounded(profile.width(), profile.height())
+    }
 
     internal fun saveDisplayArea(model: InstrumentModel, area: OutputDisplayArea) {
         if (output != null || state.value.model != model) return
-        val profile = model.profile ?: return
+        val profile = effectiveProfile(model) ?: return
         val bounded = area.bounded(profile.width(), profile.height())
-        settings.edit().putString("output_area_${model.name}", bounded.encode()).apply()
+        val key = if (model.usesNiu) niuDisplayAreaKey(model, niuSettings(model))
+        else "output_area_${model.name}"
+        settings.edit().putString(key, bounded.encode()).apply()
     }
 
     internal fun startCarLife(
@@ -668,6 +793,8 @@ class ProjectionService : Service() {
         if (source != null) return false
         if (state.value.testPattern) stopOutput()
         keepRunning()
+        niuReconnectToken++
+        niuReconnectAttempts = 0
         autoOutput = withInstrument && state.value.model.isInstrument
         ninebotRecoveryAttempts = 0
         needsVehicleNavigation = autoOutput && state.value.model.supportsVehicleBle && vehicleBle.state.value.saved != null
@@ -693,7 +820,7 @@ class ProjectionService : Service() {
         } else null
         val fullAmap = Build.VERSION.SDK_INT >= 29 &&
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)
-        val (preferredWidth, preferredHeight) = if (fullAmap) {
+        val (preferredWidth, preferredHeight) = if (fullAmap || state.value.model.usesNiu) {
             resolvedCanvasFor(state.value.resolutionMode)
         } else {
             InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
@@ -811,6 +938,7 @@ class ProjectionService : Service() {
     }
 
     internal fun startOutput(testPattern: Boolean) {
+        niuReconnectToken++
         val target = route ?: return
         if (apRoute) {
             val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(target.network())
@@ -826,6 +954,7 @@ class ProjectionService : Service() {
         val settings = state.value
         val model = settings.model
         val preset = model.profile ?: return
+        val niu = if (model.usesNiu) niuSettings(model) else null
         val thinkerRideBle = if (model.usesThinkerRide) {
             val device = settings.thinkerRideDevice
             val message = when {
@@ -842,10 +971,14 @@ class ProjectionService : Service() {
         } else null
         keepRunning()
         lateinit var session: InstrumentOutput
-        val profile = if (model == InstrumentModel.NINEBOT_FIVE) {
-            StreamProfile(preset.width(), preset.height(), settings.fps.coerceAtMost(30),
-                preset.bitrate(), 0, StreamProfile.Scale.FIT)
-        } else preset
+        val profile = when {
+            model == InstrumentModel.NINEBOT_FIVE ->
+                StreamProfile(preset.width(), preset.height(), settings.fps.coerceAtMost(30),
+                    preset.bitrate(), 0, StreamProfile.Scale.FIT)
+            niu != null -> niu.toStreamProfile(model)
+            else -> preset
+        }
+        val niuOptions = niu?.toStreamOptions()
         var failed: String? = null
         session = InstrumentOutput(
             this, target, profile, if (testPattern) null else preview, displayArea(model),
@@ -878,6 +1011,13 @@ class ProjectionService : Service() {
                 main.post {
                     if (output !== session) return@post
                     val activeSource = source
+                    if (model.usesNiu) {
+                        stopOutput(reason)
+                        if (testPattern || source === activeSource) {
+                            scheduleNiuRetry(model, testPattern, activeSource, niuReconnectToken)
+                        }
+                        return@post
+                    }
                     val recover = !testPattern && autoOutput && activeSource != null &&
                         (model == InstrumentModel.NINEBOT_FIVE || model == InstrumentModel.NINEBOT_SEVEN) &&
                         route == target && ninebotRecoveryAttempts < 5
@@ -895,18 +1035,24 @@ class ProjectionService : Service() {
             },
             onLinkReady = {
                 main.post {
-                    if (output === session) mutableState.update {
-                        it.copy(connected = true, connecting = false,
-                            connection = "小牛仪表 TCP 已连接")
+                    if (output === session) {
+                        if (model.usesNiu) niuReconnectAttempts = 0
+                        mutableState.update {
+                            it.copy(connected = true, connecting = false,
+                                connection = "小牛仪表 TCP 已连接")
+                        }
                     }
                 }
             },
+            niuOptions = niuOptions,
         )
         output = session
         if (!testPattern) source?.enableInstrument(true)
         mutableState.update { it.copy(
             outputRunning = true,
             testPattern = testPattern,
+            connected = if (model.usesNiu) false else it.connected,
+            connecting = if (model.usesNiu) true else it.connecting,
             output = when {
                 model == InstrumentModel.NINEBOT_JPEG -> "等待九号 4.3 寸仪表回应…"
                 model.usesThinkerRide -> "正在连接仪表蓝牙，请在仪表上确认配对并长按向上键（UP）"
@@ -932,6 +1078,7 @@ class ProjectionService : Service() {
     }
 
     private fun stopOutput(message: String = "投屏已停止") {
+        niuReconnectToken++
         val session = output ?: return
         val niu = state.value.model.usesNiu
         output = null

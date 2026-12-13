@@ -1,0 +1,125 @@
+package com.example.carwithin
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+internal const val NiuDiagnosticLogLimit = 200
+
+private const val REDACTED = "[已隐藏]"
+private const val IP = "[IP]"
+private const val MAC = "[MAC]"
+private const val UUID = "[UUID]"
+
+private val diagnosticUuid = Regex(
+    "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b",
+)
+private val diagnosticMac = Regex(
+    "(?i)(?<![0-9a-f])[0-9a-f]{2}(?::[0-9a-f]{2}){5}(?![0-9a-f])",
+)
+private val diagnosticIpv4 = Regex(
+    "(?<!\\d)(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?(?!\\d)",
+)
+private val diagnosticIpv6 = Regex(
+    "(?i)\\[[0-9a-f:]+](?::\\d{1,5})?|(?:[0-9a-f]{0,4}:){2,}[0-9a-f]{0,4}(?![0-9a-f:])",
+)
+private val diagnosticSecret = Regex(
+    "(?i)\\b(authorization|proxy-authorization|token|password|passwd|secret|api[-_]?key)\\b\\s*[:=]\\s*[^\\r\\n]+",
+)
+private val diagnosticDeviceId = Regex(
+    "(?i)\\b(sn|s/n|serial(?:[_-]?number)?|device[_-]?id|imei|android[_-]?id|vin)\\b\\s*[:=#]?\\s*[A-Z0-9][A-Z0-9:_-]{3,}",
+)
+
+/** Redacts common network identifiers and credentials before logs leave the app. */
+internal fun niuDiagnosticRedact(text: String): String {
+    var out = text.replace(diagnosticSecret) { match -> "${match.groupValues[1]}: $REDACTED" }
+    out = out.replace(diagnosticDeviceId) { match -> "${match.groupValues[1]}: $REDACTED" }
+    out = out.replace(diagnosticUuid, UUID)
+    out = out.replace(diagnosticMac, MAC)
+    out = out.replace(diagnosticIpv4) { match ->
+        val value = match.value
+        val colon = value.lastIndexOf(':')
+        val address = if (colon >= 0) value.substring(0, colon) else value
+        val port = if (colon >= 0) value.substring(colon) else ""
+        val valid = address.split('.').let { parts ->
+            parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
+        }
+        if (valid) "$IP$port" else value
+    }
+    out = out.replace(diagnosticIpv6) { match ->
+        val value = match.value
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            "$IP${value.substring(close + 1)}"
+        } else if (value.contains("::") || value.count { it == ':' } >= 4) {
+            IP
+        } else {
+            value
+        }
+    }
+    return out
+}
+
+internal fun niuDiagnosticTimestamp(
+    epochMillis: Long,
+    timeZone: TimeZone = TimeZone.getDefault(),
+): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).apply {
+    this.timeZone = timeZone
+}.format(Date(epochMillis))
+
+internal fun niuDiagnosticSettingsSummary(
+    settings: NiuSettings,
+    profile: StreamProfile?,
+): String? {
+    if (profile == null) return null
+    val format = if (settings.packetFormat == NiuPacketFormat.TIMESTAMP) {
+        "时间戳分片"
+    } else {
+        "倒计数"
+    }
+    val checksum = if (settings.packetFormat == NiuPacketFormat.TIMESTAMP) {
+        "无校验字段"
+    } else if (settings.checksum) {
+        "CRC16"
+    } else {
+        "00 00"
+    }
+    val fragment = if (settings.fragmentedWrite) {
+        "逐片 ${settings.fragmentDelayMs} ms"
+    } else {
+        "单次写入"
+    }
+    return "${profile.width()}×${profile.height()} · H.264 ${profile.fps()} FPS · " +
+        "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
+        "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment"
+}
+
+/**
+ * Builds the exact text used by both clipboard and export. Newest-first UI logs are
+ * capped and reversed into chronological order; the private historical log file is
+ * never read here.
+ */
+internal fun niuDiagnosticText(
+    logsNewestFirst: List<String>,
+    appVersion: String,
+    nowMillis: Long,
+    settingsSummary: String? = null,
+    timeZone: TimeZone = TimeZone.getDefault(),
+): String {
+    val snapshot = logsNewestFirst.take(NiuDiagnosticLogLimit).asReversed()
+    return buildString {
+        appendLine("CarWithin 连接日志")
+        appendLine("应用版本：$appVersion")
+        appendLine("导出时间：${niuDiagnosticTimestamp(nowMillis, timeZone)}")
+        appendLine("日志条数：${snapshot.size}")
+        if (!settingsSummary.isNullOrBlank()) appendLine("小牛发送参数：$settingsSummary")
+        appendLine("说明：仅包含当前页面最近显示的日志，已遮蔽常见网络标识与凭据。分享前请自行检查。")
+        appendLine("----")
+        if (snapshot.isEmpty()) {
+            appendLine("（暂无日志）")
+        } else {
+            snapshot.forEach { appendLine(niuDiagnosticRedact(it)) }
+        }
+    }
+}

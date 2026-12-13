@@ -15,7 +15,6 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NIU_OS_FIVE("小牛 NIU OS / Hyper 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_480("小牛 480×272 仪表（实验）", StreamProfile.niu(480, 192)),
     NIU_1024("小牛 1024×600 仪表（实验）", StreamProfile.niu(1024, 600)),
-    NIU_NX_2025("小牛 2025 NX 5 寸（实验）", StreamProfile.niuNx2025()),
     BROWSER("局域网浏览器", null),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
     ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
@@ -76,7 +75,6 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     val usesThinkerRide get() = profile?.transport() == StreamProfile.Transport.THINKERRIDE_TCP
     val usesEasyConnBle get() = profile?.easyConnBle() == true
     val usesNiu get() = profile?.niuTcp() == true
-    val usesNiuNx2025 get() = profile?.isNiuNx2025() == true
     val usesWifiApOnly get() = usesNiu
     val supportsAp get() = apGateway != null || usesNamedAp || usesThinkerRide || usesNiu
     val apGateway get() = if (this == HONDA_NWF150) "192.168.0.1" else when (profile?.transport()) {
@@ -111,7 +109,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         BENELLI_TRK, BENELLI_552X_2024, VOGE_DS800X, VOGE_SR150C, ZONTES_150D, ZONTES_368E, ZONTES_368G, ZONTES_703RR, QJ_SRT550, KOVE_450RR_HP, KOVE_450RR_MAN_ISLAND_1, KOVE_450R_2024 -> false
         ZXMOTO_820R -> name?.matches(Regex("(?i)(?:iteAP|ZXMOTO-[A-Za-z0-9-]+)")) == true
         HAOJUE_UFR150_VVL, QJ_SAI_600_RS, KOVE_800X_TRAVEL_2023 -> false
-        NIU_NXT_HYPER, NIU_OS_FIVE, NIU_480, NIU_1024, NIU_NX_2025 -> false
+        NIU_NXT_HYPER, NIU_OS_FIVE, NIU_480, NIU_1024 -> false
         BROWSER, WUYANG_NWT150_PRO_2025 -> false
         else -> DeviceCatalog.ninebotCandidate(name)
     }
@@ -245,6 +243,7 @@ internal class InstrumentOutput(
     onFinished: (String?) -> Unit,
     onTransportLost: (String) -> Unit,
     onLinkReady: () -> Unit = {},
+    niuOptions: NiuStreamOptions? = null,
 ) {
     private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
         override fun log(message: String) {
@@ -258,10 +257,11 @@ internal class InstrumentOutput(
         override fun finished(reason: String?) = onFinished(reason)
         override fun transportLost(reason: String) = onTransportLost(reason)
         override fun linkReady() = onLinkReady()
-    }, thinkerRideBle)
+    }, thinkerRideBle, niuOptions)
 
     fun run() = session.run()
     fun stop() = session.stop()
+    fun requestNiuRefresh() = session.requestNiuRefresh()
 
     companion object {
         const val WIDTH = 848

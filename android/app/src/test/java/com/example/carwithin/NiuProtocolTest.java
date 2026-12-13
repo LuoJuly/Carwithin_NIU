@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -113,6 +114,55 @@ public class NiuProtocolTest {
 
     @Test public void emptyAccessUnitProducesNoPacket() {
         assertTrue(NiuProtocol.videoPackets(new byte[0]).isEmpty());
+        assertTrue(NiuProtocol.videoPackets(new byte[0], false).isEmpty());
+    }
+
+    @Test public void zeroChecksumVariantKeepsHeaderAndPayloadButWritesTwoZeroes() {
+        byte[] accessUnit = new byte[5000];
+        for (int index = 0; index < accessUnit.length; index++) accessUnit[index] = (byte) (index * 3);
+        List<byte[]> crc = NiuProtocol.videoPackets(accessUnit, true);
+        List<byte[]> zero = NiuProtocol.videoPackets(accessUnit, false);
+        assertEquals(crc.size(), zero.size());
+        ByteArrayOutputStream rebuilt = new ByteArrayOutputStream();
+        for (int index = 0; index < zero.size(); index++) {
+            byte[] packet = zero.get(index);
+            assertArrayEquals(Arrays.copyOf(crc.get(index), 17),
+                Arrays.copyOf(packet, 17));
+            assertEquals(0, packet[packet.length - 3] & 0xff);
+            assertEquals(0, packet[packet.length - 2] & 0xff);
+            assertEquals(0x96, packet[packet.length - 1] & 0xff);
+            int chunk = packet.length - 4 - 13 - 3;
+            assertTrue(chunk <= NiuProtocol.MAX_FRAGMENT);
+            rebuilt.write(packet, 17, chunk);
+        }
+        assertArrayEquals(accessUnit, rebuilt.toByteArray());
+    }
+
+    @Test public void manualSpsLevelPatchesOnlyLevelByteAndPreservesAnnexBPrefixes() {
+        byte[] accessUnit = {
+            0, 0, 1, 0x67, 0x64, 0x00, 0x1f, 0x11, 0x00, 0x00,
+            0, 0, 0, 1, 0x68, (byte) 0xee, 0x3c, (byte) 0x80,
+            0, 0, 1, 0x65, (byte) 0x88, (byte) 0x84, 0x00
+        };
+        byte[] untouched = accessUnit.clone();
+        byte[] patched = NiuProtocol.patchSpsLevel(accessUnit, 22);
+        assertArrayEquals(untouched, accessUnit);
+        assertEquals(accessUnit.length, patched.length);
+        assertEquals(22, patched[6] & 0xff);
+        for (int index = 0; index < patched.length; index++) {
+            if (index != 6) assertEquals("byte " + index, accessUnit[index], patched[index]);
+        }
+        assertEquals(42, NiuProtocol.patchSpsLevel(accessUnit, 42)[6] & 0xff);
+        assertSame(accessUnit, NiuProtocol.patchSpsLevel(accessUnit, 0));
+    }
+
+    @Test public void manualSpsLevelAlsoHandlesFourBytePrefixes() {
+        byte[] accessUnit = {0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f, 0x11, 0x00};
+        byte[] patched = NiuProtocol.patchSpsLevel(accessUnit, 30);
+        assertEquals(30, patched[7] & 0xff);
+        assertEquals(0x00, patched[9] & 0xff);
+        assertEquals(accessUnit.length, patched.length);
+        assertArrayEquals(accessUnit, NiuProtocol.patchSpsLevel(accessUnit, 0));
     }
 
     @Test public void loopbackPeerExchangesControlFramesAndReply() throws Exception {

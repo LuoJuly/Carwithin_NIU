@@ -6,8 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuInstrumentTest {
+    private val models = listOf(
+        InstrumentModel.NIU_NXT_HYPER,
+        InstrumentModel.NIU_OS_FIVE,
+        InstrumentModel.NIU_480,
+        InstrumentModel.NIU_1024,
+    )
+
     @Test
-    fun fourNiuPresetsUseTheSharedExperimentalTransport() {
+    fun fourNiuPresetsUseStandardCountdownDefaults() {
         val expected = mapOf(
             InstrumentModel.NIU_NXT_HYPER to (800 to 336),
             InstrumentModel.NIU_OS_FIVE to (800 to 480),
@@ -21,10 +28,9 @@ class NiuInstrumentTest {
             assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
             assertEquals(StreamProfile.Codec.H264, profile.codec())
             assertEquals(StreamProfile.Scale.FIT, profile.scale())
-            assertEquals(15, profile.fps())
-            assertEquals(1_000_000, profile.bitrate())
+            assertEquals(60, profile.fps())
+            assertEquals(6_000_000, profile.bitrate())
             assertTrue(model.usesNiu)
-            assertFalse(model.usesNiuNx2025)
             assertTrue(model.usesWifiApOnly)
             assertTrue(model.supportsAp)
             assertEquals("192.168.1.1", model.apGateway)
@@ -37,21 +43,20 @@ class NiuInstrumentTest {
     }
 
     @Test
-    fun experimentalNx2025PresetIsSeparateFromTheStandardFour() {
-        val model = InstrumentModel.NIU_NX_2025
-        val profile = requireNotNull(model.profile)
-        assertEquals(800, profile.width())
-        assertEquals(480, profile.height())
-        assertEquals(15, profile.fps())
-        assertEquals(1_000_000, profile.bitrate())
-        assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, profile.transport())
-        assertTrue(model.usesNiu)
-        assertTrue(model.usesNiuNx2025)
-        assertTrue(model.usesWifiApOnly)
-        assertTrue(model.supportsAp)
-        assertEquals(profile, StreamProfile.decode(profile.encode()))
-        assertEquals(StreamProfile.Transport.NIU_TCP, InstrumentModel.NIU_NXT_HYPER.profile?.transport())
-        assertFalse(InstrumentModel.NIU_NXT_HYPER.usesNiuNx2025)
+    fun bothPacketFormatsAreAvailableOnEveryStandardModel() {
+        for (model in models) {
+            val countdown = NiuSettings.defaultFor(model)
+            assertEquals(NiuPacketFormat.COUNTDOWN, countdown.packetFormat)
+            assertEquals(60, countdown.fps)
+            assertEquals(6_000_000, countdown.effectiveBitrate)
+            assertEquals(1, countdown.gopSeconds)
+            assertEquals(StreamProfile.Transport.NIU_TCP, countdown.toStreamProfile(model).transport())
+            assertTrue(countdown.toStreamOptions().checksum())
+
+            val timestamp = countdown.copy(packetFormat = NiuPacketFormat.TIMESTAMP)
+            assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, timestamp.toStreamProfile(model).transport())
+            assertTrue(timestamp.toStreamOptions().checksum())
+        }
     }
 
     @Test

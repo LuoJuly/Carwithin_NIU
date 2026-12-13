@@ -1,0 +1,480 @@
+package com.example.carwithin
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/**
+ * Editable NIU settings page. Preset rows only change this draft; nothing is sent until
+ * 保存, and the service refuses edits while a CarLife source/output is active.
+ */
+@Composable
+internal fun NiuSettingsDialog(
+    service: ProjectionService,
+    state: ProjectionState,
+    dismiss: () -> Unit,
+    editDisplayArea: () -> Unit,
+) {
+    val model = state.model
+    val initial = remember(model) { service.niuSettings(model) }
+    var draft by remember(model) { mutableStateOf(initial) }
+    var widthText by remember(model) { mutableStateOf(initial.width.toString()) }
+    var heightText by remember(model) { mutableStateOf(initial.height.toString()) }
+    var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
+    var resetArea by remember(model) { mutableStateOf(false) }
+    var error by remember(model) { mutableStateOf<String?>(null) }
+    var fpsExpanded by remember { mutableStateOf(false) }
+    var bitrateExpanded by remember { mutableStateOf(false) }
+    var qualityExpanded by remember { mutableStateOf(false) }
+    var gopExpanded by remember { mutableStateOf(false) }
+    var levelExpanded by remember { mutableStateOf(false) }
+    var formatExpanded by remember { mutableStateOf(false) }
+    var checksumExpanded by remember { mutableStateOf(false) }
+    var delayExpanded by remember { mutableStateOf(false) }
+    var refreshExpanded by remember { mutableStateOf(false) }
+
+    val locked = state.carLifeRunning || state.outputRunning || state.connecting
+    val parsedWidth = widthText.toIntOrNull()
+    val parsedHeight = heightText.toIntOrNull()
+    val sizeProblem = when {
+        parsedWidth == null || parsedHeight == null -> "请输入宽度和高度。"
+        else -> NiuResolutionRules.validationMessage(parsedWidth, parsedHeight)
+    }
+    val preview = draft.copy(
+        width = parsedWidth ?: draft.width,
+        height = parsedHeight ?: draft.height,
+        ipOverride = ipText.trim(),
+    )
+    val validation = sizeProblem ?: preview.validationMessage(model)
+    val timestampFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP
+
+    fun usePreset(next: NiuSettings) {
+        draft = next
+        widthText = next.width.toString()
+        heightText = next.height.toString()
+        resetArea = true
+        error = null
+    }
+
+    fun useSize(width: Int, height: Int) {
+        draft = NiuSettings.customFor(model, width, height, draft)
+        widthText = width.toString()
+        heightText = height.toString()
+        resetArea = false
+        error = null
+    }
+
+    fun touched() {
+        resetArea = false
+        error = null
+    }
+
+    fun commit(): Boolean {
+        val next = preview.sanitizedFor(model)
+        if (service.applyNiuSettings(model, next, resetDisplayArea = resetArea)) return true
+        error = "当前无法保存小牛设置，请先停止投屏和 CarLife。"
+        return false
+    }
+
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("小牛投屏设置") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    preview.detailSummary(model, state.fps),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "标准档使用 Android 官方分片；分片格式、校验方式与 H.264 等级均可独立选择。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "CarLife 源帧率：${state.fps} FPS（沿用全局「画面」设置，不在此重复选择）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (locked) {
+                    Text("投屏或 CarLife 运行中不能修改。请先停止投屏并结束 CarLife。",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+
+                NiuSectionTitle("仪表与分辨率")
+                val standard = NiuSettings.defaultFor(model)
+                NiuChoiceRow(
+                    title = "标准/恢复默认 · ${standard.width}×${standard.height}",
+                    subtitle = "重设 60 FPS / 6 Mbps / 1 秒关键帧 / 全屏；仅此处清除已保存边距",
+                    selected = draft.preset == NiuPresetKind.STANDARD,
+                    enabled = !locked,
+                    onClick = { usePreset(NiuSettings.standardFor(model, draft)) },
+                )
+                Text("常规尺寸", style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                niuQuickSizes.forEach { (width, height) ->
+                    NiuChoiceRow(
+                        title = "${width}×${height}",
+                        subtitle = "常规尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
+                        selected = draft.preset == NiuPresetKind.CUSTOM &&
+                            draft.width == width && draft.height == height,
+                        enabled = !locked,
+                        onClick = { useSize(width, height) },
+                    )
+                }
+                Text("其他实验尺寸", style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                niuExperimentalSizes.forEach { (width, height) ->
+                    NiuChoiceRow(
+                        title = "${width}×${height}",
+                        subtitle = "实验尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
+                        selected = draft.preset == NiuPresetKind.CUSTOM &&
+                            draft.width == width && draft.height == height,
+                        enabled = !locked,
+                        onClick = { useSize(width, height) },
+                    )
+                }
+                Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080，长宽比 ≤ 3:1；480×192 例外）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { value ->
+                            widthText = value.filter { it.isDigit() }.take(4)
+                            draft = draft.copy(preset = NiuPresetKind.CUSTOM)
+                            resetArea = false
+                            error = null
+                        },
+                        label = { Text("宽度") },
+                        singleLine = true,
+                        enabled = !locked,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { value ->
+                            heightText = value.filter { it.isDigit() }.take(4)
+                            draft = draft.copy(preset = NiuPresetKind.CUSTOM)
+                            resetArea = false
+                            error = null
+                        },
+                        label = { Text("高度") },
+                        singleLine = true,
+                        enabled = !locked,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                TextButton(
+                    onClick = { if (commit()) editDisplayArea() },
+                    enabled = !locked && validation == null,
+                ) {
+                    Text("保存并调整顶部留白")
+                }
+                Text("顶部留白按当前尺寸独立保存；修改分片格式或普通尺寸不会改变已保存的边距。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                NiuSectionTitle("编码")
+                NiuDropdownRow(
+                    label = "发送帧率",
+                    value = "${draft.fps} FPS",
+                    options = niuFrameRates.map { "$it FPS" },
+                    enabled = !locked,
+                    expanded = fpsExpanded,
+                    setExpanded = { fpsExpanded = it },
+                ) { index ->
+                    draft = draft.copy(fps = niuFrameRates[index])
+                    fpsExpanded = false
+                    touched()
+                }
+                NiuSwitchRow("固定码率", "关闭后按 宽×高×帧率×画质 自动计算，400 kbps–6 Mbps",
+                    checked = !draft.autoBitrate, enabled = !locked) { fixed ->
+                    draft = draft.copy(autoBitrate = !fixed)
+                    if (fixed && draft.fixedMbps !in niuFixedBitrateMbps) draft = draft.copy(fixedMbps = 6)
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "固定码率",
+                    value = "${draft.fixedMbps} Mbps",
+                    options = niuFixedBitrateMbps.map { "$it Mbps" },
+                    enabled = !locked && !draft.autoBitrate,
+                    expanded = bitrateExpanded,
+                    setExpanded = { bitrateExpanded = it },
+                ) { index ->
+                    draft = draft.copy(fixedMbps = niuFixedBitrateMbps[index])
+                    bitrateExpanded = false
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "自动画质",
+                    value = draft.quality.title,
+                    options = NiuQuality.entries.map { it.title },
+                    enabled = !locked && draft.autoBitrate,
+                    expanded = qualityExpanded,
+                    setExpanded = { qualityExpanded = it },
+                ) { index ->
+                    draft = draft.copy(quality = NiuQuality.entries[index])
+                    qualityExpanded = false
+                    touched()
+                }
+                if (!draft.autoBitrate) {
+                    Text("画质仅在自动码率时生效。当前固定 ${draft.fixedMbps} Mbps。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                NiuDropdownRow(
+                    label = "关键帧间隔",
+                    value = "${draft.gopSeconds} 秒",
+                    options = niuGopSeconds.map { "$it 秒" },
+                    enabled = !locked,
+                    expanded = gopExpanded,
+                    setExpanded = { gopExpanded = it },
+                ) { index ->
+                    draft = draft.copy(gopSeconds = niuGopSeconds[index])
+                    gopExpanded = false
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "H.264 等级",
+                    value = niuSpsLevelLabel(draft.spsLevel),
+                    options = niuSpsLevels.map { niuSpsLevelLabel(it) },
+                    enabled = !locked,
+                    expanded = levelExpanded,
+                    setExpanded = { levelExpanded = it },
+                ) { index ->
+                    draft = draft.copy(spsLevel = niuSpsLevels[index])
+                    levelExpanded = false
+                    touched()
+                }
+                Text("手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                NiuSectionTitle("分片与刷新")
+                NiuDropdownRow(
+                    label = "分片格式",
+                    value = draft.packetFormat.title,
+                    options = niuPacketFormats.map { it.title },
+                    enabled = !locked,
+                    expanded = formatExpanded,
+                    setExpanded = { formatExpanded = it },
+                ) { index ->
+                    draft = draft.copy(packetFormat = niuPacketFormats[index])
+                    formatExpanded = false
+                    touched()
+                }
+                Text("倒计数（标准）使用官方 CRC16 分片；时间戳＋字节偏移使用独立时间戳格式，帧长、时间戳和偏移由发送端自动计算。切换格式不会改变尺寸、边距、校验或编码参数。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NiuDropdownRow(
+                    label = "分片校验",
+                    value = if (timestampFormat) "无校验字段" else if (draft.checksum) "CRC16" else "00 00",
+                    options = if (timestampFormat) listOf("无校验字段")
+                    else listOf("CRC16", "00 00（零校验）"),
+                    enabled = !locked && !timestampFormat,
+                    expanded = checksumExpanded,
+                    setExpanded = { checksumExpanded = it },
+                ) { index ->
+                    draft = draft.copy(checksum = index == 0)
+                    checksumExpanded = false
+                    touched()
+                }
+                Text(
+                    if (timestampFormat) "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
+                    else "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                NiuSwitchRow("逐片发送", "每个 4096 字节分片单独发送，部分仪表固件更稳定",
+                    checked = draft.fragmentedWrite, enabled = !locked) {
+                    draft = draft.copy(fragmentedWrite = it)
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "逐片发送间隔",
+                    value = niuFragmentDelayLabel(draft.fragmentDelayMs),
+                    options = niuFragmentDelays.map { niuFragmentDelayLabel(it) },
+                    enabled = !locked && draft.fragmentedWrite,
+                    expanded = delayExpanded,
+                    setExpanded = { delayExpanded = it },
+                ) { index ->
+                    draft = draft.copy(fragmentDelayMs = niuFragmentDelays[index])
+                    delayExpanded = false
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "自动刷新画面",
+                    value = niuAutoRefreshLabel(draft.autoRefreshMs),
+                    options = niuAutoRefreshOptions.map { niuAutoRefreshLabel(it) },
+                    enabled = !locked,
+                    expanded = refreshExpanded,
+                    setExpanded = { refreshExpanded = it },
+                ) { index ->
+                    draft = draft.copy(autoRefreshMs = niuAutoRefreshOptions[index])
+                    refreshExpanded = false
+                    touched()
+                }
+                NiuSwitchRow("大变化后刷新画面", "拖动地图等大幅变化结束后请求一次新关键帧",
+                    checked = draft.refreshAfterMotion, enabled = !locked) {
+                    draft = draft.copy(refreshAfterMotion = it)
+                    touched()
+                }
+
+                NiuSectionTitle("仪表网络")
+                OutlinedTextField(
+                    value = ipText,
+                    onValueChange = { value ->
+                        ipText = value.filter { it.isDigit() || it == '.' }.take(15)
+                        touched()
+                    },
+                    label = { Text("仪表 IPv4（留空使用当前网关）") },
+                    placeholder = { Text("例如 192.168.1.1") },
+                    singleLine = true,
+                    enabled = !locked,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("要求本机 Wi-Fi 为单播地址，仪表 IP 与本机同网段；拒绝 0.0.0.0、回环、组播和广播地址。不做 DNS。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("传输：TCP 11119 · 4096 字节分片 · ${if (timestampFormat) "时间戳＋字节偏移（无校验字段）" else "倒计数（${if (draft.checksum) "CRC16" else "00 00"}）"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                if (validation != null) {
+                    Text(validation, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall) }
+                Text("修改尺寸/帧率/码率后需重新启动 CarLife 或测试图生效；实际 FPS 取决于手机和仪表。若画面长时间变糊，先刷新画面，再调整码率或自动刷新。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !locked && validation == null,
+                onClick = { if (commit()) dismiss() },
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun NiuSectionTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+}
+
+@Composable
+private fun NiuChoiceRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                Icons.Outlined.Check,
+                contentDescription = if (selected) "已选择" else null,
+                modifier = Modifier.size(18.dp),
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NiuSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
+@Composable
+private fun NiuDropdownRow(
+    label: String,
+    value: String,
+    options: List<String>,
+    enabled: Boolean,
+    expanded: Boolean,
+    setExpanded: (Boolean) -> Unit,
+    onSelect: (Int) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Box {
+            OutlinedButton(onClick = { setExpanded(true) }, enabled = enabled) { Text(value) }
+            DropdownMenu(expanded, { setExpanded(false) }) {
+                options.forEachIndexed { index, option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = { onSelect(index) },
+                        leadingIcon = {
+                            if (option == value) Icon(Icons.Outlined.Check, "当前值")
+                            else Spacer(Modifier.width(18.dp))
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

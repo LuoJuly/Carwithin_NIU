@@ -54,6 +54,8 @@ public final class MirrorSession {
     private final StreamProfile profile;
     private final FrameSource source;
     private final ThinkerRideBle thinkerRideBle;
+    private final NiuStreamOptions niuOptions;
+    private final java.util.concurrent.atomic.AtomicBoolean niuRefreshPending = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean stopped;
     private volatile Thread jpegSender;
     private volatile DatagramSocket video,control;
@@ -66,16 +68,28 @@ public final class MirrorSession {
     private volatile NiuConnection niu;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context, route, capture, repeatKey, profile, source, listener, null);
+        this(context, route, capture, repeatKey, profile, source, listener, null, null);
     }
 
     MirrorSession(android.content.Context context, P2pController.Route route, File capture, boolean repeatKey,
                   StreamProfile profile, FrameSource source, Listener listener, ThinkerRideBle thinkerRideBle) {
+        this(context, route, capture, repeatKey, profile, source, listener, thinkerRideBle, null);
+    }
+
+    MirrorSession(android.content.Context context, P2pController.Route route, File capture, boolean repeatKey,
+                  StreamProfile profile, FrameSource source, Listener listener, ThinkerRideBle thinkerRideBle,
+                  NiuStreamOptions niuOptions) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.thinkerRideBle = thinkerRideBle;
+        this.niuOptions = niuOptions;
         this.source=source!=null?source:(canvas,paint,frame)->{
             canvas.save();canvas.scale(canvas.getWidth()/848f,canvas.getHeight()/480f);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
         };
+    }
+
+    /** UI/service asks the active NIU output for a new IDR without dropping the socket. */
+    void requestNiuRefresh() {
+        niuRefreshPending.set(true);
     }
     public void stop() {
         stopped=true;
@@ -125,7 +139,7 @@ public final class MirrorSession {
         ShouquConnection sq = profile.transport()==StreamProfile.Transport.SHOUQU_SQ_TCP && route!=null
             ? new ShouquConnection(context,route,profile) : null;
         NiuConnection niuLink = profile.niuTcp() && route!=null
-            ? new NiuConnection(route, profile.isNiuNx2025()) : null;
+            ? new NiuConnection(route, profile.isNiuNx2025(), niuOptions) : null;
         shouqu=sq;
         Zxmoto820rConnection zx = profile.transport()==StreamProfile.Transport.ZXMOTO_820R_TCP && route!=null
             ? new Zxmoto820rConnection(profile) : null;
@@ -178,10 +192,11 @@ public final class MirrorSession {
                     (route.network()==null?"（P2P 本地地址绑定）":"（P2P Network 绑定）"));
             }
             if(capture!=null)saved=new FileOutputStream(capture);
+            int niuGopSeconds = niuLink!=null ? (niuOptions!=null?niuOptions.keyframeSeconds():1) : 1;
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,niuLink!=null?2:1);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,niuGopSeconds);
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             format.setInteger(MediaFormat.KEY_LATENCY,1); // Encoder hint; actual support is device dependent.
             if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
@@ -189,8 +204,13 @@ public final class MirrorSession {
                 ? MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
                 : kove==null ? MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                 : MediaCodecInfo.CodecProfileLevel.AVCProfileMain);
-            int level=niuLink!=null ? 31 : StreamProfile.avcLevel(width,height,fps);
-            format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            if (niuLink != null) {
+                int niuLevel = StreamProfile.avcLevelForNiu(width,height,fps);
+                if (niuLevel > 0) format.setInteger(MediaFormat.KEY_LEVEL, avcLevelConstant(niuLevel));
+            } else {
+                int level = StreamProfile.avcLevel(width,height,fps);
+                format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            }
             String name=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
             try {
                 if(name==null)throw new IllegalStateException("没有Surface H.264编码器");
@@ -207,7 +227,7 @@ public final class MirrorSession {
                 codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
-            listener.log("编码器 "+name+"，"+width+"×"+height+(niuLink!=null?" High / ":kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；约每"+(niuLink!=null?"2":"0.5")+"秒请求关键帧");
+            listener.log("编码器 "+name+"，"+width+"×"+height+(niuLink!=null?" High / ":kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；约每"+(niuLink!=null?String.valueOf(niuGopSeconds):"0.5")+"秒请求关键帧");
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
@@ -243,7 +263,14 @@ public final class MirrorSession {
             final Kcp kcpRef=kcp;
             byte[] csd=new byte[0];ByteArrayOutputStream partial=new ByteArrayOutputStream();
             long partialPts=-1;boolean partialKey=false;int submitted=0;
-            long began=SystemClock.elapsedRealtime(),nextFrame=began,nextBeat=began+1000,nextSync=niuLink!=null?began+2000:thinker==null?began+500:began,nextStats=began+1000,nextNiuBeat=began+2000,firstPts=-1,lastSubmittedAt=-1;
+            long began=SystemClock.elapsedRealtime(),nextFrame=began,nextBeat=began+1000,nextSync=niuLink!=null?began+niuGopSeconds*1000L:thinker==null?began+500:began,nextStats=began+1000,nextNiuBeat=began+2000,firstPts=-1,lastSubmittedAt=-1;
+            long niuNextFrameNs=SystemClock.elapsedRealtimeNanos(),niuGopMs=niuGopSeconds*1000L;
+            long lastAutoRefresh=began,lastMotionAt=began,lastMotionRefreshAt=began-10000;
+            int niuAutoRefreshMs=niuOptions==null?0:niuOptions.autoRefreshMs();
+            boolean niuForceRefresh=false,motionActive=false;
+            NiuMotionDetector motionDetector=niuLink!=null && niuOptions!=null && niuOptions.refreshAfterMotion()
+                ? new NiuMotionDetector() : null;
+            int[] motionSamples=motionDetector==null?null:new int[NiuMotionDetector.COLUMNS*NiuMotionDetector.ROWS];
             Map<Integer,Long> probes=new LinkedHashMap<>();
             long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0;
             record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh) {}
@@ -258,11 +285,51 @@ public final class MirrorSession {
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
                 if(niuLink!=null) niuLink.checkHealth();
-                if((kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 && FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,source.hasFreshFrame(),fps)) {
-                    if(now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+(niuLink!=null?2000:500);}
+                long nowNs=SystemClock.elapsedRealtimeNanos();
+                boolean niuFrame=niuLink!=null;
+                boolean sourceFresh=source.hasFreshFrame();
+                boolean niuForce=false;
+                if(niuFrame) {
+                    if(FramePacing.niuAutoRefreshDue(now,lastAutoRefresh,niuAutoRefreshMs)) {
+                        lastAutoRefresh=now;
+                        niuForceRefresh=true;
+                    }
+                    if(motionDetector!=null && motionActive &&
+                        FramePacing.niuMotionSettled(now,lastMotionAt,lastMotionRefreshAt)) {
+                        motionActive=false;
+                        lastMotionRefreshAt=now;
+                        niuForceRefresh=true;
+                    }
+                    niuForce=niuForceRefresh || niuRefreshPending.get();
+                }
+                boolean hasPicture=niuFrame && (sourceFresh || lastSubmittedAt>=0 || source.freshFrames()<0);
+                boolean allow=niuFrame
+                    ? inFlight.size()<2 && FramePacing.niuShouldSubmit(nowNs,niuNextFrameNs,now,lastSubmittedAt,
+                        sourceFresh,niuForce,niuOptions==null?1000L:niuOptions.keepAliveMillis(),hasPicture)
+                    : (kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 &&
+                        FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,sourceFresh,fps);
+                if(allow) {
+                    boolean staticKeepAlive=!sourceFresh;
+                    if(!niuFrame && now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
                     long drawStartedNs=SystemClock.elapsedRealtimeNanos();
                     int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
                     if(input>=0) {
+                        if(niuFrame && (niuForce || staticKeepAlive || now>=nextSync)) {
+                            // Consume UI and refresh requests only when this frame actually reaches the codec.
+                            Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);
+                            nextSync=now+niuGopMs;
+                            if(niuForce) {
+                                niuRefreshPending.set(false);
+                                niuForceRefresh=false;
+                            }
+                        }
+                        if(motionDetector!=null && source.freshFrame()) {
+                            sampleNiuMotion(bitmap,width,height,motionSamples);
+                            if(motionDetector.observe(motionSamples)) {
+                                motionActive=true;
+                                lastMotionAt=now;
+                            }
+                        }
                         long pts=(now-began)*1000;
                         if(gpu!=null)gpu.submit(bitmap,pts,source.freshFrame());
                         else {
@@ -278,7 +345,8 @@ public final class MirrorSession {
                         long captured=source.captureStartedNs(),ready=source.readyNs();
                         inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame()));submitted++;
                         source.submitted();lastSubmittedAt=now;
-                        nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
+                        if(niuFrame)niuNextFrameNs=FramePacing.niuNextDeadline(nowNs,niuNextFrameNs,fps);
+                        else nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
                 }
                 int output;
@@ -405,7 +473,12 @@ public final class MirrorSession {
         } catch(Exception e) {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
-                if(niuLink!=null) closeReason="小牛投屏失败："+e.getClass().getSimpleName()+" / "+e.getMessage();
+                if(niuLink!=null) {
+                    if(e instanceof IOException)
+                        transportFailure="小牛投屏连接中断："+e.getClass().getSimpleName()+" / "+e.getMessage();
+                    else
+                        closeReason="小牛投屏失败："+e.getClass().getSimpleName()+" / "+e.getMessage();
+                }
                 if (route != null && !tcp && isUdpTransportLoss(e)) {
                     transportFailure = "九号仪表传输中断：" + e.getMessage();
                 }
@@ -749,4 +822,25 @@ public final class MirrorSession {
         }
     }
     private static int clamp(int n){return Math.max(0,Math.min(255,n));}
+    private static void sampleNiuMotion(Bitmap bitmap,int width,int height,int[] samples) {
+        int index=0;
+        for(int row=0;row<NiuMotionDetector.ROWS;row++) {
+            int y=Math.min(height-1,(int)((long)row*height/NiuMotionDetector.ROWS));
+            for(int column=0;column<NiuMotionDetector.COLUMNS;column++) {
+                int x=Math.min(width-1,(int)((long)column*width/NiuMotionDetector.COLUMNS));
+                samples[index++]=bitmap.getPixel(x,y);
+            }
+        }
+    }
+    private static int avcLevelConstant(int level) {
+        switch (level) {
+            case 30: return MediaCodecInfo.CodecProfileLevel.AVCLevel3;
+            case 31: return MediaCodecInfo.CodecProfileLevel.AVCLevel31;
+            case 32: return MediaCodecInfo.CodecProfileLevel.AVCLevel32;
+            case 40: return MediaCodecInfo.CodecProfileLevel.AVCLevel4;
+            case 41: return MediaCodecInfo.CodecProfileLevel.AVCLevel41;
+            case 42: return MediaCodecInfo.CodecProfileLevel.AVCLevel42;
+            default: return 0;
+        }
+    }
 }
