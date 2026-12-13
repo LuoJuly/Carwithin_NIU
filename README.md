@@ -12,6 +12,17 @@
 
 ---
 
+## 下载当前源码的构建产物
+
+在 GitHub 登录后打开下列工作流，选择成功的运行记录，在页面底部的 Artifacts 下载压缩包。每次构建都附有 `SHA256SUMS.txt`，产物保留 14 天。两项工作流均可在 Actions 中手动运行。
+
+| 工作流 | 内容与用途 |
+| --- | --- |
+| [iPhone IPA](https://github.com/LuoJuly/Carwithin-NIU/actions/workflows/build-ipa.yml) | `CarWithin-NIU-unsigned-ipa` 包含未签名的 Release IPA。需要自行签名安装。本机 CarPlay 认证还需要合法授权的 MFi 身份，CI 不包含身份材料。 |
+| [Android Release](https://github.com/LuoJuly/Carwithin-NIU/actions/workflows/build-apk.yml) | `CarWithin-NIU-release-apk` 包含供自行签名的 `release-unsigned.apk` 和可直接试装的 `release-test-signed.apk`。两者均由同一次 Release 构建生成。 |
+
+Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用其他密钥签名的同包名应用。需要长期覆盖升级时，请对未签名包使用自己保管的固定密钥。
+
 ## Android 使用方法
 
 1. 手机加入仪表 Wi-Fi，退出占用投屏的其他应用。

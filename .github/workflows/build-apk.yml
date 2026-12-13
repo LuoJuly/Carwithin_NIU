@@ -1,0 +1,169 @@
+name: Build release APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-apk.yml
+      - android/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-apk:
+    name: Unsigned and test-signed Release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use preinstalled JDK 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${JAVA_HOME_21_X64:-}" ] || [ ! -x "$JAVA_HOME_21_X64/bin/java" ]; then
+            echo "::error::JAVA_HOME_21_X64 is not available on this runner"
+            exit 1
+          fi
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$JAVA_HOME_21_X64/bin/java" -version
+
+      - name: Ensure Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is not set}"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found at $sdkmanager"
+            exit 1
+          fi
+
+          for package in "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"; do
+            directory="$ANDROID_HOME/${package/;/\/}"
+            if [ -d "$directory" ]; then
+              echo "Already installed: $package"
+              continue
+            fi
+            echo "Installing: $package"
+            if ! "$sdkmanager" --install "$package" > /dev/null; then
+              echo "::error::Failed to install $package"
+              exit 1
+            fi
+          done
+
+      - name: Build optimized release and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          set +e
+          bash ./gradlew --no-configuration-cache --console=plain --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
+            :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          gradle_status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$gradle_status" -ne 0 ]; then
+            first_error="$(sed -n -e '/FAILURE: Build failed/{p;q;}' -e '/^e: /{p;q;}' -e '/error: /{p;q;}' "$RUNNER_TEMP/gradle.log" || true)"
+            first_error="${first_error//'%'/'%25'}"
+            if [ -z "$first_error" ]; then
+              first_error="see the Gradle log above"
+            fi
+            echo "::error::Gradle build failed: $first_error"
+            exit "$gradle_status"
+          fi
+
+      - name: Package unsigned APK and sign temporary test copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p "$out"
+
+          short_sha="${GITHUB_SHA:0:7}"
+          unsigned_src="$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned_name="CarWithin-NIU-${short_sha}-release-unsigned.apk"
+          signed_name="CarWithin-NIU-${short_sha}-release-test-signed.apk"
+
+          if [ ! -f "$unsigned_src" ]; then
+            echo "::error::Expected Gradle output not found: $unsigned_src"
+            exit 1
+          fi
+          if [ ! -x "$build_tools/zipalign" ] || [ ! -x "$build_tools/apksigner" ] || [ ! -x "$build_tools/aapt" ]; then
+            echo "::error::Android build-tools 36.0.0 are incomplete at $build_tools"
+            exit 1
+          fi
+
+          "$build_tools/zipalign" -P 16 -f 4 "$unsigned_src" "$out/$unsigned_name"
+
+          keystore="$RUNNER_TEMP/carwithin-ci-test.p12"
+          trap 'rm -f "$keystore"' EXIT
+          TEST_KS_PASS="$(openssl rand -hex 24)"
+          export TEST_KS_PASS
+          "$JAVA_HOME/bin/keytool" -genkeypair -noprompt \
+            -keystore "$keystore" \
+            -storetype PKCS12 \
+            -alias carwithin-ci-test \
+            -keyalg RSA -keysize 3072 -sigalg SHA256withRSA \
+            -validity 3650 \
+            -dname "CN=CarWithin CI Test Key, OU=CI, O=CarWithin, L=CI, ST=CI, C=CN" \
+            -storepass:env TEST_KS_PASS \
+            -keypass:env TEST_KS_PASS
+          chmod 600 "$keystore"
+
+          "$build_tools/apksigner" sign \
+            --ks "$keystore" \
+            --ks-key-alias carwithin-ci-test \
+            --ks-pass env:TEST_KS_PASS \
+            --key-pass env:TEST_KS_PASS \
+            --v4-signing-enabled false \
+            --out "$out/$signed_name" \
+            "$out/$unsigned_name"
+
+          rm -f "$keystore"
+          rm -f "$out"/*.idsig
+
+          "$build_tools/apksigner" verify --verbose "$out/$signed_name"
+
+          badging="$("$build_tools/aapt" dump badging "$out/$signed_name")"
+          if [[ "$badging" == *"application-debuggable"* ]]; then
+            echo "::error::Release APK reports application-debuggable"
+            exit 1
+          fi
+          package_line="${badging%%$'\n'*}"
+          version_name="$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          version_code="$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+
+          ( cd "$out" && sha256sum "$unsigned_name" "$signed_name" > SHA256SUMS.txt )
+          sha_unsigned="$(awk -v f="$unsigned_name" '$2 == f { print $1 }' "$out/SHA256SUMS.txt")"
+          sha_signed="$(awk -v f="$signed_name" '$2 == f { print $1 }' "$out/SHA256SUMS.txt")"
+
+          {
+            echo "### Android Release APK"
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Version: $version_name ($version_code)"
+            echo "- 未签名，供自行使用正式发布密钥签名: \`$unsigned_name\`"
+            echo "  - SHA-256: \`$sha_unsigned\`"
+            echo "- CI 临时测试签名: \`$signed_name\`"
+            echo "  - SHA-256: \`$sha_signed\`"
+            echo
+            echo "> 警告：测试签名密钥在每次运行临时生成且每次不同，仅用于安装验证，切勿用于正式分发。正式发布请对未签名 APK 使用你自己的密钥签名。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarWithin-NIU-release-apk
+          path: |
+            out/*-release-unsigned.apk
+            out/*-release-test-signed.apk
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
