@@ -21,6 +21,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let previewStack = UIStackView()
     private let loopbackButton = UIButton(type: .system)
     private let loopbackStatusLabel = UILabel()
+    private let localDashboardStatusLabel = UILabel()
+    private let localDashboardGuidanceLabel = UILabel()
+    private let localCapabilityControl = UISegmentedControl(items: NiuLocalCapability.allCases.map { $0.title })
+    private let rememberDashboardButton = UIButton(type: .system)
+    private let forgetDashboardButton = UIButton(type: .system)
 
     private var central: CBCentralManager?
     private var scanWorkItem: DispatchWorkItem?
@@ -52,6 +57,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var previewFirstJPEGData: Data?
     private var previewGeneration = 0
     private var isLoopbackRunning = false
+    private var localProfile = NiuLocalDashboardProfile.load()
+    private var pendingLocalCapability: NiuLocalCapability = .unknown
+    private var connectedDeviceHash: String?
 
     private var maximumDevices: Int { activeScanDeviceLimit }
 
@@ -63,6 +71,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         activeScanDeviceLimit = settings.maximumDevices
         buildLayout()
         buildOfflinePreview()
+        updateLocalDashboardUI()
         backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
@@ -180,6 +189,34 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         loopbackStatusLabel.numberOfLines = 0
         loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：尚未运行（将模拟 1 片丢失）。")
 
+        localDashboardStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        localDashboardStatusLabel.textColor = .secondaryLabel
+        localDashboardStatusLabel.numberOfLines = 0
+        localDashboardGuidanceLabel.font = .preferredFont(forTextStyle: .caption1)
+        localDashboardGuidanceLabel.textColor = .secondaryLabel
+        localDashboardGuidanceLabel.numberOfLines = 0
+        pendingLocalCapability = localProfile?.capability ?? .unknown
+        localCapabilityControl.selectedSegmentIndex = NiuLocalCapability.allCases.firstIndex(of: pendingLocalCapability) ?? 0
+        localCapabilityControl.addAction(UIAction { [weak self] _ in self?.localCapabilityChanged() }, for: .valueChanged)
+
+        rememberDashboardButton.setTitle(CWL("记住当前仪表"), for: .normal)
+        rememberDashboardButton.setTitleColor(.systemBlue, for: .normal)
+        rememberDashboardButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        rememberDashboardButton.layer.borderColor = UIColor.systemBlue.cgColor
+        rememberDashboardButton.layer.borderWidth = 1
+        rememberDashboardButton.layer.cornerRadius = 8
+        rememberDashboardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        rememberDashboardButton.addAction(UIAction { [weak self] _ in self?.rememberLocalDashboard() }, for: .touchUpInside)
+
+        forgetDashboardButton.setTitle(CWL("忘记仪表"), for: .normal)
+        forgetDashboardButton.setTitleColor(.systemRed, for: .normal)
+        forgetDashboardButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        forgetDashboardButton.layer.borderColor = UIColor.systemRed.cgColor
+        forgetDashboardButton.layer.borderWidth = 1
+        forgetDashboardButton.layer.cornerRadius = 8
+        forgetDashboardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        forgetDashboardButton.addAction(UIAction { [weak self] _ in self?.forgetLocalDashboard() }, for: .touchUpInside)
+
         for list in [devicesStack, servicesStack, characteristicsStack, previewStack] {
             list.axis = .vertical
             list.spacing = 8
@@ -200,6 +237,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
         stack.addArrangedSubview(noticeLabel)
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
+        stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
+            localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
+            rememberDashboardButton, forgetDashboardButton
+        ]))
         stack.addArrangedSubview(makeSection(title: CWL("附近设备"), views: [devicesStack]))
         stack.addArrangedSubview(makeSection(title: CWL("GATT 服务"), views: [niuSummaryLabel, servicesStack]))
         stack.addArrangedSubview(makeSection(title: CWL("服务特征"), views: [characteristicsStack]))
@@ -266,9 +307,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func openSettings() {
+        let eligibleProfile = connectedDeviceHash == nil ? localProfile : nil
         let controller = NiuBluetoothSettingsViewController(
             settings: settings,
-            detectedVersion: inferredProtocolVersion
+            detectedVersion: inferredProtocolVersion,
+            eligibleLocalProfile: eligibleProfile
         ) { [weak self] updated in
             guard let self else { return }
             self.settings = updated
@@ -441,13 +484,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             devicesStack.addArrangedSubview(makePlaceholder(CWL("尚未发现设备。设备名称未知时显示“未命名设备”。")))
             return
         }
-        for id in discoveredOrder {
+        let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
+        let sorted = discoveredOrder.sorted { lhs, rhs in
+            let leftRemembered = localProfile?.matches(identifier: lhs.uuidString) ?? false
+            let rightRemembered = localProfile?.matches(identifier: rhs.uuidString) ?? false
+            if leftRemembered != rightRemembered { return leftRemembered }
+            return (order[lhs] ?? 0) < (order[rhs] ?? 0)
+        }
+        for id in sorted {
             guard let peripheral = discoveredPeripherals[id] else { continue }
             let name = discoveredNames[id] ?? CWL("未命名设备")
             let shortID = String(id.uuidString.prefix(8))
             let rssi = discoveredRSSI[id]
             let rssiText = (rssi == nil || rssi == 127) ? CWL("RSSI 未知") : "RSSI \(rssi!) dBm"
-            let button = makeRowButton("\(name)\n\(shortID) · \(rssiText)")
+            var title = "\(name)\n\(shortID) · \(rssiText)"
+            if localProfile?.matches(identifier: id.uuidString) == true {
+                title += CWL("\n已记住 · 点按重连")
+            }
+            let button = makeRowButton(title)
             button.addAction(UIAction { [weak self] _ in self?.connect(peripheral) }, for: .touchUpInside)
             devicesStack.addArrangedSubview(button)
         }
@@ -461,6 +515,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         inferredProtocolVersion = match?.protocolVersion
         characteristicPairStatus = .notChecked
         updateNIUSummary()
+        updateLocalDashboardUI()
         if versionChanged {
             buildOfflinePreview()
         }
@@ -493,6 +548,134 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             characteristicUUIDs: characteristics.map { $0.uuid.uuidString }
         )
         updateNIUSummary()
+        updateLocalDashboardUI()
+    }
+
+    private func previewProtocolResolution() -> NiuProtocolVersionResolution {
+        settings.resolveProtocolVersion(detectedVersion: inferredProtocolVersion,
+                                         connectedDeviceHash: connectedDeviceHash,
+                                         localProfile: localProfile)
+    }
+
+    private func setConnectedDeviceHash(_ hash: String?) {
+        let changed = connectedDeviceHash != hash
+        connectedDeviceHash = hash
+        updateLocalDashboardUI()
+        if changed {
+            buildOfflinePreview()
+        }
+    }
+
+    private func updateLocalDashboardUI() {
+        let all = NiuLocalCapability.allCases
+        let crossDevice = localProfile != nil
+            && connectedDeviceHash != nil
+            && connectedDeviceHash != localProfile?.deviceHash
+        if crossDevice {
+            pendingLocalCapability = .unknown
+            localCapabilityControl.selectedSegmentIndex = 0
+            localCapabilityControl.isEnabled = false
+        } else if let profile = localProfile {
+            pendingLocalCapability = profile.capability
+            localCapabilityControl.selectedSegmentIndex = all.firstIndex(of: profile.capability) ?? 0
+            localCapabilityControl.isEnabled = true
+        } else {
+            let index = max(0, min(localCapabilityControl.selectedSegmentIndex, all.count - 1))
+            pendingLocalCapability = all[index]
+            localCapabilityControl.isEnabled = true
+        }
+        localDashboardGuidanceLabel.text = pendingLocalCapability.guidance
+
+        let canRemember = connectedPeripheral != nil
+            && connectedDeviceHash != nil
+            && niuMatch != nil
+            && characteristicPairStatus == .complete
+        rememberDashboardButton.isEnabled = canRemember
+        forgetDashboardButton.isEnabled = localProfile != nil
+
+        if let profile = localProfile {
+            if connectedDeviceHash == profile.deviceHash {
+                rememberDashboardButton.setTitle(CWL("更新本地仪表"), for: .normal)
+            } else {
+                rememberDashboardButton.setTitle(CWL("替换本地仪表"), for: .normal)
+            }
+            var text = CWL("本地仪表：\(profile.maskedDigest) · 协议 \(profile.protocolVersion) · \(profile.capability.title)\n")
+            if let connectedDeviceHash {
+                if connectedDeviceHash == profile.deviceHash {
+                    text += CWL("当前设备摘要匹配；仅 GATT 记录，每次连接仍需重新验证服务与配套特征，业务会话仍需已授权适配器。")
+                    if let match = niuMatch {
+                        if match.protocolVersion != profile.protocolVersion {
+                            text += CWL("\n本地档案协议 \(profile.protocolVersion) 与本次 \(match.protocolVersion) 不一致，请重新记住或忘记。")
+                        }
+                        if characteristicPairStatus == .missing {
+                            text += CWL("\n本次缺少配套特征，本地档案可能已过期；请重新记住或忘记。")
+                        }
+                    } else if controllerPhase == .serviceDetected {
+                        text += CWL("\n本次未识别到已保存的小牛服务，请重新扫描/验证。")
+                    } else if connectedPeripheral != nil {
+                        text += CWL("\n等待本次服务验证；本地档案不会替代授权或业务会话。")
+                    }
+                } else {
+                    text += CWL("当前连接不是此本地仪表；不会复用其版本或能力。")
+                }
+            } else {
+                text += CWL("仅本地档案，可离线用于扫描匹配与预览；不是车辆授权或业务会话。")
+            }
+            localDashboardStatusLabel.text = text
+        } else {
+            rememberDashboardButton.setTitle(CWL("记住当前仪表"), for: .normal)
+            if canRemember {
+                localDashboardStatusLabel.text = CWL("识别到完整小牛服务；点按“记住当前仪表”保存本地摘要、协议和能力。仅 GATT，不代表车辆授权。")
+            } else {
+                localDashboardStatusLabel.text = CWL("未记住。连接并确认小牛服务与配套特征后可记住；仅 GATT，不代表车辆授权。")
+            }
+        }
+    }
+
+    private func localCapabilityChanged() {
+        guard localProfile == nil || localProfile?.canEditCapability(connectedDeviceHash: connectedDeviceHash) == true else {
+            updateLocalDashboardUI()
+            return
+        }
+        let all = NiuLocalCapability.allCases
+        let index = max(0, min(localCapabilityControl.selectedSegmentIndex, all.count - 1))
+        pendingLocalCapability = all[index]
+        if var profile = localProfile {
+            profile.capability = pendingLocalCapability
+            profile.save()
+            localProfile = profile
+        }
+        updateLocalDashboardUI()
+    }
+
+    private func rememberLocalDashboard() {
+        guard let peripheral = connectedPeripheral,
+              let match = niuMatch,
+              connectedDeviceHash != nil,
+              characteristicPairStatus == .complete,
+              let profile = NiuLocalDashboardProfile.make(
+                  identifier: peripheral.identifier.uuidString,
+                  protocolVersion: match.protocolVersion,
+                  capability: pendingLocalCapability
+              ) else {
+            updateLocalDashboardUI()
+            return
+        }
+        profile.save()
+        localProfile = profile
+        updateLocalDashboardUI()
+        rebuildDevices()
+        buildOfflinePreview()
+    }
+
+    private func forgetLocalDashboard() {
+        NiuLocalDashboardProfile.clear()
+        localProfile = nil
+        pendingLocalCapability = .unknown
+        localCapabilityControl.selectedSegmentIndex = 0
+        updateLocalDashboardUI()
+        rebuildDevices()
+        buildOfflinePreview()
     }
 
     private func connect(_ peripheral: CBPeripheral) {
@@ -502,7 +685,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let epoch = connectionEpoch
         let timeout = TimeInterval(settings.connectTimeoutSeconds)
         controllerPhase = .connecting
+        setConnectedDeviceHash(NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString))
         clearNIUDetection()
+        updateLocalDashboardUI()
         connectingPeripheral = peripheral
         peripheral.delegate = self
         disconnectButton.isHidden = false
@@ -534,6 +719,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectedPeripheral = peripheral
         peripheral.delegate = self
         controllerPhase = .systemConnected
+        setConnectedDeviceHash(NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString))
         servicesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         characteristicsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         servicesStack.addArrangedSubview(makePlaceholder(CWL("正在发现 GATT 服务…")))
@@ -608,7 +794,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         selectedService = nil
         characteristics.removeAll()
         controllerPhase = .disconnected
+        setConnectedDeviceHash(nil)
         clearNIUDetection()
+        updateLocalDashboardUI()
         disconnectButton.isHidden = true
         clear(servicesStack)
         clear(characteristicsStack)
@@ -641,6 +829,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let services = peripheral.services ?? []
         clear(servicesStack)
         if services.isEmpty {
+            controllerPhase = .serviceDetected
             servicesStack.addArrangedSubview(makePlaceholder(CWL("未发现 GATT 服务。")))
             setStatus(CWL("已连接，但未发现 GATT 服务。"))
             clearNIUDetection()
@@ -652,7 +841,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             servicesStack.addArrangedSubview(button)
         }
         let match = NiuBluetoothServiceIdentifier.match(serviceUUIDs: services.map { $0.uuid.uuidString })
-        controllerPhase = match == nil ? .systemConnected : .serviceDetected
+        controllerPhase = .serviceDetected
         updateNIUDetection(match)
         if let match,
            let service = services.first(where: { $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() }) {
@@ -777,6 +966,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         selectedService = nil
         characteristics.removeAll()
         controllerPhase = .disconnected
+        connectedDeviceHash = nil
         clearNIUDetection()
         pendingScanRequest = false
     }
@@ -796,8 +986,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
 
-        let versionText = current.protocolVersionDescription(detectedVersion: inferredProtocolVersion)
-        let effectivePayload = current.effectivePayloadLimit(detectedVersion: inferredProtocolVersion)
+        let resolution = previewProtocolResolution()
+        let versionText = resolution.label
+        let budget = current.protocolMTUBudget(protocolVersion: resolution.version)
+        let effectivePayload = current.payloadLimit > 0
+            ? min(current.payloadLimit, budget)
+            : budget
         let payloadText = current.payloadLimit > 0
             ? "手动上限 \(current.payloadLimit)，有效 \(effectivePayload)"
             : "自动 \(effectivePayload)"
@@ -813,7 +1007,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 previewFirstJPEGData = data
                 isFirst = false
             }
-            let estimate = current.previewEstimate(byteCount: data.count, detectedVersion: inferredProtocolVersion)
+            let estimate = current.previewEstimate(byteCount: data.count,
+                                                   protocolVersion: resolution.version)
             let container = UIStackView()
             container.axis = .vertical
             container.spacing = 4
@@ -855,11 +1050,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let generation = previewGeneration
-        let version = current.resolvedProtocolVersion(detectedVersion: inferredProtocolVersion)
+        let resolution = previewProtocolResolution()
+        let version = resolution.version
         let dropIndex: UInt16? = data.isEmpty ? nil : 0
         isLoopbackRunning = true
         loopbackButton.isEnabled = false
-        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：正在传输 \(data.count) 字节…")
+        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：正在传输 \(data.count) 字节…（协议 \(resolution.label)）")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = NiuBLEProjectionLoopback.run(
                 fileData: data,
@@ -877,18 +1073,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 guard let self, self.previewGeneration == generation else { return }
                 self.isLoopbackRunning = false
                 self.loopbackButton.isEnabled = true
-                self.loopbackStatusLabel.text = self.loopbackStatus(result)
+                self.loopbackStatusLabel.text = self.loopbackStatus(result, protocolLabel: resolution.label)
             }
         }
     }
 
-    private func loopbackStatus(_ result: NiuBLEProjectionLoopbackResult) -> String {
+    private func loopbackStatus(_ result: NiuBLEProjectionLoopbackResult, protocolLabel: String) -> String {
         let drop = result.simulatedDropIndex.map { " · 模拟丢失 #\($0) 已重传" } ?? ""
         if result.completed, result.integrityVerified {
-            return CWL("文件传输 · 仅本地回环：成功 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致\(drop)")
+            return CWL("文件传输 · 仅本地回环：成功 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致 · 协议 \(protocolLabel)\(drop)")
         }
         let reason = result.error.map { String(describing: $0) } ?? CWL("未完成或完整性不一致")
-        return CWL("文件传输 · 仅本地回环：失败 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性未通过 · \(reason)")
+        return CWL("文件传输 · 仅本地回环：失败 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性未通过 · 协议 \(protocolLabel) · \(reason)")
     }
 
     private func sampleNavigationImage(width: Int, height: Int) -> UIImage? {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum NiuBluetoothProtocolVersion: Int, CaseIterable, Sendable {
     case auto = 0
@@ -109,6 +110,160 @@ enum NiuBluetoothSettingsField: String, CaseIterable, Sendable {
 
     var invalidMessage: String {
         "\(title)需为 \(rangeText)。"
+    }
+}
+
+enum NiuLocalCapability: String, CaseIterable, Sendable {
+    case unknown
+    case wifi
+    case bleImage
+    case bleDirection
+
+    var title: String {
+        switch self {
+        case .unknown: return "未确认"
+        case .wifi: return "Wi-Fi 投屏"
+        case .bleImage: return "蓝牙图片"
+        case .bleDirection: return "蓝牙方向"
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .unknown:
+            return "本地能力未确认；只看 GATT，不推断投屏方式。"
+        case .wifi:
+            return "本地建议：优先用 Wi-Fi 投屏；蓝牙仅用于发现/连接。"
+        case .bleImage:
+            return "本地建议：准备导航图片传输；需已授权的本地适配器，未接入车辆授权。"
+        case .bleDirection:
+            return "本地建议：准备导航方向语义传输；需已授权的本地适配器，未接入车辆授权。"
+        }
+    }
+}
+
+/// One remembered GATT dashboard. Only an opaque SHA-256 device hash, inferred
+/// protocol and a user-chosen local capability are stored; never authorization.
+struct NiuLocalDashboardProfile: Equatable, Sendable {
+    static let hashKey = "niuBluetooth.localDashboard.hash"
+    static let protocolKey = "niuBluetooth.localDashboard.protocolVersion"
+    static let capabilityKey = "niuBluetooth.localDashboard.capability"
+
+    let deviceHash: String
+    let protocolVersion: Int
+    var capability: NiuLocalCapability
+
+    init?(deviceHash: String, protocolVersion: Int, capability: NiuLocalCapability) {
+        guard Self.isValidHash(deviceHash),
+              NiuBluetoothSettings.validProtocolVersions.contains(protocolVersion) else { return nil }
+        self.deviceHash = deviceHash
+        self.protocolVersion = protocolVersion
+        self.capability = capability
+    }
+
+    static func make(identifier: String, protocolVersion: Int, capability: NiuLocalCapability) -> NiuLocalDashboardProfile? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return NiuLocalDashboardProfile(deviceHash: hashIdentifier(trimmed),
+                                        protocolVersion: protocolVersion,
+                                        capability: capability)
+    }
+
+    static func hashIdentifier(_ identifier: String) -> String {
+        let normalized = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let digest = SHA256.hash(data: Data("carkit.niu.local-dashboard.v1:\(normalized)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func isValidHash(_ hash: String) -> Bool {
+        guard hash.count == 64 else { return false }
+        let allowed = CharacterSet(charactersIn: "0123456789abcdef")
+        return hash.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func matches(identifier: String) -> Bool {
+        deviceHash == Self.hashIdentifier(identifier)
+    }
+
+    func canEditCapability(connectedDeviceHash: String?) -> Bool {
+        connectedDeviceHash == nil || connectedDeviceHash == deviceHash
+    }
+
+    var maskedDigest: String {
+        String(deviceHash.prefix(12)) + "…"
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> NiuLocalDashboardProfile? {
+        guard let hash = defaults.string(forKey: hashKey),
+              let number = defaults.object(forKey: protocolKey) as? NSNumber,
+              let rawCapability = defaults.string(forKey: capabilityKey),
+              let capability = NiuLocalCapability(rawValue: rawCapability),
+              let profile = NiuLocalDashboardProfile(deviceHash: hash,
+                                                     protocolVersion: number.intValue,
+                                                     capability: capability) else {
+            clear(defaults: defaults)
+            return nil
+        }
+        return profile
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        defaults.set(deviceHash, forKey: Self.hashKey)
+        defaults.set(protocolVersion, forKey: Self.protocolKey)
+        defaults.set(capability.rawValue, forKey: Self.capabilityKey)
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: hashKey)
+        defaults.removeObject(forKey: protocolKey)
+        defaults.removeObject(forKey: capabilityKey)
+    }
+}
+
+enum NiuProtocolVersionSource: String, Equatable, Sendable {
+    case manual
+    case live
+    case localProfile
+    case example
+}
+
+struct NiuProtocolVersionResolution: Equatable, Sendable {
+    let version: Int
+    let source: NiuProtocolVersionSource
+    let label: String
+}
+
+extension NiuBluetoothSettings {
+    /// Manual wins, then the current live result, then a saved profile only when
+    /// strictly offline (no connected/connecting device), then example 21.
+    func resolveProtocolVersion(detectedVersion: Int?,
+                                connectedDeviceHash: String?,
+                                localProfile: NiuLocalDashboardProfile?) -> NiuProtocolVersionResolution {
+        resolveProtocolVersion(detectedVersion: detectedVersion,
+                               eligibleLocalProfile: connectedDeviceHash == nil ? localProfile : nil)
+    }
+
+    func resolveProtocolVersion(detectedVersion: Int?,
+                                eligibleLocalProfile: NiuLocalDashboardProfile?) -> NiuProtocolVersionResolution {
+        switch protocolVersion {
+        case .v10:
+            return NiuProtocolVersionResolution(version: 10, source: .manual, label: "手动 10")
+        case .v20:
+            return NiuProtocolVersionResolution(version: 20, source: .manual, label: "手动 20")
+        case .v21:
+            return NiuProtocolVersionResolution(version: 21, source: .manual, label: "手动 21")
+        case .auto:
+            if let detectedVersion, Self.validProtocolVersions.contains(detectedVersion) {
+                return NiuProtocolVersionResolution(version: detectedVersion, source: .live,
+                                                    label: "自动（按检测 \(detectedVersion)）")
+            }
+            if let eligibleLocalProfile {
+                return NiuProtocolVersionResolution(version: eligibleLocalProfile.protocolVersion,
+                                                    source: .localProfile,
+                                                    label: "自动（本地档案 \(eligibleLocalProfile.protocolVersion)）")
+            }
+            return NiuProtocolVersionResolution(version: 21, source: .example, label: "自动（示例 21）")
+        }
     }
 }
 
@@ -276,7 +431,13 @@ struct NiuBluetoothSettings: Equatable, Sendable {
     }
 
     func previewEstimate(byteCount: Int, detectedVersion: Int?) -> NiuBluetoothPreviewEstimate {
-        let payload = effectivePayloadLimit(detectedVersion: detectedVersion)
+        previewEstimate(byteCount: byteCount,
+                        protocolVersion: resolvedProtocolVersion(detectedVersion: detectedVersion))
+    }
+
+    func previewEstimate(byteCount: Int, protocolVersion: Int) -> NiuBluetoothPreviewEstimate {
+        let budget = protocolMTUBudget(protocolVersion: protocolVersion)
+        let payload = payloadLimit > 0 ? min(payloadLimit, budget) : budget
         let chunks = byteCount > 0 && payload > 0 ? (byteCount - 1) / payload + 1 : 0
         let ackGroups = chunks > 0 ? (chunks + ackGroupSize - 1) / ackGroupSize : 0
         return NiuBluetoothPreviewEstimate(
@@ -301,6 +462,7 @@ import UIKit
 /// Scrollable editor for all independent BLE settings. Nothing is committed until Save.
 final class NiuBluetoothSettingsViewController: UIViewController {
     private let detectedVersion: Int?
+    private let eligibleLocalProfile: NiuLocalDashboardProfile?
     private let onSave: (NiuBluetoothSettings) -> Void
     private var draft: NiuBluetoothSettings
     private var textFields: [NiuBluetoothSettingsField: UITextField] = [:]
@@ -312,9 +474,11 @@ final class NiuBluetoothSettingsViewController: UIViewController {
 
     init(settings: NiuBluetoothSettings = .load(),
          detectedVersion: Int? = nil,
+         eligibleLocalProfile: NiuLocalDashboardProfile? = nil,
          onSave: @escaping (NiuBluetoothSettings) -> Void) {
         self.draft = settings
         self.detectedVersion = detectedVersion
+        self.eligibleLocalProfile = eligibleLocalProfile
         self.onSave = onSave
         super.init(nibName: nil, bundle: nil)
     }
@@ -565,11 +729,15 @@ final class NiuBluetoothSettingsViewController: UIViewController {
             effectiveLabel.text = "修正输入后显示有效协议、MTU 和载荷估算。"
             return
         }
-        let version = candidate.resolvedProtocolVersion(detectedVersion: detectedVersion)
+        let resolution = candidate.resolveProtocolVersion(detectedVersion: detectedVersion,
+                                                          eligibleLocalProfile: eligibleLocalProfile)
+        let version = resolution.version
         let budget = candidate.protocolMTUBudget(protocolVersion: version)
-        let payload = candidate.effectivePayloadLimit(detectedVersion: detectedVersion)
+        let payload = candidate.payloadLimit > 0
+            ? min(candidate.payloadLimit, budget)
+            : budget
         let manual = candidate.payloadLimit > 0 ? "，手动上限 \(candidate.payloadLimit)" : "（自动）"
-        effectiveLabel.text = "\(candidate.protocolVersionDescription(detectedVersion: detectedVersion)) · MTU \(candidate.mtu) · 有效载荷 \(payload) 字节\(manual) · 协议预算 \(budget) 字节"
+        effectiveLabel.text = "\(resolution.label) · MTU \(candidate.mtu) · 有效载荷 \(payload) 字节\(manual) · 协议预算 \(budget) 字节"
     }
 
     private func close() {

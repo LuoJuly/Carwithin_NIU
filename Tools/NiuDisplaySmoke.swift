@@ -23,11 +23,12 @@ struct NiuDisplaySmoke {
         independentSettings(defaults)
         bluetoothServiceIdentification()
         bluetoothSettings()
+        localDashboardProfile()
         spsEditing()
         autoRefreshSchedule()
         packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping and 16 BLE settings, auto-refresh seconds, both wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -374,6 +375,100 @@ struct NiuDisplaySmoke {
         precondition(restored.connectTimeoutSeconds == 12)
         precondition(restored.payloadLimit == 0)
         precondition(restored.protocolVersion == .auto)
+    }
+
+    /// One local dashboard: hashed exact identity, persistence, replace/forget and version fallback.
+    private static func localDashboardProfile() {
+        let suite = "CarWithin.NiuLocalDashboardSmoke"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("local dashboard defaults") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        guard let first = NiuLocalDashboardProfile.make(identifier: "device-A",
+                                                        protocolVersion: 20,
+                                                        capability: .wifi) else {
+            preconditionFailure("profile A")
+        }
+        precondition(first.matches(identifier: "DEVICE-a"), "identifier match must be case-insensitive")
+        precondition(!first.matches(identifier: "device-B"), "different device must not match")
+        precondition(first.deviceHash.count == 64)
+        precondition(!first.deviceHash.contains("device"))
+        precondition(!first.maskedDigest.contains("device"))
+        precondition(first.maskedDigest.hasSuffix("…"))
+        precondition(first.canEditCapability(connectedDeviceHash: nil))
+        precondition(first.canEditCapability(connectedDeviceHash: first.deviceHash))
+        precondition(!first.canEditCapability(connectedDeviceHash: NiuLocalDashboardProfile.hashIdentifier("device-B")),
+                     "another connected device must disable capability editing")
+
+        first.save(defaults: defaults)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults) == first)
+        var recapped = first
+        recapped.capability = .bleImage
+        recapped.save(defaults: defaults)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults)?.capability == .bleImage)
+
+        guard let second = NiuLocalDashboardProfile.make(identifier: "device-B",
+                                                         protocolVersion: 21,
+                                                         capability: .bleDirection) else {
+            preconditionFailure("profile B")
+        }
+        second.save(defaults: defaults)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults) == second,
+                     "explicit replacement must persist")
+        precondition(!second.matches(identifier: "device-A"))
+
+        defaults.set("bad", forKey: NiuLocalDashboardProfile.hashKey)
+        defaults.set(20, forKey: NiuLocalDashboardProfile.protocolKey)
+        defaults.set(NiuLocalCapability.wifi.rawValue, forKey: NiuLocalDashboardProfile.capabilityKey)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults) == nil,
+                     "malformed record must fall back to nil")
+        precondition(defaults.object(forKey: NiuLocalDashboardProfile.hashKey) == nil,
+                     "malformed record must be cleared")
+        defaults.set(first.deviceHash, forKey: NiuLocalDashboardProfile.hashKey)
+        defaults.set(99, forKey: NiuLocalDashboardProfile.protocolKey)
+        defaults.set(NiuLocalCapability.wifi.rawValue, forKey: NiuLocalDashboardProfile.capabilityKey)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults) == nil,
+                     "invalid protocol must fall back to nil")
+
+        second.save(defaults: defaults)
+        NiuLocalDashboardProfile.clear(defaults: defaults)
+        precondition(NiuLocalDashboardProfile.load(defaults: defaults) == nil,
+                     "forget clears profile and capability")
+
+        let defaultSettings = NiuBluetoothSettings()
+        let live = defaultSettings.resolveProtocolVersion(detectedVersion: 21,
+                                                          connectedDeviceHash: first.deviceHash,
+                                                          localProfile: second)
+        precondition(live.version == 21 && live.source == .live, "live detection wins")
+        let cached = defaultSettings.resolveProtocolVersion(detectedVersion: nil,
+                                                            connectedDeviceHash: nil,
+                                                            localProfile: first)
+        precondition(cached.version == 20 && cached.source == .localProfile)
+        precondition(cached.label.contains("本地档案"))
+        let sameDevice = defaultSettings.resolveProtocolVersion(detectedVersion: nil,
+                                                                connectedDeviceHash: first.deviceHash,
+                                                                localProfile: first)
+        precondition(sameDevice.version == 21 && sameDevice.source == .example,
+                     "connected device without live result must not use cached version")
+        let eligible = defaultSettings.resolveProtocolVersion(detectedVersion: nil,
+                                                              eligibleLocalProfile: first)
+        precondition(eligible.version == 20 && eligible.source == .localProfile,
+                     "settings editor uses eligible offline profile")
+        let cachedEstimate = defaultSettings.previewEstimate(byteCount: 12345,
+                                                             protocolVersion: cached.version)
+        precondition(cachedEstimate.payloadBudget == 89,
+                     "offline v20 MTU 100 uses payload 89, not 82")
+        let unrelated = defaultSettings.resolveProtocolVersion(detectedVersion: nil,
+                                                               connectedDeviceHash: second.deviceHash,
+                                                               localProfile: first)
+        precondition(unrelated.version == 21 && unrelated.source == .example,
+                     "cached version must not leak to another connected device")
+        var manual = defaultSettings
+        manual.protocolVersion = .v10
+        let manualResult = manual.resolveProtocolVersion(detectedVersion: 21,
+                                                         connectedDeviceHash: nil,
+                                                         localProfile: first)
+        precondition(manualResult.version == 10 && manualResult.source == .manual)
     }
 
     /// Manual SPS declaration changes only level_idc; auto and already-matching levels return the input.
