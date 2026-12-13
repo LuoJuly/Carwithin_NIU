@@ -31,6 +31,7 @@ public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
     case sessionMismatch(expected: UInt32, received: UInt32)
     case staleAcknowledgement(expected: UInt16, received: UInt16)
     case unexpectedAcknowledgement(expected: UInt16, received: UInt16)
+    case invalidMissingIndices
     case transportFailure
     case nonMonotonicTime
     case invalidTime
@@ -52,6 +53,7 @@ public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
         case .sessionMismatch(let expected, let received): return "stale session \(received), expected \(expected)"
         case .staleAcknowledgement(let expected, let received): return "stale ack \(received), expected \(expected)"
         case .unexpectedAcknowledgement(let expected, let received): return "unexpected ack \(received), expected \(expected)"
+        case .invalidMissingIndices: return "invalid selective missing-index list"
         case .transportFailure: return "transport send failed"
         case .nonMonotonicTime: return "monotonic clock moved backwards"
         case .invalidTime: return "time must be finite"
@@ -182,10 +184,14 @@ public enum NiuBLEProjectionMessage: Equatable {
 public struct NiuBLEProjectionAcknowledgement: Equatable {
     public let sessionToken: UInt32
     public let confirmedThroughIndex: UInt16
+    /// Semantic selective-retransmit hint; never a wire command. Empty means all
+    /// chunks through `confirmedThroughIndex` were received.
+    public let missingIndices: [UInt16]
 
-    public init(sessionToken: UInt32, confirmedThroughIndex: UInt16) {
+    public init(sessionToken: UInt32, confirmedThroughIndex: UInt16, missingIndices: [UInt16] = []) {
         self.sessionToken = sessionToken
         self.confirmedThroughIndex = confirmedThroughIndex
+        self.missingIndices = missingIndices
     }
 }
 
@@ -204,6 +210,84 @@ public protocol NiuBLEProjectionTransport: AnyObject {
     func send(_ message: NiuBLEProjectionMessage) throws
 }
 
+/// Optional small UI boundary. A real System Connected or matched GATT service is
+/// never business-ready; only an explicitly supplied authorized session maps to
+/// `.ready`. The local loopback never uses this to imply authorization.
+public enum NiuBLEControllerPhase: Equatable, Sendable {
+    case idle
+    case connecting
+    case systemConnected
+    case serviceDetected
+    case disconnected
+    case error
+}
+
+public enum NiuBLEControllerState: Equatable, Sendable {
+    case idle
+    case connecting
+    case systemConnected
+    case serviceDetectedWaitingForAuthorizedSession
+    case ready
+    case disconnected
+    case error
+
+    public var title: String {
+        switch self {
+        case .idle: return "空闲"
+        case .connecting: return "正在连接"
+        case .systemConnected: return "系统已连接"
+        case .serviceDetectedWaitingForAuthorizedSession: return "服务已发现，等待已授权车辆会话"
+        case .ready: return "已授权会话就绪"
+        case .disconnected: return "已断开"
+        case .error: return "连接错误"
+        }
+    }
+}
+
+public enum NiuBLEControllerStateMapping {
+    public static func state(for phase: NiuBLEControllerPhase,
+                             authorizedSessionReady: Bool) -> NiuBLEControllerState {
+        switch phase {
+        case .idle: return .idle
+        case .connecting: return .connecting
+        case .systemConnected: return .systemConnected
+        case .serviceDetected:
+            return authorizedSessionReady ? .ready : .serviceDetectedWaitingForAuthorizedSession
+        case .disconnected: return .disconnected
+        case .error: return .error
+        }
+    }
+}
+
+/// An explicitly supplied ready session, if a future authorized adapter exists.
+/// Identity is stable for one connection; readiness can drop to false on
+/// timeout, disconnect or cancellation, which fails the sender closed.
+/// Replies are delivered separately to `NiuBLEProjectionSender.receive`.
+public protocol NiuBLEProjectionAuthorizedSession: AnyObject {
+    var connectionGeneration: UInt32 { get }
+    var isReady: Bool { get }
+    var mtu: Int { get }
+    var protocolVersion: Int { get }
+    func send(_ message: NiuBLEProjectionMessage) throws
+}
+
+public final class NiuBLEProjectionAuthorizedSessionTransport: NiuBLEProjectionTransport {
+    private let session: NiuBLEProjectionAuthorizedSession
+
+    public init(session: NiuBLEProjectionAuthorizedSession) {
+        self.session = session
+    }
+
+    public var sessionToken: UInt32 { session.connectionGeneration }
+    public var isConnected: Bool { session.isReady }
+    public var mtu: Int { session.mtu }
+    public var protocolVersion: Int { session.protocolVersion }
+
+    public func send(_ message: NiuBLEProjectionMessage) throws {
+        try session.send(message)
+    }
+}
+
 public struct NiuBLEProjectionConfiguration {
     public var minimumFileBytes: Int
     public var maximumFileBytes: Int
@@ -211,19 +295,23 @@ public struct NiuBLEProjectionConfiguration {
     public var maxRetriesPerGroup: Int
     public var acknowledgementTimeout: TimeInterval
     public var checksum: NiuBLEProjectionChecksum
+    /// Optional local semantic cap; nil preserves the transport-derived budget.
+    public var maxPayloadBudget: Int?
 
     public init(minimumFileBytes: Int = 2048,
                 maximumFileBytes: Int = 256 * 1024,
                 chunkGroupSize: Int = 30,
                 maxRetriesPerGroup: Int = 3,
                 acknowledgementTimeout: TimeInterval = 5,
-                checksum: NiuBLEProjectionChecksum = .sum16) {
+                checksum: NiuBLEProjectionChecksum = .sum16,
+                maxPayloadBudget: Int? = nil) {
         self.minimumFileBytes = minimumFileBytes
         self.maximumFileBytes = maximumFileBytes
         self.chunkGroupSize = chunkGroupSize
         self.maxRetriesPerGroup = maxRetriesPerGroup
         self.acknowledgementTimeout = acknowledgementTimeout
         self.checksum = checksum
+        self.maxPayloadBudget = maxPayloadBudget
     }
 }
 
@@ -254,13 +342,14 @@ public final class NiuBLEProjectionSender {
 
     public init(transport: NiuBLEProjectionTransport,
                 configuration: NiuBLEProjectionConfiguration = NiuBLEProjectionConfiguration()) throws {
-        guard configuration.minimumFileBytes > 0,
+        guard configuration.minimumFileBytes >= 0,
               configuration.maximumFileBytes >= configuration.minimumFileBytes,
               configuration.chunkGroupSize > 0,
               configuration.chunkGroupSize <= Int(UInt16.max),
               configuration.maxRetriesPerGroup >= 0,
               configuration.acknowledgementTimeout > 0,
-              configuration.acknowledgementTimeout.isFinite else {
+              configuration.acknowledgementTimeout.isFinite,
+              (configuration.maxPayloadBudget ?? 1) > 0 else {
             throw NiuBLEProjectionError.invalidConfiguration
         }
         self.transport = transport
@@ -288,7 +377,8 @@ public final class NiuBLEProjectionSender {
         // a zero-based Data so every chunk range starts at index 0 regardless
         // of the caller's original startIndex.
         let inputByteCount = fileData.count
-        guard inputByteCount >= configuration.minimumFileBytes else {
+        guard inputByteCount > 0,
+              inputByteCount >= configuration.minimumFileBytes else {
             throw NiuBLEProjectionError.fileTooSmall(inputByteCount)
         }
         guard inputByteCount <= configuration.maximumFileBytes else {
@@ -303,8 +393,9 @@ public final class NiuBLEProjectionSender {
         let metadata = try NiuBLEProjectionMetadata(width: width,
                                                     height: height,
                                                     byteLength: UInt32(byteCount))
-        let budget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
-                                                           protocolVersion: transport.protocolVersion)
+        let transportBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
+                                                                    protocolVersion: transport.protocolVersion)
+        let budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
         guard budget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
         }
@@ -402,7 +493,7 @@ public final class NiuBLEProjectionSender {
             fail(error)
             throw error
         }
-        guard case .awaitingAcknowledgement(let expected, _) = state else {
+        guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
             let error = NiuBLEProjectionError.unexpectedAcknowledgement(
                 expected: expectedIndex,
                 received: acknowledgement.confirmedThroughIndex
@@ -433,6 +524,31 @@ public final class NiuBLEProjectionSender {
 
         // Only a current, in-order ACK may advance the monotonic clock.
         try record(now: now)
+
+        if !acknowledgement.missingIndices.isEmpty {
+            let missing = acknowledgement.missingIndices
+            let unique = Set(missing)
+            let lower = groupStart
+            let upper = Int(expected)
+            guard missing.count <= 6,
+                  unique.count == missing.count,
+                  missing.allSatisfy({ Int($0) >= lower && Int($0) <= upper }) else {
+                let error = NiuBLEProjectionError.invalidMissingIndices
+                fail(error)
+                throw error
+            }
+            guard currentAttempt < configuration.maxRetriesPerGroup else {
+                let error = NiuBLEProjectionError.acknowledgementTimeout(attempts: currentAttempt + 1)
+                fail(error)
+                throw error
+            }
+            try sendMissingChunks(missing.sorted(),
+                                  expectedIndex: expected,
+                                  attempt: currentAttempt + 1,
+                                  now: now)
+            return
+        }
+
         confirmedThroughIndex = acknowledgement.confirmedThroughIndex
         if Int(acknowledgement.confirmedThroughIndex) >= chunkCount - 1 {
             complete(now: now)
@@ -514,6 +630,36 @@ public final class NiuBLEProjectionSender {
         try emit(.confirmRequest(throughIndex: expectedIndex))
     }
 
+    private func sendMissingChunks(_ indices: [UInt16],
+                                   expectedIndex: UInt16,
+                                   attempt: Int,
+                                   now: TimeInterval) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        for index in indices {
+            let position = Int(index)
+            guard position >= groupStart, position < chunkCount else {
+                let error = NiuBLEProjectionError.invalidMissingIndices
+                fail(error)
+                throw error
+            }
+            let lower = position * payloadBudget
+            let upper = min(lower + payloadBudget, fileData.count)
+            guard lower < upper else {
+                let error = NiuBLEProjectionError.invalidMetadata
+                fail(error)
+                throw error
+            }
+            try emit(.dataChunk(index: index, payload: fileData.subdata(in: lower..<upper)))
+        }
+        self.groupSentAt = now
+        self.expectedIndex = expectedIndex
+        self.state = .awaitingAcknowledgement(expectedIndex: expectedIndex, attempt: attempt)
+        try emit(.confirmRequest(throughIndex: expectedIndex))
+    }
+
     private func currentSessionError() -> NiuBLEProjectionError? {
         guard transport.isConnected else { return .disconnected }
         guard let boundSessionToken = boundSessionToken else { return .sessionNotBound }
@@ -564,6 +710,272 @@ public final class NiuBLEProjectionSender {
             throw error
         }
         lastNow = now
+    }
+}
+
+public struct NiuBLEProjectionLoopbackResult: Equatable {
+    public let completed: Bool
+    public let integrityVerified: Bool
+    public let byteCount: Int
+    public let chunkCount: Int
+    public let ackGroupCount: Int
+    public let retransmissionCount: Int
+    public let simulatedDropIndex: UInt16?
+    public let payloadBudget: Int
+    public let error: NiuBLEProjectionError?
+
+    public init(completed: Bool,
+                integrityVerified: Bool,
+                byteCount: Int,
+                chunkCount: Int,
+                ackGroupCount: Int,
+                retransmissionCount: Int,
+                simulatedDropIndex: UInt16?,
+                payloadBudget: Int,
+                error: NiuBLEProjectionError?) {
+        self.completed = completed
+        self.integrityVerified = integrityVerified
+        self.byteCount = byteCount
+        self.chunkCount = chunkCount
+        self.ackGroupCount = ackGroupCount
+        self.retransmissionCount = retransmissionCount
+        self.simulatedDropIndex = simulatedDropIndex
+        self.payloadBudget = payloadBudget
+        self.error = error
+    }
+}
+
+/// Independent local receiver. It only consumes semantic messages from the
+/// sender in memory and never touches a radio or vehicle.
+final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
+    var sessionToken: UInt32
+    var isConnected = true
+    var mtu: Int
+    var protocolVersion: Int
+
+    private let expectedData: Data
+    private let simulateDropAt: UInt16?
+    private var descriptor: NiuBLEProjectionTransferDescriptor?
+    private var metadata: NiuBLEProjectionMetadata?
+    private var chunks: [UInt16: Data] = [:]
+    private var seenIndices: Set<UInt16> = []
+    private var confirmedThrough: Int?
+    private var dropped = false
+    private var acknowledgements: [NiuBLEProjectionAcknowledgement] = []
+
+    private(set) var ackGroupCount = 0
+    private(set) var retransmissionCount = 0
+    private(set) var simulatedDropIndex: UInt16?
+    private(set) var protocolViolation: String?
+
+    init(sessionToken: UInt32 = 0x4E49_5501,
+         mtu: Int,
+         protocolVersion: Int,
+         expectedData: Data,
+         simulateDropAt: UInt16?) {
+        self.sessionToken = sessionToken
+        self.mtu = mtu
+        self.protocolVersion = protocolVersion
+        self.expectedData = expectedData
+        self.simulateDropAt = simulateDropAt
+    }
+
+    func popAcknowledgement() -> NiuBLEProjectionAcknowledgement? {
+        acknowledgements.isEmpty ? nil : acknowledgements.removeFirst()
+    }
+
+    var transferDescriptor: NiuBLEProjectionTransferDescriptor? { descriptor }
+
+    func send(_ message: NiuBLEProjectionMessage) throws {
+        switch message {
+        case .transferStart(let value):
+            descriptor = value
+            metadata = value.metadata
+            chunks.removeAll()
+            seenIndices.removeAll()
+            confirmedThrough = nil
+            dropped = false
+            acknowledgements.removeAll()
+            ackGroupCount = 0
+            retransmissionCount = 0
+            simulatedDropIndex = nil
+            protocolViolation = nil
+        case .metadata(let value):
+            guard let descriptor else {
+                protocolViolation = "metadata before transfer start"
+                return
+            }
+            guard value == descriptor.metadata else {
+                protocolViolation = "metadata does not match transfer start"
+                return
+            }
+            metadata = value
+        case .dataChunk(let index, let payload):
+            guard let descriptor, metadata != nil else {
+                protocolViolation = "chunk before transfer metadata"
+                return
+            }
+            guard Int(index) < Int(descriptor.chunkCount) else {
+                protocolViolation = "chunk \(index) outside descriptor"
+                return
+            }
+            guard !payload.isEmpty, payload.count <= descriptor.payloadBudget else {
+                protocolViolation = "chunk \(index) has invalid length \(payload.count)"
+                return
+            }
+            if seenIndices.contains(index) {
+                retransmissionCount += 1
+            } else {
+                seenIndices.insert(index)
+            }
+            if simulateDropAt == index, !dropped {
+                dropped = true
+                simulatedDropIndex = index
+                return
+            }
+            chunks[index] = payload
+        case .confirmRequest(let throughIndex):
+            guard let descriptor, metadata != nil else {
+                protocolViolation = "confirm before transfer start"
+                return
+            }
+            let lastIndex = descriptor.chunkCount - 1
+            guard throughIndex <= lastIndex else {
+                protocolViolation = "confirm \(throughIndex) outside descriptor"
+                return
+            }
+            let start = (confirmedThrough ?? -1) + 1
+            guard Int(throughIndex) >= start else {
+                protocolViolation = "stale confirm \(throughIndex)"
+                return
+            }
+            var missing: [UInt16] = []
+            for index in start...Int(throughIndex) where chunks[UInt16(index)] == nil {
+                missing.append(UInt16(index))
+            }
+            guard missing.count <= 6 else {
+                protocolViolation = "missing list exceeds 6"
+                return
+            }
+            if missing.isEmpty {
+                ackGroupCount += 1
+                confirmedThrough = Int(throughIndex)
+            }
+            acknowledgements.append(NiuBLEProjectionAcknowledgement(
+                sessionToken: sessionToken,
+                confirmedThroughIndex: throughIndex,
+                missingIndices: missing
+            ))
+        }
+    }
+
+    func reassembledMatchesExpected() -> Bool {
+        guard let descriptor, let metadata,
+              confirmedThrough == Int(descriptor.chunkCount) - 1,
+              metadata.byteLength == UInt32(expectedData.count) else { return false }
+        var output = Data()
+        for index in 0..<Int(descriptor.chunkCount) {
+            guard let chunk = chunks[UInt16(index)] else { return false }
+            output.append(chunk)
+        }
+        return output == expectedData
+    }
+}
+
+public enum NiuBLEProjectionLoopback {
+    public static let maximumFileBytes = 2 * 1024 * 1024
+    public static let maximumSteps = 10_000
+
+    public static func run(fileData: Data,
+                           width: UInt16,
+                           height: UInt16,
+                           mtu: Int,
+                           protocolVersion: Int,
+                           minimumFileBytes: Int,
+                           payloadLimit: Int?,
+                           chunkGroupSize: Int,
+                           busyTimeout: TimeInterval,
+                           simulateDropAt: UInt16? = nil) -> NiuBLEProjectionLoopbackResult {
+        let peer = NiuBLEProjectionLoopbackPeer(mtu: mtu,
+                                                protocolVersion: protocolVersion,
+                                                expectedData: fileData,
+                                                simulateDropAt: simulateDropAt)
+        let configuration = NiuBLEProjectionConfiguration(
+            minimumFileBytes: minimumFileBytes,
+            maximumFileBytes: maximumFileBytes,
+            chunkGroupSize: chunkGroupSize,
+            maxRetriesPerGroup: 3,
+            acknowledgementTimeout: max(0.1, busyTimeout),
+            maxPayloadBudget: payloadLimit.flatMap { $0 > 0 ? $0 : nil }
+        )
+        var error: NiuBLEProjectionError?
+        let sender: NiuBLEProjectionSender
+        do {
+            sender = try NiuBLEProjectionSender(transport: peer, configuration: configuration)
+        } catch let known as NiuBLEProjectionError {
+            return NiuBLEProjectionLoopbackResult(
+                completed: false, integrityVerified: false, byteCount: fileData.count,
+                chunkCount: 0, ackGroupCount: 0, retransmissionCount: 0,
+                simulatedDropIndex: nil, payloadBudget: 0, error: known
+            )
+        } catch {
+            return NiuBLEProjectionLoopbackResult(
+                completed: false, integrityVerified: false, byteCount: fileData.count,
+                chunkCount: 0, ackGroupCount: 0, retransmissionCount: 0,
+                simulatedDropIndex: nil, payloadBudget: 0, error: .invalidConfiguration
+            )
+        }
+
+        var now: TimeInterval = 0
+        var steps = 0
+        do {
+            try sender.begin(fileData: fileData,
+                             width: width,
+                             height: height,
+                             speedKmh: nil,
+                             now: now)
+            while sender.isActive, steps < maximumSteps {
+                while sender.isActive {
+                    guard steps < maximumSteps,
+                          let ack = peer.popAcknowledgement() else { break }
+                    do {
+                        try sender.receive(ack, now: now)
+                    } catch let known as NiuBLEProjectionError {
+                        error = known
+                        break
+                    } catch {
+                        error = .transportFailure
+                        break
+                    }
+                    steps += 1
+                }
+                if sender.isActive {
+                    now += max(0.1, busyTimeout)
+                    _ = sender.tick(now: now)
+                }
+                steps += 1
+            }
+        } catch let known as NiuBLEProjectionError {
+            error = known
+        } catch {
+            error = .transportFailure
+        }
+
+        if case .failed(let known) = sender.state {
+            error = known
+        }
+        let integrity = peer.reassembledMatchesExpected()
+        return NiuBLEProjectionLoopbackResult(
+            completed: sender.state == .completed,
+            integrityVerified: integrity,
+            byteCount: fileData.count,
+            chunkCount: Int(peer.transferDescriptor?.chunkCount ?? sender.lastTransferDescriptor?.chunkCount ?? 0),
+            ackGroupCount: peer.ackGroupCount,
+            retransmissionCount: peer.retransmissionCount,
+            simulatedDropIndex: peer.simulatedDropIndex,
+            payloadBudget: peer.transferDescriptor?.payloadBudget ?? 0,
+            error: error
+        )
     }
 }
 

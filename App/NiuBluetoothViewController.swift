@@ -19,6 +19,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let radioDetailsLabel = UILabel()
     private let niuSummaryLabel = UILabel()
     private let previewStack = UIStackView()
+    private let loopbackButton = UIButton(type: .system)
+    private let loopbackStatusLabel = UILabel()
 
     private var central: CBCentralManager?
     private var scanWorkItem: DispatchWorkItem?
@@ -43,9 +45,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var niuMatch: NiuBluetoothServiceMatch?
     private var characteristicPairStatus: NiuBluetoothCharacteristicPairStatus = .notChecked
     private var inferredProtocolVersion: Int?
+    private var controllerPhase: NiuBLEControllerPhase = .idle
     private var settings = NiuBluetoothSettings.load()
     private var isShowingSettings = false
     private var activeScanDeviceLimit = NiuBluetoothSettings().maximumDevices
+    private var previewFirstJPEGData: Data?
+    private var previewGeneration = 0
+    private var isLoopbackRunning = false
 
     private var maximumDevices: Int { activeScanDeviceLimit }
 
@@ -159,6 +165,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         settingsButton.layer.cornerRadius = 8
         settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         settingsButton.addAction(UIAction { [weak self] _ in self?.openSettings() }, for: .touchUpInside)
+
+        loopbackButton.setTitle(CWL("本地文件传输测试"), for: .normal)
+        loopbackButton.setTitleColor(.systemBlue, for: .normal)
+        loopbackButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        loopbackButton.layer.borderColor = UIColor.systemBlue.cgColor
+        loopbackButton.layer.borderWidth = 1
+        loopbackButton.layer.cornerRadius = 8
+        loopbackButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        loopbackButton.addAction(UIAction { [weak self] _ in self?.runLocalLoopback() }, for: .touchUpInside)
+
+        loopbackStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        loopbackStatusLabel.textColor = .secondaryLabel
+        loopbackStatusLabel.numberOfLines = 0
+        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：尚未运行（将模拟 1 片丢失）。")
 
         for list in [devicesStack, servicesStack, characteristicsStack, previewStack] {
             list.axis = .vertical
@@ -457,7 +477,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .complete: pair = CWL("已找到配套特征")
         case .missing: pair = CWL("缺少配套特征")
         }
-        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)")
+        let controller = NiuBLEControllerStateMapping.state(for: controllerPhase, authorizedSessionReady: false)
+        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n控制器：\(controller.title) · 仅 GATT 服务识别，未授权蓝牙投屏")
     }
 
     private func clearNIUDetection() {
@@ -480,6 +501,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectionEpoch += 1
         let epoch = connectionEpoch
         let timeout = TimeInterval(settings.connectTimeoutSeconds)
+        controllerPhase = .connecting
         clearNIUDetection()
         connectingPeripheral = peripheral
         peripheral.delegate = self
@@ -511,6 +533,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectingPeripheral = nil
         connectedPeripheral = peripheral
         peripheral.delegate = self
+        controllerPhase = .systemConnected
         servicesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         characteristicsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         servicesStack.addArrangedSubview(makePlaceholder(CWL("正在发现 GATT 服务…")))
@@ -530,6 +553,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem = nil
         let detail = error?.localizedDescription ?? CWL("未知错误")
         finishConnectionState()
+        controllerPhase = .error
         setStatus(CWL("连接失败：\(detail)"))
     }
 
@@ -583,6 +607,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectedPeripheral = nil
         selectedService = nil
         characteristics.removeAll()
+        controllerPhase = .disconnected
         clearNIUDetection()
         disconnectButton.isHidden = true
         clear(servicesStack)
@@ -627,6 +652,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             servicesStack.addArrangedSubview(button)
         }
         let match = NiuBluetoothServiceIdentifier.match(serviceUUIDs: services.map { $0.uuid.uuidString })
+        controllerPhase = match == nil ? .systemConnected : .serviceDetected
         updateNIUDetection(match)
         if let match,
            let service = services.first(where: { $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() }) {
@@ -750,6 +776,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectedPeripheral = nil
         selectedService = nil
         characteristics.removeAll()
+        controllerPhase = .disconnected
         clearNIUDetection()
         pendingScanRequest = false
     }
@@ -758,6 +785,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func buildOfflinePreview() {
         previewStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        previewGeneration += 1
+        isLoopbackRunning = false
+        previewFirstJPEGData = nil
+        loopbackButton.isEnabled = true
+        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：尚未运行（将模拟 1 片丢失）。")
         let current = settings
         guard let sample = sampleNavigationImage(width: current.jpegWidth, height: current.jpegHeight) else {
             previewStack.addArrangedSubview(makePlaceholder(CWL("无法生成示例导航图。")))
@@ -770,11 +802,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             ? "手动上限 \(current.payloadLimit)，有效 \(effectivePayload)"
             : "自动 \(effectivePayload)"
 
+        var isFirst = true
         for (caption, quality) in [(CWL("首帧"), current.firstJPEGQuality), (CWL("后续"), current.subsequentJPEGQuality)] {
             guard let data = sample.jpegData(compressionQuality: CGFloat(quality) / 100),
                   let image = UIImage(data: data) else {
                 previewStack.addArrangedSubview(makePlaceholder(CWL("\(caption) JPEG 生成失败。")))
                 continue
+            }
+            if isFirst {
+                previewFirstJPEGData = data
+                isFirst = false
             }
             let estimate = current.previewEstimate(byteCount: data.count, detectedVersion: inferredProtocolVersion)
             let container = UIStackView()
@@ -802,6 +839,56 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
         let note = makePlaceholder(CWL("以上为本地 JPEG 预览与传输估算，未发送任何蓝牙数据。手动协议、MTU、载荷或确认设置不会改变实际无线电 MTU 或车辆协议版本，也不写入任何蓝牙特征。"))
         previewStack.addArrangedSubview(note)
+        previewStack.addArrangedSubview(loopbackButton)
+        previewStack.addArrangedSubview(loopbackStatusLabel)
+    }
+
+    private func runLocalLoopback() {
+        guard !isLoopbackRunning else { return }
+        guard let data = previewFirstJPEGData else {
+            loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：没有可用的首帧 JPEG。")
+            return
+        }
+        let current = settings
+        if data.count < current.minimumImageLength {
+            loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：已跳过，JPEG \(data.count) 字节小于最小长度 \(current.minimumImageLength) 字节。")
+            return
+        }
+        let generation = previewGeneration
+        let version = current.resolvedProtocolVersion(detectedVersion: inferredProtocolVersion)
+        let dropIndex: UInt16? = data.isEmpty ? nil : 0
+        isLoopbackRunning = true
+        loopbackButton.isEnabled = false
+        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：正在传输 \(data.count) 字节…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = NiuBLEProjectionLoopback.run(
+                fileData: data,
+                width: UInt16(current.jpegWidth),
+                height: UInt16(current.jpegHeight),
+                mtu: current.mtu,
+                protocolVersion: version,
+                minimumFileBytes: current.minimumImageLength,
+                payloadLimit: current.payloadLimit > 0 ? current.payloadLimit : nil,
+                chunkGroupSize: current.ackGroupSize,
+                busyTimeout: TimeInterval(current.busyTimeoutMilliseconds) / 1000,
+                simulateDropAt: dropIndex
+            )
+            DispatchQueue.main.async {
+                guard let self, self.previewGeneration == generation else { return }
+                self.isLoopbackRunning = false
+                self.loopbackButton.isEnabled = true
+                self.loopbackStatusLabel.text = self.loopbackStatus(result)
+            }
+        }
+    }
+
+    private func loopbackStatus(_ result: NiuBLEProjectionLoopbackResult) -> String {
+        let drop = result.simulatedDropIndex.map { " · 模拟丢失 #\($0) 已重传" } ?? ""
+        if result.completed, result.integrityVerified {
+            return CWL("文件传输 · 仅本地回环：成功 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致\(drop)")
+        }
+        let reason = result.error.map { String(describing: $0) } ?? CWL("未完成或完整性不一致")
+        return CWL("文件传输 · 仅本地回环：失败 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性未通过 · \(reason)")
     }
 
     private func sampleNavigationImage(width: Int, height: Int) -> UIImage? {

@@ -549,6 +549,110 @@ struct NiuBLEProjectionSmoke {
             check(false, "non-finite timeout returned unexpected error")
         }
 
+        check(NiuBLEControllerStateMapping.state(for: .systemConnected,
+                                                 authorizedSessionReady: true) == .systemConnected,
+              "system connected never implies ready")
+        check(NiuBLEControllerStateMapping.state(for: .serviceDetected,
+                                                 authorizedSessionReady: false) == .serviceDetectedWaitingForAuthorizedSession,
+              "service detected waits for authorized session")
+        check(NiuBLEControllerStateMapping.state(for: .serviceDetected,
+                                                 authorizedSessionReady: true) == .ready,
+              "explicit ready session maps ready")
+        check(NiuBLEControllerStateMapping.state(for: .disconnected,
+                                                 authorizedSessionReady: true) == .disconnected,
+              "disconnect wins over stale readiness")
+
+        let loopbackPayload = syntheticPayload(count: 5000)
+        let normalLoopback = NiuBLEProjectionLoopback.run(
+            fileData: loopbackPayload, width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: nil
+        )
+        check(normalLoopback.completed && normalLoopback.integrityVerified,
+              "loopback normal transfer and integrity")
+        check(normalLoopback.chunkCount == 61 && normalLoopback.ackGroupCount == 3,
+              "loopback normal 61 chunks / 3 ACK groups including tail")
+        check(normalLoopback.retransmissionCount == 0 && normalLoopback.simulatedDropIndex == nil,
+              "loopback normal no retransmit")
+
+        let droppedLoopback = NiuBLEProjectionLoopback.run(
+            fileData: loopbackPayload, width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: 0
+        )
+        check(droppedLoopback.completed && droppedLoopback.integrityVerified,
+              "loopback one dropped chunk reassembles exactly")
+        check(droppedLoopback.simulatedDropIndex == 0 && droppedLoopback.retransmissionCount == 1,
+              "loopback deliberate loss retransmitted once")
+        check(droppedLoopback.ackGroupCount == 3,
+              "loopback selective retransmit does not add an ACK group")
+
+        let regressionLoopback = NiuBLEProjectionLoopback.run(
+            fileData: syntheticPayload(count: 12345), width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: 0
+        )
+        check(regressionLoopback.completed && regressionLoopback.integrityVerified,
+              "loopback 12345-byte regression completed with exact bytes")
+        check(regressionLoopback.chunkCount == 151 && regressionLoopback.ackGroupCount == 6,
+              "loopback 12345-byte regression counts 6 completed ACK groups")
+        check(regressionLoopback.retransmissionCount == 1 && regressionLoopback.simulatedDropIndex == 0,
+              "loopback 12345-byte regression retransmits dropped index 0 once")
+
+        let skippedLoopback = NiuBLEProjectionLoopback.run(
+            fileData: loopbackPayload, width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 6000,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: nil
+        )
+        check(!skippedLoopback.completed && !skippedLoopback.integrityVerified,
+              "loopback minimum skip reports no success")
+        check(skippedLoopback.error == .fileTooSmall(5000),
+              "loopback minimum skip error")
+
+        let manualCapLoopback = NiuBLEProjectionLoopback.run(
+            fileData: syntheticPayload(count: 500), width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: 20, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: nil
+        )
+        check(manualCapLoopback.completed && manualCapLoopback.integrityVerified
+                && manualCapLoopback.payloadBudget == 20,
+              "loopback manual payload cap")
+        let zeroMinimumLoopback = NiuBLEProjectionLoopback.run(
+            fileData: syntheticPayload(count: 10), width: 64, height: 64,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 0,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: nil
+        )
+        check(zeroMinimumLoopback.completed && zeroMinimumLoopback.integrityVerified,
+              "loopback minimum 0 allows non-empty file")
+
+        let invalidMissingPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let invalidMissingSender = try! NiuBLEProjectionSender(transport: invalidMissingPeer,
+                                                               configuration: configuration)
+        try! invalidMissingSender.begin(fileData: payload,
+                                        width: 345, height: 255,
+                                        speedKmh: nil, now: 0)
+        do {
+            try invalidMissingSender.receive(
+                NiuBLEProjectionAcknowledgement(sessionToken: invalidMissingPeer.sessionToken,
+                                                confirmedThroughIndex: 29,
+                                                missingIndices: [30]),
+                now: 0
+            )
+            check(false, "invalid missing index rejected")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .invalidMissingIndices, "invalid missing index rejected")
+        } catch {
+            check(false, "invalid missing index unexpected error")
+        }
+        check(invalidMissingSender.state == .failed(.invalidMissingIndices),
+              "invalid missing index fails closed")
+
         #if canImport(UIKit)
         let sourceSize = CGSize(width: 640, height: 480)
         let sourceFormat = UIGraphicsImageRendererFormat()

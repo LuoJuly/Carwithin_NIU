@@ -44,6 +44,16 @@ jobs:
             -o "$RUNNER_TEMP/niu-display-smoke"
           "$RUNNER_TEMP/niu-display-smoke"
 
+      - name: Run NIU BLE projection smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            App/NiuBLEProjection.swift \
+            Tools/NiuBLEProjectionSmoke.swift \
+            -o "$RUNNER_TEMP/niu-ble-smoke"
+          "$RUNNER_TEMP/niu-ble-smoke"
+
       - name: Build unsigned app
         shell: bash
         run: |
