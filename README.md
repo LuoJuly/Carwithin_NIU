@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
 
@@ -14,8 +14,8 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 | 平台 | 本分支发布包 | 选择文件 |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32（36）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
-| Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
+| iPhone | [iOS 1.5.32（36）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
+| Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
 > **2024 NXT Hyper 5 寸** 建议先试 800×336，再试 800×480。先用默认的倒计数分片和 CRC16。改装车请按实际仪表选择，仍需实车验证。
 
@@ -42,6 +42,8 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 选择小牛输出后，打开「小牛蓝牙连接」，允许扫描并点选自己的仪表。连接成功后可以查看设备公布的 GATT 服务并手动断开。设备名称可能重复，请核对短标识。退出此页面会断开本次连接。
 
+**实车通知**　停车后连接自己的仪表，确认收发特征匹配，再点「开启通知」。页面只统计收到的通知包数和字节数。完成后点「停止通知」。收到通知能确认仪表向手机发过数据，无法据此判断它是否支持接收导航图片。
+
 无需扫描即可打开「蓝牙参数」。16 项参数可分别修改，点「保存」后下次启动仍会保留。取消会放弃修改，恢复默认也需保存。
 
 | 分组 | 可单独调整的参数 | 生效范围 |
@@ -50,11 +52,11 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 | 导航图片 | 宽、高、首帧 JPEG 质量、后续 JPEG 质量、最小文件长度、低速间隔、高速间隔、忙碌超时 | 本地样例和刷新时机估算 |
 | 传输 | 协议版本、MTU、分片载荷上限、每组确认片数 | 估算分片数和确认次数 |
 
-**本地仪表（源码版）**　连接后，确认小牛服务和配套特征齐全，再点「记住当前仪表」。下次扫描可点标有「已记住」的设备重连。每台手机只保留一份档案，保存设备标识的摘要、推断的协议版本和手选的导航能力。更换仪表时请点替换，或先点「忘记仪表」。手选能力只供本机提示，不能证明车辆支持该功能。
+**本地仪表**　连接后，确认小牛服务和配套特征齐全，再点「记住当前仪表」。下次扫描可点标有「已记住」的设备重连。每台手机只保留一份档案，保存设备标识的摘要、推断的协议版本和手选的导航能力。更换仪表时请点替换，或先点「忘记仪表」。手选能力只供本机提示，不能证明车辆支持该功能。
 
 客户端按服务 UUID 推断协议版本 10、20 或 21。预览和本地文件测试优先采用手动指定的版本，自动模式优先用本次检测值。未连接时可使用已保存档案，无可用值时以 21 为例。默认样图是 345×255 JPEG。手动修改预览参数不会改变真实 MTU 或设备协议。Wi-Fi 投屏无需先连接蓝牙。
 
-在导航图片预览中点「本地文件传输测试」，手机会用样例 JPEG 模拟丢失一片、请求补发、重组图片，并逐字节比较结果。即使通过测试，也只能确认手机内的收发逻辑。实车连接页仍只检查 GATT 服务，未接入可用的车辆文件会话。
+在导航图片预览中点「本地文件传输测试」，手机会用样例 JPEG 模拟丢失一片、请求补发、重组图片，并逐字节比较结果。即使通过测试，也只能确认手机内的收发逻辑。当前版本没有可用的车辆授权会话，无法通过蓝牙把图片发到仪表。实车投屏请继续使用 Wi-Fi。
 
 ## 两端的小牛投屏设置
 

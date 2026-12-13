@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 
 #if canImport(UIKit)
 import UIKit
@@ -12,10 +13,10 @@ import UIKit
 // peer) that reports its own session, MTU, protocol version and connection
 // state. No code here pretends to be connected.
 //
-// Only the navigation-image metadata bytes and the zero-indexed JPEG chunk
-// payload bytes are asserted by the static analysis. The other enum cases are
-// semantic messages for a future authorized transport; they are not invented
-// wire commands.
+// Only the navigation-image file-info/metadata bytes, the zero-indexed JPEG
+// chunk payloads, and the verified INNER ACK data-field codec are asserted by
+// the static analysis. The other enum cases are semantic messages for a future
+// authorized transport; they are not invented wire commands.
 
 public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
     case notConnected
@@ -89,6 +90,239 @@ public struct NiuBLEProjectionMetadata: Equatable {
         data.append(UInt8(0))
         data.append(UInt8(0))
         return data
+    }
+}
+
+/// Canonical navigation file info: one type byte 0x01 followed by the unchanged
+/// 12-byte big-endian metadata. This is only a local description; it is not a
+/// GATT frame and does not imply an authorized vehicle session.
+public struct NiuBLEProjectionFileInfo: Equatable {
+    public static let kind: UInt8 = 0x01
+    public static let encodedLength = 1 + NiuBLEProjectionMetadata.encodedLength
+
+    public let metadata: NiuBLEProjectionMetadata
+
+    public init(metadata: NiuBLEProjectionMetadata) {
+        self.metadata = metadata
+    }
+
+    public init(width: UInt16, height: UInt16, byteLength: UInt32) throws {
+        self.metadata = try NiuBLEProjectionMetadata(width: width,
+                                                     height: height,
+                                                     byteLength: byteLength)
+    }
+
+    /// Strict decoder for the local 13-byte form. Rejects wrong kind, wrong
+    /// length, zero dimensions and non-canonical metadata flags.
+    public init?(encoded: Data) {
+        let bytes = Data(encoded)
+        guard bytes.count == NiuBLEProjectionFileInfo.encodedLength,
+              bytes[0] == NiuBLEProjectionFileInfo.kind else { return nil }
+        let width = bytes.readBigEndianUInt16(at: 1)
+        let height = bytes.readBigEndianUInt16(at: 3)
+        let byteLength = bytes.readBigEndianUInt32(at: 5)
+        let flag = bytes.readBigEndianUInt16(at: 9)
+        guard width > 0, height > 0, flag == 1, bytes[11] == 0, bytes[12] == 0,
+              let metadata = try? NiuBLEProjectionMetadata(width: width,
+                                                           height: height,
+                                                           byteLength: byteLength) else {
+            return nil
+        }
+        self.metadata = metadata
+    }
+
+    public var encoded: Data {
+        var data = Data(capacity: NiuBLEProjectionFileInfo.encodedLength)
+        data.append(NiuBLEProjectionFileInfo.kind)
+        data.append(metadata.encoded)
+        return data
+    }
+}
+
+/// Status byte of the verified INNER ACK data field, never a raw GATT frame.
+public enum NiuBLEProjectionInnerAckStatus: UInt8, Equatable, Sendable {
+    case success = 0x00
+    case missing = 0x01
+    case checksum = 0x02
+    case unstable = 0x03
+    case wrongSequence = 0x04
+}
+
+public struct NiuBLEProjectionInnerAck: Equatable, Sendable {
+    /// Normal group portion: status + count + six big-endian UInt16 slots.
+    public static let groupLength = 14
+    /// Echoed UInt32 index at the front of the verified INNER ACK data field.
+    public static let echoedIndexLength = 4
+    public static let encodedLength = echoedIndexLength + groupLength
+    public static let maximumMissingCount = 6
+
+    public let echoedIndex: UInt32
+    public let status: NiuBLEProjectionInnerAckStatus
+    public let missingIndices: [UInt16]
+
+    public init(echoedIndex: UInt32,
+                status: NiuBLEProjectionInnerAckStatus,
+                missingIndices: [UInt16] = []) {
+        self.echoedIndex = echoedIndex
+        self.status = status
+        self.missingIndices = missingIndices
+    }
+
+    /// Bridges a decoded, verified ACK to the existing semantic sender input.
+    /// Raw notifications must be decoded first; they are never semantic ACKs by
+    /// themselves.
+    public func semanticAcknowledgement(sessionToken: UInt32,
+                                        confirmedThroughIndex: UInt16) -> NiuBLEProjectionAcknowledgement {
+        NiuBLEProjectionAcknowledgement(sessionToken: sessionToken,
+                                        confirmedThroughIndex: confirmedThroughIndex,
+                                        missingIndices: missingIndices)
+    }
+}
+
+public enum NiuBLEProjectionInnerAckError: Error, Equatable, CustomStringConvertible {
+    case invalidLength(Int)
+    case staleEchoedIndex(expected: UInt32, received: UInt32)
+    case invalidMissingCount(Int)
+    case duplicateMissingIndex(UInt16)
+    case missingIndexOutOfWindow(UInt16)
+    case checksumFailure
+    case unstable
+    case wrongSequence
+    case unknownStatus(UInt8)
+
+    public var description: String {
+        switch self {
+        case .invalidLength(let count): return "INNER ACK length \(count) is invalid"
+        case .staleEchoedIndex(let expected, let received):
+            return "INNER ACK echoed index \(received), expected \(expected)"
+        case .invalidMissingCount(let count): return "INNER ACK missing count \(count) is invalid"
+        case .duplicateMissingIndex(let index): return "INNER ACK duplicate missing index \(index)"
+        case .missingIndexOutOfWindow(let index): return "INNER ACK missing index \(index) is outside the group"
+        case .checksumFailure: return "INNER ACK reports a checksum failure"
+        case .unstable: return "INNER ACK reports an unstable link"
+        case .wrongSequence: return "INNER ACK reports a wrong sequence"
+        case .unknownStatus(let status): return "INNER ACK status \(status) is unknown"
+        }
+    }
+}
+
+/// Decodes only the verified INNER ACK data field. It deliberately has no raw
+/// GATT parser: callers must strip and validate their own outer framing first.
+public enum NiuBLEProjectionInnerAckCodec {
+    public static func encode(echoedIndex: UInt32,
+                              status: NiuBLEProjectionInnerAckStatus,
+                              missingIndices: [UInt16] = []) throws -> Data {
+        let bytes: Data
+        switch status {
+        case .success:
+            guard missingIndices.isEmpty else {
+                throw NiuBLEProjectionInnerAckError.invalidMissingCount(missingIndices.count)
+            }
+            bytes = encodeGroup(status: status, missingIndices: [])
+        case .missing:
+            guard (1...NiuBLEProjectionInnerAck.maximumMissingCount).contains(missingIndices.count) else {
+                throw NiuBLEProjectionInnerAckError.invalidMissingCount(missingIndices.count)
+            }
+            guard Set(missingIndices).count == missingIndices.count else {
+                throw NiuBLEProjectionInnerAckError.duplicateMissingIndex(
+                    missingIndices.first { index in
+                        missingIndices.filter { $0 == index }.count > 1
+                    } ?? 0
+                )
+            }
+            bytes = encodeGroup(status: status, missingIndices: missingIndices)
+        case .checksum:
+            throw NiuBLEProjectionInnerAckError.checksumFailure
+        case .unstable:
+            throw NiuBLEProjectionInnerAckError.unstable
+        case .wrongSequence:
+            throw NiuBLEProjectionInnerAckError.wrongSequence
+        }
+        var data = Data(capacity: NiuBLEProjectionInnerAck.encodedLength)
+        data.appendBigEndian(echoedIndex)
+        data.append(bytes)
+        return data
+    }
+
+    /// Decode a 14-byte normal group when the caller has already validated the
+    /// echoed UInt32 index separately.
+    public static func decodeGroup(_ data: Data,
+                                   group: ClosedRange<UInt16>) throws -> (status: NiuBLEProjectionInnerAckStatus,
+                                                                          missingIndices: [UInt16]) {
+        let bytes = Data(data)
+        guard bytes.count == NiuBLEProjectionInnerAck.groupLength else {
+            throw NiuBLEProjectionInnerAckError.invalidLength(bytes.count)
+        }
+        let rawStatus = bytes[0]
+        let count = Int(bytes[1])
+        guard let status = NiuBLEProjectionInnerAckStatus(rawValue: rawStatus) else {
+            throw NiuBLEProjectionInnerAckError.unknownStatus(rawStatus)
+        }
+        switch status {
+        case .success:
+            guard count == 0 else {
+                throw NiuBLEProjectionInnerAckError.invalidMissingCount(count)
+            }
+            return (.success, [])
+        case .missing:
+            guard (1...NiuBLEProjectionInnerAck.maximumMissingCount).contains(count) else {
+                throw NiuBLEProjectionInnerAckError.invalidMissingCount(count)
+            }
+            var missing: [UInt16] = []
+            var seen = Set<UInt16>()
+            for slot in 0..<count {
+                let index = bytes.readBigEndianUInt16(at: 2 + slot * 2)
+                guard group.contains(index) else {
+                    throw NiuBLEProjectionInnerAckError.missingIndexOutOfWindow(index)
+                }
+                guard seen.insert(index).inserted else {
+                    throw NiuBLEProjectionInnerAckError.duplicateMissingIndex(index)
+                }
+                missing.append(index)
+            }
+            return (.missing, missing)
+        case .checksum:
+            throw NiuBLEProjectionInnerAckError.checksumFailure
+        case .unstable:
+            throw NiuBLEProjectionInnerAckError.unstable
+        case .wrongSequence:
+            throw NiuBLEProjectionInnerAckError.wrongSequence
+        }
+    }
+
+    /// Decode the complete verified INNER ACK data field: echoed UInt32 index +
+    /// 14-byte normal group. The expected index must be supplied by the caller
+    /// from its own in-flight request; it is never guessed here.
+    public static func decode(_ data: Data,
+                              expectedEchoedIndex: UInt32,
+                              group: ClosedRange<UInt16>) throws -> NiuBLEProjectionInnerAck {
+        let bytes = Data(data)
+        guard bytes.count == NiuBLEProjectionInnerAck.encodedLength else {
+            throw NiuBLEProjectionInnerAckError.invalidLength(bytes.count)
+        }
+        let echoedIndex = bytes.readBigEndianUInt32(at: 0)
+        guard echoedIndex == expectedEchoedIndex else {
+            throw NiuBLEProjectionInnerAckError.staleEchoedIndex(expected: expectedEchoedIndex,
+                                                                  received: echoedIndex)
+        }
+        let groupBytes = bytes.subdata(in: NiuBLEProjectionInnerAck.echoedIndexLength
+                                       ..< NiuBLEProjectionInnerAck.encodedLength)
+        let decoded = try decodeGroup(groupBytes, group: group)
+        return NiuBLEProjectionInnerAck(echoedIndex: echoedIndex,
+                                        status: decoded.status,
+                                        missingIndices: decoded.missingIndices)
+    }
+
+    private static func encodeGroup(status: NiuBLEProjectionInnerAckStatus,
+                                    missingIndices: [UInt16]) -> Data {
+        var bytes = Data(capacity: NiuBLEProjectionInnerAck.groupLength)
+        bytes.append(status.rawValue)
+        bytes.append(UInt8(missingIndices.count))
+        for slot in 0..<NiuBLEProjectionInnerAck.maximumMissingCount {
+            let index = slot < missingIndices.count ? missingIndices[slot] : 0
+            bytes.appendBigEndian(index)
+        }
+        return bytes
     }
 }
 
@@ -171,6 +405,11 @@ public struct NiuBLEProjectionTransferDescriptor: Equatable {
         self.payloadBudget = payloadBudget
         self.checksumType = checksumType
         self.checksumValue = checksumValue
+    }
+
+    /// Canonical local 13-byte navigation file info for this descriptor.
+    public var fileInfo: NiuBLEProjectionFileInfo {
+        NiuBLEProjectionFileInfo(metadata: metadata)
     }
 }
 
@@ -285,6 +524,277 @@ public final class NiuBLEProjectionAuthorizedSessionTransport: NiuBLEProjectionT
 
     public func send(_ message: NiuBLEProjectionMessage) throws {
         try session.send(message)
+    }
+}
+
+/// An explicitly injected, already-authorized navigation-only channel. There is
+/// no default provider, no generic byte-send API, and no packet builder here.
+/// Implementations must own real device/connection identity and a verified
+/// navigation-only encoder.
+protocol NiuBLEProjectionNavigationChannel: AnyObject {
+    var connectionGeneration: UInt32 { get }
+    var isReady: Bool { get }
+    var protocolVersion: Int { get }
+    /// Negotiated ATT MTU supplied by the authorized adapter; never inferred
+    /// from the observed write limit.
+    var mtu: Int { get }
+    /// `maximumWriteValueLength(for: .withResponse)` observed at bind time.
+    var maximumWriteLength: Int { get }
+    /// Encode one semantic navigation message with the injected authorized codec.
+    func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data
+    /// Start exactly one acknowledged characteristic write. The completion must
+    /// be called exactly once, from any queue.
+    func writeNavigationFrame(_ frame: Data, completion: @escaping (Result<Void, Error>) -> Void)
+}
+
+enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringConvertible {
+    case staleConnection
+    case notReady
+    case invalidFrame
+    case writeLimitExceeded(limit: Int)
+    case queueFull
+    case timedOut
+    case writeFailed
+    case closed
+
+    var description: String {
+        switch self {
+        case .staleConnection: return "navigation connection generation changed"
+        case .notReady: return "authorized navigation channel is not ready"
+        case .invalidFrame: return "authorized encoder produced an empty frame"
+        case .writeLimitExceeded(let limit): return "frame exceeds observed write limit \(limit)"
+        case .queueFull: return "navigation write queue is full"
+        case .timedOut: return "navigation write timed out"
+        case .writeFailed: return "navigation write failed"
+        case .closed: return "navigation transport is closed"
+        }
+    }
+}
+
+/// Small internal transport for a future authorized navigation-only adapter.
+/// It serializes acknowledged writes, binds to the live connection generation,
+/// checks the observed write limit, fails closed on timeout or disconnect, and
+/// only forwards ephemeral notifications for the active generation. It is never
+/// constructed by the app UI and has no default channel or encoder.
+final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
+    enum State: Equatable {
+        case idle
+        case writing
+        case failed(NiuBLEProjectionNavigationTransportError)
+        case closed
+    }
+
+    private let channel: NiuBLEProjectionNavigationChannel
+    private let boundGeneration: UInt32
+    private let boundMaximumWriteLength: Int
+    private let timeout: TimeInterval
+    private let maximumQueuedFrames: Int
+    private let lock = NSLock()
+    private let timeoutQueue = DispatchQueue(label: "carkit.niu.navigation.timeout")
+    private var pendingFrames: [Data] = []
+    private var writeInFlight = false
+    private var writeToken: UInt64 = 0
+    private var currentState: State = .idle
+    private var notificationObserver: ((Data) -> Void)?
+
+    init(channel: NiuBLEProjectionNavigationChannel,
+         timeout: TimeInterval = 5,
+         maximumQueuedFrames: Int = 256) {
+        precondition(timeout > 0 && timeout.isFinite)
+        precondition(maximumQueuedFrames > 0)
+        self.channel = channel
+        self.boundGeneration = channel.connectionGeneration
+        self.boundMaximumWriteLength = channel.maximumWriteLength
+        self.timeout = timeout
+        self.maximumQueuedFrames = maximumQueuedFrames
+    }
+
+    var sessionToken: UInt32 { boundGeneration }
+    var mtu: Int { channel.mtu }
+    var protocolVersion: Int { channel.protocolVersion }
+    var observedMaximumWriteLength: Int { boundMaximumWriteLength }
+
+    var isConnected: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isHealthyLocked()
+    }
+
+    var state: State {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentState
+    }
+
+    var pendingWriteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingFrames.count
+    }
+
+    func setNotificationObserver(_ observer: ((Data) -> Void)?) {
+        lock.lock()
+        notificationObserver = observer
+        lock.unlock()
+    }
+
+    func send(_ message: NiuBLEProjectionMessage) throws {
+        let frame = try channel.encodeNavigationFrame(message)
+        guard !frame.isEmpty else {
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+
+        var startWrite = false
+        lock.lock()
+        switch currentState {
+        case .closed:
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.closed
+        case .failed(let error):
+            lock.unlock()
+            throw error
+        case .idle, .writing:
+            break
+        }
+        guard channel.isReady, channel.connectionGeneration == boundGeneration else {
+            let error = NiuBLEProjectionNavigationTransportError.staleConnection
+            failLocked(error)
+            lock.unlock()
+            throw error
+        }
+        let writeLimit = min(boundMaximumWriteLength, channel.maximumWriteLength)
+        guard writeLimit > 0, frame.count <= writeLimit else {
+            let error = NiuBLEProjectionNavigationTransportError.writeLimitExceeded(
+                limit: max(0, writeLimit)
+            )
+            failLocked(error)
+            lock.unlock()
+            throw error
+        }
+        guard pendingFrames.count < maximumQueuedFrames else {
+            let error = NiuBLEProjectionNavigationTransportError.queueFull
+            failLocked(error)
+            lock.unlock()
+            throw error
+        }
+        pendingFrames.append(frame)
+        startWrite = !writeInFlight
+        lock.unlock()
+
+        if startWrite {
+            startNextWrite()
+        }
+    }
+
+    /// Only a notification carrying the bound, live generation reaches the
+    /// observer. The payload is not parsed or promoted to a semantic ACK here.
+    func deliverNotification(_ data: Data, generation: UInt32) {
+        lock.lock()
+        guard generation == boundGeneration,
+              isHealthyLocked(),
+              let observer = notificationObserver else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        observer(data)
+    }
+
+    func invalidate() {
+        lock.lock()
+        currentState = .closed
+        writeInFlight = false
+        pendingFrames.removeAll()
+        notificationObserver = nil
+        lock.unlock()
+    }
+
+    private func isHealthyLocked() -> Bool {
+        switch currentState {
+        case .closed, .failed:
+            return false
+        case .idle, .writing:
+            return channel.isReady && channel.connectionGeneration == boundGeneration
+        }
+    }
+
+    private func failLocked(_ error: NiuBLEProjectionNavigationTransportError) {
+        currentState = .failed(error)
+        writeInFlight = false
+        pendingFrames.removeAll()
+    }
+
+    private func startNextWrite() {
+        var frame: Data?
+        var token: UInt64 = 0
+        lock.lock()
+        guard !writeInFlight, !pendingFrames.isEmpty else {
+            lock.unlock()
+            return
+        }
+        switch currentState {
+        case .closed, .failed:
+            lock.unlock()
+            return
+        case .idle, .writing:
+            break
+        }
+        guard channel.isReady, channel.connectionGeneration == boundGeneration else {
+            failLocked(.staleConnection)
+            lock.unlock()
+            return
+        }
+        let writeLimit = min(boundMaximumWriteLength, channel.maximumWriteLength)
+        guard writeLimit > 0, pendingFrames[0].count <= writeLimit else {
+            failLocked(.writeLimitExceeded(limit: max(0, writeLimit)))
+            lock.unlock()
+            return
+        }
+        frame = pendingFrames.removeFirst()
+        writeInFlight = true
+        writeToken &+= 1
+        token = writeToken
+        currentState = .writing
+        lock.unlock()
+
+        guard let frame else { return }
+        timeoutQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            self?.timedOut(token: token)
+        }
+        channel.writeNavigationFrame(frame) { [weak self] result in
+            self?.complete(token: token, result: result)
+        }
+    }
+
+    private func complete(token: UInt64, result: Result<Void, Error>) {
+        var continueWriting = false
+        lock.lock()
+        guard writeInFlight, writeToken == token else {
+            lock.unlock()
+            return
+        }
+        writeInFlight = false
+        switch result {
+        case .success:
+            currentState = .idle
+            continueWriting = !pendingFrames.isEmpty
+        case .failure:
+            failLocked(.writeFailed)
+        }
+        lock.unlock()
+        if continueWriting {
+            startNextWrite()
+        }
+    }
+
+    private func timedOut(token: UInt64) {
+        lock.lock()
+        guard writeInFlight, writeToken == token else {
+            lock.unlock()
+            return
+        }
+        failLocked(.timedOut)
+        lock.unlock()
     }
 }
 
@@ -723,6 +1233,8 @@ public struct NiuBLEProjectionLoopbackResult: Equatable {
     public let simulatedDropIndex: UInt16?
     public let payloadBudget: Int
     public let error: NiuBLEProjectionError?
+    public let fileInfoVerified: Bool
+    public let decodedAcknowledgementCount: Int
 
     public init(completed: Bool,
                 integrityVerified: Bool,
@@ -732,7 +1244,9 @@ public struct NiuBLEProjectionLoopbackResult: Equatable {
                 retransmissionCount: Int,
                 simulatedDropIndex: UInt16?,
                 payloadBudget: Int,
-                error: NiuBLEProjectionError?) {
+                error: NiuBLEProjectionError?,
+                fileInfoVerified: Bool = false,
+                decodedAcknowledgementCount: Int = 0) {
         self.completed = completed
         self.integrityVerified = integrityVerified
         self.byteCount = byteCount
@@ -742,6 +1256,8 @@ public struct NiuBLEProjectionLoopbackResult: Equatable {
         self.simulatedDropIndex = simulatedDropIndex
         self.payloadBudget = payloadBudget
         self.error = error
+        self.fileInfoVerified = fileInfoVerified
+        self.decodedAcknowledgementCount = decodedAcknowledgementCount
     }
 }
 
@@ -759,14 +1275,23 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
     private var metadata: NiuBLEProjectionMetadata?
     private var chunks: [UInt16: Data] = [:]
     private var seenIndices: Set<UInt16> = []
+    private struct PendingAcknowledgement {
+        let data: Data
+        let throughIndex: UInt16
+        let group: ClosedRange<UInt16>
+    }
+
     private var confirmedThrough: Int?
     private var dropped = false
-    private var acknowledgements: [NiuBLEProjectionAcknowledgement] = []
+    private var acknowledgementPackets: [PendingAcknowledgement] = []
 
     private(set) var ackGroupCount = 0
     private(set) var retransmissionCount = 0
     private(set) var simulatedDropIndex: UInt16?
     private(set) var protocolViolation: String?
+    private(set) var navigationFileInfo: NiuBLEProjectionFileInfo?
+    private(set) var fileInfoVerified = false
+    private(set) var decodedAcknowledgementCount = 0
 
     init(sessionToken: UInt32 = 0x4E49_5501,
          mtu: Int,
@@ -780,8 +1305,31 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
         self.simulateDropAt = simulateDropAt
     }
 
+    /// The loopback stores encoded INNER ACK bytes, not pre-built semantic ACKs.
+    /// Each pop decodes the verified data field before handing it to the sender.
     func popAcknowledgement() -> NiuBLEProjectionAcknowledgement? {
-        acknowledgements.isEmpty ? nil : acknowledgements.removeFirst()
+        guard !acknowledgementPackets.isEmpty else { return nil }
+        let packet = acknowledgementPackets.removeFirst()
+        do {
+            let decoded = try NiuBLEProjectionInnerAckCodec.decode(
+                packet.data,
+                expectedEchoedIndex: UInt32(packet.throughIndex),
+                group: packet.group
+            )
+            decodedAcknowledgementCount += 1
+            return decoded.semanticAcknowledgement(
+                sessionToken: sessionToken,
+                confirmedThroughIndex: packet.throughIndex
+            )
+        } catch let error as NiuBLEProjectionInnerAckError {
+            protocolViolation = "INNER ACK decode failed: \(error)"
+            acknowledgementPackets.removeAll()
+            return nil
+        } catch {
+            protocolViolation = "INNER ACK decode failed"
+            acknowledgementPackets.removeAll()
+            return nil
+        }
     }
 
     var transferDescriptor: NiuBLEProjectionTransferDescriptor? { descriptor }
@@ -795,11 +1343,17 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
             seenIndices.removeAll()
             confirmedThrough = nil
             dropped = false
-            acknowledgements.removeAll()
+            acknowledgementPackets.removeAll()
             ackGroupCount = 0
             retransmissionCount = 0
             simulatedDropIndex = nil
             protocolViolation = nil
+            decodedAcknowledgementCount = 0
+            navigationFileInfo = NiuBLEProjectionFileInfo(encoded: value.fileInfo.encoded)
+            fileInfoVerified = navigationFileInfo == value.fileInfo
+            if !fileInfoVerified {
+                protocolViolation = "canonical navigation file info did not round-trip"
+            }
         case .metadata(let value):
             guard let descriptor else {
                 protocolViolation = "metadata before transfer start"
@@ -807,6 +1361,10 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
             }
             guard value == descriptor.metadata else {
                 protocolViolation = "metadata does not match transfer start"
+                return
+            }
+            guard NiuBLEProjectionFileInfo(metadata: value) == navigationFileInfo else {
+                protocolViolation = "metadata does not match navigation file info"
                 return
             }
             metadata = value
@@ -861,11 +1419,20 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
                 ackGroupCount += 1
                 confirmedThrough = Int(throughIndex)
             }
-            acknowledgements.append(NiuBLEProjectionAcknowledgement(
-                sessionToken: sessionToken,
-                confirmedThroughIndex: throughIndex,
-                missingIndices: missing
-            ))
+            do {
+                let packet = try NiuBLEProjectionInnerAckCodec.encode(
+                    echoedIndex: UInt32(throughIndex),
+                    status: missing.isEmpty ? .success : .missing,
+                    missingIndices: missing
+                )
+                acknowledgementPackets.append(PendingAcknowledgement(
+                    data: packet,
+                    throughIndex: throughIndex,
+                    group: UInt16(start)...throughIndex
+                ))
+            } catch {
+                protocolViolation = "INNER ACK encode failed"
+            }
         }
     }
 
@@ -974,7 +1541,9 @@ public enum NiuBLEProjectionLoopback {
             retransmissionCount: peer.retransmissionCount,
             simulatedDropIndex: peer.simulatedDropIndex,
             payloadBudget: peer.transferDescriptor?.payloadBudget ?? 0,
-            error: loopbackError
+            error: loopbackError,
+            fileInfoVerified: peer.fileInfoVerified,
+            decodedAcknowledgementCount: peer.decodedAcknowledgementCount
         )
     }
 }
@@ -1034,5 +1603,17 @@ private extension Data {
         append(UInt8(truncatingIfNeeded: value >> 16))
         append(UInt8(truncatingIfNeeded: value >> 8))
         append(UInt8(truncatingIfNeeded: value))
+    }
+
+    /// These readers require a zero-based normalized Data instance.
+    func readBigEndianUInt16(at offset: Int) -> UInt16 {
+        UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
+    }
+
+    func readBigEndianUInt32(at offset: Int) -> UInt32 {
+        UInt32(self[offset]) << 24
+            | UInt32(self[offset + 1]) << 16
+            | UInt32(self[offset + 2]) << 8
+            | UInt32(self[offset + 3])
     }
 }

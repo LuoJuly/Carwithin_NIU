@@ -22,13 +22,15 @@ struct NiuDisplaySmoke {
         presetDefaults()
         independentSettings(defaults)
         bluetoothServiceIdentification()
+        bluetoothCharacteristicRoles()
+        navigationBindingValidator()
         bluetoothSettings()
         localDashboardProfile()
         spsEditing()
         autoRefreshSchedule()
         packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -253,6 +255,154 @@ struct NiuDisplaySmoke {
                 "8ec94e32-f315-4f60-9fb8-838830daea51"
             ]
         ) == .missing, "wrong characteristic suffix must be missing")
+    }
+
+    /// Exact notify/TX role resolution: unique service and UUIDs, required properties,
+    /// duplicate/unrelated rejection and separate no-response capability.
+    private static func bluetoothCharacteristicRoles() {
+        let prefix = "8ec94e30-f315-4f60-9fb8-838830da"
+        let suffix = "ea52"
+        guard let match = NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)\(suffix)"]) else {
+            preconditionFailure("role match")
+        }
+        let notifyUUID = match.characteristicUUIDs[0]
+        let transmitUUID = match.characteristicUUIDs[1]
+        let wrongNotifyUUID = "8ec94e31-f315-4f60-9fb8-838830daea51"
+        let unrelatedUUID = "8ec94e33-f315-4f60-9fb8-838830da\(suffix)"
+
+        func descriptor(_ uuid: String,
+                        _ properties: NiuBLECharacteristicProperties) -> NiuBLECharacteristicDescriptor {
+            NiuBLECharacteristicDescriptor(uuid: uuid, properties: properties)
+        }
+
+        let resolved = NiuBLECharacteristicRoleResolver.resolve(
+            match: match,
+            exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID.uppercased(), .notify),
+                descriptor(transmitUUID, .write.union(.writeWithoutResponse)),
+                descriptor(unrelatedUUID, .notify)
+            ]
+        )
+        precondition(resolved.roles?.notifyUUID == notifyUUID)
+        precondition(resolved.roles?.transmitUUID == transmitUUID)
+        precondition(resolved.roles?.isSubscribable == true)
+        precondition(resolved.roles?.isAcknowledgedWriteAvailable == true)
+        precondition(resolved.roles?.isTransmitAvailable == true)
+
+        let withoutResponse = NiuBLECharacteristicRoleResolver.resolve(
+            match: match,
+            exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID, .notify),
+                descriptor(transmitUUID, .writeWithoutResponse)
+            ]
+        )
+        precondition(withoutResponse.roles?.transmitSupportsWrite == false)
+        precondition(withoutResponse.roles?.transmitSupportsWriteWithoutResponse == true)
+        precondition(withoutResponse.roles?.isTransmitAvailable == true)
+        precondition(withoutResponse.roles?.isAcknowledgedWriteAvailable == false)
+
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [descriptor(transmitUUID, .write)]
+        ) == .unavailable(.missingNotify))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID, .notify),
+                descriptor(notifyUUID, .notify),
+                descriptor(transmitUUID, .write)
+            ]
+        ) == .unavailable(.ambiguousNotify(2)))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID, .read),
+                descriptor(transmitUUID, .write)
+            ]
+        ) == .unavailable(.notifyPropertyMissing))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [descriptor(notifyUUID, .notify)]
+        ) == .unavailable(.missingTransmit))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID, .notify),
+                descriptor(transmitUUID, .write),
+                descriptor(transmitUUID, .write)
+            ]
+        ) == .unavailable(.ambiguousTransmit(2)))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [
+                descriptor(notifyUUID, .notify),
+                descriptor(transmitUUID, .read)
+            ]
+        ) == .unavailable(.transmitPropertyMissing))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 1,
+            characteristics: [
+                descriptor(wrongNotifyUUID, .notify),
+                descriptor(transmitUUID, .write)
+            ]
+        ) == .unavailable(.missingNotify))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 2,
+            characteristics: [
+                descriptor(notifyUUID, .notify),
+                descriptor(transmitUUID, .write)
+            ]
+        ) == .unavailable(.ambiguousService(2)))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: match, exactServiceCount: 0,
+            characteristics: []
+        ) == .unavailable(.serviceMissing))
+        precondition(NiuBLECharacteristicRoleResolver.resolve(
+            match: nil, exactServiceCount: 1,
+            characteristics: []
+        ) == .unavailable(.serviceMissing))
+    }
+
+    /// Explicit provider binding: readiness, peer, live epoch, protocol and MTU
+    /// must all match; a writable observed limit must exist.
+    private static func navigationBindingValidator() {
+        guard let peer = UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
+              let otherPeer = UUID(uuidString: "00000000-0000-0000-0000-000000000002") else {
+            preconditionFailure("binding UUIDs")
+        }
+
+        func ready(providerPeer: UUID,
+                   providerReady: Bool = true,
+                   providerEpoch: Int = 3,
+                   providerProtocolVersion: Int = 21,
+                   providerMTU: Int = 100,
+                   maximumWriteLength: Int = 1) -> Bool {
+            NiuBLENavigationBindingValidator.isReady(
+                providerReady: providerReady,
+                providerPeer: providerPeer,
+                providerEpoch: providerEpoch,
+                providerProtocolVersion: providerProtocolVersion,
+                providerMTU: providerMTU,
+                expectedPeer: peer,
+                expectedEpoch: 3,
+                expectedProtocolVersion: 21,
+                maximumWriteLength: maximumWriteLength
+            )
+        }
+
+        precondition(ready(providerPeer: peer))
+        precondition(!ready(providerPeer: peer, providerReady: false))
+        precondition(!ready(providerPeer: otherPeer))
+        precondition(!ready(providerPeer: peer, providerEpoch: 2))
+        precondition(!ready(providerPeer: peer, providerProtocolVersion: 20))
+        precondition(!ready(providerPeer: peer, providerProtocolVersion: 99))
+        precondition(!ready(providerPeer: peer, providerMTU: 22))
+        precondition(!ready(providerPeer: peer, providerMTU: 518))
+        precondition(ready(providerPeer: peer, providerMTU: 23))
+        precondition(ready(providerPeer: peer, providerMTU: 517))
+        precondition(!ready(providerPeer: peer, maximumWriteLength: 0))
     }
 
     /// Persistent BLE settings: defaults, ranges, independent fields and preview estimates.

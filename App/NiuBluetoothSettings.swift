@@ -142,6 +142,152 @@ enum NiuLocalCapability: String, CaseIterable, Sendable {
     }
 }
 
+/// Pure property snapshot so role tests do not need CoreBluetooth.
+struct NiuBLECharacteristicProperties: OptionSet, Sendable {
+    let rawValue: UInt
+
+    static let read = NiuBLECharacteristicProperties(rawValue: 1 << 0)
+    static let write = NiuBLECharacteristicProperties(rawValue: 1 << 1)
+    static let writeWithoutResponse = NiuBLECharacteristicProperties(rawValue: 1 << 2)
+    static let notify = NiuBLECharacteristicProperties(rawValue: 1 << 3)
+    static let indicate = NiuBLECharacteristicProperties(rawValue: 1 << 4)
+}
+
+struct NiuBLECharacteristicDescriptor: Equatable, Sendable {
+    let uuid: String
+    let properties: NiuBLECharacteristicProperties
+}
+
+struct NiuBLECharacteristicRoles: Equatable, Sendable {
+    let notifyUUID: String
+    let transmitUUID: String
+    let transmitSupportsWrite: Bool
+    let transmitSupportsWriteWithoutResponse: Bool
+
+    /// A resolved receive role always requires the exact notify characteristic.
+    var isSubscribable: Bool { true }
+    var isTransmitAvailable: Bool { transmitSupportsWrite || transmitSupportsWriteWithoutResponse }
+    /// The internal navigation transport only performs acknowledged writes.
+    var isAcknowledgedWriteAvailable: Bool { transmitSupportsWrite }
+}
+
+enum NiuBLECharacteristicRoleFailure: Equatable, Sendable {
+    case serviceMissing
+    case ambiguousService(Int)
+    case missingNotify
+    case ambiguousNotify(Int)
+    case notifyPropertyMissing
+    case missingTransmit
+    case ambiguousTransmit(Int)
+    case transmitPropertyMissing
+
+    var guidance: String {
+        switch self {
+        case .serviceMissing:
+            return "未识别到精确的小牛 GATT 服务。"
+        case .ambiguousService(let count):
+            return "发现 \(count) 个同 UUID 的小牛服务，无法确定唯一服务。"
+        case .missingNotify:
+            return "缺少通知特征（8ec94e31…）。"
+        case .ambiguousNotify(let count):
+            return "通知特征重复（\(count) 个），无法确定唯一特征。"
+        case .notifyPropertyMissing:
+            return "通知特征存在，但没有 notify 属性。"
+        case .missingTransmit:
+            return "缺少 TX 特征（8ec94e32…）。"
+        case .ambiguousTransmit(let count):
+            return "TX 特征重复（\(count) 个），无法确定唯一特征。"
+        case .transmitPropertyMissing:
+            return "TX 特征存在，但没有可写属性。"
+        }
+    }
+}
+
+enum NiuBLECharacteristicRoleResolution: Equatable, Sendable {
+    case notChecked
+    case unavailable(NiuBLECharacteristicRoleFailure)
+    case resolved(NiuBLECharacteristicRoles)
+
+    var roles: NiuBLECharacteristicRoles? {
+        if case .resolved(let roles) = self { return roles }
+        return nil
+    }
+}
+
+/// Resolves only the two exact NIU roles. It ignores unrelated characteristics,
+/// requires one unique exact service, one unique exact notify UUID with notify,
+/// and one unique exact TX UUID with write and/or write-without-response.
+enum NiuBLECharacteristicRoleResolver {
+    static func resolve(match: NiuBluetoothServiceMatch?,
+                        exactServiceCount: Int,
+                        characteristics: [NiuBLECharacteristicDescriptor]) -> NiuBLECharacteristicRoleResolution {
+        guard let match else { return .unavailable(.serviceMissing) }
+        guard exactServiceCount > 0 else { return .unavailable(.serviceMissing) }
+        guard exactServiceCount == 1 else {
+            return .unavailable(.ambiguousService(exactServiceCount))
+        }
+        guard match.characteristicUUIDs.count == 2 else {
+            return .unavailable(.missingNotify)
+        }
+        let notifyUUID = match.characteristicUUIDs[0].lowercased()
+        let transmitUUID = match.characteristicUUIDs[1].lowercased()
+        let normalized = characteristics.map {
+            NiuBLECharacteristicDescriptor(uuid: $0.uuid.lowercased(), properties: $0.properties)
+        }
+
+        let notifyMatches = normalized.filter { $0.uuid == notifyUUID }
+        guard !notifyMatches.isEmpty else { return .unavailable(.missingNotify) }
+        guard notifyMatches.count == 1 else {
+            return .unavailable(.ambiguousNotify(notifyMatches.count))
+        }
+        guard notifyMatches[0].properties.contains(.notify) else {
+            return .unavailable(.notifyPropertyMissing)
+        }
+
+        let transmitMatches = normalized.filter { $0.uuid == transmitUUID }
+        guard !transmitMatches.isEmpty else { return .unavailable(.missingTransmit) }
+        guard transmitMatches.count == 1 else {
+            return .unavailable(.ambiguousTransmit(transmitMatches.count))
+        }
+        let transmit = transmitMatches[0]
+        guard transmit.properties.contains(.write) || transmit.properties.contains(.writeWithoutResponse) else {
+            return .unavailable(.transmitPropertyMissing)
+        }
+
+        return .resolved(NiuBLECharacteristicRoles(
+            notifyUUID: notifyUUID,
+            transmitUUID: transmitUUID,
+            transmitSupportsWrite: transmit.properties.contains(.write),
+            transmitSupportsWriteWithoutResponse: transmit.properties.contains(.writeWithoutResponse)
+        ))
+    }
+}
+
+/// Pure readiness gate for an explicitly injected navigation provider. It never
+/// grants authorization; it only rejects stale, mismatched or unready values.
+enum NiuBLENavigationBindingValidator {
+    static func isReady(providerReady: Bool,
+                        providerPeer: UUID,
+                        providerEpoch: Int,
+                        providerProtocolVersion: Int,
+                        providerMTU: Int,
+                        expectedPeer: UUID,
+                        expectedEpoch: Int,
+                        expectedProtocolVersion: Int,
+                        maximumWriteLength: Int) -> Bool {
+        guard providerReady,
+              providerPeer == expectedPeer,
+              providerEpoch == expectedEpoch,
+              providerProtocolVersion == expectedProtocolVersion,
+              NiuBluetoothSettings.validProtocolVersions.contains(providerProtocolVersion),
+              (23...517).contains(providerMTU),
+              maximumWriteLength > 0 else {
+            return false
+        }
+        return true
+    }
+}
+
 /// One remembered GATT dashboard. Only an opaque SHA-256 device hash, inferred
 /// protocol and a user-chosen local capability are stored; never authorization.
 struct NiuLocalDashboardProfile: Equatable, Sendable {

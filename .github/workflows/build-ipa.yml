@@ -44,12 +44,23 @@ jobs:
             -o "$RUNNER_TEMP/niu-display-smoke"
           "$RUNNER_TEMP/niu-display-smoke"
 
+      - name: Run NIU BLE image frame smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            App/NiuBLEImageFrame.swift \
+            Tools/NiuBLEImageFrameSmoke.swift \
+            -o "$RUNNER_TEMP/niu-ble-image-frame-smoke"
+          "$RUNNER_TEMP/niu-ble-image-frame-smoke"
+
       - name: Run NIU BLE projection smoke
         shell: bash
         run: |
           set -euo pipefail
           swiftc -parse-as-library -swift-version 5 \
             App/NiuBLEProjection.swift \
+            App/NiuBLEImageFrame.swift \
             Tools/NiuBLEProjectionSmoke.swift \
             -o "$RUNNER_TEMP/niu-ble-smoke"
           "$RUNNER_TEMP/niu-ble-smoke"

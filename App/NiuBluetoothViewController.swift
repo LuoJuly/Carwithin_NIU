@@ -1,10 +1,142 @@
 import CoreBluetooth
 import UIKit
 
+private enum NiuBLENotificationPhase: Equatable {
+    case off
+    case subscribing
+    case listening
+    case stopping
+    case stopped
+    case timedOut
+    case error(String)
+}
+
+/// Explicitly injected, already-authorized navigation provider. There is no
+/// default implementation in this app; it must describe the live peer/epoch and
+/// encode only semantic navigation messages.
+protocol NiuBLEAuthorizedNavigationProvider: AnyObject {
+    var isReady: Bool { get }
+    var peerUUID: UUID { get }
+    var connectionEpoch: Int { get }
+    var protocolVersion: Int { get }
+    var mtu: Int { get }
+    func encodeNavigationMessage(_ message: NiuBLEProjectionMessage) throws -> Data
+    func receiveNavigationNotification(_ data: Data)
+}
+
+enum NiuBLEAuthorizedNavigationError: Error, Equatable {
+    case noProvider
+    case notListening
+    case notReady
+    case notAuthorized
+    case transportClosed
+}
+
+private enum NiuBLECoreBluetoothNavigationChannelError: Error, Equatable {
+    case notReady
+    case busy
+    case invalidFrame
+    case invalidated
+}
+
+/// One bound CoreBluetooth write channel. It is created only for an explicitly
+/// injected provider, validates the live peer/epoch/role on every call, and
+/// completes exactly one outstanding `.withResponse` write.
+private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNavigationChannel {
+    let peripheral: CBPeripheral
+    let characteristic: CBCharacteristic
+    let provider: NiuBLEAuthorizedNavigationProvider
+    let epoch: Int
+
+    private let generation: UInt32
+    private let validation: () -> Bool
+    private var pendingCompletion: ((Result<Void, Error>) -> Void)?
+    private var closed = false
+
+    init(peripheral: CBPeripheral,
+         characteristic: CBCharacteristic,
+         provider: NiuBLEAuthorizedNavigationProvider,
+         epoch: Int,
+         generation: UInt32,
+         validation: @escaping () -> Bool) {
+        self.peripheral = peripheral
+        self.characteristic = characteristic
+        self.provider = provider
+        self.epoch = epoch
+        self.generation = generation
+        self.validation = validation
+    }
+
+    var connectionGeneration: UInt32 { generation }
+    var isReady: Bool { !closed && validation() }
+    var protocolVersion: Int { provider.protocolVersion }
+    var mtu: Int { provider.mtu }
+
+    var maximumWriteLength: Int {
+        guard isReady else { return 0 }
+        return peripheral.maximumWriteValueLength(for: .withResponse)
+    }
+
+    func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
+        guard isReady else {
+            throw NiuBLECoreBluetoothNavigationChannelError.notReady
+        }
+        return try provider.encodeNavigationMessage(message)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        precondition(Thread.isMainThread)
+        guard isReady else {
+            completion(.failure(NiuBLECoreBluetoothNavigationChannelError.notReady))
+            return
+        }
+        guard pendingCompletion == nil else {
+            completion(.failure(NiuBLECoreBluetoothNavigationChannelError.busy))
+            return
+        }
+        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
+        guard limit > 0, !frame.isEmpty, frame.count <= limit,
+              characteristic.properties.contains(.write) else {
+            completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidFrame))
+            return
+        }
+        pendingCompletion = completion
+        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+    }
+
+    func didWriteValue(for characteristic: CBCharacteristic, error: Error?) {
+        precondition(Thread.isMainThread)
+        guard characteristic === self.characteristic,
+              let completion = pendingCompletion else { return }
+        pendingCompletion = nil
+        if let error {
+            completion(.failure(error))
+            return
+        }
+        guard isReady else {
+            completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
+            return
+        }
+        completion(.success(()))
+    }
+
+    func invalidate() {
+        precondition(Thread.isMainThread)
+        closed = true
+        guard let completion = pendingCompletion else { return }
+        pendingCompletion = nil
+        completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
+    }
+}
+
 /// Foreground-only NIU Bluetooth browser.
 ///
-/// This screen only scans, connects, and discovers GATT services/characteristics.
-/// It never pairs, reads, writes, subscribes, authenticates, or sends vehicle data.
+/// It scans, connects and discovers GATT services. After an exact NIU service and
+/// both characteristics are found, the user may explicitly enable or disable
+/// notifications. The reviewed UI never writes or authenticates. An internal,
+/// explicitly injected authorized provider may use a bound write adapter; no
+/// default provider exists and an active notification is not a business session.
 final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelegate, CBPeripheralDelegate {
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
@@ -26,6 +158,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let localCapabilityControl = UISegmentedControl(items: NiuLocalCapability.allCases.map { $0.title })
     private let rememberDashboardButton = UIButton(type: .system)
     private let forgetDashboardButton = UIButton(type: .system)
+    private let notificationStatusLabel = UILabel()
+    private let notificationButton = UIButton(type: .system)
 
     private var central: CBCentralManager?
     private var scanWorkItem: DispatchWorkItem?
@@ -60,6 +194,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var localProfile = NiuLocalDashboardProfile.load()
     private var pendingLocalCapability: NiuLocalCapability = .unknown
     private var connectedDeviceHash: String?
+
+    private var roleResolution: NiuBLECharacteristicRoleResolution = .notChecked
+    private var notifyCharacteristic: CBCharacteristic?
+    private var transmitCharacteristic: CBCharacteristic?
+    private var notificationPhase: NiuBLENotificationPhase = .off
+    private var notificationPacketCount = 0
+    private var notificationByteCount = 0
+    private var notificationWorkItem: DispatchWorkItem?
+    private var notificationRequestGeneration = 0
+    private var notificationEpoch = 0
+
+    private var navigationProvider: NiuBLEAuthorizedNavigationProvider?
+    private var navigationProviderEpoch: Int?
+    private var navigationChannel: NiuBLECoreBluetoothNavigationChannel?
+    private var navigationTransport: NiuBLEProjectionNavigationTransport?
+    private var navigationGeneration: UInt32 = 0
 
     private var maximumDevices: Int { activeScanDeviceLimit }
 
@@ -139,7 +289,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
         ])
 
-        noticeLabel.text = CWL("仅连接蓝牙并查看服务，未接入车辆授权，不能通过蓝牙投屏。Wi-Fi 投屏可独立使用。")
+        noticeLabel.text = CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收；未接入车辆授权，不能通过蓝牙投屏，也不会写入特征。Wi-Fi 投屏可独立使用。")
         noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
         noticeLabel.textColor = .secondaryLabel
         noticeLabel.numberOfLines = 0
@@ -217,6 +367,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         forgetDashboardButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         forgetDashboardButton.addAction(UIAction { [weak self] _ in self?.forgetLocalDashboard() }, for: .touchUpInside)
 
+        notificationStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        notificationStatusLabel.textColor = .secondaryLabel
+        notificationStatusLabel.numberOfLines = 0
+        notificationStatusLabel.text = CWL("尚未发现可订阅的小牛通知特征。默认关闭；仅精确匹配服务与特征后才可开启。")
+
+        notificationButton.setTitle(CWL("开启通知"), for: .normal)
+        notificationButton.setTitleColor(.systemBlue, for: .normal)
+        notificationButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        notificationButton.layer.borderColor = UIColor.systemBlue.cgColor
+        notificationButton.layer.borderWidth = 1
+        notificationButton.layer.cornerRadius = 8
+        notificationButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        notificationButton.isHidden = true
+        notificationButton.addAction(UIAction { [weak self] _ in self?.notificationButtonTapped() }, for: .touchUpInside)
+
         for list in [devicesStack, servicesStack, characteristicsStack, previewStack] {
             list.axis = .vertical
             list.spacing = 8
@@ -228,7 +393,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         radioDetailsLabel.font = .preferredFont(forTextStyle: .footnote)
         radioDetailsLabel.textColor = .secondaryLabel
         radioDetailsLabel.numberOfLines = 0
-        radioDetailsLabel.text = CWL("未连接。连接后显示系统报告的单次写入负载长度，仅用于查看，不会写入。")
+        radioDetailsLabel.text = CWL("未连接。连接后显示系统报告的有响应写入观察上限（不是 MTU）；仅显示，不会写入。")
 
         niuSummaryLabel.font = .preferredFont(forTextStyle: .footnote)
         niuSummaryLabel.textColor = .secondaryLabel
@@ -244,6 +409,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(makeSection(title: CWL("附近设备"), views: [devicesStack]))
         stack.addArrangedSubview(makeSection(title: CWL("GATT 服务"), views: [niuSummaryLabel, servicesStack]))
         stack.addArrangedSubview(makeSection(title: CWL("服务特征"), views: [characteristicsStack]))
+        stack.addArrangedSubview(makeSection(title: CWL("实时通知（可选）"), views: [
+            notificationStatusLabel, notificationButton
+        ]))
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙导航图片 · 仅离线预览"), views: [previewStack]))
 
@@ -251,7 +419,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         footer.font = .preferredFont(forTextStyle: .caption1)
         footer.textColor = .tertiaryLabel
         footer.numberOfLines = 0
-        footer.text = CWL("离开此页面会停止扫描并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令。")
+        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令。")
         stack.addArrangedSubview(footer)
     }
 
@@ -511,10 +679,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func updateNIUDetection(_ match: NiuBluetoothServiceMatch?) {
         let versionChanged = inferredProtocolVersion != match?.protocolVersion
+        resetNotificationState(disable: true)
         niuMatch = match
         inferredProtocolVersion = match?.protocolVersion
         characteristicPairStatus = .notChecked
+        roleResolution = .notChecked
+        notifyCharacteristic = nil
+        transmitCharacteristic = nil
         updateNIUSummary()
+        updateNotificationUI()
         updateLocalDashboardUI()
         if versionChanged {
             buildOfflinePreview()
@@ -532,8 +705,25 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .complete: pair = CWL("已找到配套特征")
         case .missing: pair = CWL("缺少配套特征")
         }
+        let roleText: String
+        switch roleResolution {
+        case .notChecked:
+            roleText = CWL("通知/TX 角色未检查")
+        case .unavailable(let failure):
+            roleText = CWL("通知/TX 角色不可用：\(failure.guidance)")
+        case .resolved(let roles):
+            let transmit: String
+            if roles.transmitSupportsWrite {
+                transmit = CWL("支持有响应写入")
+            } else if roles.transmitSupportsWriteWithoutResponse {
+                transmit = CWL("仅支持无响应写入")
+            } else {
+                transmit = CWL("无写入属性")
+            }
+            roleText = CWL("通知特征 ✓ · TX 特征 ✓（\(transmit)）")
+        }
         let controller = NiuBLEControllerStateMapping.state(for: controllerPhase, authorizedSessionReady: false)
-        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n控制器：\(controller.title) · 仅 GATT 服务识别，未授权蓝牙投屏")
+        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n\(roleText)\n控制器：\(controller.title) · 业务会话未接入（未授权）；通知开启不代表业务就绪")
     }
 
     private func clearNIUDetection() {
@@ -549,6 +739,404 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         )
         updateNIUSummary()
         updateLocalDashboardUI()
+    }
+
+    // MARK: - Opt-in notifications (receive only)
+
+    private func notificationButtonTapped() {
+        switch notificationPhase {
+        case .listening:
+            stopNotifications()
+        case .off, .stopped, .timedOut, .error:
+            startNotifications()
+        case .subscribing, .stopping:
+            break
+        }
+    }
+
+    private func startNotifications() {
+        guard !isDisposed,
+              let peripheral = connectedPeripheral,
+              peripheral.state == .connected,
+              let characteristic = notifyCharacteristic,
+              roleResolution.roles != nil,
+              characteristic.properties.contains(.notify) else {
+            updateNotificationUI()
+            return
+        }
+        invalidateNavigationTransport()
+        notificationRequestGeneration += 1
+        let generation = notificationRequestGeneration
+        let epoch = connectionEpoch
+        notificationEpoch = epoch
+        notificationPacketCount = 0
+        notificationByteCount = 0
+        notificationPhase = .subscribing
+        updateNotificationUI()
+        setStatus(CWL("正在请求开启通知…（仅接收，不写入；业务会话仍未接入）"))
+        peripheral.setNotifyValue(true, for: characteristic)
+        scheduleNotificationTimeout(generation: generation,
+                                    epoch: epoch,
+                                    peripheral: peripheral,
+                                    characteristic: characteristic)
+    }
+
+    private func stopNotifications() {
+        guard let peripheral = connectedPeripheral,
+              let characteristic = notifyCharacteristic else {
+            resetNotificationState(disable: false)
+            return
+        }
+        invalidateNavigationTransport()
+        notificationRequestGeneration += 1
+        let generation = notificationRequestGeneration
+        let epoch = connectionEpoch
+        notificationEpoch = epoch
+        notificationPhase = .stopping
+        updateNotificationUI()
+        guard peripheral.state == .connected, characteristic.isNotifying else {
+            notificationWorkItem?.cancel()
+            notificationWorkItem = nil
+            notificationPhase = .stopped
+            notificationPacketCount = 0
+            notificationByteCount = 0
+            updateNotificationUI()
+            return
+        }
+        peripheral.setNotifyValue(false, for: characteristic)
+        scheduleNotificationTimeout(generation: generation,
+                                    epoch: epoch,
+                                    peripheral: peripheral,
+                                    characteristic: characteristic)
+    }
+
+    private func scheduleNotificationTimeout(generation: Int,
+                                             epoch: Int,
+                                             peripheral: CBPeripheral,
+                                             characteristic: CBCharacteristic) {
+        notificationWorkItem?.cancel()
+        let timeout = TimeInterval(max(3, settings.discoveryTimeoutSeconds))
+        let work = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self, let peripheral, !self.isDisposed,
+                  self.connectionEpoch == epoch,
+                  self.connectedPeripheral === peripheral,
+                  self.notifyCharacteristic === characteristic,
+                  self.notificationRequestGeneration == generation else { return }
+            self.notificationWorkItem = nil
+            switch self.notificationPhase {
+            case .subscribing, .stopping:
+                self.notificationPhase = .timedOut
+                self.notificationPacketCount = 0
+                self.notificationByteCount = 0
+                self.notificationRequestGeneration += 1
+                if peripheral.state == .connected, characteristic.isNotifying {
+                    peripheral.setNotifyValue(false, for: characteristic)
+                }
+                self.setStatus(CWL("通知操作超时，已断开并清理连接，不会重试旧特征。"))
+                self.central?.cancelPeripheralConnection(peripheral)
+                self.finishConnectionState()
+            default:
+                break
+            }
+        }
+        notificationWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+    }
+
+    private func resetNotificationState(disable: Bool) {
+        invalidateNavigationTransport()
+        notificationWorkItem?.cancel()
+        notificationWorkItem = nil
+        notificationRequestGeneration += 1
+        if disable,
+           let peripheral = connectedPeripheral,
+           peripheral.state == .connected,
+           let characteristic = notifyCharacteristic,
+           characteristic.isNotifying {
+            peripheral.setNotifyValue(false, for: characteristic)
+        }
+        notificationPhase = .off
+        notificationPacketCount = 0
+        notificationByteCount = 0
+        notifyCharacteristic = nil
+        transmitCharacteristic = nil
+        updateNotificationUI()
+    }
+
+    private func updateNotificationUI() {
+        guard isViewLoaded else { return }
+        let hasRoles = roleResolution.roles != nil
+        notificationButton.isHidden = !hasRoles
+        let isBusy: Bool
+        switch notificationPhase {
+        case .subscribing, .stopping:
+            isBusy = true
+        default:
+            isBusy = false
+        }
+        notificationButton.isEnabled = hasRoles && connectedPeripheral != nil && !isDisposed && !isBusy
+        switch notificationPhase {
+        case .listening:
+            notificationButton.setTitle(CWL("停止通知"), for: .normal)
+        default:
+            notificationButton.setTitle(CWL("开启通知"), for: .normal)
+        }
+        notificationStatusLabel.text = notificationStatusText()
+    }
+
+    private func notificationStatusText() -> String {
+        switch notificationPhase {
+        case .off:
+            if roleResolution.roles != nil {
+                return CWL("通知未开启（默认关闭）。可手动开启接收；不写入。业务会话未接入（未授权）。")
+            }
+            if case .unavailable(let failure) = roleResolution {
+                return CWL("通知不可用：\(failure.guidance) 仅显示，不写入。")
+            }
+            return CWL("尚未发现可订阅的小牛通知特征。默认关闭；仅精确匹配服务与特征后才可开启。")
+        case .subscribing:
+            return CWL("正在请求开启通知…（仅接收，不写入；业务会话仍未接入）")
+        case .listening:
+            return CWL("通知已开启 · 已接收 \(notificationPacketCount) 包 / \(notificationByteCount) 字节 · 仅计数，不显示内容或设备标识。业务会话未接入（未授权）。")
+        case .stopping:
+            return CWL("正在停止通知…（停止期间的旧回调不再计数）")
+        case .stopped:
+            return CWL("通知已停止。可重新开启；业务会话仍未接入（未授权）。")
+        case .timedOut:
+            return CWL("通知操作超时，已复位。业务会话仍未接入（未授权）。")
+        case .error(let detail):
+            return CWL("通知错误：\(detail)。已复位；业务会话仍未接入（未授权）。")
+        }
+    }
+
+    private func failNotificationState(_ detail: String) {
+        notificationWorkItem?.cancel()
+        notificationWorkItem = nil
+        notificationRequestGeneration += 1
+        notificationPacketCount = 0
+        notificationByteCount = 0
+        invalidateNavigationTransport()
+        if let peripheral = connectedPeripheral,
+           peripheral.state == .connected,
+           let characteristic = notifyCharacteristic,
+           characteristic.isNotifying {
+            // Keep the live handle until the connection is torn down instead of
+            // dropping it while the radio may still be subscribed.
+            notificationPhase = .error(detail)
+            setStatus(CWL("通知状态失败：\(detail)。正在断开并复位；业务会话仍未接入。"))
+            central?.cancelPeripheralConnection(peripheral)
+            finishConnectionState()
+            setStatus(CWL("通知状态失败：\(detail)。已断开并复位；业务会话仍未接入。"))
+            return
+        }
+        notificationPhase = .error(detail)
+        notifyCharacteristic = nil
+        transmitCharacteristic = nil
+        roleResolution = .notChecked
+        updateNIUSummary()
+        updateNotificationUI()
+        setStatus(CWL("通知状态失败：\(detail)。已复位；业务会话仍未接入。"))
+    }
+
+    private func refreshCharacteristicRoles(for service: CBService, peripheral: CBPeripheral) {
+        guard let match = niuMatch,
+              service.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() else { return }
+        invalidateNavigationTransport()
+        let exactServiceCount = peripheral.services?.filter {
+            $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased()
+        }.count ?? 0
+        let serviceCharacteristics = service.characteristics ?? []
+        let descriptors = serviceCharacteristics.map {
+            NiuBLECharacteristicDescriptor(uuid: $0.uuid.uuidString,
+                                           properties: pureProperties($0.properties))
+        }
+        let resolution = NiuBLECharacteristicRoleResolver.resolve(
+            match: match,
+            exactServiceCount: exactServiceCount,
+            characteristics: descriptors
+        )
+        if resolution.roles == nil {
+            notifyCharacteristic = nil
+            transmitCharacteristic = nil
+            if notificationPhase != .off {
+                resetNotificationState(disable: true)
+            }
+        }
+        roleResolution = resolution
+        if let roles = resolution.roles {
+            notifyCharacteristic = serviceCharacteristics.first {
+                $0.uuid.uuidString.lowercased() == roles.notifyUUID.lowercased()
+            }
+            transmitCharacteristic = serviceCharacteristics.first {
+                $0.uuid.uuidString.lowercased() == roles.transmitUUID.lowercased()
+            }
+        }
+        updateNIUSummary()
+        updateNotificationUI()
+        updateRadioDetails(for: peripheral)
+    }
+
+    private func pureProperties(_ properties: CBCharacteristicProperties) -> NiuBLECharacteristicProperties {
+        var result = NiuBLECharacteristicProperties(rawValue: 0)
+        if properties.contains(.read) { result.insert(.read) }
+        if properties.contains(.write) { result.insert(.write) }
+        if properties.contains(.writeWithoutResponse) { result.insert(.writeWithoutResponse) }
+        if properties.contains(.notify) { result.insert(.notify) }
+        if properties.contains(.indicate) { result.insert(.indicate) }
+        return result
+    }
+
+    // MARK: - Internal authorized navigation injection
+
+    // No default provider exists. The app UI never calls these entry points; they
+    // accept only typed semantic messages from an explicitly injected provider.
+
+    func attachAuthorizedNavigationProvider(_ provider: NiuBLEAuthorizedNavigationProvider?) {
+        precondition(Thread.isMainThread)
+        navigationProvider = provider
+        rebuildNavigationTransport()
+    }
+
+    func refreshAuthorizedNavigationBinding() {
+        precondition(Thread.isMainThread)
+        rebuildNavigationTransport()
+    }
+
+    func sendAuthorizedNavigationMessage(_ message: NiuBLEProjectionMessage) throws {
+        precondition(Thread.isMainThread)
+        guard let provider = navigationProvider else {
+            throw NiuBLEAuthorizedNavigationError.noProvider
+        }
+        guard notificationPhase == .listening else {
+            throw NiuBLEAuthorizedNavigationError.notListening
+        }
+        if navigationTransport == nil {
+            rebuildNavigationTransport()
+        }
+        guard let transport = navigationTransport,
+              navigationChannel?.epoch == connectionEpoch else {
+            throw NiuBLEAuthorizedNavigationError.notReady
+        }
+        guard isNavigationProviderLive(provider) else {
+            invalidateNavigationTransport()
+            throw NiuBLEAuthorizedNavigationError.notAuthorized
+        }
+        switch transport.state {
+        case .closed:
+            throw NiuBLEAuthorizedNavigationError.transportClosed
+        case .failed(let error):
+            throw error
+        case .idle, .writing:
+            break
+        }
+        try transport.send(message)
+    }
+
+    private func isNavigationProviderLive(_ provider: NiuBLEAuthorizedNavigationProvider) -> Bool {
+        let expectedProviderEpoch = navigationProviderEpoch ?? provider.connectionEpoch
+        guard !isDisposed,
+              notificationPhase == .listening,
+              let peripheral = connectedPeripheral,
+              peripheral.state == .connected,
+              let match = niuMatch,
+              let roles = roleResolution.roles,
+              let notify = notifyCharacteristic,
+              let transmit = transmitCharacteristic,
+              navigationProvider === provider,
+              roles.isAcknowledgedWriteAvailable,
+              notify.properties.contains(.notify),
+              transmit.properties.contains(.write),
+              notify.service?.uuid.uuidString.lowercased() == match.serviceUUID.lowercased(),
+              transmit.service?.uuid.uuidString.lowercased() == match.serviceUUID.lowercased(),
+              notify.uuid.uuidString.lowercased() == roles.notifyUUID.lowercased(),
+              transmit.uuid.uuidString.lowercased() == roles.transmitUUID.lowercased(),
+              NiuBLENavigationBindingValidator.isReady(
+                  providerReady: provider.isReady,
+                  providerPeer: provider.peerUUID,
+                  providerEpoch: provider.connectionEpoch,
+                  providerProtocolVersion: provider.protocolVersion,
+                  providerMTU: provider.mtu,
+                  expectedPeer: peripheral.identifier,
+                  expectedEpoch: expectedProviderEpoch,
+                  expectedProtocolVersion: match.protocolVersion,
+                  maximumWriteLength: peripheral.maximumWriteValueLength(for: .withResponse)
+              ) else {
+            return false
+        }
+        return true
+    }
+
+    private func isNavigationBindingLive(peripheral: CBPeripheral,
+                                         characteristic: CBCharacteristic,
+                                         provider: NiuBLEAuthorizedNavigationProvider,
+                                         epoch: Int) -> Bool {
+        guard connectedPeripheral === peripheral,
+              connectionEpoch == epoch,
+              transmitCharacteristic === characteristic,
+              isNavigationProviderLive(provider) else {
+            return false
+        }
+        return true
+    }
+
+    private func rebuildNavigationTransport() {
+        precondition(Thread.isMainThread)
+        invalidateNavigationTransport()
+        guard let provider = navigationProvider,
+              let peripheral = connectedPeripheral,
+              let characteristic = transmitCharacteristic,
+              let roles = roleResolution.roles,
+              notificationPhase == .listening,
+              roles.isAcknowledgedWriteAvailable,
+              characteristic.properties.contains(.write),
+              isNavigationProviderLive(provider) else {
+            return
+        }
+        let epoch = connectionEpoch
+        let generation = UInt32(truncatingIfNeeded: epoch)
+        navigationProviderEpoch = provider.connectionEpoch
+        let channel = NiuBLECoreBluetoothNavigationChannel(
+            peripheral: peripheral,
+            characteristic: characteristic,
+            provider: provider,
+            epoch: epoch,
+            generation: generation,
+            validation: { [weak self] in
+                self?.isNavigationBindingLive(peripheral: peripheral,
+                                              characteristic: characteristic,
+                                              provider: provider,
+                                              epoch: epoch) ?? false
+            }
+        )
+        let transport = NiuBLEProjectionNavigationTransport(channel: channel, timeout: 5)
+        transport.setNotificationObserver { [weak self, weak provider] data in
+            guard let self, let provider else { return }
+            self.deliverEphemeralNavigationNotification(data, to: provider, epoch: epoch)
+        }
+        navigationGeneration = generation
+        navigationChannel = channel
+        navigationTransport = transport
+    }
+
+    private func deliverEphemeralNavigationNotification(_ data: Data,
+                                                       to provider: NiuBLEAuthorizedNavigationProvider,
+                                                       epoch: Int) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed,
+              connectionEpoch == epoch,
+              navigationProvider === provider,
+              isNavigationProviderLive(provider) else { return }
+        provider.receiveNavigationNotification(data)
+    }
+
+    private func invalidateNavigationTransport() {
+        precondition(Thread.isMainThread)
+        navigationTransport?.invalidate()
+        navigationChannel?.invalidate()
+        navigationTransport = nil
+        navigationChannel = nil
+        navigationProviderEpoch = nil
+        navigationGeneration = 0
     }
 
     private func previewProtocolResolution() -> NiuProtocolVersionResolution {
@@ -718,6 +1306,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectingPeripheral = nil
         connectedPeripheral = peripheral
         peripheral.delegate = self
+        resetNotificationState(disable: false)
+        roleResolution = .notChecked
+        notifyCharacteristic = nil
+        transmitCharacteristic = nil
         controllerPhase = .systemConnected
         setConnectedDeviceHash(NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString))
         servicesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -787,6 +1379,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
+        resetNotificationState(disable: true)
+        navigationProvider = nil
+        roleResolution = .notChecked
         connectingPeripheral?.delegate = nil
         connectedPeripheral?.delegate = nil
         connectingPeripheral = nil
@@ -802,7 +1397,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         clear(characteristicsStack)
         servicesStack.addArrangedSubview(makePlaceholder(CWL("连接设备后显示 GATT 服务。")))
         characteristicsStack.addArrangedSubview(makePlaceholder(CWL("点选服务后显示特征 UUID 与属性。")))
-        radioDetailsLabel.text = CWL("未连接。连接后显示系统报告的单次写入负载长度，仅用于查看，不会写入。")
+        radioDetailsLabel.text = CWL("未连接。连接后显示系统报告的有响应写入观察上限（不是 MTU）；仅显示，不会写入。")
         scanButton.isEnabled = central == nil || central?.state == .poweredOn
         setScanButtonTitle(CWL("重新扫描附近蓝牙设备"))
     }
@@ -810,6 +1405,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func disconnectRequested() {
         guard let peripheral = connectedPeripheral ?? connectingPeripheral else { return }
         setStatus(CWL("正在断开并清理连接…"))
+        resetNotificationState(disable: true)
         central?.cancelPeripheralConnection(peripheral)
         finishConnectionState()
         setStatus(CWL("已断开连接，可重新扫描。"))
@@ -848,12 +1444,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             setStatus(CWL("已发现 \(services.count) 个 GATT 服务，自动检查小牛配套特征…"))
             discoverCharacteristics(of: service)
         } else {
-            setStatus(CWL("已发现 \(services.count) 个 GATT 服务。点选服务只发现特征，不读取、不订阅、不写入。"))
+            setStatus(CWL("已发现 \(services.count) 个 GATT 服务。点选服务只发现特征；通知需在小牛服务特征中手动开启，不写入。"))
         }
     }
 
     private func discoverCharacteristics(of service: CBService) {
         guard !isDisposed, let peripheral = connectedPeripheral else { return }
+        if let match = niuMatch,
+           service.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() {
+            switch notificationPhase {
+            case .subscribing, .listening, .stopping:
+                setStatus(CWL("通知已开启或正在切换，请先停止通知再重新发现小牛服务。"))
+                return
+            default:
+                break
+            }
+        }
         selectedService = service
         characteristics.removeAll()
         clear(characteristicsStack)
@@ -862,8 +1468,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let timeout = TimeInterval(settings.discoveryTimeoutSeconds)
         if let match = niuMatch,
            service.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() {
+            if notificationPhase != .off {
+                resetNotificationState(disable: false)
+            }
             characteristicPairStatus = .notChecked
+            roleResolution = .notChecked
+            notifyCharacteristic = nil
+            transmitCharacteristic = nil
             updateNIUSummary()
+            updateNotificationUI()
         }
         setStatus(CWL("正在发现服务 \(service.uuid.uuidString) 的特征…（\(Int(timeout)) 秒超时）"))
         peripheral.discoverCharacteristics(nil, for: service)
@@ -875,7 +1488,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.selectedService = nil
             self.clear(self.characteristicsStack)
             self.characteristicsStack.addArrangedSubview(self.makePlaceholder(CWL("发现特征超时。")))
-            self.setStatus(CWL("发现特征超时，未继续读取或订阅。"))
+            self.setStatus(CWL("发现特征超时，未继续读取或写入；通知未开启。"))
         }
         characteristicWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
@@ -910,16 +1523,134 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
         }
         updateNIUPairStatus(for: service)
-        updateRadioDetails(for: peripheral)
-        setStatus(CWL("已发现 \(characteristics.count) 个特征。仅枚举 UUID 与属性，未读取、未写入、未订阅。"))
+        if let match = niuMatch,
+           service.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() {
+            refreshCharacteristicRoles(for: service, peripheral: peripheral)
+            setStatus(CWL("已发现 \(characteristics.count) 个特征。仅枚举 UUID 与属性；不读取、不写入，通知需手动开启。"))
+        } else {
+            updateRadioDetails(for: peripheral)
+            updateNotificationUI()
+            setStatus(CWL("已发现 \(characteristics.count) 个特征。仅枚举 UUID 与属性；不读取、不写入。"))
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard !isDisposed,
+              connectedPeripheral === peripheral,
+              connectionEpoch == notificationEpoch,
+              let match = niuMatch,
+              characteristic.service?.uuid.uuidString.lowercased() == match.serviceUUID.lowercased(),
+              let notify = notifyCharacteristic,
+              notify === characteristic else { return }
+        notificationWorkItem?.cancel()
+        notificationWorkItem = nil
+        if let error {
+            failNotificationState(error.localizedDescription)
+            return
+        }
+        switch notificationPhase {
+        case .subscribing:
+            guard characteristic.isNotifying else {
+                failNotificationState(CWL("设备未开启通知"))
+                return
+            }
+            notificationPhase = .listening
+            setStatus(CWL("通知已开启，仅显示包数与字节数；不写入，业务会话未接入。"))
+        case .stopping:
+            guard !characteristic.isNotifying else {
+                failNotificationState(CWL("设备未停止通知"))
+                return
+            }
+            notificationPhase = .stopped
+            notificationPacketCount = 0
+            notificationByteCount = 0
+        case .listening:
+            guard !characteristic.isNotifying else { return }
+            notificationPhase = .stopped
+            notificationPacketCount = 0
+            notificationByteCount = 0
+            invalidateNavigationTransport()
+            setStatus(CWL("设备已停止通知；业务会话仍未接入。"))
+        default:
+            return
+        }
+        updateNotificationUI()
+        if notificationPhase == .listening {
+            rebuildNavigationTransport()
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didUpdateValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard !isDisposed,
+              connectedPeripheral === peripheral,
+              connectionEpoch == notificationEpoch,
+              notificationPhase == .listening,
+              let match = niuMatch,
+              characteristic.service?.uuid.uuidString.lowercased() == match.serviceUUID.lowercased(),
+              let notify = notifyCharacteristic,
+              notify === characteristic,
+              characteristic.isNotifying else { return }
+        if let error {
+            failNotificationState(error.localizedDescription)
+            return
+        }
+        notificationPacketCount += 1
+        notificationByteCount += max(0, characteristic.value?.count ?? 0)
+        updateNotificationUI()
+        if let value = characteristic.value, let transport = navigationTransport {
+            transport.deliverNotification(value, generation: navigationGeneration)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didWriteValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed,
+              connectedPeripheral === peripheral,
+              notificationPhase == .listening,
+              let channel = navigationChannel,
+              channel.epoch == connectionEpoch,
+              channel.characteristic === characteristic else { return }
+        channel.didWriteValue(for: characteristic, error: error)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard !isDisposed, connectedPeripheral === peripheral else { return }
+        guard let match = niuMatch,
+              invalidatedServices.contains(where: {
+                  $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased()
+              }) else { return }
+        setStatus(CWL("小牛 GATT 服务已变化，已停止通知并断开连接。"))
+        resetNotificationState(disable: true)
+        central?.cancelPeripheralConnection(peripheral)
+        finishConnectionState()
     }
 
     private func updateRadioDetails(for peripheral: CBPeripheral) {
-        let payload = peripheral.maximumWriteValueLength(for: .withoutResponse)
         let withResponse = peripheral.maximumWriteValueLength(for: .withResponse)
-        let payloadText = payload > 0 ? "\(payload)" : CWL("未知")
+        let withoutResponse = peripheral.maximumWriteValueLength(for: .withoutResponse)
         let withResponseText = withResponse > 0 ? "\(withResponse)" : CWL("未知")
-        radioDetailsLabel.text = CWL("系统报告无响应写入负载 \(payloadText) 字节；有响应写入负载 \(withResponseText) 字节。仅显示，未执行读写或订阅。")
+        let withoutResponseText = withoutResponse > 0 ? "\(withoutResponse)" : CWL("未知")
+        let transmitText: String
+        if let roles = roleResolution.roles {
+            if roles.transmitSupportsWrite {
+                transmitText = CWL("TX 支持有响应写入")
+            } else if roles.transmitSupportsWriteWithoutResponse {
+                transmitText = CWL("TX 仅支持无响应写入（本页不使用）")
+            } else {
+                transmitText = CWL("TX 无写入属性")
+            }
+        } else if case .unavailable(let failure) = roleResolution {
+            transmitText = CWL("TX 不可用：\(failure.guidance)")
+        } else {
+            transmitText = CWL("TX 未确认")
+        }
+        radioDetailsLabel.text = CWL("系统报告有响应写入观察上限 \(withResponseText) 字节（不是 MTU）；无响应写入 \(withoutResponseText) 字节。\(transmitText)。仅显示，不写入。")
     }
 
     private func propertyText(_ properties: CBCharacteristicProperties) -> String {
@@ -938,6 +1669,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func suspendForBackground() {
         stopScan()
+        resetNotificationState(disable: true)
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -955,6 +1687,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
         if isScanning { central?.stopScan() }
         isScanning = false
+        resetNotificationState(disable: true)
+        navigationProvider = nil
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             peripheral.delegate = nil
             central?.cancelPeripheralConnection(peripheral)

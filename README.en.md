@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
 
@@ -14,8 +14,8 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 | Platform | Release | Which file to use |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32 (36)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
-| Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
+| iPhone | [iOS 1.5.32 (36)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
+| Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Both releases include `SHA256SUMS.txt`.
 
@@ -52,6 +52,8 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 Open the NIU Bluetooth connection screen, allow scanning and choose your own device. The screen lists GATT services and characteristics. It infers protocol version 10, 20 or 21 from matching service UUIDs and checks the characteristic pair. Leaving the screen disconnects the session.
 
+**Live notifications**  While parked, check the characteristic pair and tap 开启通知 to start counting incoming packets and bytes. Tap 停止通知 to stop. An incoming packet confirms that the dashboard sent data. It does not establish authorization or support for receiving navigation images.
+
 Open Bluetooth settings (蓝牙参数) without scanning. All 16 fields are independent. Tap Save to keep edits or restored defaults across restarts. Cancel discards changes.
 
 | Group | Editable fields | Used for |
@@ -60,11 +62,11 @@ Open Bluetooth settings (蓝牙参数) without scanning. All 16 fields are indep
 | Image | Width, height, first and subsequent JPEG quality, minimum file size, low and high speed intervals, busy timeout | Local preview and timing estimates |
 | Transfer | Protocol version, MTU, payload limit, fragments per acknowledgement | Fragment and acknowledgement estimates |
 
-**Local dashboard profile (source builds)**. Once the app detects a NIU service and both matching characteristics, tap 记住当前仪表 to remember it. On the next scan, tap the marked device to reconnect. The phone stores one profile with a hashed local device identifier, the inferred version and a navigation preference. The preference only changes guidance. Replace the profile when switching dashboards or tap 忘记仪表 to clear it.
+**Local dashboard profile** Once the app detects a NIU service and both matching characteristics, tap 记住当前仪表 to remember it. On the next scan, tap the marked device to reconnect. The phone stores one profile with a hashed local device identifier, the inferred version and a navigation preference. The preference only changes guidance. Replace the profile when switching dashboards or tap 忘记仪表 to clear it.
 
 The preview defaults to a 345×255 JPEG. A manual version overrides automatic selection. Auto uses live detection and can use the saved version while disconnected. Version 21 is the fallback example. Preview overrides leave the actual MTU and device protocol unchanged. The app has no authorized vehicle session for sending Bluetooth images. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [APK findings](docs/小牛GO投屏与仪表适配.md) in Chinese.
 
-In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only. The vehicle screen shows GATT discovery status separately.
+In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only. Live Bluetooth image delivery remains unavailable. Use Wi-Fi for projection.
 
 ## Diagnostics
 

@@ -1,0 +1,326 @@
+import Foundation
+
+/// Pure NIU navigation-JPEG protocol framing for protocol versions 10, 20 and 21.
+///
+/// This file is deliberately transport-neutral. It only builds image-transfer
+/// command envelopes and decodes the matching replies. It never opens a radio,
+/// authenticates, derives keys or sends vehicle control. Callers must supply an
+/// authorized one-byte target id and an externally computed file checksum.
+///
+/// Versions 10 and 20 use the legacy JPEG data-chunk frame and its reply. Their
+/// start/info control blocks are session-protected, so `start` and `info` return nil
+/// for those versions and callers must use `legacyStart`, `legacyInfo`, and
+/// `legacyControlReply` with their own authorized session block provider.
+internal enum NiuBLEImageFrame {
+    /// Decoded reply. The 14-byte field of a normal chunk acknowledgement is kept
+    /// opaque; missing-index interpretation belongs to the existing caller logic.
+    internal enum Reply: Equatable {
+        case accepted
+        case chunk(index: Int, field: Data)
+        case retransmit(index: Int)
+    }
+
+    internal static let maximumFrameBytes = 512
+    internal static let maximumIndex = 65_534
+
+    private static let requestCommand: UInt8 = 0x0D
+    private static let replyCommand: UInt8 = 0x8D
+    private static let tailByte: UInt8 = 0x96
+
+    // MARK: - Encoders
+
+    internal static func start(version: Int,
+                               target: Int,
+                               chunkCount: Int,
+                               fileChecksum: UInt32) -> Data? {
+        guard version == 21,
+              let count = UInt16(exactly: chunkCount), count > 0,
+              let targetByte = UInt8(exactly: target) else { return nil }
+        var body = Data(capacity: 8)
+        body.append(0x01)
+        body.append(0x01)
+        appendUInt16(count, to: &body)
+        appendUInt32(fileChecksum, to: &body)
+        return envelope(target: targetByte, subtype: 0x01, body: body)
+    }
+
+    internal static func info(version: Int,
+                              target: Int,
+                              width: Int,
+                              height: Int,
+                              jpegLength: Int) -> Data? {
+        guard version == 21,
+              let width16 = UInt16(exactly: width), width16 > 0,
+              let height16 = UInt16(exactly: height), height16 > 0,
+              let length32 = UInt32(exactly: jpegLength), length32 > 0,
+              let targetByte = UInt8(exactly: target) else { return nil }
+        var body = Data(capacity: 14)
+        body.append(0x01)
+        body.append(0x01)
+        appendUInt16(width16, to: &body)
+        appendUInt16(height16, to: &body)
+        appendUInt32(length32, to: &body)
+        appendUInt16(1, to: &body)
+        appendUInt16(0, to: &body)
+        return envelope(target: targetByte, subtype: 0x02, body: body)
+    }
+
+    /// Legacy versions 10/20 start control block. The 16-byte navigation payload must be
+    /// protected by the caller's authorized session block provider; this codec never
+    /// supplies a passthrough or production crypto.
+    internal static func legacyStart(version: Int,
+                                     target: Int,
+                                     chunkCount: Int,
+                                     checksum: UInt16,
+                                     protect: (Data) throws -> Data?) -> Data? {
+        guard version == 10 || version == 20,
+              let targetByte = UInt8(exactly: target),
+              let count = UInt16(exactly: chunkCount), count > 0 else { return nil }
+        var payload = Data(capacity: 16)
+        payload.append(targetByte)
+        payload.append(0x01)
+        payload.append(0x01)
+        payload.append(0x01)
+        appendUInt16(count, to: &payload)
+        appendUInt16(checksum, to: &payload)
+        payload.append(contentsOf: [UInt8](repeating: 0, count: 8))
+        return protectedLegacyFrame(payload: payload, protect: protect)
+    }
+
+    /// Legacy versions 10/20 navigation-info control block. The 16-byte payload must be
+    /// protected by the caller's authorized session block provider.
+    internal static func legacyInfo(version: Int,
+                                    target: Int,
+                                    width: Int,
+                                    height: Int,
+                                    jpegLength: Int,
+                                    protect: (Data) throws -> Data?) -> Data? {
+        guard version == 10 || version == 20,
+              let targetByte = UInt8(exactly: target),
+              let width16 = UInt16(exactly: width), width16 > 0,
+              let height16 = UInt16(exactly: height), height16 > 0,
+              let length32 = UInt32(exactly: jpegLength), length32 > 0 else { return nil }
+        var payload = Data(capacity: 16)
+        payload.append(targetByte)
+        payload.append(0x02)
+        payload.append(0x01)
+        payload.append(0x01)
+        appendUInt16(width16, to: &payload)
+        appendUInt16(height16, to: &payload)
+        appendUInt32(length32, to: &payload)
+        payload.append(0x00)
+        payload.append(0x01)
+        payload.append(0x00)
+        payload.append(0x00)
+        return protectedLegacyFrame(payload: payload, protect: protect)
+    }
+
+    /// Decodes a legacy 10/20 control reply. The 16-byte protected area is handed only to
+    /// the caller's authorized session unprotect provider, then the decoded target and
+    /// expected child (01 start or 02 info) are verified.
+    internal static func legacyControlReply(version: Int,
+                                            target: Int,
+                                            expectedChild: Int,
+                                            frame: Data,
+                                            unprotect: (Data) throws -> Data?) -> Reply? {
+        guard version == 10 || version == 20,
+              let targetByte = UInt8(exactly: target),
+              let child = UInt8(exactly: expectedChild),
+              child == 0x01 || child == 0x02 else { return nil }
+        let bytes = [UInt8](frame)
+        guard bytes.count == 20,
+              bytes[0] == 0x01,
+              bytes[1] == 0x8D,
+              bytes[2] == 0x00,
+              checksum(bytes, count: 19) == bytes[19] else { return nil }
+        guard let decoded = try? unprotect(Data(bytes[3..<19])),
+              decoded.count == 16 else { return nil }
+        let decodedBytes = [UInt8](decoded)
+        guard decodedBytes[0] == targetByte,
+              decodedBytes[1] == child else { return nil }
+        return .accepted
+    }
+
+    internal static func chunk(version: Int,
+                               target: Int,
+                               index: Int,
+                               retransmit: Bool,
+                               payload: Data) -> Data? {
+        guard version == 21 || version == 10 || version == 20,
+              index >= 0, index <= maximumIndex,
+              let index32 = UInt32(exactly: index),
+              let targetByte = UInt8(exactly: target),
+              !payload.isEmpty,
+              let size = UInt16(exactly: payload.count) else { return nil }
+        let bytes = [UInt8](payload)
+        if version == 21 {
+            guard 15 + bytes.count <= maximumFrameBytes else { return nil }
+            var body = Data(capacity: 6 + bytes.count)
+            appendUInt32(index32, to: &body)
+            appendUInt16(size, to: &body)
+            body.append(contentsOf: bytes)
+            return envelope(target: targetByte,
+                            subtype: retransmit ? 0x04 : 0x03,
+                            body: body)
+        }
+        guard 8 + bytes.count <= maximumFrameBytes else { return nil }
+        var frame = Data(capacity: 8 + bytes.count)
+        frame.append(retransmit ? 0x05 : 0x04)
+        appendUInt32(index32, to: &frame)
+        appendUInt16(size, to: &frame)
+        frame.append(contentsOf: bytes)
+        frame.append(checksum(frame, count: frame.count))
+        return frame
+    }
+
+    // MARK: - Reply decoder
+
+    internal static func reply(version: Int,
+                               target: Int,
+                               frame: Data,
+                               expectedSubtype: Int,
+                               expectedIndex: Int?) -> Reply? {
+        guard version == 21 || version == 10 || version == 20,
+              let targetByte = UInt8(exactly: target) else { return nil }
+        if version == 21 {
+            return reply21(target: targetByte,
+                           frame: frame,
+                           expectedSubtype: expectedSubtype,
+                           expectedIndex: expectedIndex)
+        }
+        return replyLegacy(frame: frame,
+                           expectedSubtype: expectedSubtype,
+                           expectedIndex: expectedIndex)
+    }
+
+    // MARK: - Private framing
+
+    private static func protectedLegacyFrame(payload: Data,
+                                             protect: (Data) throws -> Data?) -> Data? {
+        guard payload.count == 16,
+              let protected = try? protect(payload),
+              protected.count == 16 else { return nil }
+        var frame = Data(capacity: 20)
+        frame.append(0x01)
+        frame.append(0x0D)
+        frame.append(0x00)
+        frame.append(protected)
+        frame.append(checksum(frame, count: frame.count))
+        return frame
+    }
+
+    private static func envelope(target: UInt8, subtype: UInt8, body: Data) -> Data? {
+        let total = 9 + body.count
+        guard total <= maximumFrameBytes else { return nil }
+        var frame = Data(capacity: total)
+        frame.append(0x5A)
+        frame.append(0xA5)
+        appendUInt16(UInt16(total - 4), to: &frame)
+        frame.append(requestCommand)
+        frame.append(target)
+        frame.append(subtype)
+        frame.append(body)
+        frame.append(checksum(frame, count: frame.count))
+        frame.append(tailByte)
+        return frame
+    }
+
+    private static func reply21(target: UInt8,
+                                frame: Data,
+                                expectedSubtype: Int,
+                                expectedIndex: Int?) -> Reply? {
+        guard let subtype = UInt8(exactly: expectedSubtype),
+              subtype >= 0x01, subtype <= 0x04 else { return nil }
+        let wantsIndex = subtype == 0x03 || subtype == 0x04
+        if wantsIndex {
+            guard let expectedIndex = expectedIndex,
+                  expectedIndex >= 0,
+                  expectedIndex <= maximumIndex else { return nil }
+        } else if expectedIndex != nil {
+            return nil
+        }
+
+        let bytes = [UInt8](frame)
+        guard bytes.count >= 9,
+              bytes[0] == 0x5A,
+              bytes[1] == 0xA5,
+              bytes[4] == replyCommand,
+              bytes[5] == target,
+              bytes[6] == subtype,
+              bytes[bytes.count - 1] == tailByte else { return nil }
+        let declaredLength = (Int(bytes[2]) << 8) | Int(bytes[3])
+        guard declaredLength == bytes.count - 4,
+              checksum(bytes, count: bytes.count - 2) == bytes[bytes.count - 2] else {
+            return nil
+        }
+
+        switch subtype {
+        case 0x01, 0x02:
+            return .accepted
+        case 0x03:
+            guard bytes.count == 27,
+                  let expectedIndex = expectedIndex else { return nil }
+            let echoed = bigEndianUInt32(bytes, offset: 7)
+            guard echoed == expectedIndex else { return nil }
+            return .chunk(index: echoed, field: Data(bytes[11..<25]))
+        case 0x04:
+            guard bytes.count == 14,
+                  let expectedIndex = expectedIndex else { return nil }
+            let echoed = bigEndianUInt32(bytes, offset: 7)
+            guard echoed == expectedIndex, bytes[11] == 0 else { return nil }
+            return .retransmit(index: echoed)
+        default:
+            return nil
+        }
+    }
+
+    private static func replyLegacy(frame: Data,
+                                    expectedSubtype: Int,
+                                    expectedIndex: Int?) -> Reply? {
+        guard let subtype = UInt8(exactly: expectedSubtype),
+              subtype == 0x04 || subtype == 0x05,
+              let expectedIndex = expectedIndex,
+              expectedIndex >= 0,
+              expectedIndex <= maximumIndex else { return nil }
+        let bytes = [UInt8](frame)
+        guard bytes.count == 20,
+              bytes[0] == subtype,
+              checksum(bytes, count: 19) == bytes[19] else { return nil }
+        let echoed = bigEndianUInt32(bytes, offset: 1)
+        guard echoed == expectedIndex else { return nil }
+        if subtype == 0x04 {
+            return .chunk(index: echoed, field: Data(bytes[5..<19]))
+        }
+        guard bytes[5] == 0x00 else { return nil }
+        return .retransmit(index: echoed)
+    }
+
+    private static func checksum(_ bytes: [UInt8], count: Int) -> UInt8 {
+        var sum = 0
+        if count > 0 {
+            for index in 0..<count {
+                sum = (sum + Int(bytes[index])) & 0xFF
+            }
+        }
+        return UInt8(sum)
+    }
+
+    private static func bigEndianUInt32(_ bytes: [UInt8], offset: Int) -> Int {
+        (Int(bytes[offset]) << 24)
+            | (Int(bytes[offset + 1]) << 16)
+            | (Int(bytes[offset + 2]) << 8)
+            | Int(bytes[offset + 3])
+    }
+
+    private static func appendUInt16(_ value: UInt16, to data: inout Data) {
+        data.append(UInt8(truncatingIfNeeded: value >> 8))
+        data.append(UInt8(truncatingIfNeeded: value))
+    }
+
+    private static func appendUInt32(_ value: UInt32, to data: inout Data) {
+        data.append(UInt8(truncatingIfNeeded: value >> 24))
+        data.append(UInt8(truncatingIfNeeded: value >> 16))
+        data.append(UInt8(truncatingIfNeeded: value >> 8))
+        data.append(UInt8(truncatingIfNeeded: value))
+    }
+}

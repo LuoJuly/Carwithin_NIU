@@ -121,6 +121,37 @@ private final class MockPeer: NiuBLEProjectionTransport {
     }
 }
 
+private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
+    var connectionGeneration: UInt32 = 0x100
+    var isReady = true
+    var protocolVersion = 21
+    var mtu = 100
+    var maximumWriteLength = 32
+    var autoComplete = true
+    var encode: (NiuBLEProjectionMessage) -> Data = { _ in Data([0x01, 0x02]) }
+
+    private(set) var frames: [Data] = []
+    private(set) var completions: [(Result<Void, Error>) -> Void] = []
+
+    func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
+        encode(message)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        frames.append(frame)
+        if autoComplete {
+            completion(.success(()))
+        } else {
+            completions.append(completion)
+        }
+    }
+
+    func finishNext(_ result: Result<Void, Error>) {
+        completions.removeFirst()(result)
+    }
+}
+
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
@@ -148,6 +179,19 @@ struct NiuBLEProjectionSmoke {
             }
         }
 
+        func expectAckError(_ name: String,
+                            _ expected: NiuBLEProjectionInnerAckError,
+                            _ body: () throws -> Void) {
+            do {
+                try body()
+                check(false, "\(name): expected \(expected)")
+            } catch let error as NiuBLEProjectionInnerAckError {
+                check(error == expected, "\(name): got \(error), expected \(expected)")
+            } catch {
+                check(false, "\(name): unexpected non-ACK error \(error)")
+            }
+        }
+
         func hex(_ data: Data) -> String {
             return data.map { String(format: "%02X", $0) }.joined(separator: " ")
         }
@@ -172,6 +216,155 @@ struct NiuBLEProjectionSmoke {
         let testCRC = NiuBLEProjectionChecksum.reflectedCRC32(polynomial: 0xEDB88320)
         check(testCRC.value(for: Data("123456789".utf8)) == 0x2DFD2D88,
               "known type-2 CRC32 with test polynomial")
+
+        // Canonical 13-byte navigation file info: 0x01 + unchanged metadata.
+        let knownFileInfo = try! NiuBLEProjectionFileInfo(width: 345,
+                                                          height: 255,
+                                                          byteLength: 12345)
+        check(hex(knownFileInfo.encoded) == "01 01 59 00 FF 00 00 30 39 00 01 00 00",
+              "known 13-byte file info")
+        check(knownFileInfo.encoded.count == NiuBLEProjectionFileInfo.encodedLength,
+              "file info encoded length is 13")
+        check(NiuBLEProjectionFileInfo(encoded: knownFileInfo.encoded) == knownFileInfo,
+              "file info round trip")
+        var wrongKind = knownFileInfo.encoded
+        wrongKind[0] = 0x02
+        check(NiuBLEProjectionFileInfo(encoded: wrongKind) == nil,
+              "file info rejects wrong kind")
+        check(NiuBLEProjectionFileInfo(encoded: Data(knownFileInfo.encoded.dropLast())) == nil,
+              "file info rejects short length")
+        var zeroWidth = knownFileInfo.encoded
+        zeroWidth[1] = 0
+        zeroWidth[2] = 0
+        check(NiuBLEProjectionFileInfo(encoded: zeroWidth) == nil,
+              "file info rejects zero width")
+        var badFlags = knownFileInfo.encoded
+        badFlags[9] = 0
+        badFlags[10] = 2
+        check(NiuBLEProjectionFileInfo(encoded: badFlags) == nil,
+              "file info rejects non-canonical flags")
+
+        // Verified INNER ACK data field: 4-byte echoed UInt32 + 14-byte group.
+        check(NiuBLEProjectionInnerAck.groupLength == 14
+                && NiuBLEProjectionInnerAck.encodedLength == 18,
+              "INNER ACK 14/18-byte lengths")
+        let successPacket = try! NiuBLEProjectionInnerAckCodec.encode(echoedIndex: 29,
+                                                                      status: .success)
+        check(hex(successPacket) == "00 00 00 1D 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+              "known INNER ACK success bytes")
+        let successAck = try! NiuBLEProjectionInnerAckCodec.decode(successPacket,
+                                                                   expectedEchoedIndex: 29,
+                                                                   group: 0...29)
+        check(successAck.echoedIndex == 29
+                && successAck.status == .success
+                && successAck.missingIndices.isEmpty,
+              "INNER ACK success decodes")
+        let successGroup = successPacket.subdata(in: 4..<18)
+        let successGroupDecoded = try! NiuBLEProjectionInnerAckCodec.decodeGroup(successGroup,
+                                                                                 group: 0...29)
+        check(successGroupDecoded.status == .success
+                && successGroupDecoded.missingIndices.isEmpty,
+              "INNER ACK 14-byte group decodes")
+
+        let missingPacket = try! NiuBLEProjectionInnerAckCodec.encode(echoedIndex: 29,
+                                                                      status: .missing,
+                                                                      missingIndices: [0, 5, 29])
+        let missingAck = try! NiuBLEProjectionInnerAckCodec.decode(missingPacket,
+                                                                   expectedEchoedIndex: 29,
+                                                                   group: 0...29)
+        check(missingAck.status == .missing
+                && missingAck.missingIndices == [0, 5, 29],
+              "INNER ACK missing list decodes")
+        let semanticAck = missingAck.semanticAcknowledgement(sessionToken: 0xABCD,
+                                                             confirmedThroughIndex: 29)
+        check(semanticAck.sessionToken == 0xABCD
+                && semanticAck.confirmedThroughIndex == 29
+                && semanticAck.missingIndices == [0, 5, 29],
+              "INNER ACK bridges to semantic acknowledgement")
+
+        expectAckError("INNER ACK short length", .invalidLength(17)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(Data(successPacket.prefix(17)),
+                                                         expectedEchoedIndex: 29,
+                                                         group: 0...29)
+        }
+        expectAckError("INNER ACK stale echo",
+                       .staleEchoedIndex(expected: 30, received: 29)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(successPacket,
+                                                         expectedEchoedIndex: 30,
+                                                         group: 0...29)
+        }
+        expectAckError("INNER ACK missing count 0", .invalidMissingCount(0)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 1, count: 0, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK missing count 7", .invalidMissingCount(7)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 1, count: 7, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK duplicate missing", .duplicateMissingIndex(4)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 1, count: 2, missing: [4, 4]),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK missing out of window", .missingIndexOutOfWindow(30)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 1, count: 1, missing: [30]),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK success with missing", .invalidMissingCount(1)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 0, count: 1, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK checksum status", .checksumFailure) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 2, count: 0, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK unstable status", .unstable) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 3, count: 0, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK wrong sequence status", .wrongSequence) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 4, count: 0, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK unknown status", .unknownStatus(0x7F)) {
+            _ = try NiuBLEProjectionInnerAckCodec.decode(
+                rawInnerAck(echoedIndex: 29, status: 0x7F, count: 0, missing: []),
+                expectedEchoedIndex: 29,
+                group: 0...29
+            )
+        }
+        expectAckError("INNER ACK encode duplicate", .duplicateMissingIndex(4)) {
+            _ = try NiuBLEProjectionInnerAckCodec.encode(echoedIndex: 1,
+                                                         status: .missing,
+                                                         missingIndices: [4, 4])
+        }
+        expectAckError("INNER ACK encode checksum", .checksumFailure) {
+            _ = try NiuBLEProjectionInnerAckCodec.encode(echoedIndex: 1,
+                                                         status: .checksum)
+        }
 
         check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 20) == 15,
               "payload budget MTU 23 / v20")
@@ -575,6 +768,10 @@ struct NiuBLEProjectionSmoke {
               "loopback normal 61 chunks / 3 ACK groups including tail")
         check(normalLoopback.retransmissionCount == 0 && normalLoopback.simulatedDropIndex == nil,
               "loopback normal no retransmit")
+        check(normalLoopback.fileInfoVerified,
+              "loopback consumes canonical 13-byte file info")
+        check(normalLoopback.decodedAcknowledgementCount == 3,
+              "loopback decodes each INNER ACK byte field")
 
         let droppedLoopback = NiuBLEProjectionLoopback.run(
             fileData: loopbackPayload, width: 345, height: 255,
@@ -669,6 +866,102 @@ struct NiuBLEProjectionSmoke {
         check(invalidMissingSender.state == .failed(.invalidMissingIndices),
               "invalid missing index fails closed")
 
+        // Internal navigation transport: no UI wiring, but fake-channel tests cover
+        // single-flight writes, stale generations, write limits, notification binding
+        // and timeout fail-closed behavior.
+        let serialChannel = MockNavigationChannel()
+        serialChannel.autoComplete = false
+        let serialTransport = NiuBLEProjectionNavigationTransport(channel: serialChannel,
+                                                                  timeout: 2)
+        try! serialTransport.send(.confirmRequest(throughIndex: 1))
+        check(serialChannel.frames.count == 1,
+              "navigation transport starts one write")
+        try! serialTransport.send(.confirmRequest(throughIndex: 2))
+        check(serialChannel.frames.count == 1 && serialTransport.pendingWriteCount == 1,
+              "navigation transport serializes queued writes")
+        serialChannel.finishNext(.success(()))
+        check(serialChannel.frames.count == 2,
+              "navigation transport starts next after completion")
+        serialChannel.finishNext(.success(()))
+        check(serialTransport.state == .idle,
+              "navigation transport returns idle")
+        check(serialTransport.observedMaximumWriteLength == 32,
+              "navigation transport records observed write limit")
+
+        let writeErrorChannel = MockNavigationChannel()
+        writeErrorChannel.autoComplete = false
+        let writeErrorTransport = NiuBLEProjectionNavigationTransport(channel: writeErrorChannel,
+                                                                       timeout: 2)
+        try! writeErrorTransport.send(.confirmRequest(throughIndex: 0))
+        writeErrorChannel.finishNext(.failure(MockPeerFailure()))
+        check(writeErrorTransport.state == .failed(.writeFailed),
+              "navigation transport write error fails closed")
+        check(!writeErrorTransport.isConnected,
+              "navigation transport write error disconnects")
+
+        let staleChannel = MockNavigationChannel()
+        let staleTransport = NiuBLEProjectionNavigationTransport(channel: staleChannel,
+                                                                 timeout: 2)
+        let boundGeneration = staleTransport.sessionToken
+        staleChannel.connectionGeneration = boundGeneration &+ 1
+        check(!staleTransport.isConnected,
+              "navigation transport rejects changed generation")
+        do {
+            try staleTransport.send(.confirmRequest(throughIndex: 0))
+            check(false, "navigation transport stale send rejected")
+        } catch let error as NiuBLEProjectionNavigationTransportError {
+            check(error == .staleConnection,
+                  "navigation transport stale send rejected")
+        } catch {
+            check(false, "navigation transport stale send unexpected error")
+        }
+
+        let limitChannel = MockNavigationChannel()
+        limitChannel.maximumWriteLength = 1
+        limitChannel.encode = { _ in Data([0x01, 0x02]) }
+        let limitTransport = NiuBLEProjectionNavigationTransport(channel: limitChannel,
+                                                                 timeout: 2)
+        do {
+            try limitTransport.send(.confirmRequest(throughIndex: 0))
+            check(false, "navigation transport write limit rejected")
+        } catch let error as NiuBLEProjectionNavigationTransportError {
+            check(error == .writeLimitExceeded(limit: 1),
+                  "navigation transport write limit rejected")
+        } catch {
+            check(false, "navigation transport write limit unexpected error")
+        }
+        check(limitTransport.state == .failed(.writeLimitExceeded(limit: 1)),
+              "navigation transport write limit fails closed")
+
+        let notifyChannel = MockNavigationChannel()
+        let notifyTransport = NiuBLEProjectionNavigationTransport(channel: notifyChannel,
+                                                                  timeout: 2)
+        var deliveredNotifications = 0
+        notifyTransport.setNotificationObserver { _ in deliveredNotifications += 1 }
+        notifyTransport.deliverNotification(Data([0x01]), generation: boundGeneration)
+        check(deliveredNotifications == 1,
+              "navigation transport delivers bound notification")
+        notifyTransport.deliverNotification(Data([0x02]),
+                                            generation: boundGeneration &+ 1)
+        check(deliveredNotifications == 1,
+              "navigation transport drops stale notification")
+        notifyChannel.isReady = false
+        notifyTransport.deliverNotification(Data([0x03]), generation: boundGeneration)
+        check(deliveredNotifications == 1,
+              "navigation transport drops notification after disconnect")
+
+        let timeoutChannel = MockNavigationChannel()
+        timeoutChannel.autoComplete = false
+        let timeoutTransport = NiuBLEProjectionNavigationTransport(channel: timeoutChannel,
+                                                                   timeout: 0.05)
+        try! timeoutTransport.send(.confirmRequest(throughIndex: 0))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(timeoutTransport.state == .failed(.timedOut),
+              "navigation transport timeout fails closed")
+        timeoutTransport.invalidate()
+        check(timeoutTransport.state == .closed,
+              "navigation transport invalidates")
+
         #if canImport(UIKit)
         let sourceSize = CGSize(width: 640, height: 480)
         let sourceFormat = UIGraphicsImageRendererFormat()
@@ -714,6 +1007,25 @@ struct NiuBLEProjectionSmoke {
         for _ in 0..<count {
             state = state &* 1_664_525 &+ 1_013_904_223
             data.append(UInt8((state >> 24) & 0xFF))
+        }
+        return data
+    }
+
+    private static func rawInnerAck(echoedIndex: UInt32,
+                                    status: UInt8,
+                                    count: UInt8,
+                                    missing: [UInt16]) -> Data {
+        var data = Data(capacity: NiuBLEProjectionInnerAck.encodedLength)
+        data.append(UInt8(truncatingIfNeeded: echoedIndex >> 24))
+        data.append(UInt8(truncatingIfNeeded: echoedIndex >> 16))
+        data.append(UInt8(truncatingIfNeeded: echoedIndex >> 8))
+        data.append(UInt8(truncatingIfNeeded: echoedIndex))
+        data.append(status)
+        data.append(count)
+        for slot in 0..<NiuBLEProjectionInnerAck.maximumMissingCount {
+            let value = slot < missing.count ? missing[slot] : 0
+            data.append(UInt8(truncatingIfNeeded: value >> 8))
+            data.append(UInt8(truncatingIfNeeded: value))
         }
         return data
     }
