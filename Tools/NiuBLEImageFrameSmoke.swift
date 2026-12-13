@@ -491,7 +491,7 @@ struct NiuBLEImageFrameSmoke {
                      "\(label): \(hexString(actual)) != \(hexString(expected))")
     }
 
-    private static func expectAccepted(_ reply: NiuBLEImageFrame.Reply?, _ label: String) {
+    private static func expectAccepted(_ reply: NiuBLEImageFrame.Reply?, label: String) {
         guard let reply = reply else { preconditionFailure("\(label): nil") }
         precondition(reply == .accepted, "\(label): unexpected reply")
     }
