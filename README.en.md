@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
 
@@ -14,7 +14,7 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 | Platform | Release | Which file to use |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32 (36)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.3) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
+| iPhone | [iOS 1.5.32 (37)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
 | Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Both releases include `SHA256SUMS.txt`.
@@ -22,6 +22,10 @@ Each test APK uses a fresh temporary key. Android requires a matching signing ke
 **2024 NXT Hyper 5-inch** owners can try 800×336 first, followed by 800×480. Start with countdown packets and CRC16. On a modified vehicle, choose the display actually installed. These settings still need hardware testing.
 
 ## Quick start
+
+On iOS, sign and install the IPA. In Settings → MFi 身份, select your authorized `certificate.p7b`, `leaf.cer` and `private.x963` together. The app saves the identity in the device Keychain after local checks. Stop projection to replace or remove the stored identity. Your original files stay intact. Keep the private key out of public repositories and logs.
+
+The Wi-Fi form can read the current network name when the signed app has the Wi-Fi information entitlement and permission to use precise location. Otherwise, enter the name manually. To use a saved Wi-Fi password, copy it from iPhone Settings after authentication, then paste it in the app.
 
 1. Park the vehicle, open the dashboard's projection screen, close any app using the connection and join the dashboard Wi-Fi network.
 2. On iOS select the NIU Wi-Fi output. On [Android](android/README.en.md) select a NIU dashboard under Current Output, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
@@ -49,6 +53,8 @@ The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New prof
 Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, scheduled refresh, refresh after large changes, manual refresh and TCP reconnection. For a stalled picture, try a manual refresh first. For stutter, try 30 FPS while keeping the other controls unchanged. If the TCP connection works but the screen stays blank, check the size and packet format.
 
 ## NIU Bluetooth
+
+On iOS, open Settings → Current Output → 小牛. Choose 蓝牙投屏（实验） for an offline image preview and local transfer test, or 蓝牙连接与调试 to scan and inspect devices. Both shortcuts preserve your saved output. Select Wi-Fi 投屏 for video.
 
 Open the NIU Bluetooth connection screen, allow scanning and choose your own device. The screen lists GATT services and characteristics. It infers protocol version 10, 20 or 21 from matching service UUIDs and checks the characteristic pair. Leaving the screen disconnects the session.
 

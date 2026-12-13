@@ -578,6 +578,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static let vehiclePresetCheckDatesKey = "vehiclePresetCheckDates"
     private var vehiclePresets: [VehiclePresetStore.Entry] = []
     private var vehiclePresetPicker: UIDocumentPickerViewController?
+    private var identityPicker: UIDocumentPickerViewController?
     private var importedVehicle: VehiclePreset? {
         let index = headUnitOutput.selectedSegmentIndex - HeadUnitOutput.menuOrder.count
         return vehiclePresets.indices.contains(index) ? vehiclePresets[index].preset : nil
@@ -2140,15 +2141,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
         }
     }
-    @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
+    @objc private func detectNetwork() {
+        settingsNavigation?.view.endEditing(true)
+        view.endEditing(true)
+        refreshCurrentNetwork(requestPermission: true, manualRequest: true)
+    }
+    private func showWiFiPasswordHelp() {
+        settingsNavigation?.view.endEditing(true)
+        alert(CWL("如何查看 Wi-Fi 密码"), CWL("App 无法读取系统保存的 Wi-Fi 密码。请在 iPhone「设置」→「无线局域网」中点当前网络右侧的 ⓘ，点「密码」，通过 Face ID 或 Touch ID 验证后复制密码，再回到这里粘贴到密码栏。iOS 18 及以上还可在「密码」App 的「无线局域网」中查看。"))
+    }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
         guard activeWiFiForm != nil else { return }
-        refreshCurrentNetwork(requestPermission: true)
+        refreshCurrentNetwork(requestPermission: true, manualRequest: true)
     }
-    private func refreshCurrentNetwork(requestPermission: Bool) {
-        guard canDetectWiFiName, !running, !waitingForNetwork, !fetchingNetwork, needsNetworkDetails,
+    private func refreshCurrentNetwork(requestPermission: Bool, manualRequest: Bool = false) {
+        guard (canDetectWiFiName || manualRequest), !running, !waitingForNetwork, !fetchingNetwork,
+              needsNetworkDetails || manualRequest,
               requestPermission || (activeWiFiForm == nil && (ssidField.text ?? "").isEmpty) else { return }
         let authorization = locationManager.authorizationStatus
         if authorization == .notDetermined, requestPermission {
@@ -2156,7 +2166,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         guard authorization == .authorizedWhenInUse || authorization == .authorizedAlways else {
             if requestPermission {
-                passwordStatus.text = CWL("可以手动填写 Wi-Fi 名称，也可允许定位后自动读取。")
+                passwordStatus.text = manualRequest
+                    ? CWL("读取当前 Wi-Fi 名称需要允许定位并开启精确位置；也可以手动填写名称和密码。")
+                    : CWL("可以手动填写 Wi-Fi 名称，也可允许定位后自动读取。")
                 reloadVisibleSettings()
             }
             return
@@ -2171,7 +2183,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       self.ssidField.text == previousSSID, self.activeWiFiForm == form, !self.waitingForNetwork else { return }
                 guard let network else {
                     if requestPermission {
-                        self.passwordStatus.text = CWL("无法读取 Wi-Fi 名称，请手动填写。")
+                        self.passwordStatus.text = manualRequest
+                            ? CWL("无法读取 Wi-Fi 名称。当前签名可能没有 wifi-info 权限，或未允许定位/精确位置；请手动填写名称和密码。")
+                            : CWL("无法读取 Wi-Fi 名称，请手动填写。")
                         self.reloadVisibleSettings()
                     }
                     return
@@ -2271,7 +2285,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } catch {
             identity = nil
             statusLabel.text = CWL("尚未导入有效的 MFi 身份"); startButton.isEnabled = false
-            log(CWL("请通过 Documents/IdentityImport 导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
+            log(CWL("尚未导入有效的 MFi 身份。请在 设置 › MFi 身份 中导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
     }
@@ -3189,7 +3203,19 @@ extension ReceiverViewController {
             (CWL("凯越"), [.kove625X, .kove650, .kove450Rally, .kove450R, .kove450RR, .kove450RRManIsland2, .kove450RRHighPerf, .kove800X, .kove800XEasyConn, .kove800XTravel24, .kove800XHard]),
             (CWL("摩托莫里尼"), [.moriniXCape1200])
         ]
-        headUnitOutput.groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
+        // 小牛保持单一分组：Wi-Fi 投屏是唯一会改变输出的项，两个蓝牙工具只打开页面。
+        var groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
+        groups.insert(ChoiceMenu.Group(title: CWL("小牛"), indices: [HeadUnitOutput.niu.menuIndex], shortcuts: [
+            ChoiceMenu.Shortcut(title: CWL("蓝牙投屏（实验）")) { [weak self] in
+                self?.openNiuBluetooth(.projectionExperiment)
+            },
+            ChoiceMenu.Shortcut(title: CWL("蓝牙连接与调试")) { [weak self] in
+                self?.openNiuBluetooth(.diagnostics)
+            }
+        ]), at: 0)
+        headUnitOutput.groups = groups
+        // The menu lists the WiFi output as 投屏; the selected title stays 小牛 Wi-Fi 投屏.
+        headUnitOutput.setMenuTitle(CWL("Wi-Fi 投屏"), forSegmentAt: HeadUnitOutput.niu.menuIndex)
 
         let automaticStartEnabled = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
         for control in [instrumentAutoStartSwitch, connectionAutoStartSwitch] {
@@ -3838,6 +3864,9 @@ extension ReceiverViewController {
             }
             connection.append(.page(CWL("车型预设"), icon: ("shippingbox", .systemBlue)) { [unowned self] in self.vehiclePresetsPage() })
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("MFi 身份"), icon: ("key.horizontal.fill", .systemIndigo), detail: { [unowned self] in
+                self.identityStatusShort()
+            }) { [unowned self] in self.identityPage() })
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -3885,6 +3914,124 @@ extension ReceiverViewController {
                 ])
             ]
         }
+    }
+
+    // MARK: MFi 身份
+
+    private func identityStatusShort() -> String {
+        if AccessoryIdentityStore.hasStoredIdentity() {
+            return AccessoryIdentityStore.storedIdentityIsUsable() ? CWL("已导入") : CWL("需重新导入")
+        }
+        return AccessoryIdentityStore.hasBundledIdentity() ? CWL("App 内置") : CWL("未导入")
+    }
+
+    private func identityStatusText(stored: Bool, bundled: Bool) -> String {
+        if stored {
+            return AccessoryIdentityStore.storedIdentityIsUsable()
+                ? CWL("已导入到本机钥匙串，重启后保留")
+                : CWL("本机钥匙串已有身份，但本地自检未通过")
+        }
+        if bundled {
+            return identity == nil ? CWL("未导入；App 内置身份未通过本地自检")
+                                   : CWL("未导入；正在使用 App 内置身份")
+        }
+        return CWL("未导入，也没有 App 内置身份")
+    }
+
+    private func identityPage() -> SettingsPageController {
+        page(CWL("MFi 身份")) { [unowned self] in
+            let stored = AccessoryIdentityStore.hasStoredIdentity()
+            let bundled = AccessoryIdentityStore.hasBundledIdentity()
+            var rows: [SettingsRow] = [
+                .info(CWL("当前状态"), identityStatusText(stored: stored, bundled: bundled)),
+                .info(CWL("保存位置"), stored ? CWL("本机钥匙串 · 仅本机 · 解锁后可用")
+                                            : bundled ? CWL("App 内置资源 · 只读") : CWL("无")),
+                .action(stored ? CWL("替换已导入身份") : CWL("导入 MFi 文件"),
+                        icon: ("square.and.arrow.down", .systemBlue),
+                        detail: { [unowned self] in
+                            self.running || self.waitingForNetwork ? CWL("运行中不可更改") : nil
+                        }) { [weak self] in self?.chooseIdentityFiles() }
+            ]
+            if stored {
+                rows.append(.action(CWL("移除已导入身份"), icon: ("trash", .systemRed), destructive: true) { [weak self] in
+                    self?.confirmRemoveImportedIdentity()
+                })
+            }
+            let guidance = stored
+                ? CWL("导入新文件会替换本机 Keychain 中的身份；校验或写入失败时保留原有身份。移除只会删除本机导入的身份，App 内置资源不会被删除。")
+                : CWL("一次选中三个配套文件。通过本地检查后，身份会自动保存到本机钥匙串。")
+            return [
+                SettingsSection(CWL("本机 MFi 身份"), footer: guidance + CWL("运行 CarPlay 时不能更换或移除身份。"), rows),
+                SettingsSection(CWL("需要的文件"), [
+                    .info("certificate.p7b", CWL("证书链（PKCS#7）")),
+                    .info("leaf.cer", CWL("叶证书（DER）")),
+                    .info("private.x963", CWL("P-256 私钥（X9.63）"))
+                ]),
+                SettingsSection(footer: CWL("文件名匹配不区分顺序，但必须恰好三个、无重复；单个文件不超过 64 KB。文件只读取一次并保存到本机 Keychain（锁定设备不可用），不会复制到文件系统、不会上传，也不写入 App 的偏好设置。App 只做本机私钥与叶证书签名自检，并检查 certificate.p7b 结构与叶证书；不能确认 Apple MFi 授权或服务器是否接受该身份。"), [])
+            ]
+        }
+    }
+
+    private func chooseIdentityFiles() {
+        guard !running, !waitingForNetwork else {
+            alert(CWL("暂时不能更换身份"), CWL("请先停止 CarPlay 或等待当前连接结束后再试。"))
+            return
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        identityPicker = picker
+        (settingsNavigation?.topViewController ?? self).present(picker, animated: true)
+    }
+
+    private func finishIdentityImport(_ urls: [URL]) {
+        guard !running, !waitingForNetwork else {
+            alert(CWL("暂时不能更换身份"), CWL("请先停止 CarPlay 或等待当前连接结束后再试。"))
+            reloadVisibleSettings()
+            return
+        }
+        do {
+            identity = try AccessoryIdentityStore.importIdentity(from: urls)
+            startButton.isEnabled = true
+            statusLabel.text = CWL("可以开始连接")
+            log(CWL("已导入本机 MFi 身份，ECDSA 自检和 certificate.p7b 检查通过"))
+        } catch {
+            alert(CWL("无法导入 MFi 身份"), error.localizedDescription)
+            log(CWL("MFi 身份导入失败，请在 设置 › MFi 身份 查看说明后重试。"))
+        }
+        reloadVisibleSettings()
+    }
+
+    private func confirmRemoveImportedIdentity() {
+        guard !running, !waitingForNetwork else {
+            alert(CWL("暂时不能移除身份"), CWL("请先停止 CarPlay 或等待当前连接结束后再试。"))
+            return
+        }
+        let confirmation = UIAlertController(
+            title: CWL("移除已导入身份？"),
+            message: CWL("只会删除本机 Keychain 中导入的身份；App 内置身份（如有）不会被删除。"),
+            preferredStyle: .alert
+        )
+        confirmation.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        confirmation.addAction(UIAlertAction(title: CWL("移除"), style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            guard !self.running, !self.waitingForNetwork else {
+                self.alert(CWL("暂时不能移除身份"), CWL("请先停止 CarPlay 或等待当前连接结束后再试。"))
+                self.reloadVisibleSettings()
+                return
+            }
+            do {
+                try AccessoryIdentityStore.removeImportedIdentity()
+                self.loadIdentity()
+                self.log(CWL("已移除本机导入的 MFi 身份"))
+            } catch {
+                self.loadIdentity()
+                self.alert(CWL("无法移除 MFi 身份"), error.localizedDescription)
+                self.log(CWL("MFi 身份移除失败，请在 设置 › MFi 身份 重试。"))
+            }
+            self.reloadVisibleSettings()
+        })
+        (settingsNavigation?.topViewController ?? self).present(confirmation, animated: true)
     }
 
     // MARK: CarPlay 画面
@@ -4699,10 +4846,13 @@ extension ReceiverViewController {
         let title = isAdding ? CWL("添加 Wi-Fi") : editable ? CWL("编辑 Wi-Fi") : CWL("Wi-Fi 与网络")
         let controller = page(title) { [unowned self] in
             var current: [SettingsRow] = []
-            if canDetectWiFiName && editable {
-                current.append(.action(CWL("读取当前 Wi-Fi"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+            if editable {
+                current.append(.action(CWL("读取当前 Wi-Fi 名称"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
                     guard !self.running else { return }
                     self.detectNetwork()
+                })
+                current.append(.action(CWL("如何查看 Wi-Fi 密码"), icon: ("questionmark.circle", .systemGray)) { [unowned self] in
+                    self.showWiFiPasswordHelp()
                 })
             }
             var fields: [SettingsRow] = []
@@ -4797,6 +4947,18 @@ extension ReceiverViewController {
                 sections.append(instrumentAutoStartSection(control: connectionAutoStartSwitch))
             }
             return sections
+        }
+    }
+
+    /// Opens the shared NIU Bluetooth page without touching the saved output or presets, so the
+    /// Bluetooth shortcuts in 当前输出 can never switch away from WiFi projection by accident.
+    private func openNiuBluetooth(_ mode: NiuBluetoothViewController.PresentationMode) {
+        let controller = NiuBluetoothViewController()
+        controller.presentationMode = mode
+        if let navigation = settingsNavigation {
+            navigation.pushViewController(controller, animated: true)
+        } else {
+            present(UINavigationController(rootViewController: controller), animated: true)
         }
     }
 
@@ -5864,6 +6026,16 @@ extension ReceiverViewController {
 
 extension ReceiverViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if controller === identityPicker {
+            identityPicker = nil
+            let finish: () -> Void = { [weak self] in self?.finishIdentityImport(urls) }
+            if controller.presentingViewController != nil {
+                controller.dismiss(animated: true, completion: finish)
+            } else {
+                DispatchQueue.main.async(execute: finish)
+            }
+            return
+        }
         if controller === vehiclePresetPicker {
             vehiclePresetPicker = nil
             guard let url = urls.first else { return }
@@ -5899,6 +6071,12 @@ extension ReceiverViewController: UIDocumentPickerDelegate {
         } else {
             DispatchQueue.main.async(execute: presentPrompt)
         }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === identityPicker { identityPicker = nil }
+        if controller === vehiclePresetPicker { vehiclePresetPicker = nil }
+        reloadVisibleSettings()
     }
 }
 

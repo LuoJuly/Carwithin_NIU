@@ -6,6 +6,12 @@ final class ChoiceMenu: UIControl {
     struct Group {
         let title: String
         let indices: [Int]
+        /// Extra entries shown after the group's choices. They never change the selected index.
+        var shortcuts: [Shortcut] = []
+    }
+    struct Shortcut {
+        let title: String
+        let run: () -> Void
     }
     /// Groups reference the original flat indices, preserving callers and saved selections.
     var leadingGroups: [Group] = [] { didSet { refresh() } }
@@ -14,6 +20,8 @@ final class ChoiceMenu: UIControl {
     private let wrapsTitle: Bool
     private var accessoryWidthLimit: CGFloat = .greatestFiniteMagnitude
     private var disabledItems = Set<Int>()
+    /// Menu-only titles per index; the button and callers keep reading `items`.
+    private var menuTitles: [Int: String] = [:]
     private let button = UIButton(type: .system)
     var selectedSegmentIndex: Int = 0 { didSet { refresh() } }
     /// Position pickers can reapply the selected corner after a free drag.
@@ -54,6 +62,12 @@ final class ChoiceMenu: UIControl {
         guard items.indices.contains(index) else { return }
         items[index] = title ?? ""; refresh()
     }
+    /// Changes only the pull-down label; `selectedTitle`, saved output and callers stay unchanged.
+    func setMenuTitle(_ title: String?, forSegmentAt index: Int) {
+        guard items.indices.contains(index) else { return }
+        menuTitles[index] = (title?.isEmpty ?? true) ? nil : title
+        refresh()
+    }
     func setEnabled(_ enabled: Bool, forSegmentAt index: Int) {
         if enabled { disabledItems.remove(index) } else { disabledItems.insert(index) }
         refresh()
@@ -88,7 +102,7 @@ final class ChoiceMenu: UIControl {
     private func refresh() {
         button.configuration?.title = selectedTitle
         func action(_ index: Int) -> UIAction {
-            UIAction(title: items[index], attributes: disabledItems.contains(index) ? .disabled : [],
+            UIAction(title: menuTitles[index] ?? items[index], attributes: disabledItems.contains(index) ? .disabled : [],
                      state: index == selectedSegmentIndex ? .on : .off) { [weak self] _ in
                 guard let self, self.reappliesSelection || self.selectedSegmentIndex != index else { return }
                 self.selectedSegmentIndex = index
@@ -97,11 +111,14 @@ final class ChoiceMenu: UIControl {
         }
         func groupMenu(_ group: Group) -> UIMenu? {
             let indices = group.indices.filter { items.indices.contains($0) }
-            guard !indices.isEmpty else { return nil }
+            let shortcuts = group.shortcuts.map { shortcut in
+                UIAction(title: shortcut.title) { _ in shortcut.run() }
+            }
+            guard !indices.isEmpty || !shortcuts.isEmpty else { return nil }
             return UIMenu(title: group.title,
                           image: indices.contains(selectedSegmentIndex) ? UIImage(systemName: "checkmark") : nil,
                           options: group.title.isEmpty ? .displayInline : [],
-                          children: indices.map(action))
+                          children: indices.map(action) + shortcuts)
         }
         let grouped = Set((groups + leadingGroups).flatMap(\.indices))
         var children: [UIMenuElement] = items.indices.filter { !grouped.contains($0) }.map(action)

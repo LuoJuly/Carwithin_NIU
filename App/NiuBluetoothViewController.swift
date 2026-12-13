@@ -138,6 +138,14 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
 /// explicitly injected authorized provider may use a bound write adapter; no
 /// default provider exists and an active notification is not a business session.
 final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelegate, CBPeripheralDelegate {
+    /// Which entry opened the page. Diagnostics keeps the scan flow first; the experiment page
+    /// leads with the offline preview and Bluetooth parameters. Neither mode auto-scans or sends.
+    enum PresentationMode: Equatable {
+        case diagnostics
+        case projectionExperiment
+    }
+    var presentationMode: PresentationMode = .diagnostics
+
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private let statusLabel = UILabel()
@@ -215,7 +223,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("小牛蓝牙连接")
+        title = presentationMode == .projectionExperiment ? CWL("蓝牙投屏（实验）") : CWL("蓝牙连接与调试")
         view.backgroundColor = .systemBackground
         settings = NiuBluetoothSettings.load()
         activeScanDeviceLimit = settings.maximumDevices
@@ -289,7 +297,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
         ])
 
-        noticeLabel.text = CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收；未接入车辆授权，不能通过蓝牙投屏，也不会写入特征。Wi-Fi 投屏可独立使用。")
+        noticeLabel.text = presentationMode == .projectionExperiment
+            ? CWL("蓝牙投屏仍是实验：这里先做离线导航图压缩、分片与本地回环演示，并集中查看蓝牙参数；不会自动扫描、不会连接车辆，也不会通过蓝牙发送画面或写入特征。实际投屏请用「小牛 Wi-Fi 投屏」，扫描、通知与调试在「蓝牙连接与调试」。")
+            : CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收；未接入车辆授权，不能通过蓝牙投屏，也不会写入特征。Wi-Fi 投屏可独立使用。")
         noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
         noticeLabel.textColor = .secondaryLabel
         noticeLabel.numberOfLines = 0
@@ -400,7 +410,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         niuSummaryLabel.numberOfLines = 0
         niuSummaryLabel.text = CWL("未识别到小牛服务。")
 
+        let previewSection = makeSection(title: CWL("蓝牙导航图片 · 仅离线预览"), views: [previewStack])
+
         stack.addArrangedSubview(noticeLabel)
+        if presentationMode == .projectionExperiment {
+            // The experiment entry is only the offline preview plus its parameter page; scanning,
+            // connecting and notifications stay in 蓝牙连接与调试.
+            stack.addArrangedSubview(previewSection)
+            stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [settingsButton]))
+            return
+        }
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
         stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
             localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
@@ -413,7 +432,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             notificationStatusLabel, notificationButton
         ]))
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
-        stack.addArrangedSubview(makeSection(title: CWL("蓝牙导航图片 · 仅离线预览"), views: [previewStack]))
+        stack.addArrangedSubview(previewSection)
 
         let footer = UILabel()
         footer.font = .preferredFont(forTextStyle: .caption1)
