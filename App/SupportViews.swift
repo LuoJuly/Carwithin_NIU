@@ -62,10 +62,10 @@ enum DeveloperSupport {
         controller.present(sheet, animated: true)
     }
 
-    static func composeEmail(from controller: UIViewController) {
+    static func composeEmail(from controller: UIViewController, subject: String = CWL("CarWithin 小牛版反馈")) {
         var url = URLComponents()
         url.scheme = "mailto"; url.path = email
-        url.queryItems = [URLQueryItem(name: "subject", value: CWL("CarWithin 小牛版反馈"))]
+        url.queryItems = [URLQueryItem(name: "subject", value: subject)]
         guard let address = url.url else { return }
         UIApplication.shared.open(address) { opened in
             guard !opened else { return }
@@ -315,18 +315,56 @@ final class SupportInformationViewController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 100
     }
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 1 ? rules.count : 1 }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 1 ? CWL("昵称与展示") : nil
+        section == 1 ? CWL("昵称与展示") : section == 2 ? CWL("修改、补登与核对") : nil
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 1 { return CWL("赞赏自愿，不影响软件使用或适配安排。") }
+        if section == 2 { return CWL("名单定期整理；离线设备可能稍后同步。") }
         return nil
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
+        if indexPath.section == 2 {
+            let note = UILabel()
+            note.text = CWL("请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。")
+            note.font = .preferredFont(forTextStyle: .subheadline); note.textColor = .secondaryLabel
+            note.numberOfLines = 0; note.adjustsFontForContentSizeCategory = true
+            let address = UILabel(); address.text = DeveloperSupport.email
+            address.font = .preferredFont(forTextStyle: .headline); address.adjustsFontForContentSizeCategory = true
+            address.textColor = .label
+            var sendConfig = UIButton.Configuration.tinted()
+            sendConfig.title = CWL("发送邮件"); sendConfig.image = UIImage(systemName: "envelope")
+            sendConfig.imagePadding = 6; sendConfig.cornerStyle = .capsule
+            let send = UIButton(configuration: sendConfig, primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                DeveloperSupport.composeEmail(from: self, subject: CWL("赞赏名单修改或核对"))
+            })
+            var copyConfig = UIButton.Configuration.gray()
+            copyConfig.title = CWL("复制邮箱"); copyConfig.image = UIImage(systemName: "doc.on.doc")
+            copyConfig.imagePadding = 6; copyConfig.cornerStyle = .capsule
+            let copy = UIButton(configuration: copyConfig, primaryAction: UIAction { [weak self] _ in
+                UIPasteboard.general.string = DeveloperSupport.email
+                let alert = UIAlertController(title: CWL("已复制邮箱"), message: DeveloperSupport.email, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: CWL("好"), style: .default)); self?.present(alert, animated: true)
+            })
+            let buttons = UIStackView(arrangedSubviews: [send, copy])
+            buttons.axis = .horizontal; buttons.spacing = 10; buttons.distribution = .fillEqually
+            send.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let stack = UIStackView(arrangedSubviews: [address, note, buttons])
+            stack.axis = .vertical; stack.spacing = 14; stack.translatesAutoresizingMaskIntoConstraints = false
+            cell.contentView.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: cell.contentView.layoutMarginsGuide.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: cell.contentView.layoutMarginsGuide.trailingAnchor),
+                stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 18),
+                stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -18)
+            ])
+            return cell
+        }
         var content = cell.defaultContentConfiguration()
         content.textProperties.font = .preferredFont(forTextStyle: .headline)
         content.textProperties.numberOfLines = 0
@@ -355,7 +393,31 @@ private struct SupportQRCode {
     let method: String
     let imageName: String
     let alipayURL: URL?
-    var image: UIImage? { UIImage(named: imageName) }
+    /// QR-only image. The two LuoJuly posters are cropped to their measured QR square;
+    /// any other source keeps its original image.
+    var image: UIImage? {
+        guard let source = UIImage(named: imageName) else { return nil }
+        let measured: (size: CGSize, rect: CGRect)
+        switch imageName {
+        case "luojuly-weixin":
+            measured = (CGSize(width: 828, height: 1124), CGRect(x: 202, y: 256, width: 424, height: 424))
+        case "luojuly-alipay":
+            measured = (CGSize(width: 853, height: 1280), CGRect(x: 200, y: 345, width: 452, height: 452))
+        default:
+            return source
+        }
+        guard let cgImage = source.cgImage else { return source }
+        let pixels = CGSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
+        let scaleX = pixels.width / measured.size.width
+        let scaleY = pixels.height / measured.size.height
+        let rect = CGRect(x: (measured.rect.minX * scaleX).rounded(.down),
+                          y: (measured.rect.minY * scaleY).rounded(.down),
+                          width: (measured.rect.width * scaleX).rounded(.down),
+                          height: (measured.rect.height * scaleY).rounded(.down))
+            .intersection(CGRect(origin: .zero, size: pixels))
+        guard rect.width >= 1, rect.height >= 1, let cropped = cgImage.cropping(to: rect) else { return source }
+        return UIImage(cgImage: cropped, scale: source.scale, orientation: source.imageOrientation)
+    }
 }
 
 /// Saves one QR image to the photo library after asking for add-only permission.
@@ -631,7 +693,7 @@ final class DeveloperSupportViewController: UITableViewController {
         card.layer.cornerRadius = 20; card.layer.cornerCurve = .continuous
         let color: UIColor = wechat ? .systemGreen : .systemBlue
         let title = UILabel()
-        title.text = code.method
+        title.text = (role == .upstreamAuthor && wechat) ? CWL("微信赞赏") : code.method
         title.font = .preferredFont(forTextStyle: .headline); title.adjustsFontForContentSizeCategory = true
         title.textAlignment = .center; title.numberOfLines = 0
         let image = UIImageView(image: code.image)
@@ -656,9 +718,14 @@ final class DeveloperSupportViewController: UITableViewController {
         recipient.textColor = .secondaryLabel
         recipient.adjustsFontForContentSizeCategory = true
         recipient.textAlignment = .center; recipient.numberOfLines = 0
+        let showsOriginalWeChat = role == .upstreamAuthor && wechat
         var configuration = UIButton.Configuration.tinted()
-        configuration.title = wechat ? CWL("打开微信") : CWL("打开支付宝")
-        configuration.image = UIImage(systemName: wechat ? "message.fill" : "arrow.up.right")
+        configuration.title = wechat
+            ? (showsOriginalWeChat ? CWL("保存赞赏码") : CWL("保存收款码"))
+            : CWL("打开支付宝")
+        configuration.image = UIImage(systemName: wechat
+            ? "arrow.down.to.line"
+            : "arrow.up.right")
         configuration.imagePadding = 5
         configuration.baseForegroundColor = color
         configuration.baseBackgroundColor = color
@@ -670,7 +737,7 @@ final class DeveloperSupportViewController: UITableViewController {
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             guard let self else { return }
             if wechat {
-                self.openWeChat()
+                self.savePrompt(for: code)
             } else if let url = code.alipayURL {
                 self.openAlipay(url, recipient: code.recipient)
             }
@@ -698,28 +765,22 @@ final class DeveloperSupportViewController: UITableViewController {
         present(navigation, animated: true)
     }
 
-    @objc private func heldQRCode(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
-        let code = allCodes[tag]
+    private func savePrompt(for code: SupportQRCode) {
+        guard let image = code.image else { return }
         let prompt = UIAlertController(title: CWL("保存收款码图片？"),
             message: CWL("保存 {1} 的{2}收款码到系统相册。", [code.recipient, code.method]), preferredStyle: .alert)
         prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         prompt.addAction(UIAlertAction(title: CWL("保存到相册"), style: .default) { [weak self] _ in
-            guard let self, !self.savingQRCode, let image = code.image else { return }
+            guard let self, !self.savingQRCode else { return }
             self.savingQRCode = true
             SupportPhotoSaver.save(image, recipient: code.recipient, from: self) { [weak self] in self?.savingQRCode = false }
         })
         present(prompt, animated: true)
     }
 
-    private func openWeChat() {
-        guard let url = URL(string: "weixin://") else { return }
-        UIApplication.shared.open(url) { [weak self] opened in
-            guard !opened else { return }
-            DispatchQueue.main.async {
-                self?.showNotice(CWL("未能打开微信"), CWL("请稍后重试，也可以轻点收款码查看并从相册中选择。"))
-            }
-        }
+    @objc private func heldQRCode(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
+        savePrompt(for: allCodes[tag])
     }
 
     private func openAlipay(_ url: URL, recipient: String) {

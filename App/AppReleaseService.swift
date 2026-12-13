@@ -28,17 +28,48 @@ struct AppRelease: Decodable, Identifiable, Sendable {
     let assets: [Asset]
     var update: IOSUpdateMetadata?
 
-    static let repository = URL(string: "https://github.com/xmz28/CarWithin")!
-    var version: String { tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name }
+    static let repository = URL(string: "https://github.com/LuoJuly/Carwithin_NIU")!
+    static let iosTagPrefix = "ios-v"
+
+    /// Numeric base version from an `ios-vX.Y.Z[-niu.N]` tag, with the suffix anchored.
+    var baseVersion: String? {
+        guard tag_name.hasPrefix(Self.iosTagPrefix) else { return nil }
+        let remainder = tag_name.dropFirst(Self.iosTagPrefix.count)
+        let parts = remainder.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let value = parts.first, ReleaseVersion(String(value)) != nil else { return nil }
+        if parts.count == 2 {
+            let suffix = parts[1]
+            guard suffix.hasPrefix("niu.") else { return nil }
+            let number = suffix.dropFirst(4)
+            guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        }
+        return String(parts[0])
+    }
+    var niuRevision: Int? {
+        guard let baseVersion,
+              tag_name.hasPrefix(Self.iosTagPrefix + baseVersion + "-niu.") else { return nil }
+        return Int(tag_name.dropFirst(Self.iosTagPrefix.count + baseVersion.count + 5))
+    }
+    var version: String {
+        if let baseVersion { return baseVersion }
+        return tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name
+    }
+    var displayVersion: String { niuRevision.map { "\(version)-niu.\($0)" } ?? version }
     var pageURL: URL { Self.repository.appendingPathComponent("releases/tag").appendingPathComponent(tag_name) }
-    var isStable: Bool { !draft && !prerelease && ReleaseVersion(version) != nil }
+    var isStable: Bool { !draft && !prerelease && baseVersion != nil && published_at != nil }
     var ipa: Asset? {
+        guard let update else { return nil }
         let expected = Self.repository.appendingPathComponent("releases/download").appendingPathComponent(tag_name)
         return assets.first {
-            (update == nil || $0.name == update?.ipaName) && $0.name.lowercased().hasSuffix(".ipa") && !$0.name.contains("/") && !$0.name.contains("\\")
+            $0.name == update.ipaName && $0.name.lowercased().hasSuffix(".ipa") && !$0.name.contains("/") && !$0.name.contains("\\")
                 && $0.size > 0 && $0.size <= 500 * 1024 * 1024
                 && $0.browser_download_url == expected.appendingPathComponent($0.name)
         }
+    }
+    /// Only a manifest-verified asset with a matching SHA-256 can be downloaded in-app.
+    var downloadableIPA: Asset? {
+        guard let update, let ipa, ipa.sha256 == update.sha256 else { return nil }
+        return ipa
     }
 }
 
@@ -91,12 +122,11 @@ struct ReleaseVersion: Comparable {
 }
 
 enum ReleaseError: LocalizedError {
-    case missing, missingMetadata, invalid, response(Int), checksum, fileSize
+    case missing, invalid, response(Int), checksum, fileSize
 
     var errorDescription: String? {
         switch self {
         case .missing: return CWL("GitHub 暂无公开版本。")
-        case .missingMetadata: return CWL("当前公开版本尚未提供 ios-update.json，请在 GitHub 查看发布记录。")
         case .invalid: return CWL("版本信息无效，请查看 GitHub 发布记录。")
         case .response(let status) where status == 403 || status == 429:
             return CWL("GitHub 暂时限制了请求，请稍后重试。")
@@ -118,7 +148,8 @@ struct AppReleaseService {
     func latest() async throws -> AppRelease {
         var release = try await publishedLatest()
         let manifests = release.assets.filter { $0.name == "ios-update.json" }
-        guard !manifests.isEmpty else { throw ReleaseError.missingMetadata }
+        // Releases without a manifest are still shown, but only ever as a GitHub link.
+        guard !manifests.isEmpty else { return release }
         let address = AppRelease.repository.appendingPathComponent("releases/download")
             .appendingPathComponent(release.tag_name).appendingPathComponent("ios-update.json")
         guard manifests.count == 1, manifests[0].browser_download_url == address,
@@ -145,16 +176,31 @@ struct AppReleaseService {
     // Browsing history must not download the manifest or inflate its check-count proxy.
     func latestTag() async throws -> String { try await publishedLatest().tag_name }
 
+    static func releasesURL(page: Int) -> String {
+        "https://api.github.com/repos/LuoJuly/Carwithin_NIU/releases?per_page=30&page=\(page)"
+    }
+
+    /// GitHub sorts by creation time, so walk pages until the first page that contains
+    /// an `ios-v` release, then pick the most recently published one on that page.
     private func publishedLatest() async throws -> AppRelease {
-        let (data, _) = try await read("https://api.github.com/repos/xmz28/CarWithin/releases/latest")
-        let release = try Self.decoder().decode(AppRelease.self, from: data)
-        guard release.isStable else { throw ReleaseError.invalid }
-        return release
+        for page in 1...5 {
+            let (data, response) = try await read(Self.releasesURL(page: page))
+            let all = try Self.decoder().decode([AppRelease].self, from: data)
+            let releases = all.filter(\.isStable).sorted {
+                ($0.published_at ?? .distantPast) > ($1.published_at ?? .distantPast)
+            }
+            if let release = releases.first { return release }
+            let hasNext = response.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true
+            if !hasNext { break }
+        }
+        throw ReleaseError.missing
     }
 
     func history(page: Int) async throws -> Page {
-        let (data, response) = try await read("https://api.github.com/repos/xmz28/CarWithin/releases?per_page=30&page=\(page)")
-        let releases = try Self.decoder().decode([AppRelease].self, from: data).filter(\.isStable)
+        let (data, response) = try await read(Self.releasesURL(page: page))
+        let releases = try Self.decoder().decode([AppRelease].self, from: data)
+            .filter(\.isStable)
+            .sorted { ($0.published_at ?? .distantPast) > ($1.published_at ?? .distantPast) }
         return Page(releases: releases, hasNext: response.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true)
     }
 
@@ -204,7 +250,8 @@ struct AppUpdatePolicy {
     static let interval: TimeInterval = 24 * 60 * 60
     let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-    private let prefix = "carwithin.updates."
+    // Fork-specific namespace so upstream check timestamps and ignored builds never suppress NIU releases.
+    private let prefix = "carwithin.updates.niu."
 
     func shouldCheck(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
         let retry = defaults.double(forKey: prefix + "retry")

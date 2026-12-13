@@ -9,6 +9,7 @@ on:
       - Sources/**
       - TDSCarKit.xcodeproj/**
       - Tools/Niu*Smoke.swift
+      - Tools/UpdateSmoke.swift
   workflow_dispatch:
 
 permissions:
@@ -43,6 +44,17 @@ jobs:
             Tools/NiuDisplaySmoke.swift \
             -o "$RUNNER_TEMP/niu-display-smoke"
           "$RUNNER_TEMP/niu-display-smoke"
+
+      - name: Run NIU update smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            Sources/TDSCarKitCore/Localization.swift \
+            App/AppReleaseService.swift \
+            Tools/UpdateSmoke.swift \
+            -o "$RUNNER_TEMP/niu-update-smoke"
+          "$RUNNER_TEMP/niu-update-smoke"
 
       - name: Run NIU BLE image frame smoke
         shell: bash

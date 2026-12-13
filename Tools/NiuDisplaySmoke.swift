@@ -22,6 +22,8 @@ struct NiuDisplaySmoke {
         presets(defaults)
         presetDefaults()
         independentSettings(defaults)
+        transportSettings(defaults)
+        modelPresets(defaults)
         bluetoothServiceIdentification()
         bluetoothCharacteristicRoles()
         navigationBindingValidator()
@@ -32,8 +34,12 @@ struct NiuDisplaySmoke {
         autoFrameRateSchedule()
         sourceFrameRateResolver()
         packetVectors()
+        timestampCountdownVectors()
+        responseDecoding()
+        acknowledgementGate()
+        heartbeatState()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, both wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -161,7 +167,7 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026])
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
@@ -218,10 +224,18 @@ struct NiuDisplaySmoke {
     private static func independentSettings(_ defaults: UserDefaults) {
         precondition(NiuKeyframeInterval.allCases.map(\.rawValue) == [1, 2])
         precondition(NiuKeyframeInterval.second1.rawValue == 1, "all presets default to a 1 s keyframe")
-        precondition(NiuFragmentFormat.allCases.map(\.rawValue) == [0, 1])
+        precondition(NiuFragmentFormat.allCases.map(\.rawValue) == [0, 1, 2])
         precondition(NiuFragmentFormat.countdown.rawValue == 0, "countdown is the default format")
         precondition(NiuFragmentFormat.timestampOffset.rawValue == 1)
+        precondition(NiuFragmentFormat.timestampCountdown.rawValue == 2)
         precondition(NiuFragmentFormat.countdown != .timestampOffset)
+        precondition(NiuFragmentFormat.countdown.supportsChecksumOption)
+        precondition(!NiuFragmentFormat.timestampOffset.supportsChecksumOption)
+        precondition(!NiuFragmentFormat.timestampCountdown.supportsChecksumOption)
+        precondition(NiuFragmentFormat.timestampCountdown.usesFixedChecksum)
+        precondition(NiuFragmentFormat.countdown.checksumSummary(.crc16) == NiuFragmentChecksum.crc16.title)
+        precondition(NiuFragmentFormat.timestampOffset.checksumSummary(.crc16) == CWL("不适用"))
+        precondition(NiuFragmentFormat.timestampCountdown.checksumSummary(.zero) == CWL("CRC16（固定）"))
         defaults.removeObject(forKey: NiuFragmentFormatStore.key)
         precondition(NiuFragmentFormatStore.load(defaults: defaults) == .countdown)
         NiuFragmentFormatStore.save(.timestampOffset, defaults: defaults)
@@ -242,7 +256,357 @@ struct NiuDisplaySmoke {
         precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
     }
 
-    /// Exact NIU service UUIDs map to protocol versions; HID/name/wrong suffix must not match.
+    /// 四个车型预设：两个现有车型 + 两个 2025/2026 试配车型；与四个官方尺寸分开。
+    private static func modelPresets(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 4)
+        precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
+        precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
+        precondition(!NiuPreset.u3All2026.isAndroidOfficial)
+        precondition(NiuPreset.nxtMaster2025.resolution == .w336)
+        precondition(NiuPreset.u3All2026.resolution == .w192)
+        precondition(NiuPreset.nxtMaster2025.modelName == CWL("小牛 NXT 大师 2025 5 寸"))
+        precondition(NiuPreset.u3All2026.modelName == CWL("小牛 U3 全系 2026 4.3 寸"))
+        precondition(NiuPreset.nxtMaster2025.viewAreaVariant(resolution: .w336) == "800x336")
+        precondition(NiuPreset.u3All2026.viewAreaVariant(resolution: .w192) == "480x192")
+        precondition(NiuPreset.nxtMaster2025.detail.contains("建议"))
+        precondition(NiuPreset.u3All2026.detail.contains("未实车验证"))
+
+        let expected = NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
+                                                 keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                                 strictStart: true, periodicHeartbeat: true,
+                                                 heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
+                                                 responseLogging: false)
+        for preset in [NiuPreset.nxtMaster2025, .u3All2026] {
+            precondition(preset.isExperimentalModel)
+            precondition(preset.modelTransportDefaults == expected, "\(preset) transport defaults")
+            precondition(preset.standardVideoDefaults == nil,
+                         "\(preset) must not use the old 60 FPS / 6 Mbps profile")
+        }
+        // Existing models and custom keep the legacy profile; switching back must disable strict mode.
+        for preset in [NiuPreset.nxtHyper260, .niuOS800x480, .nxtHyper336, .niuOS480x192,
+                       .niuOS1024x600, .custom] {
+            precondition(!preset.isExperimentalModel)
+            precondition(preset.modelTransportDefaults == nil)
+        }
+        let legacy = NiuPreset.legacyTransportDefaults
+        precondition(!legacy.strictStart)
+        precondition(!legacy.periodicHeartbeat)
+        precondition(legacy.heartbeatIntervalSeconds == 3)
+        precondition(legacy.heartbeatTimeoutSeconds == 0)
+        precondition(!legacy.responseLogging)
+        precondition(legacy.format == .countdown)
+        precondition(legacy.frameRate == 60 && legacy.bitrateMbps == 6)
+
+        // New presets use stable raw values and survive a reload like the existing models.
+        for preset in [NiuPreset.nxtMaster2025, .u3All2026] {
+            NiuPresetStore.save(preset, defaults: defaults)
+            precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == preset,
+                         "\(preset) must survive reload")
+        }
+        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.u3All2026.rawValue)
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+    }
+
+    /// Five independent transport switches persist separately; old installs default to off.
+    private static func transportSettings(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let base = NiuTransportSettings.load(defaults: defaults)
+        precondition(base == NiuTransportSettings())
+        precondition(!base.strictStart && !base.periodicHeartbeat)
+        precondition(base.heartbeatInterval == .second3, "saved interval defaults to 3 s")
+        precondition(base.heartbeatTimeout == .off)
+        precondition(!base.responseLogging)
+        precondition(NiuHeartbeatInterval.allCases.map(\.rawValue) == [1, 2, 3, 5])
+        precondition(NiuHeartbeatTimeout.allCases.map(\.rawValue) == [0, 10, 15, 30])
+
+        var customized = base
+        customized.strictStart = true
+        customized.periodicHeartbeat = true
+        customized.heartbeatInterval = .second5
+        customized.heartbeatTimeout = .second30
+        customized.responseLogging = true
+        customized.save(defaults: defaults)
+        precondition(NiuTransportSettings.load(defaults: defaults) == customized,
+                     "all five transport settings must round-trip")
+        for key in NiuTransportSettings.keys {
+            precondition(defaults.object(forKey: key) != nil, "\(key) must be saved")
+        }
+        // Invalid raw enum values fall back to safe defaults, booleans stay independent.
+        defaults.set(99, forKey: NiuTransportSettings.heartbeatIntervalKey)
+        defaults.set(7, forKey: NiuTransportSettings.heartbeatTimeoutKey)
+        let restored = NiuTransportSettings.load(defaults: defaults)
+        precondition(restored.heartbeatInterval == .second3)
+        precondition(restored.heartbeatTimeout == .off)
+        precondition(restored.strictStart && restored.periodicHeartbeat && restored.responseLogging)
+        // Turning one switch off must not affect the others.
+        var partly = customized
+        partly.periodicHeartbeat = false
+        partly.save(defaults: defaults)
+        let reloaded = NiuTransportSettings.load(defaults: defaults)
+        precondition(!reloaded.periodicHeartbeat)
+        precondition(reloaded.strictStart && reloaded.responseLogging)
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+    }
+
+    /// Third wire format: timestamp seconds + countdown, 4096-byte chunks, CRC16 always,
+    /// chunk index cycling at 255 and a 2 MiB access-unit ceiling.
+    private static func timestampCountdownVectors() {
+        let accessUnit = hexBytes("0000000165")
+        let packet = NiuPacketBuilder.timestampCountdownPackets(for: accessUnit,
+                                                               timestampSeconds: 0x1234_5678)[0]
+        precondition(uint16(packet, at: 2) == 21, "length field = chunk + 16")
+        precondition(packet.count == 4 + 21)
+        precondition(packet[0] == 0x5a && packet[1] == 0xa5)
+        precondition(packet[4] == 0x03 && packet[5] == 0x05)
+        precondition(packet[6] == 0, "first chunk index is zero based")
+        precondition(uint32(packet, at: 7) == 0x1234_5678, "32-bit Unix seconds")
+        precondition(uint32(packet, at: 11) == 5, "full access unit length")
+        precondition(uint16(packet, at: 15) == 0, "last chunk has zero remaining")
+        precondition(packet[17] == 0x00 && packet[21] == 0x65, "chunk payload follows the header")
+        precondition(packet.last == 0x96)
+        precondition(hasValidCRC(packet), "CRC16 must cover every preceding byte")
+
+        let slicedBase = Data([0xee]); slicedBase.append(contentsOf: accessUnit)
+        precondition(NiuPacketBuilder.timestampCountdownPackets(for: slicedBase[1...],
+                                                                timestampSeconds: 0x1234_5678)[0] == packet,
+                     "builder must honor a non-zero startIndex")
+        precondition(NiuPacketBuilder.timestampCountdownPackets(for: accessUnit,
+                                                                timestampSeconds: 0x1_0000_0001)[0]
+                        .elementsEqual(NiuPacketBuilder.timestampCountdownPackets(
+                            for: accessUnit, timestampSeconds: 1)[0]),
+                     "timestamp must truncate to low 32 bits")
+
+        let multi = NiuPacketBuilder.timestampCountdownPackets(for: Data(repeating: 0x5a, count: 4097),
+                                                               timestampSeconds: 0x0102_0304)
+        precondition(multi.count == 2)
+        precondition(uint16(multi[0], at: 2) == 4112)
+        precondition(uint16(multi[1], at: 2) == 17)
+        precondition(uint32(multi[0], at: 7) == 0x0102_0304)
+        precondition(uint32(multi[1], at: 7) == 0x0102_0304,
+                     "all chunks of one access unit share the same timestamp")
+        precondition(uint32(multi[0], at: 11) == 4097 && uint32(multi[1], at: 11) == 4097)
+        precondition(multi[0][6] == 0 && multi[1][6] == 1, "chunk index increments")
+        precondition(uint16(multi[0], at: 15) == 1 && uint16(multi[1], at: 15) == 0)
+        precondition(multi[0][17] == 0x5a && multi[1][17] == 0x5a)
+        precondition(multi[1].count == 4 + 17)
+        precondition(multi.allSatisfy(hasValidCRC))
+        precondition(multi.allSatisfy { $0.last == 0x96 })
+
+        // 256 chunks: the index wraps at 255 while remaining counts down to zero.
+        let wrapped = NiuPacketBuilder.timestampCountdownPackets(
+            for: Data(repeating: 0x11, count: NiuPacketBuilder.maximumFragment * 255 + 1),
+            timestampSeconds: 0)
+        precondition(wrapped.count == 256)
+        precondition(wrapped[254][6] == 254)
+        precondition(wrapped[255][6] == 0, "chunk index must wrap modulo 255")
+        precondition(uint16(wrapped[255], at: 15) == 0)
+
+        // 2 MiB ceiling applies only to the new format.
+        let maximum = NiuPacketBuilder.timestampCountdownPackets(
+            for: Data(repeating: 0x22, count: NiuPacketBuilder.maximumAccessUnit), timestampSeconds: 0)
+        precondition(maximum.count == 512)
+        precondition(NiuPacketBuilder.timestampCountdownPackets(
+            for: Data(repeating: 0x22, count: NiuPacketBuilder.maximumAccessUnit + 1),
+            timestampSeconds: 0).isEmpty)
+        precondition(NiuPacketBuilder.timestampCountdownPackets(for: Data(), timestampSeconds: 0).isEmpty)
+    }
+
+    /// Response decoder: exact ACK shape, refusal, CRC rejection, narrow 06/09 heartbeat
+    /// exception, 05/09 handshake echo and unknown/malformed frames.
+    private static func responseDecoding() {
+        let ack = responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0])
+        precondition(NiuResponseFrameDecoder.decode(ack) == .startAcknowledged)
+        precondition(NiuResponseFrameDecoder.decode(ack).isLiveResponse)
+        let metadata = NiuResponseFrameDecoder.metadata(ack)
+        precondition(metadata?.type == 0x06 && metadata?.subtype == 0x07)
+        precondition(metadata?.sequence == 0 && metadata?.payloadLength == 1)
+        precondition(metadata?.totalLength == 11 && metadata?.checksumValid == true)
+        precondition(metadata?.status == 0)
+        precondition(metadata?.summary.contains("CRC") == true)
+        precondition(metadata?.summary.contains("状态 0") == true)
+
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [3])) == .refusal(status: 3))
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0, 0])) == .malformedShape,
+            "ACK payload must be exactly one status byte")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 1, payload: [0])) == .ignored(type: 0x06, subtype: 0x07),
+            "only sequence 0 may acknowledge the start")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0], checksumOverride: 0))
+            == .invalidChecksum(type: 0x06, subtype: 0x07),
+            "invalid CRC must never be accepted")
+
+        // 14-byte vendor heartbeat: checksum may echo the request, still recognized as heartbeat.
+        let vendorHeartbeat = responseFrame(type: 0x06, subtype: 0x09, sequence: 0,
+                                            payload: [0, 0, 0, 0], checksumOverride: 0x1234)
+        precondition(vendorHeartbeat.count == NiuResponseFrameDecoder.vendorHeartbeatTotalLength)
+        precondition(NiuResponseFrameDecoder.decode(vendorHeartbeat) == .heartbeat)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 0, payload: [0, 0, 0, 0])) == .heartbeat)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 1,
+                          payload: [0, 0, 0, 0])) == .ignored(type: 0x06, subtype: 0x09),
+            "a valid-CRC 06/09 with the wrong sequence is not a heartbeat")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 0,
+                          payload: [0, 0, 0, 0, 0])) == .ignored(type: 0x06, subtype: 0x09),
+            "a valid-CRC 06/09 with the wrong total length is not a heartbeat")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 1,
+                          payload: [0, 0, 0, 0], checksumOverride: 0)) == .invalidChecksum(type: 0x06, subtype: 0x09),
+            "the heartbeat checksum exception is limited to sequence 0")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 0,
+                          payload: [0, 0, 0, 0, 0], checksumOverride: 0)) == .invalidChecksum(type: 0x06, subtype: 0x09),
+            "the checksum exception is limited to the 14-byte total length")
+
+        let echo = responseFrame(type: 0x05, subtype: 0x09, sequence: 0, payload: [0x00, 0x00, 0x00, 0x01])
+        precondition(NiuResponseFrameDecoder.decode(echo) == .handshakeEcho)
+        precondition(NiuResponseFrameDecoder.decode(echo).isLiveResponse,
+                     "a valid 05/09 echo proves liveness but is never a start ACK")
+        precondition(!NiuResponseFrameDecoder.decode(echo).isStartAcknowledged)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x05, subtype: 0x09, sequence: 0, payload: [0x00, 0x00, 0x00, 0x02]))
+            == .ignored(type: 0x05, subtype: 0x09))
+
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [1]))
+            == .ignored(type: 0x06, subtype: 0x08))
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0], tail: 0x00))
+            == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0], lengthAdjust: 1))
+            == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(Data([0x5a])) == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(Data()) == .malformedShape)
+        precondition(NiuResponseFrameDecoder.metadata(Data()) == nil)
+    }
+
+    /// Strict start gate: 10 s monotonic deadline, refusal, invalid frames ignored, cancel.
+    private static func acknowledgementGate() {
+        var disabled = NiuStartAcknowledgementGate()
+        disabled.begin(at: 0, enabled: false)
+        precondition(disabled.outcome(at: 0) == .inactive)
+        precondition(disabled.allowsVideo(at: 0), "legacy handshake must send immediately")
+
+        var gate = NiuStartAcknowledgementGate()
+        gate.begin(at: 100, enabled: true)
+        precondition(gate.outcome(at: 100) == .waiting)
+        precondition(gate.outcome(at: 109.999) == .waiting)
+        precondition(!gate.allowsVideo(at: 109.999))
+        precondition(gate.outcome(at: 110) == .timedOut)
+        precondition(!gate.allowsVideo(at: 110))
+        for ignored in [NiuResponseFrameKind.malformedShape,
+                        .invalidChecksum(type: 0x06, subtype: 0x07),
+                        .ignored(type: 0x06, subtype: 0x07),
+                        .heartbeat, .handshakeEcho] {
+            gate.record(ignored, at: 101)
+        }
+        precondition(gate.outcome(at: 101) == .waiting,
+                     "only a valid 06/07 status 0 may accept; echo/heartbeat never ACKs")
+        gate.record(.startAcknowledged, at: 110)
+        precondition(gate.outcome(at: 110) == .timedOut, "an ACK received at the deadline is too late")
+
+        // A response just before the 10 s boundary is still accepted.
+        var boundary = NiuStartAcknowledgementGate()
+        boundary.begin(at: 0, enabled: true)
+        boundary.record(.startAcknowledged, at: 9.999)
+        precondition(boundary.outcome(at: 9.999) == .acknowledged)
+        var late = NiuStartAcknowledgementGate()
+        late.begin(at: 0, enabled: true)
+        late.record(.startAcknowledged, at: 10)
+        precondition(late.outcome(at: 10) == .timedOut, "pending only before 10 s")
+        var beforeBegin = NiuStartAcknowledgementGate()
+        beforeBegin.record(.startAcknowledged, at: 0)
+        precondition(beforeBegin.outcome(at: 0) == .inactive)
+
+        gate.begin(at: 200, enabled: true)
+        gate.record(.refusal(status: 2), at: 200.1)
+        precondition(gate.outcome(at: 200.1) == .refused(2))
+        precondition(!gate.allowsVideo(at: 200.1))
+        gate.record(.startAcknowledged, at: 200.2)
+        precondition(gate.outcome(at: 200.2) == .refused(2), "a refusal must stay refused")
+
+        gate.begin(at: 300, enabled: true)
+        gate.record(.startAcknowledged, at: 300.1)
+        precondition(gate.outcome(at: 309.9) == .acknowledged)
+        precondition(gate.allowsVideo(at: 309.9))
+        gate.record(.refusal(status: 5), at: 300.2)
+        precondition(gate.outcome(at: 300.2) == .acknowledged, "a late refusal cannot undo an ACK")
+
+        gate.cancel()
+        precondition(gate.outcome(at: 301) == .cancelled, "cancel must win immediately")
+        precondition(!gate.allowsVideo(at: 301))
+        gate.record(.startAcknowledged, at: 301)
+        precondition(gate.outcome(at: 301) == .cancelled, "late responses after cancel are ignored")
+
+        precondition(NiuResponseFrameDecoder.acknowledgementDeadline == 10)
+    }
+
+    /// Periodic heartbeat schedule, timeout from the last valid response, reset per connection.
+    private static func heartbeatState() {
+        var heartbeat = NiuHeartbeatState(isEnabled: true, interval: 3, timeout: 10)
+        heartbeat.restart(at: 100)
+        precondition(!heartbeat.takeBeatIfDue(at: 102.999))
+        precondition(heartbeat.takeBeatIfDue(at: 103))
+        precondition(!heartbeat.takeBeatIfDue(at: 103.5))
+        precondition(heartbeat.takeBeatIfDue(at: 106))
+        precondition(!heartbeat.isTimedOut(at: 109.999), "timeout counts from connection start")
+        precondition(heartbeat.isTimedOut(at: 110), "timeout must fire even without any frames")
+        heartbeat.recordValidResponse(at: 115)
+        precondition(!heartbeat.isTimedOut(at: 124.999))
+        precondition(heartbeat.isTimedOut(at: 125))
+
+        // A new connection resets both the beat phase and the last valid response.
+        heartbeat.restart(at: 200)
+        precondition(!heartbeat.isTimedOut(at: 209))
+        precondition(heartbeat.isTimedOut(at: 210))
+        precondition(heartbeat.takeBeatIfDue(at: 203))
+
+        // Timeout disabled never disconnects, even when idle for a long time.
+        var noTimeout = NiuHeartbeatState(isEnabled: false, interval: 3, timeout: 0)
+        noTimeout.restart(at: 0)
+        precondition(!noTimeout.isTimedOut(at: 1_000_000))
+        precondition(!noTimeout.takeBeatIfDue(at: 100), "disabled beats are never due")
+
+        // Timeout can be enabled independently from beats.
+        var timeoutOnly = NiuHeartbeatState(isEnabled: false, interval: 3, timeout: 10)
+        timeoutOnly.restart(at: 0)
+        precondition(!timeoutOnly.takeBeatIfDue(at: 50))
+        precondition(timeoutOnly.isTimedOut(at: 10))
+
+        for (interval, due) in [(1, 1.0), (2, 2.0), (3, 3.0), (5, 5.0)] as [(TimeInterval, TimeInterval)] {
+            var state = NiuHeartbeatState(isEnabled: true, interval: interval, timeout: 0)
+            state.restart(at: 0)
+            precondition(!state.takeBeatIfDue(at: due - 0.001))
+            precondition(state.takeBeatIfDue(at: due), "\(Int(interval)) s heartbeat must be due")
+        }
+    }
+
+    private static func responseFrame(type: UInt8, subtype: UInt8, sequence: UInt8,
+                                      payload: [UInt8], checksumOverride: UInt16? = nil,
+                                      tail: UInt8 = 0x96, lengthAdjust: Int = 0) -> Data {
+        let wireLength = payload.count + 6 + lengthAdjust
+        var frame = Data([0x5a, 0xa5,
+                          UInt8((wireLength >> 8) & 0xff), UInt8(wireLength & 0xff),
+                          type, subtype, sequence])
+        frame.append(contentsOf: payload)
+        let checksum = checksumOverride ?? NiuPacketBuilder.crc16(frame)
+        frame.append(contentsOf: [UInt8((checksum >> 8) & 0xff), UInt8(checksum & 0xff)])
+        frame.append(tail)
+        return frame
+    }
+
+    private static func hasValidCRC(_ packet: Data) -> Bool {
+        uint16(packet, at: packet.count - 3) == NiuPacketBuilder.crc16(packet.prefix(packet.count - 3))
+    }
+
+
     private static func bluetoothServiceIdentification() {
         let prefix = "8ec94e30-f315-4f60-9fb8-838830da"
         let v10 = NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea50"])

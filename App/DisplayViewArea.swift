@@ -98,7 +98,8 @@ struct DisplayViewArea: Equatable {
 ///
 /// 800×260 是小牛 NXT Hyper 2024 5 寸的 iOS 车型预设；800×336 / 800×480 / 480×192 /
 /// 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏选择逻辑，本 App 的四个 Android 标准预设
-/// 默认 60 FPS / 固定 6 Mbps；只有 800×480 有实车记录，其他尺寸和机型都未实车验证。
+/// 默认 60 FPS / 固定 6 Mbps；800×336 和 480×192 也分别作为 NXT 大师 2025 / U3 2026
+/// 试配车型的建议尺寸（可改），只有 800×480 有实车记录，其他尺寸和机型都未实车验证。
 struct NiuResolution: Equatable, Sendable {
     let width: Int
     let height: Int
@@ -186,19 +187,27 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case niuOS1024x600 = "android.1024x600"
     /// 小牛 iOS 车型预设的稳定原始值；不是 Android 官方尺寸，旧存档不受影响。
     case nxtHyper260 = "ios.800x260"
+    /// 试配车型：尺寸只是建议值，可在自定义尺寸里改，未实车验证。
+    case nxtMaster2025 = "ios.nxt-master-2025"
+    case u3All2026 = "ios.u3-2026"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
-    /// 车型预设页直接列出的两个小牛 5 寸车型；800×480 复用 NIU OS 兼容尺寸。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480]
+    /// 车型预设页直接列出的四个小牛车型；尺寸与四个 Android 官方尺寸分开保存。
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
+
+    /// 2025/2026 试配车型：使用时间戳＋倒计数、严格导航启动确认和周期心跳。
+    var isExperimentalModel: Bool { self == .nxtMaster2025 || self == .u3All2026 }
 
     /// 车型预设页显示的机型名；纯尺寸档返回 nil。
     var modelName: String? {
         switch self {
         case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
+        case .nxtMaster2025: return CWL("小牛 NXT 大师 2025 5 寸")
+        case .u3All2026: return CWL("小牛 U3 全系 2026 4.3 寸")
         default: return nil
         }
     }
@@ -206,9 +215,9 @@ enum NiuPreset: String, CaseIterable, Sendable {
     var resolution: NiuResolution? {
         switch self {
         case .nxtHyper260: return .w260
-        case .nxtHyper336: return .w336
+        case .nxtHyper336, .nxtMaster2025: return .w336
         case .niuOS800x480: return .w800
-        case .niuOS480x192: return .w192
+        case .niuOS480x192, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
         }
@@ -221,6 +230,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
+        case .nxtMaster2025: return CWL("800×336 · 小牛 NXT 大师 2025 5 寸（试配）")
+        case .u3All2026: return CWL("480×192 · 小牛 U3 全系 2026 4.3 寸（试配）")
         case .custom: return CWL("自定义尺寸…")
         }
     }
@@ -232,6 +243,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
+        case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
         }
     }
@@ -242,15 +255,32 @@ enum NiuPreset: String, CaseIterable, Sendable {
     }
 }
 
-/// 标准分片的两种线上格式；与分辨率、预设和校验设置相互独立。
+/// 标准分片的线上格式；与分辨率、预设和校验设置相互独立。
 enum NiuFragmentFormat: Int, CaseIterable, Sendable {
     case countdown = 0
     case timestampOffset = 1
+    /// 2026 U3 参考格式：时间戳＋倒计数，固定 CRC16。
+    case timestampCountdown = 2
 
     var title: String {
         switch self {
         case .countdown: return CWL("倒计数（标准）")
         case .timestampOffset: return CWL("时间戳＋字节偏移")
+        case .timestampCountdown: return CWL("时间戳＋倒计数")
+        }
+    }
+
+    /// 时间戳＋字节偏移没有校验字段；时间戳＋倒计数固定 CRC16；倒计数可选。
+    var supportsChecksumOption: Bool { self == .countdown }
+    var usesFixedChecksum: Bool { self == .timestampCountdown }
+    var isTimestampFormat: Bool { self != .countdown }
+
+    /// 设置页/摘要里的校验文案；`checksum` 只对可选格式有意义。
+    func checksumSummary(_ checksum: NiuFragmentChecksum) -> String {
+        switch self {
+        case .countdown: return checksum.title
+        case .timestampOffset: return CWL("不适用")
+        case .timestampCountdown: return CWL("CRC16（固定）")
         }
     }
 }
@@ -323,16 +353,52 @@ struct NiuPresetVideoDefaults: Equatable, Sendable {
 }
 
 extension NiuPreset {
-    /// 四个 Android 标准尺寸和新 iOS 车型预设在全新安装或显式点选时默认套用 60 FPS / 固定 6 Mbps；
-    /// 已选「动态（10–60 FPS）」时保留动态。自定义返回 nil，不覆盖已保存的帧率/码率。
+    /// 四个 Android 标准尺寸和新 iOS 默认车型预设在全新安装或显式点选时默认套用 60 FPS / 固定 6 Mbps；
+    /// 已选「动态（10–60 FPS）」时保留动态。自定义与两个 2025/2026 试配车型返回 nil，
+    /// 不覆盖已保存的帧率/码率（试配车型走 `modelTransportDefaults`）。
     var standardVideoDefaults: NiuPresetVideoDefaults? {
         switch self {
         case .nxtHyper260, .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
-        case .custom:
+        case .nxtMaster2025, .u3All2026, .custom:
             return nil
         }
     }
+}
+
+/// 试配车型显式点选时套用的发送参数。全部是原始 Int，方便纯设置测试不编译编码器。
+/// 尺寸只是建议值：点选后仍可在「自定义尺寸」里改成偶数范围内的其他大小。
+struct NiuModelTransportDefaults: Equatable, Sendable {
+    let frameRate: Int
+    let sourceFrameRate: Int
+    let bitrateMbps: Int
+    let keyframeIntervalSeconds: Int
+    let format: NiuFragmentFormat
+    let strictStart: Bool
+    let periodicHeartbeat: Bool
+    let heartbeatIntervalSeconds: Int
+    let heartbeatTimeoutSeconds: Int
+    let responseLogging: Bool
+}
+
+extension NiuPreset {
+    /// 2025/2026 试配车型按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒 GOP、时间戳＋倒计数、
+    /// 严格导航启动确认、心跳 3 秒、超时 10 秒、回包日志关闭。用户可逐项覆盖。
+    var modelTransportDefaults: NiuModelTransportDefaults? {
+        guard isExperimentalModel else { return nil }
+        return NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
+                                         keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                         strictStart: true, periodicHeartbeat: true,
+                                         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
+                                         responseLogging: false)
+    }
+
+    /// 旧车型、官方尺寸和自定义尺寸的保守互通默认：保留旧握手，不启用心跳/超时/回包日志。
+    /// 从试配车型切回时用它复位，避免旧仪表在严格模式下一直等不到 ACK。
+    static let legacyTransportDefaults = NiuModelTransportDefaults(
+        frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6, keyframeIntervalSeconds: 1,
+        format: .countdown, strictStart: false, periodicHeartbeat: false,
+        heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: false)
 }
 
 /// 关键帧（IDR）与静止画面补帧间隔。所有预设默认 1 秒。
@@ -515,6 +581,10 @@ enum NiuSPSLevelEditor {
 
 enum NiuPacketBuilder {
     static let maximumFragment = 4096
+    /// 时间戳＋倒计数格式的单个 H.264 访问单元上限（2 MiB）。
+    static let maximumAccessUnit = 2 * 1024 * 1024
+    /// 时间戳＋倒计时的分片序号按 255 循环（零基）。
+    static let chunkIndexModulus = 255
 
     /// 标准分片：`5A A5 | u16BE(13+fragment+3) | 03 05 | 6B 保留 |
     /// u24BE(整帧长度) | u16BE(倒计数分片号) | chunk | u16BE 校验 | 96`。
@@ -577,6 +647,39 @@ enum NiuPacketBuilder {
         return result
     }
 
+    /// 时间戳＋倒计数分片（2026 U3 参考格式）：
+    /// `5A A5 | u16BE(chunk+16) | 03 05 | u8(分片号 % 255) | u32BE(Unix 秒) |
+    /// u32BE(整帧长度) | u16BE(剩余分片数) | chunk | u16BE(CRC16) | 96`。
+    /// 同一访问单元的所有分片共用同一个 32 位 Unix 秒时间戳；CRC16 始终存在。
+    static func timestampCountdownPackets(for accessUnit: Data, timestampSeconds: UInt64) -> [Data] {
+        guard !accessUnit.isEmpty, accessUnit.count <= maximumAccessUnit else { return [] }
+        let count = (accessUnit.count + maximumFragment - 1) / maximumFragment
+        let base = accessUnit.startIndex
+        let timestamp = UInt32(truncatingIfNeeded: timestampSeconds)
+        let fullLength = UInt32(accessUnit.count)
+        var result: [Data] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let start = base + index * maximumFragment
+            let end = min(start + maximumFragment, accessUnit.endIndex)
+            let chunkLength = end - start
+            let wireLength = 16 + chunkLength
+            var packet = Data(capacity: 4 + wireLength)
+            packet.append(contentsOf: [0x5a, 0xa5])
+            appendUInt16(wireLength, to: &packet)
+            packet.append(contentsOf: [0x03, 0x05])
+            packet.append(UInt8(index % chunkIndexModulus))
+            appendUInt32(timestamp, to: &packet)
+            appendUInt32(fullLength, to: &packet)
+            appendUInt16(count - 1 - index, to: &packet)
+            packet.append(accessUnit[start..<end])
+            appendUInt16(Int(crc16(packet)), to: &packet)
+            packet.append(0x96)
+            result.append(packet)
+        }
+        return result
+    }
+
     /// Android 5.20.8 Li3/h.b 使用的 CRC16：初值 0xFFFF，低位优先，多项式 0xE32A，无最终异或。
     static func crc16(_ data: Data) -> UInt16 {
         var crc: UInt16 = 0xFFFF
@@ -606,6 +709,294 @@ enum NiuPacketBuilder {
         data.append(UInt8((value >> 8) & 0xff))
         data.append(UInt8(value & 0xff))
     }
+}
+
+/// 周期心跳发送间隔（秒）。iOS 默认关闭心跳，但保存的间隔默认 3 秒。
+enum NiuHeartbeatInterval: Int, CaseIterable, Sendable {
+    case second1 = 1
+    case second2 = 2
+    case second3 = 3
+    case second5 = 5
+
+    var title: String {
+        self == .second3 ? CWL("3 秒（默认）") : "\(rawValue) 秒"
+    }
+    var seconds: TimeInterval { TimeInterval(rawValue) }
+}
+
+/// 心跳超时检测；关闭时不做超时断开。10 秒是 2026 U3 试配默认。
+enum NiuHeartbeatTimeout: Int, CaseIterable, Sendable {
+    case off = 0
+    case second10 = 10
+    case second15 = 15
+    case second30 = 30
+
+    var title: String {
+        self == .off ? CWL("关闭（默认）") : "\(rawValue) 秒"
+    }
+    var seconds: TimeInterval { TimeInterval(rawValue) }
+}
+
+/// 仪表互通的五个独立存档项。与分辨率、帧率、分片格式等互不影响；
+/// 旧用户默认全部关闭（心跳间隔仍保存默认 3 秒）。
+struct NiuTransportSettings: Equatable, Sendable {
+    var strictStart = false
+    var periodicHeartbeat = false
+    var heartbeatInterval: NiuHeartbeatInterval = .second3
+    var heartbeatTimeout: NiuHeartbeatTimeout = .off
+    var responseLogging = false
+
+    static let strictStartKey = "niuVideo.strictStart"
+    static let periodicHeartbeatKey = "niuVideo.periodicHeartbeat"
+    static let heartbeatIntervalKey = "niuVideo.heartbeatInterval"
+    static let heartbeatTimeoutKey = "niuVideo.heartbeatTimeout"
+    static let responseLoggingKey = "niuVideo.responseLogging"
+    static let keys = [strictStartKey, periodicHeartbeatKey, heartbeatIntervalKey,
+                       heartbeatTimeoutKey, responseLoggingKey]
+
+    static func load(defaults: UserDefaults = .standard) -> NiuTransportSettings {
+        var settings = NiuTransportSettings()
+        if defaults.object(forKey: strictStartKey) != nil {
+            settings.strictStart = defaults.bool(forKey: strictStartKey)
+        }
+        if defaults.object(forKey: periodicHeartbeatKey) != nil {
+            settings.periodicHeartbeat = defaults.bool(forKey: periodicHeartbeatKey)
+        }
+        if defaults.object(forKey: heartbeatIntervalKey) != nil,
+           let interval = NiuHeartbeatInterval(rawValue: defaults.integer(forKey: heartbeatIntervalKey)) {
+            settings.heartbeatInterval = interval
+        }
+        if defaults.object(forKey: heartbeatTimeoutKey) != nil,
+           let timeout = NiuHeartbeatTimeout(rawValue: defaults.integer(forKey: heartbeatTimeoutKey)) {
+            settings.heartbeatTimeout = timeout
+        }
+        if defaults.object(forKey: responseLoggingKey) != nil {
+            settings.responseLogging = defaults.bool(forKey: responseLoggingKey)
+        }
+        return settings
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        defaults.set(strictStart, forKey: Self.strictStartKey)
+        defaults.set(periodicHeartbeat, forKey: Self.periodicHeartbeatKey)
+        defaults.set(heartbeatInterval.rawValue, forKey: Self.heartbeatIntervalKey)
+        defaults.set(heartbeatTimeout.rawValue, forKey: Self.heartbeatTimeoutKey)
+        defaults.set(responseLogging, forKey: Self.responseLoggingKey)
+    }
+}
+
+/// 仪表回包的纯解码结果。只描述帧本身；不读写 socket、不读系统时间。
+enum NiuResponseFrameKind: Equatable, Sendable {
+    /// 06 07、序号 0、有效 CRC、payload 恰好 1 字节且为 0：导航启动成功。
+    case startAcknowledged
+    /// 06 07、序号 0、payload 恰好 1 字节但状态非 0：仪表拒绝。
+    case refusal(status: UInt8)
+    /// 06 09 心跳；只接受总长 14 字节、序号 0 的简化回包（校验可能沿用请求值）。
+    case heartbeat
+    /// 05 09、序号 0、payload 00 00 00 01：仪表回显握手（只用于存活性，不是 ACK）。
+    case handshakeEcho
+    case ignored(type: UInt8, subtype: UInt8)
+    case malformedShape
+    case invalidChecksum(type: UInt8, subtype: UInt8)
+
+    var isStartAcknowledged: Bool { self == .startAcknowledged }
+    var isRefusal: Bool { if case .refusal = self { return true }; return false }
+    var isHeartbeat: Bool { self == .heartbeat }
+    /// 有效心跳、成功 ACK，以及 05/09 握手回显都说明仪表仍在线；回显只用于存活性，
+    /// 绝不作为导航启动 ACK。
+    var isLiveResponse: Bool { isStartAcknowledged || isHeartbeat || self == .handshakeEcho }
+}
+
+/// 回包日志用元数据：只有类型/序号/长度/CRC/状态，绝不包含 payload 内容或凭据。
+struct NiuResponseFrameMetadata: Equatable, Sendable {
+    let type: UInt8
+    let subtype: UInt8
+    let sequence: UInt8
+    let payloadLength: Int
+    let totalLength: Int
+    let checksumValid: Bool
+    let status: UInt8?
+
+    /// 例如 `回包 06/07 seq 0 · 7 B · CRC 有效 · 状态 0`。
+    var summary: String {
+        var parts = [String(format: "回包 %02X/%02X seq %02X", Int(type), Int(subtype), Int(sequence)),
+                     CWL("{1} B", [String(totalLength)]),
+                     checksumValid ? CWL("CRC 有效") : CWL("CRC 无效")]
+        if let status { parts.append(CWL("状态 {1}", [String(status)])) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 仪表回包解码。完整帧（含 `5A A5` 与长度字段）作为输入，先校验形状和尾部，
+/// 再校验 CRC；唯一例外是 14 字节的 06/09 序号 0 厂商心跳（校验可能是请求值）。
+enum NiuResponseFrameDecoder {
+    static let vendorHeartbeatTotalLength = 14
+    /// 06/07 导航启动 ACK 的等待上限（单调时钟秒）。
+    static let acknowledgementDeadline: TimeInterval = 10
+
+    static func decode(_ frame: Data) -> NiuResponseFrameKind {
+        let bytes = [UInt8](frame)
+        guard bytes.count >= 10, bytes[0] == 0x5a, bytes[1] == 0xa5 else { return .malformedShape }
+        let declared = Int(bytes[2]) << 8 | Int(bytes[3])
+        guard declared == bytes.count - 4, declared >= 6 else { return .malformedShape }
+        guard bytes[bytes.count - 1] == 0x96 else { return .malformedShape }
+        let type = bytes[4], subtype = bytes[5], sequence = bytes[6]
+        let payloadEnd = bytes.count - 3
+        let checksumOffset = payloadEnd
+        let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
+        let computed = NiuPacketBuilder.crc16(frame.prefix(checksumOffset))
+        let checksumValid = checksum == computed
+        // 厂商心跳只允许这一种窄形状例外：总长 14、06/09、序号 0。
+        if bytes.count == vendorHeartbeatTotalLength, type == 0x06, subtype == 0x09, sequence == 0 {
+            return .heartbeat
+        }
+        guard checksumValid else { return .invalidChecksum(type: type, subtype: subtype) }
+        switch (type, subtype) {
+        case (0x06, 0x07) where sequence == 0:
+            guard payloadEnd - 7 == 1 else { return .malformedShape }
+            let status = bytes[7]
+            return status == 0 ? .startAcknowledged : .refusal(status: status)
+        case (0x06, 0x09):
+            // 14 字节、序号 0 的心跳已在上面处理；其他形状即使 CRC 有效也不算心跳。
+            return .ignored(type: type, subtype: subtype)
+        case (0x05, 0x09) where sequence == 0:
+            let payload = bytes[7..<payloadEnd]
+            guard payload.count == 4, payload.elementsEqual([0x00, 0x00, 0x00, 0x01]) else {
+                return .ignored(type: type, subtype: subtype)
+            }
+            return .handshakeEcho
+        default:
+            return .ignored(type: type, subtype: subtype)
+        }
+    }
+
+    static func metadata(_ frame: Data) -> NiuResponseFrameMetadata? {
+        let bytes = [UInt8](frame)
+        guard bytes.count >= 10, bytes[0] == 0x5a, bytes[1] == 0xa5 else { return nil }
+        let declared = Int(bytes[2]) << 8 | Int(bytes[3])
+        guard declared == bytes.count - 4, declared >= 6 else { return nil }
+        let checksumOffset = bytes.count - 3
+        let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
+        let status: UInt8? = bytes[4] == 0x06 && bytes[5] == 0x07 && bytes.count - 3 - 7 == 1 ? bytes[7] : nil
+        return NiuResponseFrameMetadata(type: bytes[4], subtype: bytes[5], sequence: bytes[6],
+                                        payloadLength: bytes.count - 3 - 7,
+                                        totalLength: bytes.count,
+                                        checksumValid: checksum == NiuPacketBuilder.crc16(frame.prefix(checksumOffset)),
+                                        status: status)
+    }
+}
+
+/// 严格导航启动确认的纯状态机。调用方注入单调时间，测试完全确定。
+struct NiuStartAcknowledgementGate: Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
+        case inactive
+        case waiting
+        case acknowledged
+        case refused(UInt8)
+        case timedOut
+        case cancelled
+    }
+
+    private(set) var isEnabled = false
+    private(set) var begunAt: TimeInterval?
+    private(set) var acknowledged = false
+    private(set) var refusedStatus: UInt8?
+    private(set) var cancelled = false
+
+    init(isEnabled: Bool = false) { self.isEnabled = isEnabled }
+
+    /// 每个新 TCP 连接调用一次；strict 关闭时立即视为可发送。
+    mutating func begin(at now: TimeInterval, enabled: Bool) {
+        isEnabled = enabled
+        begunAt = now
+        acknowledged = false
+        refusedStatus = nil
+        cancelled = false
+    }
+
+    /// 只接受严格的 06/07 结果；必须在确认窗口内收到，且第一次成功/拒绝后不再改变。
+    /// 其他回包、CRC 错误、迟到的 ACK 和未知负载都不改变状态。
+    mutating func record(_ response: NiuResponseFrameKind, at now: TimeInterval) {
+        guard isEnabled, !cancelled, !acknowledged, refusedStatus == nil else { return }
+        guard let begunAt, now >= begunAt,
+              now - begunAt < NiuResponseFrameDecoder.acknowledgementDeadline else { return }
+        switch response {
+        case .startAcknowledged: acknowledged = true
+        case .refusal(let status): refusedStatus = status
+        default: break
+        }
+    }
+
+    /// 停止/深度刷新时调用；之后旧回包不能再改变状态。
+    mutating func cancel() {
+        cancelled = true
+        acknowledged = false
+        refusedStatus = nil
+    }
+
+    func outcome(at now: TimeInterval,
+                 deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline) -> Outcome {
+        guard isEnabled else { return .inactive }
+        if cancelled { return .cancelled }
+        if let status = refusedStatus { return .refused(status) }
+        if acknowledged { return .acknowledged }
+        guard let begunAt else { return .waiting }
+        return now - begunAt >= deadline ? .timedOut : .waiting
+    }
+
+    /// 严格模式只有成功 ACK 后才允许发送视频；strict 关闭保持旧行为。
+    func allowsVideo(at now: TimeInterval,
+                     deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline) -> Bool {
+        switch outcome(at: now, deadline: deadline) {
+        case .inactive, .acknowledged: return true
+        case .waiting, .refused, .timedOut, .cancelled: return false
+        }
+    }
+}
+
+/// 周期心跳与超时检测的纯状态；每个连接重置。时间由调用方注入。
+struct NiuHeartbeatState: Equatable, Sendable {
+    var isEnabled: Bool
+    var interval: TimeInterval
+    var timeout: TimeInterval
+
+    private(set) var startedAt: TimeInterval?
+    /// 只记录有效心跳或成功的 06/07 ACK。
+    private(set) var lastValidResponseAt: TimeInterval?
+    private(set) var nextBeatAt: TimeInterval?
+
+    init(isEnabled: Bool = false, interval: TimeInterval = 3, timeout: TimeInterval = 0) {
+        self.isEnabled = isEnabled
+        self.interval = max(0, interval)
+        self.timeout = max(0, timeout)
+    }
+
+    mutating func restart(at now: TimeInterval) {
+        startedAt = now
+        lastValidResponseAt = nil
+        nextBeatAt = isEnabled && interval > 0 ? now + interval : nil
+    }
+
+    mutating func recordValidResponse(at now: TimeInterval) {
+        lastValidResponseAt = now
+    }
+
+    /// 到点后推进下一次发送时间；返回 true 表示调用方应发一帧 05/09。
+    mutating func takeBeatIfDue(at now: TimeInterval) -> Bool {
+        guard isEnabled, interval > 0, let due = nextBeatAt, now >= due else { return false }
+        nextBeatAt = now + interval
+        return true
+    }
+
+    /// 超时从最近一次有效回包或连接建立时开始计；没有回包也会超时。
+    func isTimedOut(at now: TimeInterval) -> Bool {
+        guard timeout > 0, let startedAt else { return false }
+        let base = lastValidResponseAt ?? startedAt
+        return now - base >= timeout
+    }
+
+    /// 时间被回拨或尚未启动时不会误判超时。
+    var hasStarted: Bool { startedAt != nil }
 }
 
 enum NiuPresetStore {

@@ -134,7 +134,7 @@ struct ReleaseHistoryView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(release.name ?? "CarWithin \(release.version)")
+                            Text(release.name ?? "CarWithin \(release.displayVersion)")
                                 .foregroundStyle(.primary)
                             Spacer()
                             if ReleaseVersion(release.version) == ReleaseVersion(installed) {
@@ -182,12 +182,20 @@ struct ReleaseHistoryView: View {
         error = nil
         defer { loading = false }
         do {
-            let result = try await AppReleaseService().history(page: page)
+            var result = try await AppReleaseService().history(page: page)
             try Task.checkCancellation()
+            page += 1
+            var pagesRead = 1
+            // Skip pages that only contain the other platform without losing pagination.
+            while result.releases.isEmpty && result.hasNext && pagesRead < 5 {
+                result = try await AppReleaseService().history(page: page)
+                try Task.checkCancellation()
+                page += 1
+                pagesRead += 1
+            }
             let ids = Set(releases.map(\.id))
             releases += result.releases.filter { !ids.contains($0.id) }
             hasNext = result.hasNext
-            page += 1
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
@@ -228,7 +236,7 @@ struct ReleaseDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(status, systemImage: automatic ? "arrow.down.circle" : "info.circle")
                         .font(.subheadline.weight(.medium)).foregroundStyle(.blue)
-                    Text("CarWithin \(release.version)").font(.title2.bold())
+                    Text("CarWithin \(release.displayVersion)").font(.title2.bold())
                     if let update = release.update {
                         Text(CWL("发布构建 {1}", [String(describing: update.build)])).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -244,7 +252,7 @@ struct ReleaseDetailView: View {
                         ReleaseNotesView(markdown: body).padding(.top, 12)
                     }
                 }
-                Link(CWL("在 GitHub 查看"), destination: appReleasePageURL)
+                Link(CWL("在 GitHub 查看此版本"), destination: release.pageURL)
                     .frame(maxWidth: .infinity)
             }
             .padding(24)
@@ -257,10 +265,16 @@ struct ReleaseDetailView: View {
                 if !supportedOS {
                     Text(CWL("此版本需要 iOS {1} 或更高版本。", [String(describing: release.update?.minimumOSVersion ?? "")]))
                         .font(.footnote).foregroundStyle(.secondary)
-                } else if let asset = release.ipa {
+                } else if let asset = release.downloadableIPA {
                     ReleaseDownloadView(asset: asset, canDownload: canDownload)
                 } else {
-                    Text(CWL("此版本暂无 IPA 附件。")).font(.footnote).foregroundStyle(.secondary)
+                    Link(destination: release.pageURL) {
+                        Label(CWL("在 GitHub 下载此版本"), systemImage: "arrow.up.right.square")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(ReleaseActionStyle(kind: .primary))
+                    Text(CWL("此版本没有可校验的更新清单或安装包摘要，请在 GitHub 发布页手动下载并自行签名安装。"))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 if automatic {
                     Button(CWL("下次再说")) {

@@ -11,7 +11,13 @@ import VideoToolbox
 ///   + u16BE 倒计数分片号）+ H.264 Annex-B + 2B 校验 + `0x96`
 /// - 时间戳＋字节偏移：`5A A5` + u16BE 长度 + `03 05` + u32BE 时间戳 + `4C` + u32BE 整帧长度
 ///   + u32BE 偏移 + H.264 Annex-B + `0x96`（无 CRC、无倒计数）
-/// - 每片数据 ≤ 4096 字节；倒计数格式可用 CRC16（默认）或 `00 00`
+/// - 时间戳＋倒计数：`5A A5` + u16BE(chunk+16) + `03 05` + u8(分片号%255) + u32BE Unix 秒
+///   + u32BE 整帧长度 + u16BE 剩余分片 + H.264 Annex-B + CRC16 + `0x96`（固定 CRC16）
+/// - 每片数据 ≤ 4096 字节；时间戳＋倒计数的单个访问单元 ≤ 2 MiB
+/// - 倒计数格式可用 CRC16（默认）或 `00 00`
+///
+/// 严格导航启动确认（默认关闭）直接发 `05/07`，收到有效 `06/07`（序号 0、状态 0）后才
+/// 发送视频；可选周期心跳（`05/09`）与心跳超时检测，均按连接重置。
 ///
 /// 编码要求：H.264 High、无 B 帧、无 AUD、默认 1 秒 IDR 并重复 SPS/PPS。
 /// VideoToolbox 的等级由预设决定：Android 标准预设优先 High@3.1，超出 Level 3.1
@@ -101,6 +107,10 @@ final class NiuOutput: @unchecked Sendable {
         private var socket: TailingSocket?
         private var socketGeneration = 0
         private var closedGeneration = -1
+        /// 当前连接的严格启动确认与心跳状态；只在新连接安装时重置。
+        private var startGate = NiuStartAcknowledgementGate()
+        private var heartbeat = NiuHeartbeatState()
+        private var connectionStartedAt = 0.0
 
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
@@ -162,9 +172,15 @@ final class NiuOutput: @unchecked Sendable {
                         let socket = try TailingSocket.create()
                         try socket.connect(localIP: local, remoteIP: targetAddress,
                                            port: NiuProtocol.port, timeout: 4)
-                        try socket.write(NiuProtocol.handshake)
-                        Thread.sleep(forTimeInterval: 0.35)
-                        try socket.write(NiuProtocol.start)
+                        if settings.strictStart {
+                            // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
+                            try socket.write(NiuProtocol.start)
+                        } else {
+                            // 旧握手保持原样：05/09 → 350 ms → 05/07。
+                            try socket.write(NiuProtocol.handshake)
+                            Thread.sleep(forTimeInterval: 0.35)
+                            try socket.write(NiuProtocol.start)
+                        }
                         let generation = install(socket)
                         guard active else {
                             discardSocket()
@@ -223,10 +239,17 @@ final class NiuOutput: @unchecked Sendable {
         private var active: Bool { lock.withLock { !cancelled } }
 
         private func install(_ socket: TailingSocket) -> Int {
-            lock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            return lock.withLock {
                 self.socket = socket
                 socketGeneration &+= 1
                 closedGeneration = -1
+                connectionStartedAt = now
+                startGate.begin(at: now, enabled: settings.strictStart)
+                heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
+                                              interval: settings.heartbeatInterval.seconds,
+                                              timeout: settings.heartbeatTimeout.seconds)
+                heartbeat.restart(at: now)
                 return socketGeneration
             }
         }
@@ -250,6 +273,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func takeSocket() -> TailingSocket? {
             lock.withLock {
+                startGate.cancel()
                 let value = socket
                 socket = nil
                 return value
@@ -257,6 +281,9 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func startReader(_ socket: TailingSocket, generation: Int) {
+            // 默认（严格/心跳/超时/回包日志全关）保持旧的宽松消费，只读掉字节。
+            let inspectResponses = settings.strictStart || settings.periodicHeartbeat
+                || settings.heartbeatTimeout != .off || settings.responseLogging
             DispatchQueue.global(qos: .utility).async { [self] in
                 do {
                     while active {
@@ -268,7 +295,12 @@ final class NiuOutput: @unchecked Sendable {
                         guard length <= 4096 else {
                             throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
                         }
-                        if length > 0 { _ = try socket.readExactly(length, timeout: 5) }
+                        let body = length > 0 ? try socket.readExactly(length, timeout: 5) : Data()
+                        guard inspectResponses else { continue }
+                        var frame = Data(capacity: 4 + length)
+                        frame.append(header)
+                        frame.append(body)
+                        handleResponse(frame, generation: generation)
                     }
                 } catch {
                     // 主动停止时 close 会唤醒读取，这里无需再报错。
@@ -277,12 +309,88 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        /// 解析一帧仪表回包并按连接代次更新状态；旧连接的迟到回包不会影响新连接。
+        private func handleResponse(_ frame: Data, generation: Int) {
+            let kind = NiuResponseFrameDecoder.decode(frame)
+            let metadata = settings.responseLogging ? NiuResponseFrameDecoder.metadata(frame) : nil
+            let now = ProcessInfo.processInfo.systemUptime
+            var logLine: String?
+            lock.withLock {
+                guard generation == socketGeneration, !cancelled else { return }
+                startGate.record(kind, at: now)
+                if kind.isLiveResponse {
+                    heartbeat.recordValidResponse(at: now)
+                }
+                if let metadata {
+                    // 这是从连接建立到收到回包的时间，不是请求往返延迟。
+                    let elapsed = Int(max(0, now - connectionStartedAt) * 1000)
+                    logLine = "小牛\(metadata.summary) · 连接后 \(elapsed) ms"
+                }
+            }
+            if let logLine { onLog(logLine) }
+        }
+
+        /// 每个 pump 周期最前面调用：严格 ACK 门禁、心跳发送、心跳超时。
+        /// 心跳只在两帧之间（含空闲/暂停）发送，不会插进一次整帧写入中间。
+        /// 返回 false 表示严格模式还在等 06/07，视频必须继续阻塞。
+        private func serviceTransport(_ socket: TailingSocket, generation: Int, at now: TimeInterval) throws -> Bool {
+            var allowed = true
+            var sendBeat = false
+            var failure: String?
+            var closeConnection = false
+            var strictPending = false
+            lock.withLock {
+                guard generation == socketGeneration else {
+                    // 旧连接代次的 pump 不能再发视频或心跳。
+                    closeConnection = true
+                    allowed = false
+                    return
+                }
+                if settings.strictStart {
+                    let outcome = startGate.outcome(at: now)
+                    switch outcome {
+                    case .refused(let status):
+                        failure = CWL("仪表拒绝导航启动（状态 {1}）", [String(status)])
+                    case .timedOut:
+                        failure = CWL("仪表未在 {1} 秒内确认导航启动",
+                                      [String(Int(NiuResponseFrameDecoder.acknowledgementDeadline))])
+                    case .cancelled:
+                        // 深度刷新/停止主动取消：走 closed 路径，由现有重连逻辑处理。
+                        closeConnection = true
+                    case .inactive, .waiting, .acknowledged:
+                        break
+                    }
+                    // 严格确认未完成时完全不评估心跳，避免覆盖 ACK 超时/拒绝原因。
+                    strictPending = outcome == .waiting || outcome == .inactive
+                    allowed = !strictPending && startGate.allowsVideo(at: now)
+                }
+                if !strictPending, failure == nil, heartbeat.isTimedOut(at: now) {
+                    failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
+                                  [String(Int(settings.heartbeatTimeout.seconds))])
+                }
+                if !strictPending, allowed, heartbeat.takeBeatIfDue(at: now) { sendBeat = true }
+            }
+            if closeConnection { throw TailingError.closed }
+            if let failure { throw TailingError.protocolFailure(failure) }
+            if sendBeat {
+                try socket.write(NiuProtocol.handshake, timeout: 2)
+                if settings.responseLogging { onLog("小牛投屏：已发送周期心跳 05/09") }
+            }
+            return allowed
+        }
+
         private func pump(_ socket: TailingSocket, generation: Int) throws {
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
             while active {
                 if isClosed(generation) { throw TailingError.closed }
                 let now = ProcessInfo.processInfo.systemUptime
+                // 先服务严格 ACK/心跳，再做暂停和无画面提前返回：
+                // 超时检测即使没有视频帧也必须继续运行。
+                guard try serviceTransport(socket, generation: generation, at: now) else {
+                    Thread.sleep(forTimeInterval: 0.02)
+                    continue
+                }
                 let pausedUntil = lock.withLock { self.pausedUntil }
                 if now < pausedUntil {
                     Thread.sleep(forTimeInterval: min(pausedUntil - now, 0.02))
@@ -337,6 +445,11 @@ final class NiuOutput: @unchecked Sendable {
                         let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
                         packets = NiuPacketBuilder.timestampOffsetPackets(for: packetData,
                                                                            timestampMilliseconds: timestamp)
+                    } else if settings.format == .timestampCountdown {
+                        // 2026 U3 参考格式：所有分片共享同一个 32 位 Unix 秒时间戳，固定 CRC16。
+                        let timestamp = UInt64(Date().timeIntervalSince1970)
+                        packets = NiuPacketBuilder.timestampCountdownPackets(for: packetData,
+                                                                              timestampSeconds: timestamp)
                     } else {
                         packets = NiuPacketBuilder.standardPackets(for: packetData,
                                                                   checksum: settings.checksum == .crc16)
@@ -771,6 +884,7 @@ final class NiuOutput: @unchecked Sendable {
             lock.withLock {
                 cancelled = true
                 acceptingFrames = false
+                startGate.cancel()
             }
             if let current = takeSocket() {
                 try? current.write(NiuProtocol.end, timeout: 0.5)
@@ -803,7 +917,7 @@ enum NiuFrameRate: Int, CaseIterable, Sendable {
         switch self {
         case .automatic: CWL("动态（10–60 FPS）")
         case .fps13: "13 FPS"
-        case .fps15: CWL("15 FPS（小牛 Android 原始参考）")
+        case .fps15: CWL("15 FPS（小牛 APP 原版）")
         default: "\(rawValue) FPS"
         }
     }
@@ -941,6 +1055,29 @@ struct NiuVideoSettings: Equatable {
     var format: NiuFragmentFormat = .countdown
     /// 标准分片尾部 2 字节；时间戳＋字节偏移格式没有校验字段。
     var checksum: NiuFragmentChecksum = .crc16
+    /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
+    var transport = NiuTransportSettings()
+
+    var strictStart: Bool {
+        get { transport.strictStart }
+        set { transport.strictStart = newValue }
+    }
+    var periodicHeartbeat: Bool {
+        get { transport.periodicHeartbeat }
+        set { transport.periodicHeartbeat = newValue }
+    }
+    var heartbeatInterval: NiuHeartbeatInterval {
+        get { transport.heartbeatInterval }
+        set { transport.heartbeatInterval = newValue }
+    }
+    var heartbeatTimeout: NiuHeartbeatTimeout {
+        get { transport.heartbeatTimeout }
+        set { transport.heartbeatTimeout = newValue }
+    }
+    var responseLogging: Bool {
+        get { transport.responseLogging }
+        set { transport.responseLogging = newValue }
+    }
 
     private static let frameRateKey = "niuVideo.frameRate"
     private static let qualityKey = "niuVideo.quality"
@@ -961,7 +1098,7 @@ struct NiuVideoSettings: Equatable {
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
-    ]
+    ] + NiuTransportSettings.keys
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
@@ -972,16 +1109,26 @@ struct NiuVideoSettings: Equatable {
         }
         var settings = NiuVideoSettings()
         let storedResolution = NiuResolution.load(defaults: defaults)
+        let hasStoredResolution = defaults.object(forKey: "niuVideo.width") != nil
         let presetLoad = NiuPresetStore.loadResult(defaults: defaults, resolution: storedResolution)
         settings.preset = presetLoad.preset
         if presetLoad.migratedFromTimestampExperimental {
             settings.resolution = .w800
+        } else if settings.preset.isExperimentalModel, hasStoredResolution {
+            // 试配车型的建议尺寸可编辑：已保存的尺寸优先，缺失时才用建议值。
+            settings.resolution = storedResolution
         } else {
             settings.resolution = settings.preset.resolution ?? storedResolution
         }
-        // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，自定义沿用 60 FPS / 6 Mbps。
+        // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型用 U3 参考，自定义沿用 60 FPS / 6 Mbps。
         // 已保存的显式选择随后覆盖。
-        if let presetDefaults = settings.preset.standardVideoDefaults {
+        if let modelDefaults = settings.preset.modelTransportDefaults {
+            settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
+            settings.bitrateLimit = NiuBitrate(rawValue: modelDefaults.bitrateMbps) ?? settings.bitrateLimit
+            settings.sourceFrameRate = NiuSourceFrameRate(rawValue: modelDefaults.sourceFrameRate) ?? settings.sourceFrameRate
+            settings.keyframeInterval = NiuKeyframeInterval(rawValue: modelDefaults.keyframeIntervalSeconds)
+                ?? settings.keyframeInterval
+        } else if let presetDefaults = settings.preset.standardVideoDefaults {
             settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
             settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
         } else {
@@ -1027,11 +1174,19 @@ struct NiuVideoSettings: Equatable {
            let level = NiuSPSLevel(rawValue: defaults.integer(forKey: spsLevelKey)) {
             settings.spsLevel = level
         }
-        settings.format = NiuFragmentFormatStore.load(defaults: defaults)
+        // 格式缺失时：试配车型默认时间戳＋倒计数，其余保持倒计数；显式存档优先。
+        if defaults.object(forKey: NiuFragmentFormatStore.key) == nil,
+           let modelDefaults = settings.preset.modelTransportDefaults {
+            settings.format = modelDefaults.format
+        } else {
+            settings.format = NiuFragmentFormatStore.load(defaults: defaults)
+        }
         if defaults.object(forKey: checksumKey) != nil,
            let checksum = NiuFragmentChecksum(rawValue: defaults.integer(forKey: checksumKey)) {
             settings.checksum = checksum
         }
+        // 互通开关各自独立；缺失时保持旧默认（严格/心跳/超时/回包日志全部关闭）。
+        settings.transport = NiuTransportSettings.load(defaults: defaults)
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -1069,7 +1224,9 @@ struct NiuVideoSettings: Equatable {
     func save(defaults: UserDefaults = .standard) {
         NiuPresetStore.save(preset, defaults: defaults)
         defaults.set(frameRate.rawValue, forKey: Self.frameRateKey)
-        (preset.resolution ?? resolution).save(defaults: defaults)
+        // 试配车型允许编辑建议尺寸，保存实际尺寸；固定预设仍以预设尺寸为准。
+        let storedResolution = preset.isExperimentalModel ? resolution : (preset.resolution ?? resolution)
+        storedResolution.save(defaults: defaults)
         defaults.set(quality.rawValue, forKey: Self.qualityKey)
         defaults.set(bitrateLimit.rawValue, forKey: Self.bitrateKey)
         defaults.set(sourceFrameRate.rawValue, forKey: Self.sourceFrameRateKey)
@@ -1081,6 +1238,7 @@ struct NiuVideoSettings: Equatable {
         defaults.set(spsLevel.rawValue, forKey: Self.spsLevelKey)
         NiuFragmentFormatStore.save(format, defaults: defaults)
         defaults.set(checksum.rawValue, forKey: Self.checksumKey)
+        transport.save(defaults: defaults)
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
     }
