@@ -12,14 +12,26 @@ class NiuSettingsTest {
     private val models = listOf(
         InstrumentModel.NIU_NXT_HYPER,
         InstrumentModel.NIU_OS_FIVE,
+        InstrumentModel.NIU_NXT_MASTER_2025,
+        InstrumentModel.NIU_U3_2026,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
+    )
+    private val legacyModels = listOf(
+        InstrumentModel.NIU_NXT_HYPER,
+        InstrumentModel.NIU_OS_FIVE,
+        InstrumentModel.NIU_480,
+        InstrumentModel.NIU_1024,
+    )
+    private val u3ReferenceModels = listOf(
+        InstrumentModel.NIU_NXT_MASTER_2025,
+        InstrumentModel.NIU_U3_2026,
     )
 
     @Test
     fun standardDefaultsAreSixMbpsSixtyFpsOneSecondCountdown() {
         val expected = mapOf(
-            InstrumentModel.NIU_NXT_HYPER to (800 to 336),
+            InstrumentModel.NIU_NXT_HYPER to (800 to 260),
             InstrumentModel.NIU_OS_FIVE to (800 to 480),
             InstrumentModel.NIU_480 to (480 to 192),
             InstrumentModel.NIU_1024 to (1024 to 600),
@@ -41,8 +53,126 @@ class NiuSettingsTest {
             assertTrue(settings.checksum)
             assertEquals(0, settings.spsLevel)
             assertEquals(NiuPacketFormat.COUNTDOWN, settings.packetFormat)
+            assertFalse(settings.strictNavigation)
+            assertTrue(settings.heartbeatEnabled)
+            assertEquals(2, settings.heartbeatIntervalSeconds)
+            assertEquals(0, settings.heartbeatTimeoutSeconds)
+            assertFalse(settings.replyLogging)
             assertNull(settings.validationMessage(candidate))
         }
+    }
+
+    @Test
+    fun u3ReferenceModelsUseStrictTimestampCountdownSessionDefaults() {
+        val expected = mapOf(
+            InstrumentModel.NIU_NXT_MASTER_2025 to (800 to 336),
+            InstrumentModel.NIU_U3_2026 to (480 to 192),
+        )
+        for ((candidate, size) in expected) {
+            val settings = NiuSettings.defaultFor(candidate)
+            assertEquals(size.first, settings.width)
+            assertEquals(size.second, settings.height)
+            assertEquals(15, settings.fps)
+            assertEquals(1_000_000, settings.effectiveBitrate)
+            assertEquals(1, settings.gopSeconds)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.packetFormat)
+            assertTrue(settings.strictNavigation)
+            assertTrue(settings.heartbeatEnabled)
+            assertEquals(3, settings.heartbeatIntervalSeconds)
+            assertEquals(10, settings.heartbeatTimeoutSeconds)
+            assertFalse(settings.replyLogging)
+            assertEquals(NiuSourceFrameRate.FPS30, settings.sourceFrameRate)
+            assertEquals(30, settings.resolvedSourceFps())
+            assertEquals(15, settings.effectiveFps())
+            assertNull(settings.validationMessage(candidate))
+            val profile = settings.toStreamProfile(candidate)
+            assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+            assertEquals(15, profile.fps())
+            assertEquals(1_000_000, profile.bitrate())
+            val options = settings.toStreamOptions()
+            assertTrue(options.strictNavigation())
+            assertTrue(options.heartbeatEnabled())
+            assertEquals(3, options.heartbeatIntervalSeconds())
+            assertEquals(10, options.heartbeatTimeoutSeconds())
+            assertFalse(options.dynamicFps())
+            assertEquals(30, options.sourceFps())
+        }
+    }
+
+    @Test
+    fun legacyModelsKeepLenientTwoSecondHeartbeatDefaults() {
+        for (candidate in legacyModels) {
+            val settings = NiuSettings.defaultFor(candidate)
+            assertFalse(settings.strictNavigation)
+            assertTrue(settings.heartbeatEnabled)
+            assertEquals(2, settings.heartbeatIntervalSeconds)
+            assertEquals(0, settings.heartbeatTimeoutSeconds)
+            assertFalse(settings.replyLogging)
+            assertEquals(NiuSourceFrameRate.AUTO, settings.sourceFrameRate)
+        }
+    }
+
+    @Test
+    fun thirdFormatAlwaysMapsToTimestampCountdownTransport() {
+        val settings = NiuSettings.defaultFor(model).copy(
+            packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
+            checksum = false,
+        )
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, settings.toStreamProfile(model).transport())
+        assertFalse(settings.toStreamOptions().checksum())
+        assertTrue(settings.toStreamProfile(model).label().contains("倒计数"))
+    }
+
+    @Test
+    fun dynamicFrameRateNeverProducesZeroFpsOrBitrate() {
+        val dynamic = NiuSettings.defaultFor(model).copy(
+            fps = NIU_DYNAMIC_FPS,
+            autoBitrate = true,
+            sourceFrameRate = NiuSourceFrameRate.AUTO,
+        )
+        assertEquals(60, dynamic.resolvedSourceFps())
+        assertEquals(60, dynamic.effectiveFps())
+        assertTrue(dynamic.effectiveBitrate > 0)
+        assertEquals(60, dynamic.toStreamProfile(model).fps())
+        assertTrue(dynamic.toStreamOptions().dynamicFps())
+        assertEquals(60, dynamic.toStreamOptions().sourceFps())
+        val profile = dynamic.copy(fps = 15, sourceFrameRate = NiuSourceFrameRate.AUTO)
+        assertEquals(30, profile.resolvedSourceFps())
+        assertEquals(15, profile.toStreamProfile(model).fps())
+        assertEquals(30, profile.toStreamOptions().sourceFps())
+        assertEquals(1_000_000, profile.copy(autoBitrate = false, fixedMbps = 1).effectiveBitrate)
+    }
+
+    @Test
+    fun sourceFrameRateAutoResolvesFromFixedOutputRate() {
+        assertEquals(30, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.AUTO, 15))
+        assertEquals(30, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.AUTO, 30))
+        assertEquals(60, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.AUTO, 40))
+        assertEquals(60, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.AUTO, 60))
+        assertEquals(30, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.FPS30, 60))
+        assertEquals(60, NiuSourceFrameRateResolver.resolve(NiuSourceFrameRate.FPS60, 10))
+    }
+
+    @Test
+    fun legacySavedSettingsWithoutSourceUseGlobalFallback() {
+        val json = """
+            {"preset":"STANDARD","w":800,"h":480,"fps":15,"auto":false,"mbps":1,
+             "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+             "motion":true,"checksum":true,"level":0,"format":"TIMESTAMP","ip":""}
+        """.trimIndent()
+        val from30 = NiuSettingsCodec.decode(json, NiuSettings.defaultFor(model), model, legacySourceFps = 20)
+        assertEquals(NiuSourceFrameRate.FPS30, from30.sourceFrameRate)
+        assertEquals(30, from30.resolvedSourceFps())
+        val from60 = NiuSettingsCodec.decode(json, NiuSettings.defaultFor(model), model, legacySourceFps = 60)
+        assertEquals(NiuSourceFrameRate.FPS60, from60.sourceFrameRate)
+        assertEquals(60, from60.resolvedSourceFps())
+    }
+
+    @Test
+    fun fifteenFpsLabelMatchesSmallNiuApp() {
+        assertEquals("15 FPS（小牛 APP 原版）", niuFrameRateLabel(15))
+        assertEquals("30 FPS", niuFrameRateLabel(30))
+        assertEquals("动态（10–60 FPS）", niuFrameRateLabel(NIU_DYNAMIC_FPS))
     }
 
     @Test
@@ -200,6 +330,12 @@ class NiuSettingsTest {
             refreshAfterMotion = false,
             checksum = false,
             ipOverride = "192.168.1.23",
+            strictNavigation = true,
+            heartbeatEnabled = false,
+            heartbeatIntervalSeconds = 5,
+            heartbeatTimeoutSeconds = 15,
+            replyLogging = true,
+            sourceFrameRate = NiuSourceFrameRate.FPS60,
         )
         val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), NiuSettings.defaultFor(model), model)
         assertEquals(settings, decoded)
@@ -228,6 +364,50 @@ class NiuSettingsTest {
         assertEquals(0, decoded.spsLevel)
         assertEquals(NiuPacketFormat.COUNTDOWN, decoded.packetFormat)
         assertEquals("", decoded.ipOverride)
+        assertFalse(decoded.strictNavigation)
+        assertTrue(decoded.heartbeatEnabled)
+        assertEquals(2, decoded.heartbeatIntervalSeconds)
+        assertEquals(0, decoded.heartbeatTimeoutSeconds)
+        assertFalse(decoded.replyLogging)
+    }
+
+    @Test
+    fun nxtHyperStandardMovedTo800x260ButLegacySaved336StaysCustom() {
+        assertEquals(800, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).width)
+        assertEquals(260, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
+        val reset = NiuSettings.standardFor(
+            InstrumentModel.NIU_NXT_HYPER,
+            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).copy(width = 800, height = 336),
+        )
+        assertEquals(NiuPresetKind.STANDARD, reset.preset)
+        assertEquals(800, reset.width)
+        assertEquals(260, reset.height)
+
+        for (version in listOf(1, 2)) {
+            val json = """
+                {"v":$version,"preset":"STANDARD","w":800,"h":336,"fps":15,"auto":false,"mbps":1,
+                 "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+                 "motion":true,"checksum":true,"level":0,"format":"COUNTDOWN","ip":""}
+            """.trimIndent()
+            val decoded = NiuSettingsCodec.decode(
+                json, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER), InstrumentModel.NIU_NXT_HYPER,
+            )
+            assertEquals(NiuPresetKind.CUSTOM, decoded.preset)
+            assertEquals(800, decoded.width)
+            assertEquals(336, decoded.height)
+            assertEquals(15, decoded.fps)
+            assertEquals(1_000_000, decoded.effectiveBitrate)
+            assertEquals(NiuPacketFormat.COUNTDOWN, decoded.packetFormat)
+        }
+
+        val current = NiuSettingsCodec.decode(
+            """{"v":2,"preset":"STANDARD","w":800,"h":260,"fps":60,"format":"COUNTDOWN"}""",
+            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER),
+            InstrumentModel.NIU_NXT_HYPER,
+        )
+        assertEquals(NiuPresetKind.STANDARD, current.preset)
+        assertEquals(800, current.width)
+        assertEquals(260, current.height)
     }
 
     @Test

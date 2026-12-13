@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuInstrumentTest {
-    private val models = listOf(
+    private val standardModels = listOf(
         InstrumentModel.NIU_NXT_HYPER,
         InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_480,
@@ -14,10 +14,12 @@ class NiuInstrumentTest {
     )
 
     @Test
-    fun fourNiuPresetsUseStandardCountdownDefaults() {
+    fun sixNiuModelsExposeTheirSuggestedSizes() {
         val expected = mapOf(
-            InstrumentModel.NIU_NXT_HYPER to (800 to 336),
+            InstrumentModel.NIU_NXT_HYPER to (800 to 260),
             InstrumentModel.NIU_OS_FIVE to (800 to 480),
+            InstrumentModel.NIU_NXT_MASTER_2025 to (800 to 336),
+            InstrumentModel.NIU_U3_2026 to (480 to 192),
             InstrumentModel.NIU_480 to (480 to 192),
             InstrumentModel.NIU_1024 to (1024 to 600),
         )
@@ -43,8 +45,8 @@ class NiuInstrumentTest {
     }
 
     @Test
-    fun bothPacketFormatsAreAvailableOnEveryStandardModel() {
-        for (model in models) {
+    fun bothPacketFormatsAreAvailableOnEveryLegacyStandardModel() {
+        for (model in standardModels) {
             val countdown = NiuSettings.defaultFor(model)
             assertEquals(NiuPacketFormat.COUNTDOWN, countdown.packetFormat)
             assertEquals(60, countdown.fps)
@@ -63,7 +65,7 @@ class NiuInstrumentTest {
     fun sourceCanvasKeepsNiuStreamAtItsActualSize() {
         val phoneWidth = 1220
         val phoneHeight = 2656
-        assertEquals(800 to 336, resolveCarLifeCanvas(
+        assertEquals(984 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_NXT_HYPER, phoneWidth, phoneHeight))
         assertEquals(800 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_480, phoneWidth, phoneHeight))

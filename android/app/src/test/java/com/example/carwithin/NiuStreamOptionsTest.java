@@ -55,4 +55,36 @@ public class NiuStreamOptionsTest {
             assertEquals(level, new NiuStreamOptions(true, false, 0, 0, false, 1, level).spsLevel());
         }
     }
+
+    @Test public void sessionControlsAreIndependentAndLegacyDefaultsStayLenient() {
+        NiuStreamOptions strict = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            true, true, 3, 10, true, true, 30);
+        assertTrue(strict.strictNavigation());
+        assertTrue(strict.heartbeatEnabled());
+        assertEquals(3, strict.heartbeatIntervalSeconds());
+        assertEquals(3_000L, strict.heartbeatIntervalMillis());
+        assertEquals(10, strict.heartbeatTimeoutSeconds());
+        assertEquals(10_000L, strict.heartbeatTimeoutMillis());
+        assertTrue(strict.replyLogging());
+        assertTrue(strict.dynamicFps());
+        assertEquals(30, strict.sourceFps());
+
+        NiuStreamOptions legacy = new NiuStreamOptions(true, false, 0, 0, false, 1, 0);
+        assertFalse(legacy.strictNavigation());
+        assertTrue(legacy.heartbeatEnabled());
+        assertEquals(2, legacy.heartbeatIntervalSeconds());
+        assertEquals(0, legacy.heartbeatTimeoutSeconds());
+        assertFalse(legacy.replyLogging());
+        assertFalse(legacy.dynamicFps());
+    }
+
+    @Test public void unsafeHeartbeatAndSourceValuesAreBounded() {
+        NiuStreamOptions options = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, true, 9, 7, false, false, 120);
+        assertEquals(2, options.heartbeatIntervalSeconds());
+        assertEquals(0, options.heartbeatTimeoutSeconds());
+        assertEquals(60, options.sourceFps());
+    }
 }

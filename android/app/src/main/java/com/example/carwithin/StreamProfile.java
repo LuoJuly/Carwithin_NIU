@@ -8,7 +8,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public enum Scale { FIT, CROP, STRETCH }
     /** DIRECT sends the private RTP straight to UDP 5012 (five-inch / 4.3-inch). KCP wraps it in
      *  the ikcp conv=3 reliable layer the seven-inch meter requires on the same port. */
-    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP, THINKERRIDE_TCP, EASYCONN_BLE_TCP, CFMOTO_800MTX_TCP, ZONTES_150D_TCP, NWT150_PRO_2025_TCP, ZXMOTO_820R_TCP, UFR150VVL_TCP, QJ600RS_TCP, KOVE800X_TRAVEL23_TCP, NIU_TCP, NIU_NX2025_TCP }
+    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP, THINKERRIDE_TCP, EASYCONN_BLE_TCP, CFMOTO_800MTX_TCP, ZONTES_150D_TCP, NWT150_PRO_2025_TCP, ZXMOTO_820R_TCP, UFR150VVL_TCP, QJ600RS_TCP, KOVE800X_TRAVEL23_TCP, NIU_TCP, NIU_NX2025_TCP, NIU_TIMESTAMP_COUNTDOWN_TCP, RC401_TCP }
     public StreamProfile(int width,int height,int fps,int bitrate,int rotation,Scale scale) {
         this(width,height,fps,bitrate,rotation,scale,Codec.H264,80,Transport.DIRECT,false);
     }
@@ -65,6 +65,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public static StreamProfile easyConn(int width,int height,int fps,int bitrate,Transport variant) {
         return new StreamProfile(width,height,fps,bitrate,0,Scale.FIT,Codec.H264,80,variant);
     }
+    boolean rc401(){return transport==Transport.RC401_TCP;}
     boolean hondaWake(){return transport==Transport.NS150LA_TCP || transport==Transport.NS150GX_TCP;}
     boolean hondaTft(){return transport==Transport.NS125LA_TCP || transport==Transport.RT150E_TCP;}
     boolean nwt150Pro2025(){return transport==Transport.NWT150_PRO_2025_TCP;}
@@ -72,13 +73,15 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     boolean easyConnBle(){return transport==Transport.EASYCONN_BLE_TCP;}
     boolean zontes150D(){return transport==Transport.ZONTES_150D_TCP;}
     boolean isNiuNx2025(){return transport==Transport.NIU_NX2025_TCP;}
-    boolean niuTcp(){return transport==Transport.NIU_TCP || isNiuNx2025();}
+    boolean isNiuTimestampCountdown(){return transport==Transport.NIU_TIMESTAMP_COUNTDOWN_TCP;}
+    boolean niuTcp(){return transport==Transport.NIU_TCP || isNiuNx2025() || isNiuTimestampCountdown();}
     boolean ufr150Vvl(){return transport==Transport.UFR150VVL_TCP;}
     boolean qj600Rs(){return transport==Transport.QJ600RS_TCP;}
     boolean travel23(){return transport==Transport.KOVE800X_TRAVEL23_TCP;}
     boolean easyConn(){return transport==Transport.EASYCONN_TCP || hondaWake() || hondaTft() || easyConnBle() || cfmoto800Mtx() || zontes150D() || nwt150Pro2025()
-        || ufr150Vvl() || qj600Rs() || travel23();}
+        || ufr150Vvl() || qj600Rs() || travel23() || rc401();}
     String pxcPackage(String fallback) {
+        if (rc401()) return "net.easyconn.carman.neutral";
         if (ufr150Vvl()) return "com.steelmate.hjcnmoto";
         return (transport==Transport.RT150E_TCP || easyConnBle() || zontes150D()) ? "net.easyconn.carman.easyride" :
             hondaWake() || hondaTft() ? "com.sundirohonda.app" : fallback;
@@ -131,7 +134,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
         if(usesNewZeehoMedia()) return reportedWidth==width && reportedHeight==height;
         return reportedWidth==1024 && (reportedHeight==480 || reportedHeight==488);
     }
-    public String label(){return transport==Transport.NIU_NX2025_TCP?"小牛 Wi-Fi 时间戳分片 H.264 / TCP":transport==Transport.NIU_TCP?"小牛 Wi-Fi H.264 / TCP":transport==Transport.EASYCONN_BLE_TCP?"EasyConn BLE H.264 / TCP":transport==Transport.THINKERRIDE_TCP?"ThinkerRide H.264 / TCP":transport==Transport.ZEEHO_SE_PLUS_TCP?"极核 SE+ 5/5.5 寸 H.264 / TCP":transport==Transport.ZEEHO_AE2_TCP?"极核 AE2 Pro 5 寸 H.264 / TCP":transport==Transport.ZEEHO_TCP?(width==1600?"极核 AE3 / AE3i 5 寸 H.264 / TCP":"极核 6.2 寸 H.264 / TCP"):transport==Transport.TAILING_TCP?"台铃 4.3 寸 JPEG / TCP":codec==Codec.JPEG?"九号 4.3 寸 JPEG（测试）":transport==Transport.KCP?"九号 7 寸 H.264 / KCP（实验）":"九号 H.264";}
+    public String label(){return transport==Transport.NIU_TIMESTAMP_COUNTDOWN_TCP?"小牛 Wi-Fi 时间戳＋倒计数 H.264 / TCP":transport==Transport.NIU_NX2025_TCP?"小牛 Wi-Fi 时间戳分片 H.264 / TCP":transport==Transport.NIU_TCP?"小牛 Wi-Fi H.264 / TCP":transport==Transport.EASYCONN_BLE_TCP?"EasyConn BLE H.264 / TCP":transport==Transport.THINKERRIDE_TCP?"ThinkerRide H.264 / TCP":transport==Transport.ZEEHO_SE_PLUS_TCP?"极核 SE+ 5/5.5 寸 H.264 / TCP":transport==Transport.ZEEHO_AE2_TCP?"极核 AE2 Pro 5 寸 H.264 / TCP":transport==Transport.ZEEHO_TCP?(width==1600?"极核 AE3 / AE3i 5 寸 H.264 / TCP":"极核 6.2 寸 H.264 / TCP"):transport==Transport.TAILING_TCP?"台铃 4.3 寸 JPEG / TCP":codec==Codec.JPEG?"九号 4.3 寸 JPEG（测试）":transport==Transport.KCP?"九号 7 寸 H.264 / KCP（实验）":"九号 H.264";}
     public String encode(){return width+","+height+","+fps+","+bitrate+","+rotation+","+scale.ordinal()+","+codec.ordinal()+","+jpegQuality+","+transport.ordinal()+(qj550Es?",1":"");}
     public static StreamProfile decode(String text) {
         String[] v=text.split(",");
@@ -182,10 +185,12 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
             throw new IllegalArgumentException("小牛 TCP 模式需要 H.264");
         if(transport==Transport.NIU_NX2025_TCP && codec!=Codec.H264)
             throw new IllegalArgumentException("小牛时间戳分片模式需要 H.264");
+        if(transport==Transport.NIU_TIMESTAMP_COUNTDOWN_TCP && codec!=Codec.H264)
+            throw new IllegalArgumentException("小牛时间戳＋倒计数模式需要 H.264");
         int maxWidth=transport==Transport.ZEEHO_TCP?2048:1920;
         if(width<64||height<64||width>maxWidth||height>1920||(long)width*height>2073600||width%2!=0||height%2!=0)
             throw new IllegalArgumentException("宽高须为允许范围内的偶数，总像素不超过1920×1080");
-        boolean niu = transport==Transport.NIU_TCP || transport==Transport.NIU_NX2025_TCP;
+        boolean niu = transport==Transport.NIU_TCP || transport==Transport.NIU_NX2025_TCP || transport==Transport.NIU_TIMESTAMP_COUNTDOWN_TCP;
         if(fps<5||fps>(niu?60:30)||bitrate<250000||bitrate>8000000||rotation%90!=0||rotation<0||rotation>270||scale==null||codec==null||transport==null||jpegQuality<30||jpegQuality>95)
             throw new IllegalArgumentException(niu?"小牛帧率5–60，码率250–8000kbps，旋转0/90/180/270度":"帧率5–30，码率250–8000kbps，旋转0/90/180/270度");
     }

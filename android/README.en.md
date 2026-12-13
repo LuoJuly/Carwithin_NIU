@@ -12,7 +12,9 @@ From 小牛蓝牙连接, connect to your own dashboard and check the NIU charact
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
 
-The four NIU presets request 60 FPS, 6 Mbps and a one-second keyframe interval. You can change resolution, frame rate, bitrate, margins, keyframe interval, SPS level and packet format separately. Countdown packets support CRC16 or zeroes. Timestamp and byte offset packets omit the checksum field.
+Update checks and release history use this fork’s Android releases. Versions without update metadata link to GitHub for manual download. The Actions build incorporates the [CarWithin 1.1.4 Android changes](https://github.com/xmz28/CarWithin/commit/765cde25b36285bc39e7e43814577b7bcf2a7ee5) for audio recovery, video decoding, Ninebot reconnection and the CFMOTO 800MT-X portrait display. The experimental Cyclone RT250 profile supports the dashboard hotspot or Wi-Fi Direct. For the RC401, join the dashboard to the phone hotspot and enter the dashboard IPv4 address.
+
+The Actions build defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 and NX Wind Pro 2026 request 60 FPS and 6 Mbps. NXT Master 2025 and U3 series 2026 use trial profiles with 15 FPS, 1 Mbps, timestamp and countdown packets, navigation confirmation and periodic heartbeats. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
 
 ## Quick start
 

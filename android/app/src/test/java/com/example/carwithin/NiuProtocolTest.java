@@ -213,6 +213,148 @@ public class NiuProtocolTest {
         }
     }
 
+    @Test public void timestampCountdownMatchesKnownU3Vector() {
+        byte[] accessUnit = new byte[32];
+        Arrays.fill(accessUnit, (byte) 0x11);
+        List<byte[]> packets = NiuProtocol.timestampCountdownPackets(accessUnit, 0x11223344L);
+        assertEquals(1, packets.size());
+        assertArrayEquals(hex(
+            "5aa5003003050011223344000000200000" +
+            "1111111111111111111111111111111111111111111111111111111111111111" +
+            "5cdf96"), packets.get(0));
+    }
+
+    @Test public void timestampCountdownFragmentsCarryIndexTimestampFullSizeAndCountdown() {
+        byte[] accessUnit = new byte[NiuProtocol.MAX_FRAGMENT * 3 + 7];
+        for (int index = 0; index < accessUnit.length; index++) accessUnit[index] = (byte) (index * 7);
+        long timestamp = 0x1_0000_1234L;
+        List<byte[]> packets = NiuProtocol.timestampCountdownPackets(accessUnit, timestamp);
+        assertEquals(4, packets.size());
+        ByteArrayOutputStream rebuilt = new ByteArrayOutputStream();
+        int expectedRemaining = 3;
+        for (int index = 0; index < packets.size(); index++) {
+            byte[] packet = packets.get(index);
+            int chunk = packet.length - 20;
+            assertEquals(chunk + 16, ((packet[2] & 0xff) << 8) | (packet[3] & 0xff));
+            assertEquals(0x03, packet[4] & 0xff);
+            assertEquals(0x05, packet[5] & 0xff);
+            assertEquals(index % 255, packet[6] & 0xff);
+            assertEquals(0x1234, intAt(packet, 7));
+            assertEquals(accessUnit.length, intAt(packet, 11));
+            assertEquals(expectedRemaining--, ((packet[15] & 0xff) << 8) | (packet[16] & 0xff));
+            assertEquals(0x96, packet[packet.length - 1] & 0xff);
+            int crc = ((packet[packet.length - 3] & 0xff) << 8) | (packet[packet.length - 2] & 0xff);
+            assertEquals(NiuProtocol.crc16(Arrays.copyOfRange(packet, 0, packet.length - 3)), crc);
+            rebuilt.write(packet, 17, chunk);
+        }
+        assertArrayEquals(accessUnit, rebuilt.toByteArray());
+    }
+
+    @Test public void timestampCountdownFragmentIndexWrapsAtTwoHundredFiftyFive() {
+        byte[] accessUnit = new byte[NiuProtocol.MAX_FRAGMENT * 256];
+        List<byte[]> packets = NiuProtocol.timestampCountdownPackets(accessUnit, 1L);
+        assertEquals(256, packets.size());
+        assertEquals(0, packets.get(0)[6] & 0xff);
+        assertEquals(254, packets.get(254)[6] & 0xff);
+        assertEquals(0, packets.get(255)[6] & 0xff);
+        assertEquals(0, ((packets.get(255)[15] & 0xff) << 8) | (packets.get(255)[16] & 0xff));
+    }
+
+    @Test public void timestampCountdownRejectsAccessUnitsAboveTwoMiB() {
+        try {
+            NiuProtocol.timestampCountdownPackets(new byte[NiuProtocol.MAX_ACCESS_UNIT + 1], 1L);
+            fail("oversize access unit must be rejected");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("too large"));
+        }
+    }
+
+    @Test public void readFrameParsesValidAckAndRejectsBadCrcAndTail() throws Exception {
+        byte[] ack = reply(0x06, 0x07, 0x00, new byte[]{0x00}, true);
+        NiuProtocol.Reply reply = NiuProtocol.readFrame(new ByteArrayInputStream(ack));
+        assertTrue(reply.isAck());
+        assertEquals(1, reply.payload.length);
+        assertEquals(0, reply.payload[0] & 0xff);
+        assertTrue(reply.checksumValid);
+        assertEquals(11, reply.totalLength);
+
+        byte[] badCrc = ack.clone();
+        badCrc[badCrc.length - 2] ^= 0x01;
+        assertTrue(!NiuProtocol.readFrame(new ByteArrayInputStream(badCrc)).checksumValid);
+
+        byte[] badTail = ack.clone();
+        badTail[badTail.length - 1] = 0x00;
+        try {
+            NiuProtocol.readFrame(new ByteArrayInputStream(badTail));
+            fail("invalid tail must be rejected");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("tail"));
+        }
+    }
+
+    @Test public void vendorHeartbeatExceptionIsOnlyTheExactFourteenByteFrame() throws Exception {
+        byte[] heartbeat = reply(0x06, 0x09, 0x00, new byte[]{0, 0, 0, 0}, false);
+        assertEquals(14, heartbeat.length);
+        NiuProtocol.Reply reply = NiuProtocol.readFrame(new ByteArrayInputStream(heartbeat));
+        assertTrue(reply.isHeartbeat());
+        assertTrue(reply.isVendorHeartbeatException());
+        assertTrue(!reply.checksumValid);
+
+        byte[] other = reply(0x06, 0x09, 0x00, new byte[]{0, 0, 0, 0, 0}, false);
+        assertTrue(!NiuProtocol.readFrame(new ByteArrayInputStream(other)).isVendorHeartbeatException());
+    }
+
+    @Test public void handshakeEchoNeedsTheExactFourPayloadBytes() throws Exception {
+        byte[] echo = reply(0x05, 0x09, 0x00, new byte[]{0, 0, 0, 1}, true);
+        assertTrue(NiuProtocol.readFrame(new ByteArrayInputStream(echo)).isHandshakeEcho());
+        byte[] wrong = reply(0x05, 0x09, 0x00, new byte[]{0, 0, 0, 2}, true);
+        assertTrue(!NiuProtocol.readFrame(new ByteArrayInputStream(wrong)).isHandshakeEcho());
+    }
+
+    @Test public void lenientReplyParserStillAcceptsLegacyTwoByteBody() {
+        NiuProtocol.Reply reply = NiuProtocol.parseReply(new byte[]{0x06, 0x09});
+        assertTrue(reply.isHeartbeat());
+        assertTrue(!reply.checksumValid);
+        assertEquals(6, reply.totalLength);
+    }
+
+    @Test public void lenientVendorHeartbeatRequiresTheCorrectTail() {
+        byte[] full = reply(0x06, 0x09, 0x00, new byte[]{0, 0, 0, 0}, false);
+        byte[] body = Arrays.copyOfRange(full, 4, full.length);
+        NiuProtocol.Reply goodTail = NiuProtocol.parseReply(body);
+        assertTrue(goodTail.isHeartbeat());
+        assertTrue(goodTail.isVendorHeartbeatException());
+
+        body[body.length - 1] = 0x00;
+        NiuProtocol.Reply badTail = NiuProtocol.parseReply(body);
+        assertTrue(badTail.isHeartbeat());
+        assertTrue(!badTail.tailValid);
+        assertTrue(!badTail.isVendorHeartbeatException());
+    }
+
+    private static byte[] reply(int type, int subtype, int sequence, byte[] payload, boolean validCrc) {
+        byte[] body = new byte[3 + payload.length + 3];
+        body[0] = (byte) type;
+        body[1] = (byte) subtype;
+        body[2] = (byte) sequence;
+        System.arraycopy(payload, 0, body, 3, payload.length);
+        int length = body.length;
+        byte[] checked = new byte[4 + length - 3];
+        checked[0] = 0x5a;
+        checked[1] = (byte) 0xa5;
+        checked[2] = (byte) ((length >>> 8) & 0xff);
+        checked[3] = (byte) (length & 0xff);
+        System.arraycopy(body, 0, checked, 4, length - 3);
+        int crc = validCrc ? NiuProtocol.crc16(checked) : 0x1234;
+        body[length - 3] = (byte) ((crc >>> 8) & 0xff);
+        body[length - 2] = (byte) (crc & 0xff);
+        body[length - 1] = (byte) 0x96;
+        byte[] packet = new byte[4 + length];
+        System.arraycopy(checked, 0, packet, 0, 4);
+        System.arraycopy(body, 0, packet, 4, length);
+        return packet;
+    }
+
     private static void assertFrame(DataInputStream in, byte[] expected) throws IOException {
         byte[] actual = new byte[expected.length];
         in.readFully(actual);

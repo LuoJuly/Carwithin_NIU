@@ -73,26 +73,29 @@ internal fun niuDiagnosticSettingsSummary(
     profile: StreamProfile?,
 ): String? {
     if (profile == null) return null
-    val format = if (settings.packetFormat == NiuPacketFormat.TIMESTAMP) {
-        "时间戳分片"
-    } else {
-        "倒计数"
+    val format = when (settings.packetFormat) {
+        NiuPacketFormat.TIMESTAMP -> "时间戳分片"
+        NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数"
+        NiuPacketFormat.COUNTDOWN -> "倒计数"
     }
-    val checksum = if (settings.packetFormat == NiuPacketFormat.TIMESTAMP) {
-        "无校验字段"
-    } else if (settings.checksum) {
-        "CRC16"
-    } else {
-        "00 00"
+    val checksum = when (settings.packetFormat) {
+        NiuPacketFormat.TIMESTAMP -> "无校验字段"
+        NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "CRC16"
+        NiuPacketFormat.COUNTDOWN -> if (settings.checksum) "CRC16" else "00 00"
     }
     val fragment = if (settings.fragmentedWrite) {
         "逐片 ${settings.fragmentDelayMs} ms"
     } else {
         "单次写入"
     }
+    val session = if (settings.strictNavigation) "严格确认" else "旧版启动"
+    val heartbeat = if (settings.heartbeatEnabled) "心跳 ${settings.heartbeatIntervalSeconds} s" else "心跳关闭"
+    val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
     return "${profile.width()}×${profile.height()} · H.264 ${profile.fps()} FPS · " +
+        "源 ${settings.resolvedSourceFps()} FPS · " +
         "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
-        "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment"
+        "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment · " +
+        "$session · $heartbeat · $timeout"
 }
 
 /**

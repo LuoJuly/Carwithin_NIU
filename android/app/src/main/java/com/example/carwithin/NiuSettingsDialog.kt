@@ -62,6 +62,9 @@ internal fun NiuSettingsDialog(
     var checksumExpanded by remember { mutableStateOf(false) }
     var delayExpanded by remember { mutableStateOf(false) }
     var refreshExpanded by remember { mutableStateOf(false) }
+    var sourceExpanded by remember { mutableStateOf(false) }
+    var heartbeatExpanded by remember { mutableStateOf(false) }
+    var timeoutExpanded by remember { mutableStateOf(false) }
 
     val locked = state.carLifeRunning || state.outputRunning || state.connecting
     val parsedWidth = widthText.toIntOrNull()
@@ -76,7 +79,8 @@ internal fun NiuSettingsDialog(
         ipOverride = ipText.trim(),
     )
     val validation = sizeProblem ?: preview.validationMessage(model)
-    val timestampFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP
+    val timestampOffsetFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP
+    val timestampCountdownFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP_COUNTDOWN
 
     fun usePreset(next: NiuSettings) {
         draft = next
@@ -115,7 +119,7 @@ internal fun NiuSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    preview.detailSummary(model, state.fps),
+                    preview.detailSummary(model, draft.resolvedSourceFps()),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -125,7 +129,7 @@ internal fun NiuSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "CarLife 源帧率：${state.fps} FPS（沿用全局「画面」设置，不在此重复选择）。",
+                    "CarLife 源帧率：${draft.sourceFrameRateLabel}；小牛发送帧率 ${draft.fpsLabel}，两者独立。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -140,29 +144,22 @@ internal fun NiuSettingsDialog(
                 val standard = NiuSettings.defaultFor(model)
                 NiuChoiceRow(
                     title = "标准/恢复默认 · ${standard.width}×${standard.height}",
-                    subtitle = "重设 60 FPS / 6 Mbps / 1 秒关键帧 / 全屏；仅此处清除已保存边距",
+                    subtitle = "重设为 ${standard.fpsLabel} / ${standard.fixedMbps} Mbps / 1 秒关键帧 / 全屏；仅此处清除已保存边距",
                     selected = draft.preset == NiuPresetKind.STANDARD,
                     enabled = !locked,
                     onClick = { usePreset(NiuSettings.standardFor(model, draft)) },
                 )
-                Text("常规尺寸", style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                niuQuickSizes.forEach { (width, height) ->
-                    NiuChoiceRow(
-                        title = "${width}×${height}",
-                        subtitle = "常规尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
-                        selected = draft.preset == NiuPresetKind.CUSTOM &&
-                            draft.width == width && draft.height == height,
-                        enabled = !locked,
-                        onClick = { useSize(width, height) },
-                    )
+                if (model in niuNewSessionModels) {
+                    Text("建议尺寸，未实车验证；可继续在下方编辑宽度和高度。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text("其他实验尺寸", style = MaterialTheme.typography.titleSmall,
+                Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                niuExperimentalSizes.forEach { (width, height) ->
+                niuOfficialSizes.forEach { (width, height) ->
                     NiuChoiceRow(
                         title = "${width}×${height}",
-                        subtitle = "实验尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
+                        subtitle = "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
                         selected = draft.preset == NiuPresetKind.CUSTOM &&
                             draft.width == width && draft.height == height,
                         enabled = !locked,
@@ -213,16 +210,31 @@ internal fun NiuSettingsDialog(
                 NiuSectionTitle("编码")
                 NiuDropdownRow(
                     label = "发送帧率",
-                    value = "${draft.fps} FPS",
-                    options = niuFrameRates.map { "$it FPS" },
+                    value = draft.fpsLabel,
+                    options = niuFrameRateOptions.map { niuFrameRateLabel(it) },
                     enabled = !locked,
                     expanded = fpsExpanded,
                     setExpanded = { fpsExpanded = it },
                 ) { index ->
-                    draft = draft.copy(fps = niuFrameRates[index])
+                    draft = draft.copy(fps = niuFrameRateOptions[index])
                     fpsExpanded = false
                     touched()
                 }
+                NiuDropdownRow(
+                    label = "CarLife 源帧率",
+                    value = draft.sourceFrameRateLabel,
+                    options = NiuSourceFrameRate.entries.map { it.title },
+                    enabled = !locked,
+                    expanded = sourceExpanded,
+                    setExpanded = { sourceExpanded = it },
+                ) { index ->
+                    draft = draft.copy(sourceFrameRate = NiuSourceFrameRate.entries[index])
+                    sourceExpanded = false
+                    touched()
+                }
+                Text("自动在启动 CarLife 时解析：固定输出 ≤30 FPS 用 30，否则用 60；动态输出按 60 解析。发送帧率与源帧率相互独立。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 NiuSwitchRow("固定码率", "关闭后按 宽×高×帧率×画质 自动计算，400 kbps–6 Mbps",
                     checked = !draft.autoBitrate, enabled = !locked) { fixed ->
                     draft = draft.copy(autoBitrate = !fixed)
@@ -299,15 +311,23 @@ internal fun NiuSettingsDialog(
                     formatExpanded = false
                     touched()
                 }
-                Text("倒计数（标准）使用官方 CRC16 分片；时间戳＋字节偏移使用独立时间戳格式，帧长、时间戳和偏移由发送端自动计算。切换格式不会改变尺寸、边距、校验或编码参数。",
+                Text("倒计数（标准）使用官方 CRC16 分片；时间戳＋字节偏移使用独立时间戳格式，无校验字段；时间戳＋倒计数使用 Unix 秒、整帧长度、分片索引和倒计数，并始终带 CRC16。切换格式不会改变尺寸、边距、校验或编码参数。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 NiuDropdownRow(
                     label = "分片校验",
-                    value = if (timestampFormat) "无校验字段" else if (draft.checksum) "CRC16" else "00 00",
-                    options = if (timestampFormat) listOf("无校验字段")
-                    else listOf("CRC16", "00 00（零校验）"),
-                    enabled = !locked && !timestampFormat,
+                    value = when {
+                        timestampOffsetFormat -> "无校验字段"
+                        timestampCountdownFormat -> "CRC16（固定）"
+                        draft.checksum -> "CRC16"
+                        else -> "00 00"
+                    },
+                    options = when {
+                        timestampOffsetFormat -> listOf("无校验字段")
+                        timestampCountdownFormat -> listOf("CRC16（固定）")
+                        else -> listOf("CRC16", "00 00（零校验）")
+                    },
+                    enabled = !locked && draft.packetFormat == NiuPacketFormat.COUNTDOWN,
                     expanded = checksumExpanded,
                     setExpanded = { checksumExpanded = it },
                 ) { index ->
@@ -316,8 +336,11 @@ internal fun NiuSettingsDialog(
                     touched()
                 }
                 Text(
-                    if (timestampFormat) "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
-                    else "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。",
+                    when {
+                        timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
+                        timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
+                        else -> "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -356,6 +379,65 @@ internal fun NiuSettingsDialog(
                     touched()
                 }
 
+                NiuSectionTitle("会话与心跳")
+                NiuSwitchRow(
+                    "导航启动确认（严格）",
+                    "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
+                    checked = draft.strictNavigation,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(strictNavigation = it)
+                    touched()
+                }
+                Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NiuSwitchRow(
+                    "周期心跳",
+                    "按间隔发送 05/09 心跳；旧档默认 2 秒，U3 参考默认 3 秒",
+                    checked = draft.heartbeatEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(heartbeatEnabled = it)
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "心跳发送间隔",
+                    value = niuHeartbeatIntervalLabel(draft.heartbeatIntervalSeconds),
+                    options = niuHeartbeatIntervals.map { niuHeartbeatIntervalLabel(it) },
+                    enabled = !locked && draft.heartbeatEnabled,
+                    expanded = heartbeatExpanded,
+                    setExpanded = { heartbeatExpanded = it },
+                ) { index ->
+                    draft = draft.copy(heartbeatIntervalSeconds = niuHeartbeatIntervals[index])
+                    heartbeatExpanded = false
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "心跳超时检测",
+                    value = niuHeartbeatTimeoutLabel(draft.heartbeatTimeoutSeconds),
+                    options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
+                    enabled = !locked,
+                    expanded = timeoutExpanded,
+                    setExpanded = { timeoutExpanded = it },
+                ) { index ->
+                    draft = draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
+                    timeoutExpanded = false
+                    touched()
+                }
+                Text("只以有效心跳或启动确认刷新存活时间；超时在后台读线程检查，不依赖视频帧。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NiuSwitchRow(
+                    "仪表回包日志",
+                    "在现有可导出日志中记录回包类型、状态、长度、CRC 与耗时；不记录载荷或凭据",
+                    checked = draft.replyLogging,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(replyLogging = it)
+                    touched()
+                }
+
                 NiuSectionTitle("仪表网络")
                 OutlinedTextField(
                     value = ipText,
@@ -372,7 +454,14 @@ internal fun NiuSettingsDialog(
                 Text("要求本机 Wi-Fi 为单播地址，仪表 IP 与本机同网段；拒绝 0.0.0.0、回环、组播和广播地址。不做 DNS。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("传输：TCP 11119 · 4096 字节分片 · ${if (timestampFormat) "时间戳＋字节偏移（无校验字段）" else "倒计数（${if (draft.checksum) "CRC16" else "00 00"}）"}",
+                Text("传输：TCP 11119 · 4096 字节分片 · ${
+                    when {
+                        timestampOffsetFormat -> "时间戳＋字节偏移（无校验字段）"
+                        timestampCountdownFormat -> "时间戳＋倒计数（CRC16 固定）"
+                        draft.checksum -> "倒计数（CRC16）"
+                        else -> "倒计数（00 00）"
+                    }
+                }",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
 

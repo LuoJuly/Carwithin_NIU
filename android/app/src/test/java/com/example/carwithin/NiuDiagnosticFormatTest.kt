@@ -84,6 +84,33 @@ class NiuDiagnosticFormatTest {
         assertFalse(summary.contains("10.9.8.7"))
     }
 
+    @Test fun timestampCountdownSummaryReportsFixedCrcAndSessionControls() {
+        val settings = NiuSettings(
+            width = 480,
+            height = 192,
+            fps = 15,
+            fixedMbps = 1,
+            packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
+            checksum = false,
+            strictNavigation = true,
+            heartbeatEnabled = true,
+            heartbeatIntervalSeconds = 3,
+            heartbeatTimeoutSeconds = 10,
+            replyLogging = false,
+        )
+        val profile = StreamProfile(
+            480, 192, 15, 1_000_000, 0,
+            StreamProfile.Scale.FIT, StreamProfile.Codec.H264, 80,
+            StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP,
+        )
+        val summary = requireNotNull(niuDiagnosticSettingsSummary(settings, profile))
+        assertTrue(summary.contains("时间戳＋倒计数"))
+        assertTrue(summary.contains("CRC16"))
+        assertTrue(summary.contains("严格确认"))
+        assertTrue(summary.contains("心跳 3 s"))
+        assertTrue(summary.contains("超时 10 s"))
+    }
+
     @Test fun timestampFormatReportsNoChecksumField() {
         val settings = NiuSettings(
             width = 800,

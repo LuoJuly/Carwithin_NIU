@@ -15,7 +15,8 @@ import kotlin.math.roundToLong
  * UI classes lets the JVM tests check sizes, bitrate maths, presets and stored values.
  *
  * All sending controls are independent: changing the size does not silently rewrite the
- * frame rate, bitrate, checksum, SPS level, keyframe interval or display area.
+ * frame rate, bitrate, checksum, SPS level, keyframe interval or display area. Strict
+ * confirmation, heartbeats, timeout detection and reply logging are independent too.
  */
 
 internal enum class NiuPresetKind {
@@ -27,10 +28,13 @@ internal enum class NiuPresetKind {
  * Wire framing is independent of the dashboard size. COUNTDOWN is the Android official
  * layout (5A A5 + u24 length + descending fragment counter + checksum). TIMESTAMP is the
  * experimental layout with timestamps and byte offsets and no checksum field.
+ * TIMESTAMP_COUNTDOWN is the U3 layout with Unix seconds, full access-unit size, a
+ * zero-based fragment index, a descending countdown and a mandatory CRC16.
  */
 internal enum class NiuPacketFormat(val title: String) {
     COUNTDOWN("倒计数（标准）"),
     TIMESTAMP("时间戳＋字节偏移"),
+    TIMESTAMP_COUNTDOWN("时间戳＋倒计数"),
 }
 
 internal val niuPacketFormats = NiuPacketFormat.entries
@@ -43,24 +47,35 @@ internal enum class NiuQuality(val title: String, val bitsPerPixel: Double) {
     EXTREME("极清", 0.40),
 }
 
+/** 0 selects the dynamic 10–60 FPS schedule; the other values are fixed send rates. */
+internal const val NIU_DYNAMIC_FPS = 0
 internal val niuFrameRates = listOf(10, 13, 15, 20, 30, 40, 50, 60)
+internal val niuFrameRateOptions = listOf(NIU_DYNAMIC_FPS) + niuFrameRates
 internal val niuFragmentDelays = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100)
 internal val niuAutoRefreshOptions =
     listOf(0, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 8000, 10000, 15000, 20000, 30000, 60000, 120000, 300000)
 internal val niuFixedBitrateMbps = (1..6).toList()
 internal val niuGopSeconds = listOf(1, 2)
+internal val niuHeartbeatIntervals = listOf(1, 2, 3, 5)
+internal val niuHeartbeatTimeouts = listOf(0, 10, 15, 30)
 
 /** 0 means "leave the encoder SPS untouched"; the other values are level_idc values. */
 internal val niuSpsLevels = listOf(0, 22, 30, 31, 32, 40, 42)
 
-internal val niuQuickSizes = listOf(720 to 432, 640 to 384)
-internal val niuExperimentalSizes = listOf(480 to 272, 360 to 360, 320 to 240)
+/** Four Android official sizes; the NXT Hyper model default is 800×260. */
+internal val niuOfficialSizes = listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600)
 
 internal const val NIU_MIN_SIDE = 240
 internal const val NIU_MAX_SIDE = 1920
 internal const val NIU_MAX_AREA = 1920 * 1080
 internal const val NIU_MIN_BITRATE = 400_000
 internal const val NIU_MAX_BITRATE = 6_000_000
+
+/** Models whose U3 reference defaults use the new strict session profile. */
+internal val niuNewSessionModels = setOf(
+    InstrumentModel.NIU_NXT_MASTER_2025,
+    InstrumentModel.NIU_U3_2026,
+)
 
 internal object NiuResolutionRules {
     /** Returns null when the size is allowed; otherwise a short Chinese reason. */
@@ -99,6 +114,32 @@ internal fun niuSpsLevelLabel(level: Int): String = when (level) {
     else -> "自动（保留 SPS）"
 }
 
+internal fun niuFrameRateLabel(fps: Int): String = when (fps) {
+    NIU_DYNAMIC_FPS -> "动态（10–60 FPS）"
+    15 -> "15 FPS（小牛 APP 原版）"
+    else -> "$fps FPS"
+}
+
+internal fun niuHeartbeatIntervalLabel(seconds: Int) = "$seconds 秒"
+
+internal fun niuHeartbeatTimeoutLabel(seconds: Int) =
+    if (seconds <= 0) "关闭" else "$seconds 秒"
+
+internal enum class NiuSourceFrameRate(val raw: Int, val title: String) {
+    AUTO(0, "自动"),
+    FPS30(30, "30 FPS"),
+    FPS60(60, "60 FPS"),
+}
+
+/** Auto resolves at start to 30 for fixed output <= 30 FPS, otherwise 60. */
+internal object NiuSourceFrameRateResolver {
+    fun resolve(source: NiuSourceFrameRate, outputFps: Int): Int = when (source) {
+        NiuSourceFrameRate.FPS30 -> 30
+        NiuSourceFrameRate.FPS60 -> 60
+        NiuSourceFrameRate.AUTO -> if (outputFps in 1..30) 30 else 60
+    }
+}
+
 internal data class NiuSettings(
     val width: Int = 800,
     val height: Int = 480,
@@ -116,11 +157,39 @@ internal data class NiuSettings(
     val spsLevel: Int = 0,
     val packetFormat: NiuPacketFormat = NiuPacketFormat.COUNTDOWN,
     val ipOverride: String = "",
+    val strictNavigation: Boolean = false,
+    val heartbeatEnabled: Boolean = true,
+    val heartbeatIntervalSeconds: Int = 2,
+    val heartbeatTimeoutSeconds: Int = 0,
+    val replyLogging: Boolean = false,
+    val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
 ) {
+    val dynamicFps: Boolean get() = fps == NIU_DYNAMIC_FPS
+
+    /** Fixed rates keep their value; Auto resolves from the output rate. */
+    fun resolvedSourceFps(): Int = NiuSourceFrameRateResolver.resolve(
+        sourceFrameRate,
+        if (dynamicFps) 60 else fps,
+    )
+
+    /** Never zero: dynamic mode asks the CarLife source for its resolved 30/60 rate. */
+    fun effectiveFps(): Int = if (dynamicFps) resolvedSourceFps() else fps
+
+    val fpsLabel: String
+        get() = when {
+            dynamicFps -> "动态 10–60 FPS · 源 ${resolvedSourceFps()} FPS"
+            else -> niuFrameRateLabel(fps)
+        }
+
+    val sourceFrameRateLabel: String
+        get() = if (sourceFrameRate == NiuSourceFrameRate.AUTO) {
+            "自动（${resolvedSourceFps()} FPS）"
+        } else sourceFrameRate.title
+
     val effectiveBitrate: Int
         get() {
             if (!autoBitrate) return fixedMbps.coerceIn(1, 6) * 1_000_000
-            val bits = width.toLong() * height * fps * quality.bitsPerPixel
+            val bits = width.toLong() * height * effectiveFps() * quality.bitsPerPixel
             return bits.roundToLong().coerceIn(NIU_MIN_BITRATE.toLong(), NIU_MAX_BITRATE.toLong()).toInt()
         }
 
@@ -131,30 +200,43 @@ internal data class NiuSettings(
 
     fun shortSummary(model: InstrumentModel): String {
         val bitrate = if (autoBitrate) "自动 ${effectiveBitrate / 1000} kbps" else "$fixedMbps Mbps"
-        return "${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fps FPS · $bitrate"
+        return "${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fpsLabel · $bitrate"
     }
 
     fun detailSummary(model: InstrumentModel, sourceFps: Int): String {
-        val transport = if (packetFormat == NiuPacketFormat.TIMESTAMP) "时间戳 TCP" else "TCP"
-        val checksumLabel = if (packetFormat == NiuPacketFormat.TIMESTAMP) "无校验字段"
-        else if (checksum) "CRC16" else "00 00"
+        val transport = when (packetFormat) {
+            NiuPacketFormat.TIMESTAMP -> "时间戳 TCP"
+            NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数 TCP"
+            NiuPacketFormat.COUNTDOWN -> "TCP"
+        }
+        val checksumLabel = when (packetFormat) {
+            NiuPacketFormat.TIMESTAMP -> "无校验字段"
+            NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "CRC16（固定）"
+            NiuPacketFormat.COUNTDOWN -> if (checksum) "CRC16" else "00 00"
+        }
         return "${shortSummary(model)} · 源 $sourceFps FPS · $transport 11119 · $checksumLabel · 4096 字节分片"
     }
 
     val packetFormatLabel: String
-        get() = if (packetFormat == NiuPacketFormat.TIMESTAMP) "时间戳＋字节偏移" else "倒计数（标准）"
+        get() = when (packetFormat) {
+            NiuPacketFormat.TIMESTAMP -> "时间戳＋字节偏移"
+            NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数"
+            NiuPacketFormat.COUNTDOWN -> "倒计数（标准）"
+        }
 
     fun sizeProblem(): String? = NiuResolutionRules.validationMessage(width, height)
 
     /** Validates user-edited values. Storage-safe fallbacks are applied by [sanitizedFor]. */
     fun validationMessage(model: InstrumentModel): String? {
         sizeProblem()?.let { return it }
-        if (fps !in niuFrameRates) return "帧率不在可选范围内。"
+        if (fps != NIU_DYNAMIC_FPS && fps !in niuFrameRates) return "帧率不在可选范围内。"
         if (!autoBitrate && fixedMbps !in niuFixedBitrateMbps) return "固定码率需在 1–6 Mbps 之间。"
         if (gopSeconds !in niuGopSeconds) return "关键帧间隔需为 1 或 2 秒。"
         if (spsLevel !in niuSpsLevels) return "H.264 等级不在可选范围内。"
         if (fragmentDelayMs !in niuFragmentDelays) return "逐片发送间隔不在可选范围内。"
         if (autoRefreshMs !in niuAutoRefreshOptions) return "自动刷新间隔不在可选范围内。"
+        if (heartbeatIntervalSeconds !in niuHeartbeatIntervals) return "心跳发送间隔不在可选范围内。"
+        if (heartbeatTimeoutSeconds !in niuHeartbeatTimeouts) return "心跳超时检测不在可选范围内。"
         if (ipOverride.isNotBlank() && NiuIpv4.parse(ipOverride) == null) return "仪表 IP 地址格式无效。"
         return null
     }
@@ -175,12 +257,16 @@ internal data class NiuSettings(
         }
 
         return next.copy(
-            fps = next.fps.takeIf { it in niuFrameRates } ?: 60,
+            fps = next.fps.takeIf { it == NIU_DYNAMIC_FPS || it in niuFrameRates } ?: 60,
             fixedMbps = next.fixedMbps.takeIf { it in niuFixedBitrateMbps } ?: 6,
             gopSeconds = next.gopSeconds.takeIf { it in niuGopSeconds } ?: 1,
             spsLevel = next.spsLevel.takeIf { it in niuSpsLevels } ?: 0,
             fragmentDelayMs = next.fragmentDelayMs.takeIf { it in niuFragmentDelays } ?: 1,
             autoRefreshMs = next.autoRefreshMs.takeIf { it in niuAutoRefreshOptions } ?: 3000,
+            heartbeatIntervalSeconds = next.heartbeatIntervalSeconds
+                .takeIf { it in niuHeartbeatIntervals } ?: 2,
+            heartbeatTimeoutSeconds = next.heartbeatTimeoutSeconds
+                .takeIf { it in niuHeartbeatTimeouts } ?: 0,
             ipOverride = next.ipOverride.trim().let {
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
@@ -188,16 +274,19 @@ internal data class NiuSettings(
     }
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
-        val transport = if (packetFormat == NiuPacketFormat.TIMESTAMP) StreamProfile.Transport.NIU_NX2025_TCP
-        else StreamProfile.Transport.NIU_TCP
+        val transport = when (packetFormat) {
+            NiuPacketFormat.TIMESTAMP -> StreamProfile.Transport.NIU_NX2025_TCP
+            NiuPacketFormat.TIMESTAMP_COUNTDOWN -> StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP
+            NiuPacketFormat.COUNTDOWN -> StreamProfile.Transport.NIU_TCP
+        }
         return StreamProfile(
-            width, height, fps, effectiveBitrate, 0,
+            width, height, effectiveFps(), effectiveBitrate, 0,
             StreamProfile.Scale.FIT, StreamProfile.Codec.H264, 80, transport,
         )
     }
 
     /** Positional record construction: core owns the NiuStreamOptions Java record. */
-    fun toStreamOptions(): NiuStreamOptions = NiuStreamOptions(
+    fun toStreamOptions(resolvedSourceFps: Int = resolvedSourceFps()): NiuStreamOptions = NiuStreamOptions(
         checksum,
         fragmentedWrite,
         fragmentDelayMs,
@@ -205,18 +294,26 @@ internal data class NiuSettings(
         refreshAfterMotion,
         gopSeconds,
         spsLevel,
+        strictNavigation,
+        heartbeatEnabled,
+        heartbeatIntervalSeconds,
+        heartbeatTimeoutSeconds,
+        replyLogging,
+        dynamicFps,
+        resolvedSourceFps,
     )
 
     companion object {
         fun defaultFor(model: InstrumentModel): NiuSettings {
             val profile = requireNotNull(model.profile) { "小牛设置需要仪表预设" }
+            val u3Reference = model in niuNewSessionModels
             return NiuSettings(
                 width = profile.width(),
                 height = profile.height(),
                 preset = NiuPresetKind.STANDARD,
-                fps = 60,
+                fps = if (u3Reference) 15 else 60,
                 autoBitrate = false,
-                fixedMbps = 6,
+                fixedMbps = if (u3Reference) 1 else 6,
                 quality = NiuQuality.EXTREME,
                 gopSeconds = 1,
                 fragmentedWrite = true,
@@ -225,7 +322,13 @@ internal data class NiuSettings(
                 refreshAfterMotion = true,
                 checksum = true,
                 spsLevel = 0,
-                packetFormat = NiuPacketFormat.COUNTDOWN,
+                packetFormat = if (u3Reference) NiuPacketFormat.TIMESTAMP_COUNTDOWN else NiuPacketFormat.COUNTDOWN,
+                strictNavigation = u3Reference,
+                heartbeatEnabled = true,
+                heartbeatIntervalSeconds = if (u3Reference) 3 else 2,
+                heartbeatTimeoutSeconds = if (u3Reference) 10 else 0,
+                replyLogging = false,
+                sourceFrameRate = if (u3Reference) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
             )
         }
 
@@ -242,7 +345,7 @@ internal data class NiuSettings(
 }
 
 internal object NiuSettingsCodec {
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun encode(settings: NiuSettings): String = JSONObject().apply {
         put("v", VERSION)
@@ -262,21 +365,56 @@ internal object NiuSettingsCodec {
         put("level", settings.spsLevel)
         put("format", settings.packetFormat.name)
         put("ip", settings.ipOverride)
+        put("strict", settings.strictNavigation)
+        put("beat", settings.heartbeatEnabled)
+        put("beatInt", settings.heartbeatIntervalSeconds)
+        put("beatTimeout", settings.heartbeatTimeoutSeconds)
+        put("replyLog", settings.replyLogging)
+        put("source", settings.sourceFrameRate.name)
     }.toString()
 
-    fun decode(raw: String?, fallback: NiuSettings, model: InstrumentModel): NiuSettings {
+    fun decode(
+        raw: String?,
+        fallback: NiuSettings,
+        model: InstrumentModel,
+        legacySourceFps: Int? = null,
+    ): NiuSettings {
         if (raw.isNullOrBlank()) return fallback.sanitizedFor(model)
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return fallback.sanitizedFor(model)
         // Migration only: settings written by the removed 2025 experimental preset.
         val storedPreset = json.optString("preset")
-        val preset = when (storedPreset) {
+        val selectedPreset = when (storedPreset) {
             "NX2025" -> NiuPresetKind.CUSTOM
             else -> enumValue(storedPreset, fallback.preset)
         }
+        val modelWidth = model.profile?.width() ?: fallback.width
+        val modelHeight = model.profile?.height() ?: fallback.height
+        val storedWidth = json.optInt("w", fallback.width)
+        val storedHeight = json.optInt("h", fallback.height)
+        // The NXT Hyper default moved from 800×336 to 800×260. Version 1/2 files
+        // that still say STANDARD keep their saved 800×336 (or any other size) as CUSTOM.
+        val preset = if (model == InstrumentModel.NIU_NXT_HYPER
+            && json.optInt("v", 1) in 1..2
+            && selectedPreset == NiuPresetKind.STANDARD
+            && json.has("w") && json.has("h")
+            && (storedWidth != modelWidth || storedHeight != modelHeight)
+        ) {
+            NiuPresetKind.CUSTOM
+        } else {
+            selectedPreset
+        }
+        val source = if (json.has("source")) {
+            enumValue(json.optString("source"), fallback.sourceFrameRate)
+        } else if (legacySourceFps != null) {
+            // Existing installs keep the global CarLife source as the starting fallback.
+            if (legacySourceFps <= 30) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.FPS60
+        } else {
+            fallback.sourceFrameRate
+        }
         val candidate = fallback.copy(
             preset = preset,
-            width = json.optInt("w", fallback.width),
-            height = json.optInt("h", fallback.height),
+            width = storedWidth,
+            height = storedHeight,
             fps = json.optInt("fps", fallback.fps),
             autoBitrate = json.optBoolean("auto", fallback.autoBitrate),
             fixedMbps = json.optInt("mbps", fallback.fixedMbps),
@@ -290,6 +428,12 @@ internal object NiuSettingsCodec {
             spsLevel = json.optInt("level", fallback.spsLevel),
             packetFormat = enumValue(json.optString("format"), fallback.packetFormat),
             ipOverride = json.optString("ip", fallback.ipOverride),
+            strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
+            heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),
+            heartbeatIntervalSeconds = json.optInt("beatInt", fallback.heartbeatIntervalSeconds),
+            heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),
+            replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
+            sourceFrameRate = source,
         )
         return candidate.sanitizedFor(model)
     }
@@ -303,9 +447,13 @@ internal object NiuSettingsStore {
 
     fun key(model: InstrumentModel) = PREFIX + model.name
 
-    fun load(preferences: SharedPreferences, model: InstrumentModel): NiuSettings {
+    fun load(
+        preferences: SharedPreferences,
+        model: InstrumentModel,
+        legacySourceFps: Int? = null,
+    ): NiuSettings {
         val fallback = NiuSettings.defaultFor(model)
-        return NiuSettingsCodec.decode(preferences.getString(key(model), null), fallback, model)
+        return NiuSettingsCodec.decode(preferences.getString(key(model), null), fallback, model, legacySourceFps)
     }
 
     fun save(preferences: SharedPreferences, model: InstrumentModel, settings: NiuSettings) {

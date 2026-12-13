@@ -5,11 +5,12 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * NIU NXT Hyper Wi-Fi dashboard wire format, port 11119.
+ * NIU Wi-Fi dashboard wire format, port 11119.
  *
  * <p>Control frames are copied from the captured official App traffic. The dashboard
  * answers with {@code 06 xx}; {@code 06 09} is its roughly two-second heartbeat.
@@ -21,17 +22,31 @@ import java.util.List;
  * through the fragment bytes. The fragment counter counts down so the last fragment
  * is zero.
  *
- * <p>The separate 2025 NX experimental dialect uses the same control frames and port
- * but a 4-byte timestamp, a marker byte and byte offsets instead of a countdown.
- * This class is deliberately free of Android types so the packet layout can be
+ * <p>The 2025 NX experimental dialect uses the same control frames and port but a
+ * 4-byte timestamp, a marker byte and byte offsets instead of a countdown.
+ *
+ * <p>The U3 timestamp + countdown dialect keeps the Unix-seconds timestamp and the
+ * full access-unit size, adds the zero-based fragment index modulo 255 and keeps the
+ * descending countdown and CRC16 trailer.
+ *
+ * <p>This class is deliberately free of Android types so the packet layout can be
  * checked by a plain JVM test or a loopback peer.
  */
 final class NiuProtocol {
     static final int PORT = 11119;
     static final int MAX_FRAGMENT = 4096;
     static final int MAX_FRAME_LENGTH = 4096;
+    static final int MAX_ACCESS_UNIT = 2 * 1024 * 1024;
     static final int HEADER_BYTES = 13;
     static final int NX2025_HEADER_BYTES = 16;
+    /** Bytes before the fragment in the timestamp + countdown dialect. */
+    static final int TIMESTAMP_COUNTDOWN_HEADER_BYTES = 17;
+    /** The length field counts the header tail, CRC and 0x96 after itself. */
+    static final int TIMESTAMP_COUNTDOWN_TRAILER_BYTES = 16;
+
+    static final int FORMAT_COUNTDOWN = 0;
+    static final int FORMAT_TIMESTAMP_OFFSET = 1;
+    static final int FORMAT_TIMESTAMP_COUNTDOWN = 2;
 
     static final byte[] HANDSHAKE = {
         0x5a, (byte) 0xa5, 0x00, 0x0a, 0x05, 0x09,
@@ -94,6 +109,51 @@ final class NiuProtocol {
             checked.write(accessUnit, start, chunk);
             byte[] body = checked.toByteArray();
             int crc = checksum ? crc16(body) : 0;
+            ByteArrayOutputStream packet = new ByteArrayOutputStream(body.length + 3);
+            packet.write(body, 0, body.length);
+            packet.write((crc >>> 8) & 0xff);
+            packet.write(crc & 0xff);
+            packet.write(0x96);
+            packets.add(packet.toByteArray());
+        }
+        return packets;
+    }
+
+    /**
+     * U3 timestamp + countdown framing:
+     * {@code 5A A5 | u16BE(chunk + 16) | 03 05 | u8(fragment index % 255) |
+     * u32BE(unix seconds) | u32BE(full access-unit size) | u16BE(chunks remaining) |
+     * chunk | CRC16BE | 96}. The CRC is mandatory for this dialect and covers every
+     * byte from {@code 5A A5} through the fragment. All fragments of one access unit
+     * share exactly the same 32-bit Unix-seconds timestamp.
+     */
+    static List<byte[]> timestampCountdownPackets(byte[] accessUnit, long unixEpochSeconds) {
+        if (accessUnit == null || accessUnit.length == 0) return Collections.emptyList();
+        if (accessUnit.length > MAX_ACCESS_UNIT) throw new IllegalArgumentException("NIU access unit too large");
+        int count = (accessUnit.length + MAX_FRAGMENT - 1) / MAX_FRAGMENT;
+        int timestamp = (int) (unixEpochSeconds & 0xffffffffL);
+        List<byte[]> packets = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            int start = index * MAX_FRAGMENT;
+            int end = Math.min(start + MAX_FRAGMENT, accessUnit.length);
+            int chunk = end - start;
+            int payloadLength = chunk + TIMESTAMP_COUNTDOWN_TRAILER_BYTES;
+            ByteArrayOutputStream checked = new ByteArrayOutputStream(4 + TIMESTAMP_COUNTDOWN_HEADER_BYTES + chunk);
+            checked.write(0x5a);
+            checked.write(0xa5);
+            checked.write((payloadLength >>> 8) & 0xff);
+            checked.write(payloadLength & 0xff);
+            checked.write(0x03);
+            checked.write(0x05);
+            checked.write(index % 255);
+            writeInt(checked, timestamp);
+            writeInt(checked, accessUnit.length);
+            int remaining = count - 1 - index;
+            checked.write((remaining >>> 8) & 0xff);
+            checked.write(remaining & 0xff);
+            checked.write(accessUnit, start, chunk);
+            byte[] body = checked.toByteArray();
+            int crc = crc16(body);
             ByteArrayOutputStream packet = new ByteArrayOutputStream(body.length + 3);
             packet.write(body, 0, body.length);
             packet.write((crc >>> 8) & 0xff);
@@ -194,16 +254,85 @@ final class NiuProtocol {
 
     /** Reads one whole {@code 5A A5} reply and returns its payload without the trailing 0x96. */
     static byte[] readReply(InputStream in) throws IOException {
-        byte[] header = new byte[4];
-        readFully(in, header);
-        if ((header[0] & 0xff) != 0x5a || (header[1] & 0xff) != 0xa5)
-            throw new IOException("NIU dashboard reply header is invalid");
+        byte[] header = readHeader(in);
         int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
-        if (length <= 0 || length > MAX_FRAME_LENGTH)
+        if (length <= 0 || length > MAX_FRAME_LENGTH) {
             throw new IOException("NIU dashboard reply length is invalid: " + length);
+        }
         byte[] payload = new byte[length];
         readFully(in, payload);
         return payload;
+    }
+
+    /**
+     * Reads and validates one complete reply frame. The returned payload excludes the
+     * type/subtype/sequence prefix, the CRC and the trailing {@code 0x96}.
+     *
+     * <p>The shape (magic, length, tail) is always validated. The CRC is reported but
+     * not enforced here because a few vendor dashboards use a request-derived CRC for
+     * their 14-byte {@code 06 09} heartbeat; the strict session accepts that single
+     * exception by shape and rejects every other invalid checksum.
+     */
+    static Reply readFrame(InputStream in) throws IOException {
+        byte[] header = readHeader(in);
+        int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
+        if (length < 6 || length > MAX_FRAME_LENGTH) {
+            throw new IOException("NIU dashboard reply length is invalid: " + length);
+        }
+        byte[] body = new byte[length];
+        readFully(in, body);
+        if ((body[length - 1] & 0xff) != 0x96) {
+            throw new IOException("NIU dashboard reply tail is invalid");
+        }
+        int actual = ((body[length - 3] & 0xff) << 8) | (body[length - 2] & 0xff);
+        byte[] checked = new byte[4 + length - 3];
+        System.arraycopy(header, 0, checked, 0, 4);
+        System.arraycopy(body, 0, checked, 4, length - 3);
+        boolean checksumValid = crc16(checked) == actual;
+        int type = body[0] & 0xff;
+        int subtype = body[1] & 0xff;
+        int sequence = body[2] & 0xff;
+        byte[] payload = Arrays.copyOfRange(body, 3, length - 3);
+        return new Reply(type, subtype, sequence, payload, checksumValid, true, 4 + length);
+    }
+
+    /**
+     * Lenient parser for the legacy reader path. It keeps consuming the historical
+     * body (including its trailer) without requiring CRC or a 0x96 tail, so older
+     * dashboards and existing captured replies keep working by default.
+     */
+    static Reply parseReply(byte[] body) {
+        if (body == null || body.length < 2) return new Reply(0, 0, 0, new byte[0], false, false, body == null ? 0 : 4 + body.length);
+        int type = body[0] & 0xff;
+        int subtype = body[1] & 0xff;
+        int sequence = body.length >= 3 ? body[2] & 0xff : 0;
+        int totalLength = 4 + body.length;
+        byte[] payload = body.length >= 6
+            ? Arrays.copyOfRange(body, 3, body.length - 3)
+            : new byte[0];
+        boolean tailValid = body.length >= 1 && (body[body.length - 1] & 0xff) == 0x96;
+        boolean checksumValid = false;
+        if (body.length >= 6 && tailValid) {
+            int actual = ((body[body.length - 3] & 0xff) << 8) | (body[body.length - 2] & 0xff);
+            byte[] checked = new byte[4 + body.length - 3];
+            checked[0] = 0x5a;
+            checked[1] = (byte) 0xa5;
+            int length = body.length;
+            checked[2] = (byte) ((length >>> 8) & 0xff);
+            checked[3] = (byte) (length & 0xff);
+            System.arraycopy(body, 0, checked, 4, length - 3);
+            checksumValid = crc16(checked) == actual;
+        }
+        return new Reply(type, subtype, sequence, payload, checksumValid, tailValid, totalLength);
+    }
+
+    private static byte[] readHeader(InputStream in) throws IOException {
+        byte[] header = new byte[4];
+        readFully(in, header);
+        if ((header[0] & 0xff) != 0x5a || (header[1] & 0xff) != 0xa5) {
+            throw new IOException("NIU dashboard reply header is invalid");
+        }
+        return header;
     }
 
     private static void readFully(InputStream in, byte[] target) throws IOException {
@@ -212,6 +341,47 @@ final class NiuProtocol {
             int read = in.read(target, offset, target.length - offset);
             if (read < 0) throw new EOFException("NIU dashboard closed the connection");
             offset += read;
+        }
+    }
+
+    /** One parsed reply frame. Payload data is retained for validation only. */
+    static final class Reply {
+        final int type;
+        final int subtype;
+        final int sequence;
+        final byte[] payload;
+        final boolean checksumValid;
+        final boolean tailValid;
+        final int totalLength;
+
+        Reply(int type, int subtype, int sequence, byte[] payload, boolean checksumValid,
+              boolean tailValid, int totalLength) {
+            this.type = type;
+            this.subtype = subtype;
+            this.sequence = sequence;
+            this.payload = payload;
+            this.checksumValid = checksumValid;
+            this.tailValid = tailValid;
+            this.totalLength = totalLength;
+        }
+
+        boolean isAck() { return type == 0x06 && subtype == 0x07 && sequence == 0; }
+
+        boolean isHeartbeat() { return type == 0x06 && subtype == 0x09 && sequence == 0; }
+
+        /** Valid {@code 05 09 seq=0} handshake echo carrying {@code 00 00 00 01}. */
+        boolean isHandshakeEcho() {
+            return type == 0x05 && subtype == 0x09 && sequence == 0
+                && payload.length == 4 && payload[0] == 0 && payload[1] == 0
+                && payload[2] == 0 && payload[3] == 1;
+        }
+
+        /**
+         * Some vendor dashboards derive the 14-byte heartbeat checksum from the request
+         * instead of the response. Only this exact shape is allowed past CRC validation.
+         */
+        boolean isVendorHeartbeatException() {
+            return tailValid && totalLength == 14 && type == 0x06 && subtype == 0x09 && sequence == 0;
         }
     }
 }

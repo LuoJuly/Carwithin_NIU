@@ -5,32 +5,58 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * TCP 11119 client for the NIU Wi-Fi dashboard. The socket is bound to the route's
  * Network first so Android keeps the traffic on the manually joined dashboard AP and
  * never falls back to a P2P group or mobile data.
+ *
+ * <p>Strict mode sends {@code 05 07} directly and waits for a valid {@code 06 07}
+ * status 0 acknowledgement. Lenient mode keeps the captured handshake followed by
+ * {@code 05 07}. Both modes use blocking exact framing reads: heartbeat-timeout checks
+ * happen on the caller's periodic {@link #checkHealth()} path, so a timeout never splits
+ * a partially received TCP frame. Unknown frame types are ignored and only a valid
+ * heartbeat, handshake echo or first success acknowledgement refreshes liveness.
  */
 final class NiuConnection implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 4_000;
-    private static final int READ_TIMEOUT_MS = 5_000;
     private static final long HANDSHAKE_GAP_MS = 350;
+    static final long ACK_TIMEOUT_MS = 10_000;
 
     private final Socket socket = new Socket();
     private final P2pController.Route route;
-    private final boolean nx2025;
+    private final int format;
+    private final boolean strict;
     private final boolean checksum;
     private final int spsLevel;
     private final boolean fragmentedWrite;
     private final int fragmentDelayMs;
+    private final boolean replyLogging;
+    private final long heartbeatTimeoutMillis;
+    private final int port;
+    private final long ackTimeoutMillis;
     private final Object writeLock = new Object();
     private final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
+    private final CountDownLatch ack = new CountDownLatch(1);
     private volatile OutputStream out;
     private volatile boolean closed;
     private volatile boolean cancelled;
+    private volatile boolean startSent;
+    private volatile boolean awaitingAck;
+    private volatile boolean ackReceived;
     private volatile IOException failure;
     private volatile int replies;
+    private volatile long lastValidActivityNanos;
+    private volatile long lastHeartbeatSentNanos;
+    private volatile long lastStartSentNanos;
+    private volatile long ackDeadlineNanos;
+    private volatile Consumer<String> replyLogger;
     private Thread reader;
 
     NiuConnection(P2pController.Route route, boolean nx2025) {
@@ -38,13 +64,39 @@ final class NiuConnection implements AutoCloseable {
     }
 
     NiuConnection(P2pController.Route route, boolean nx2025, NiuStreamOptions options) {
+        this(route, nx2025 ? NiuProtocol.FORMAT_TIMESTAMP_OFFSET : NiuProtocol.FORMAT_COUNTDOWN, options);
+    }
+
+    NiuConnection(P2pController.Route route, int format, NiuStreamOptions options) {
+        this(route, format, options, NiuProtocol.PORT, ACK_TIMEOUT_MS, -1);
+    }
+
+    /** Package-private test seam: allows an ephemeral port and a short ACK deadline. */
+    NiuConnection(P2pController.Route route, int format, NiuStreamOptions options,
+                  int port, long ackTimeoutMillis) {
+        this(route, format, options, port, ackTimeoutMillis, -1);
+    }
+
+    /** Package-private test seam: override heartbeat-timeout detection in milliseconds. */
+    NiuConnection(P2pController.Route route, int format, NiuStreamOptions options,
+                  int port, long ackTimeoutMillis, long heartbeatTimeoutOverrideMillis) {
         NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
-        this.nx2025 = nx2025;
-        this.checksum = !nx2025 && settings.checksum();
+        this.format = format;
+        this.strict = settings.strictNavigation();
+        this.checksum = format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum();
         this.spsLevel = settings.spsLevel();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
+        this.replyLogging = settings.replyLogging();
+        this.heartbeatTimeoutMillis = heartbeatTimeoutOverrideMillis > 0
+            ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
+        this.port = port;
+        this.ackTimeoutMillis = Math.max(1, ackTimeoutMillis);
+    }
+
+    void setReplyLogger(Consumer<String> logger) {
+        replyLogger = logger;
     }
 
     void start() throws IOException {
@@ -52,18 +104,31 @@ final class NiuConnection implements AutoCloseable {
             if (route == null) throw new IOException("小牛仪表路由不可用");
             if (route.network() != null) route.network().bindSocket(socket);
             socket.bind(new InetSocketAddress(route.local(), 0));
-            socket.connect(new InetSocketAddress(route.remote(), NiuProtocol.PORT), CONNECT_TIMEOUT_MS);
+            socket.connect(new InetSocketAddress(route.remote(), port), CONNECT_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
-            socket.setSoTimeout(READ_TIMEOUT_MS);
+            // Blocking exact reads: timeout checks must never interrupt a partial frame.
+            socket.setSoTimeout(0);
             socket.setSendBufferSize(256 * 1024);
             out = socket.getOutputStream();
-            write(NiuProtocol.handshake());
-            pause(HANDSHAKE_GAP_MS);
-            write(NiuProtocol.start());
-            reader = new Thread(this::readLoop, "NIU dashboard replies");
-            reader.setDaemon(true);
-            reader.start();
+            lastValidActivityNanos = System.nanoTime();
+            if (strict) {
+                drainBeforeStart();
+                awaitingAck = true;
+                lastStartSentNanos = System.nanoTime();
+                ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
+                startSent = true;
+                write(NiuProtocol.start());
+                startReader();
+                awaitNavigationAck();
+            } else {
+                write(NiuProtocol.handshake());
+                pause(HANDSHAKE_GAP_MS);
+                lastStartSentNanos = System.nanoTime();
+                startSent = true;
+                write(NiuProtocol.start());
+                startReader();
+            }
         } catch (IOException | RuntimeException error) {
             closeSocket();
             throw error;
@@ -73,14 +138,20 @@ final class NiuConnection implements AutoCloseable {
     void heartbeat() throws IOException {
         checkHealth();
         write(NiuProtocol.heartbeat());
+        lastHeartbeatSentNanos = System.nanoTime();
     }
 
     void send(byte[] accessUnit) throws IOException {
         checkHealth();
         byte[] framed = NiuProtocol.patchSpsLevel(accessUnit, spsLevel);
-        List<byte[]> packets = nx2025
-            ? NiuProtocol.nx2025Packets(framed, System.currentTimeMillis())
-            : NiuProtocol.videoPackets(framed, checksum);
+        List<byte[]> packets;
+        if (format == NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN) {
+            packets = NiuProtocol.timestampCountdownPackets(framed, System.currentTimeMillis() / 1000L);
+        } else if (format == NiuProtocol.FORMAT_TIMESTAMP_OFFSET) {
+            packets = NiuProtocol.nx2025Packets(framed, System.currentTimeMillis());
+        } else {
+            packets = NiuProtocol.videoPackets(framed, checksum);
+        }
         if (packets.isEmpty()) return;
         synchronized (writeLock) {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
@@ -93,9 +164,57 @@ final class NiuConnection implements AutoCloseable {
         return replies;
     }
 
+    /** Test-only state probe; no production caller uses these hooks. */
+    boolean ackReceivedForTest() {
+        return ackReceived;
+    }
+
+    /** Test-only reply injection for the pre-start ACK state machine. */
+    void handleReplyForTest(NiuProtocol.Reply reply) {
+        handleReply(reply);
+    }
+
+    /**
+     * Periodic liveness check used by the sender loop even when no video frames flow.
+     * An expired heartbeat timeout closes the socket, which also aborts a blocking read.
+     */
     void checkHealth() throws IOException {
         if (failure != null) throw failure;
         if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+        if (heartbeatTimeoutExpired()) {
+            fail(new IOException("小牛仪表心跳超时"));
+            throw failure;
+        }
+    }
+
+    private boolean heartbeatTimeoutExpired() {
+        if (heartbeatTimeoutMillis <= 0 || awaitingAck) return false;
+        long last = lastValidActivityNanos;
+        return last > 0 && System.nanoTime() - last >= heartbeatTimeoutMillis * 1_000_000L;
+    }
+
+    private void awaitNavigationAck() throws IOException {
+        while (!cancelled && !closed) {
+            if (failure != null) throw failure;
+            long remainingNanos = ackDeadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                awaitingAck = false;
+                throw new IOException("小牛仪表导航确认超时（" + (ackTimeoutMillis / 1000) + " 秒）");
+            }
+            try {
+                if (ack.await(Math.min(50, Math.max(1, remainingNanos / 1_000_000L)), TimeUnit.MILLISECONDS)) {
+                    if (failure != null) throw failure;
+                    if (ackReceived) {
+                        awaitingAck = false;
+                        return;
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("小牛投屏启动被中断", interrupted);
+            }
+        }
+        throw new IOException("小牛投屏会话已停止");
     }
 
     private void write(byte[] frame) throws IOException {
@@ -121,19 +240,143 @@ final class NiuConnection implements AutoCloseable {
         throw new IOException("小牛投屏会话已停止");
     }
 
+    /**
+     * Discards anything the dashboard sent before the start command (for example a stale
+     * readiness ACK), so only an acknowledgement caused by this session can complete the
+     * strict start. The read poll is short and bounded; a quiet socket exits immediately.
+     */
+    private void drainBeforeStart() {
+        try {
+            socket.setSoTimeout(50);
+            InputStream in = socket.getInputStream();
+            byte[] scratch = new byte[512];
+            long deadline = System.nanoTime() + 150_000_000L;
+            while (!cancelled && !closed && System.nanoTime() < deadline) {
+                try {
+                    if (in.read(scratch) < 0) return;
+                } catch (SocketTimeoutException quiet) {
+                    return;
+                }
+            }
+        } catch (IOException ignored) {
+            // A failing drain is handled by the normal connection failure path below.
+        } finally {
+            try { socket.setSoTimeout(0); } catch (IOException ignored) { }
+        }
+    }
+
+    private void startReader() {
+        reader = new Thread(this::readLoop, "NIU dashboard replies");
+        reader.setDaemon(true);
+        reader.start();
+    }
+
     private void readLoop() {
         try (InputStream in = socket.getInputStream()) {
             while (!closed && !cancelled) {
-                NiuProtocol.readReply(in);
+                NiuProtocol.Reply reply = strict
+                    ? NiuProtocol.readFrame(in)
+                    : NiuProtocol.parseReply(NiuProtocol.readReply(in));
                 replies++;
+                handleReply(reply);
             }
         } catch (IOException error) {
-            if (!closed && !cancelled) fail(error);
+            if (!closed && !cancelled) {
+                Consumer<String> logger = replyLogger;
+                if (replyLogging && logger != null) {
+                    logger.accept("小牛回包解析失败：" + message(error));
+                }
+                fail(error);
+            }
         }
+    }
+
+    private void handleReply(NiuProtocol.Reply reply) {
+        if (closed || cancelled) return;
+        long now = System.nanoTime();
+        if (reply.isAck()) {
+            if (!startSent) {
+                logReply(reply, "确认早于启动，已忽略", 0);
+                return;
+            }
+            if (ackReceived) {
+                logReply(reply, "重复确认，已忽略", lastStartSentNanos);
+                return;
+            }
+            if (reply.payload.length != 1) {
+                logReply(reply, "确认载荷无效", lastStartSentNanos);
+                if (awaitingAck) rejectStrict("小牛仪表导航确认载荷无效");
+                return;
+            }
+            if (!reply.tailValid) {
+                logReply(reply, "确认尾部异常", lastStartSentNanos);
+                if (awaitingAck) rejectStrict("小牛仪表导航确认尾部异常");
+                return;
+            }
+            if (!reply.checksumValid) {
+                logReply(reply, "确认 CRC 异常", lastStartSentNanos);
+                if (awaitingAck) rejectStrict("小牛仪表导航确认 CRC 校验失败");
+                return;
+            }
+            int status = reply.payload[0] & 0xff;
+            if (status != 0) {
+                logReply(reply, "确认拒绝，状态 " + status, lastStartSentNanos);
+                if (awaitingAck) rejectStrict("小牛仪表拒绝导航启动，状态 " + status);
+                return;
+            }
+            lastValidActivityNanos = now;
+            if (awaitingAck) {
+                ackReceived = true;
+                awaitingAck = false;
+                ack.countDown();
+            }
+            logReply(reply, "确认 状态 " + status, lastStartSentNanos);
+            return;
+        }
+        if (reply.isHeartbeat()) {
+            if (reply.tailValid && (reply.checksumValid || reply.isVendorHeartbeatException())) {
+                lastValidActivityNanos = now;
+                logReply(reply, "心跳" + (reply.checksumValid ? "" : "（厂商校验例外）"), lastHeartbeatSentNanos);
+            } else {
+                logReply(reply, "心跳 CRC/尾部异常，已忽略", lastHeartbeatSentNanos);
+            }
+            return;
+        }
+        if (reply.isHandshakeEcho()) {
+            if (reply.tailValid && reply.checksumValid) {
+                lastValidActivityNanos = now;
+                logReply(reply, "握手回显", lastStartSentNanos);
+            } else {
+                logReply(reply, "握手回显 CRC/尾部异常，已忽略", lastStartSentNanos);
+            }
+            return;
+        }
+        // Unknown payloads are intentionally ignored by the lenient and strict readers.
+        if (replyLogging) logReply(reply, "未知载荷，已忽略", 0);
+    }
+
+    private void rejectStrict(String message) {
+        if (strict) {
+            fail(new IOException(message));
+        }
+    }
+
+    private void logReply(NiuProtocol.Reply reply, String status, long referenceNanos) {
+        Consumer<String> logger = replyLogger;
+        if (!replyLogging || logger == null) return;
+        String checksum = reply.checksumValid ? "CRC正常"
+            : reply.isVendorHeartbeatException() ? "CRC例外" : "CRC异常";
+        String tail = reply.tailValid ? "" : "尾部异常 · ";
+        String latency = referenceNanos > 0
+            ? " · " + Math.max(0, (System.nanoTime() - referenceNanos) / 1_000_000L) + " ms"
+            : "";
+        logger.accept(String.format(Locale.US, "小牛回包 %02X/%02X seq=%d · %d B · %s · %s%s%s",
+            reply.type, reply.subtype, reply.sequence, reply.totalLength, checksum, tail, status, latency));
     }
 
     private void fail(IOException error) {
         if (failure == null) failure = new IOException("小牛仪表连接中断：" + message(error), error);
+        ack.countDown();
         closeSocket();
     }
 
@@ -146,6 +389,7 @@ final class NiuConnection implements AutoCloseable {
     void cancel() {
         if (closed || closing.get()) return;
         cancelled = true;
+        ack.countDown();
         Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();
@@ -185,6 +429,8 @@ final class NiuConnection implements AutoCloseable {
 
     private void closeSocket() {
         closed = true;
+        awaitingAck = false;
+        ack.countDown();
         try { socket.close(); } catch (IOException ignored) { }
         Thread active = reader;
         if (active != null && active != Thread.currentThread()) {

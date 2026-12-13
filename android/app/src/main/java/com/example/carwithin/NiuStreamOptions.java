@@ -5,8 +5,12 @@ package com.example.carwithin;
  *
  * <p>The UI constructs this record positionally and passes it as the final
  * {@code InstrumentOutput} constructor argument. Every field is independent: the
- * checksum, fragment pacing, refresh policy and declared SPS level never imply one
- * another.
+ * checksum, fragment pacing, refresh policy, declared SPS level, strict navigation
+ * confirmation, heartbeats, reply logging and dynamic cadence never imply one another.
+ *
+ * <p>The seven-argument constructor is retained for older callers and keeps the legacy
+ * behavior: CRC16, single write, no injected refresh, 1 s GOP, auto SPS, lenient start,
+ * a 2 s heartbeat and no reply logging.
  */
 public record NiuStreamOptions(
     boolean checksum,
@@ -15,7 +19,14 @@ public record NiuStreamOptions(
     int autoRefreshMs,
     boolean refreshAfterMotion,
     int keyframeSeconds,
-    int spsLevel
+    int spsLevel,
+    boolean strictNavigation,
+    boolean heartbeatEnabled,
+    int heartbeatIntervalSeconds,
+    int heartbeatTimeoutSeconds,
+    boolean replyLogging,
+    boolean dynamicFps,
+    int sourceFps
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -26,6 +37,23 @@ public record NiuStreamOptions(
         keyframeSeconds = Math.max(1, Math.min(2, keyframeSeconds));
         if (spsLevel != 22 && spsLevel != 30 && spsLevel != 31 && spsLevel != 32
             && spsLevel != 40 && spsLevel != 42) spsLevel = SPS_AUTO;
+        if (heartbeatIntervalSeconds != 1 && heartbeatIntervalSeconds != 2
+            && heartbeatIntervalSeconds != 3 && heartbeatIntervalSeconds != 5) {
+            heartbeatIntervalSeconds = 2;
+        }
+        if (heartbeatTimeoutSeconds != 10 && heartbeatTimeoutSeconds != 15
+            && heartbeatTimeoutSeconds != 30) {
+            heartbeatTimeoutSeconds = 0;
+        }
+        sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+    }
+
+    /** Retained positional contract for older callers and tests. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, false, true, 2, 0, false, false, 0);
     }
 
     /** Existing NIU behavior: CRC16, one batch write, no injected refresh, 1 s GOP, auto SPS. */
@@ -40,5 +68,14 @@ public record NiuStreamOptions(
     /** Static pictures still receive an IDR keepalive at the configured GOP. */
     public long keepAliveMillis() {
         return keyframeMillis();
+    }
+
+    public long heartbeatIntervalMillis() {
+        return heartbeatIntervalSeconds * 1000L;
+    }
+
+    /** Zero disables heartbeat-timeout detection. */
+    public long heartbeatTimeoutMillis() {
+        return heartbeatTimeoutSeconds * 1000L;
     }
 }

@@ -24,6 +24,7 @@ final class TailingConnection implements AutoCloseable {
     private String phoneId;
     private boolean videoPrefixSent;
     private int easyConnFramesSent;
+    private final List<Socket> rcControls = new CopyOnWriteArrayList<>();
     private volatile Socket reverseControl;
     private boolean switchFrontPending;
     private String pendingSerialResult;
@@ -331,7 +332,33 @@ final class TailingConnection implements AutoCloseable {
         return profile.nwt150Pro2025() && command == 0x10040;
     }
 
+    // RC401 opens two 10922 channels and only one consumes SWITCH_FRONT.
+    private void showRcScreen() throws IOException {
+        for (Socket channel : rcControls) sendControl(channel, 0x201d0, null);
+    }
+
+    private void renewRcScreen(Socket primary) {
+        try {
+            while (!closed) {
+                Thread.sleep(2000);
+                if (closed) return;
+                sendControl(primary, 0x70000000, null);
+                if (mediaStarted.getCount() == 0) showRcScreen();
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (IOException error) {
+            if (!closed) fail(error);
+        }
+    }
+
     private void easyConnControl(Socket socket) throws Exception {
+        if (profile.rc401()) {
+            synchronized (this) {
+                rcControls.add(socket);
+                if (rcControls.size() == 1) threads.execute(() -> renewRcScreen(socket));
+            }
+        }
         socket.setSoTimeout(0);
         boolean keepaliveStarted = false;
         while (!closed) {
@@ -405,7 +432,7 @@ final class TailingConnection implements AutoCloseable {
                     continue;
                 }
                 case 0x10040,0x10430,0x103b0,0x104a0,0x10630 -> {
-                    if (!profile.hondaWake() && !profile.hondaTft() && !profile.easyConnBle() && !profile.cfmoto800Mtx() &&
+                    if (!profile.hondaWake() && !profile.hondaTft() && !profile.rc401() && !profile.easyConnBle() && !profile.cfmoto800Mtx() &&
                         !profile.qj600Rs() && !profile.travel23() && !(profile.ufr150Vvl() && command == 0x10630)) continue;
                     if (command == 0x10040) {
                         if (!logged10040) {
@@ -428,7 +455,7 @@ final class TailingConnection implements AutoCloseable {
                     if (!profile.ufr150Vvl()) continue;
                 }
                 case 0x10450 -> {
-                    if (!profile.hondaWake() && !profile.hondaTft() && !profile.easyConnBle() && !profile.cfmoto800Mtx()
+                    if (!profile.hondaWake() && !profile.hondaTft() && !profile.rc401() && !profile.easyConnBle() && !profile.cfmoto800Mtx()
                         && !profile.zontes150D() && !profile.nwt150Pro2025()) continue;
                     listener.log("EasyConn 10922 收到时间同步 0x10450");
                     long now=System.currentTimeMillis();
@@ -466,7 +493,7 @@ final class TailingConnection implements AutoCloseable {
                     sendControl(socket,command+1,request.id(),response);
                     instrumentIdentity=identity;
                     identified.countDown();
-                    listener.log("EasyConn 仪表已识别："+identity);
+                    listener.log("EasyConn 仪表身份已核对");
                     continue;
                 }
                 case 0x103e0 -> {
@@ -549,9 +576,9 @@ final class TailingConnection implements AutoCloseable {
                     response=profile.travel23() ? travel23CaptureReply(request.payload()) : profile.zontes150D()
                         ? zontes150DCaptureReply(request.payload(),signedIdentity)
                         : easyConnCaptureReply(request.payload(),profile.cfmoto800Mtx());
-                    if (profile.hondaTft() || profile.transport()==StreamProfile.Transport.NS150LA_TCP || profile.easyConnBle()) {
+                    if (profile.rc401() || profile.hondaTft() || profile.transport()==StreamProfile.Transport.NS150LA_TCP || profile.easyConnBle()) {
                         ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN).putInt(0,3);
-                        if ((!profile.hondaTft() && !profile.easyConnBle()) || response[8]==0) response=Arrays.copyOf(response,8);
+                        if ((!profile.hondaTft() && !profile.rc401() && !profile.easyConnBle()) || response[8]==0) response=Arrays.copyOf(response,8);
                     }
                     ByteBuffer size=ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN);
                     int replyEncoder=size.getInt(0);
@@ -596,6 +623,7 @@ final class TailingConnection implements AutoCloseable {
                     listener.log("EasyConn → 已发 0x201d0 SWITCH_FRONT");
                 }
             }
+            if (profile.rc401() && (request.command()==16 || request.command()==112)) showRcScreen();
             if (request.command()==112) mediaStarted.countDown();
         }
     }

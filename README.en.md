@@ -17,9 +17,9 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
 | Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
-Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. Dashboard diagnostics and BLE log export in build 38 are currently available only in the Actions artifact. Both builds include `SHA256SUMS.txt`.
+Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. Use the Actions artifacts for the new profiles, dynamic pacing and dashboard diagnostics. In-app update checks and history use this repository’s published releases for each platform. Releases without an update manifest link to GitHub for manual download and do not trigger automatic upgrade prompts. Both builds include `SHA256SUMS.txt`.
 
-On iPhone, open **Settings → 车型预设 → 小牛** and choose the display actually installed. The 2024 NXT Hyper 5-inch preset uses 800×260 and the 2026 NX 风速 Pro 5-inch uses 800×480. Upgrades preserve your saved settings, so select the new preset manually. The 800×260 setting still needs hardware testing. The previous 800×336 size remains available and is still the Android default.
+New installations of the Actions builds default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. The 800×260 NXT Hyper setting still needs a road test. The 800×336 standard size remains available.
 
 ## Quick start
 
@@ -36,23 +36,48 @@ For local CarPlay on a protected network, enter the password once even when alre
 
 ## NIU video settings
 
+### NXT Master and U3 trial profiles
+
+These options are available in the latest Actions builds. Park first and confirm Wi-Fi navigation works in the NIU app. Complete any pairing and network setup required by the dashboard. Select a model before adjusting its settings. On a modified vehicle, match the video area to the installed dashboard.
+
+| Model | Suggested video area | Output |
+| --- | --- | --- |
+| NXT Hyper 2024 · 5-inch | 800×260 | 60 FPS, 6 Mbps, countdown |
+| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS, 6 Mbps, countdown |
+| NXT Master 2025 · 5-inch | 800×336, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
+| U3 series 2026 · 4.3-inch | 480×192, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
+
+The two experimental profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source and enable navigation confirmation, a three-second heartbeat and a ten-second timeout. Existing profiles retain their platform’s connection behavior.
+
+| Connection setting | Behavior |
+| --- | --- |
+| Navigation start confirmation | Wait up to ten seconds for a successful reply before sending video. Leave it off for older dashboards that display video without a standard reply. |
+| Periodic heartbeat | Send a heartbeat even while the image stays still. |
+| Heartbeat interval | Choose 1, 2, 3 or 5 seconds. |
+| Heartbeat timeout | Off, 10, 15 or 30 seconds. Leave it off if the dashboard never replies to heartbeats. |
+| Dashboard reply log | Enable to inspect reply types, lengths and checksum status in the app log. Off by default. |
+
+If the dashboard accepts navigation but stays blank, check the video dimensions first, then try another packet format. A Wi-Fi acknowledgment does not establish a Bluetooth vehicle session.
+
+### Video and packet settings
+
 The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New profiles request **H.264 at 60 FPS, 6 Mbps, with a one-second keyframe interval**. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved rates are retained. Select the standard preset again to apply its defaults before customizing.
 
-On iOS, select **Dynamic (10–60 FPS)** in the NIU Wi-Fi frame rate settings and restart CarPlay. The app skips duplicate frames when idle and sends more frames as the picture changes, up to the CarPlay source rate. The log shows the target and the measured send rate. With the CarPlay source set to **Auto**, the app requests 30 FPS at startup for fixed output up to 30 FPS and 60 FPS for higher or dynamic output.
+Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the target rate when the picture stays still and raises it during sustained changes. With the source rate set to **Auto**, the app requests 30 FPS for fixed output up to 30 FPS and 60 FPS for higher or dynamic output.
 
 | Independent control | Options |
 | --- | --- |
-| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS. The iOS test build also offers Dynamic (10–60 FPS). |
+| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
 | Top margin | Adjust independently under Display Area. New sizes start full screen. |
 | Keyframe interval | 1 or 2 seconds. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
-| Packet format | Countdown (default) or timestamp and byte offset, available independently of resolution |
-| Fragment checksum | CRC16 or `00 00` for countdown packets. Timestamp packets have no checksum field. Switching back restores the saved choice. |
+| Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
+| Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
 **NX Wind Pro 5-inch** owners can start with 800×480, countdown packets, zero checksum and a 48 px top margin. Use 3.0 to reproduce the earlier 60 FPS SPS declaration. On iOS, enter 720×432 or 640×384 manually if needed.
 
-**Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. Both packet formats add 20 bytes to each fragment containing up to 4096 bytes of video.
+**Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 
 Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, scheduled refresh, refresh after large changes, manual refresh and TCP reconnection. For a stalled picture, try a manual refresh first. For stutter, try 30 FPS while keeping the other controls unchanged. If the TCP connection works but the screen stays blank, check the size and packet format.
 
