@@ -884,7 +884,7 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
 
 public enum NiuBLEProjectionLoopback {
     public static let maximumFileBytes = 2 * 1024 * 1024
-    public static let maximumSteps = 10_000
+    public static let maximumSteps = Int(UInt16.max) + 8
 
     public static func run(fileData: Data,
                            width: UInt16,
@@ -908,7 +908,7 @@ public enum NiuBLEProjectionLoopback {
             acknowledgementTimeout: max(0.1, busyTimeout),
             maxPayloadBudget: payloadLimit.flatMap { $0 > 0 ? $0 : nil }
         )
-        var error: NiuBLEProjectionError?
+        var loopbackError: NiuBLEProjectionError?
         let sender: NiuBLEProjectionSender
         do {
             sender = try NiuBLEProjectionSender(transport: peer, configuration: configuration)
@@ -941,10 +941,10 @@ public enum NiuBLEProjectionLoopback {
                     do {
                         try sender.receive(ack, now: now)
                     } catch let known as NiuBLEProjectionError {
-                        error = known
+                        loopbackError = known
                         break
                     } catch {
-                        error = .transportFailure
+                        loopbackError = .transportFailure
                         break
                     }
                     steps += 1
@@ -956,13 +956,13 @@ public enum NiuBLEProjectionLoopback {
                 steps += 1
             }
         } catch let known as NiuBLEProjectionError {
-            error = known
+            loopbackError = known
         } catch {
-            error = .transportFailure
+            loopbackError = .transportFailure
         }
 
         if case .failed(let known) = sender.state {
-            error = known
+            loopbackError = known
         }
         let integrity = peer.reassembledMatchesExpected()
         return NiuBLEProjectionLoopbackResult(
@@ -974,7 +974,7 @@ public enum NiuBLEProjectionLoopback {
             retransmissionCount: peer.retransmissionCount,
             simulatedDropIndex: peer.simulatedDropIndex,
             payloadBudget: peer.transferDescriptor?.payloadBudget ?? 0,
-            error: error
+            error: loopbackError
         )
     }
 }

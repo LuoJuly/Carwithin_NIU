@@ -602,6 +602,22 @@ struct NiuBLEProjectionSmoke {
         check(regressionLoopback.retransmissionCount == 1 && regressionLoopback.simulatedDropIndex == 0,
               "loopback 12345-byte regression retransmits dropped index 0 once")
 
+        let oneByteGroupLoopback = NiuBLEProjectionLoopback.run(
+            fileData: syntheticPayload(count: 12345), width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: 1, chunkGroupSize: 1, busyTimeout: 0.2,
+            simulateDropAt: 0
+        )
+        check(oneByteGroupLoopback.completed && oneByteGroupLoopback.integrityVerified,
+              "loopback payload 1 / group 1 completes 12345 chunks")
+        check(oneByteGroupLoopback.chunkCount == 12345
+                && oneByteGroupLoopback.ackGroupCount == 12345
+                && oneByteGroupLoopback.payloadBudget == 1,
+              "loopback payload 1 / group 1 counts 12345 completed ACK groups")
+        check(oneByteGroupLoopback.retransmissionCount == 1
+                && oneByteGroupLoopback.simulatedDropIndex == 0,
+              "loopback payload 1 / group 1 retransmits index 0 once")
+
         let skippedLoopback = NiuBLEProjectionLoopback.run(
             fileData: loopbackPayload, width: 345, height: 255,
             mtu: 100, protocolVersion: 21, minimumFileBytes: 6000,
