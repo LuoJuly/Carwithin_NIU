@@ -36,13 +36,16 @@ struct DisplayViewArea: Equatable {
 
     // Persisted output ID for the 800X Hard instrument, whose own bar covers the bottom 30 pixels.
     private static let kove800XHardOutputID = 46
-    // 小牛 NX 风速 Pro 5 寸（63）：顶部状态栏约盖住 48 px。
+    // 小牛 Wi-Fi 投屏（63）：仅旧 NX 模式沿用 NX 风速 Pro 5 寸顶部状态栏 48 px 默认边距。
     private static let niuOutputID = 63
     private static let niuDefaultAppliedKey = "carPlayViewArea.niuTop48.1_5_31"
-    private static func key(_ output: Int) -> String { "carPlayViewArea.\(output)" }
+    private static func key(_ output: Int, variant: String? = nil) -> String {
+        variant.map { "carPlayViewArea.\(output).\($0)" } ?? "carPlayViewArea.\(output)"
+    }
 
-    /// 出厂默认显示区域；用户保存过的值优先。
-    private static func defaultArea(output: Int) -> DisplayViewArea {
+    /// 出厂默认显示区域；用户保存过的值优先。非默认尺寸默认全屏，仅旧 NX 预设带顶部边距。
+    private static func defaultArea(output: Int, variant: String? = nil) -> DisplayViewArea {
+        guard variant == nil else { return .full }
         switch output {
         case kove800XHardOutputID: DisplayViewArea(bottom: 30)
         case niuOutputID: DisplayViewArea(top: 48)
@@ -50,26 +53,179 @@ struct DisplayViewArea: Equatable {
         }
     }
 
-    static func load(output: Int, defaults: UserDefaults = .standard) -> DisplayViewArea {
+    /// `variant` 区分同一输出的不同画面尺寸，留空表示沿用原有（按输出保存）的边距。
+    static func load(output: Int, variant: String? = nil, defaults: UserDefaults = .standard) -> DisplayViewArea {
         // 1.5.31 首次启动把小牛默认上边距设为 48 px；只执行一次，之后尊重用户调整。
-        if output == niuOutputID, !defaults.bool(forKey: niuDefaultAppliedKey) {
+        if variant == nil, output == niuOutputID, !defaults.bool(forKey: niuDefaultAppliedKey) {
             let area = DisplayViewArea(top: 48)
             area.save(output: output, defaults: defaults)
             defaults.set(true, forKey: niuDefaultAppliedKey)
             return area
         }
-        guard let values = defaults.array(forKey: key(output)) as? [Int], values.count == 4 else {
-            return defaultArea(output: output)
+        guard let values = defaults.array(forKey: key(output, variant: variant)) as? [Int], values.count == 4 else {
+            return defaultArea(output: output, variant: variant)
         }
         return DisplayViewArea(left: values[0], right: values[1], top: values[2], bottom: values[3])
     }
 
-    func save(output: Int, defaults: UserDefaults = .standard) {
-        if isFull && Self.defaultArea(output: output).isFull {
-            defaults.removeObject(forKey: Self.key(output))
+    func save(output: Int, variant: String? = nil, defaults: UserDefaults = .standard) {
+        if isFull && Self.defaultArea(output: output, variant: variant).isFull {
+            defaults.removeObject(forKey: Self.key(output, variant: variant))
         } else {
-            defaults.set([left, right, top, bottom], forKey: Self.key(output))
+            defaults.set([left, right, top, bottom], forKey: Self.key(output, variant: variant))
         }
+    }
+}
+
+/// 小牛 Wi-Fi 投屏（TCP 11119）的画面尺寸。
+///
+/// 800×336 / 800×480 / 480×192 / 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏
+/// 选择逻辑；只有旧 NX 风速 Pro 5 寸的 800×480 有实车记录，其他尺寸和机型都未实车验证。
+struct NiuResolution: Equatable, Sendable {
+    let width: Int
+    let height: Int
+
+    static let w336 = NiuResolution(width: 800, height: 336)
+    static let w800 = NiuResolution(width: 800, height: 480)
+    static let w720 = NiuResolution(width: 720, height: 432)
+    static let w640 = NiuResolution(width: 640, height: 384)
+    static let w1024 = NiuResolution(width: 1024, height: 600)
+    static let w480 = NiuResolution(width: 480, height: 272)
+    static let w192 = NiuResolution(width: 480, height: 192)
+    static let w360 = NiuResolution(width: 360, height: 360)
+    static let w320 = NiuResolution(width: 320, height: 240)
+
+    /// 旧 NX 风速 Pro 5 寸的 800×480；仅此尺寸有项目实车记录。
+    static let verified = w800
+    /// 四个 Android 官方 Wi-Fi 投屏尺寸，设置里按此顺序一键套用官方编码参数。
+    static let androidPresets: [NiuResolution] = [w336, w800, w192, w1024]
+    /// 旧 NX 档：继续使用 SPS 等级改写和共享的顶部 48 px 边距。
+    static let legacy: [NiuResolution] = [w800, w720, w640]
+    /// 仅作为实验档提供，不标注机型的尺寸。
+    static let experimental: [NiuResolution] = [w480, w360, w320]
+    static let presets: [NiuResolution] = androidPresets + experimental + [w720, w640]
+
+    var title: String { "\(width)×\(height)" }
+    var isLegacyNXPreset: Bool { Self.legacy.contains(self) }
+
+    static let minimumSide = 240
+    static let maximumSide = 1920
+    static let maximumArea = 1920 * 1080
+
+    /// 返回 nil 表示可用；否则是设置弹窗里的简短中文原因。
+    static func validationMessage(width: Int, height: Int) -> String? {
+        guard width % 2 == 0, height % 2 == 0 else { return CWL("宽度和高度需为偶数。") }
+        // 480×192 是 Android 官方档：短边低于 240，但 CarPlay 源画布会放大到 960×384。
+        if width == 480, height == 192 { return nil }
+        guard (minimumSide...maximumSide).contains(width), (minimumSide...maximumSide).contains(height) else {
+            return CWL("宽度和高度需在 240–1920 之间（480×192 除外）。")
+        }
+        guard width * height <= maximumArea else { return CWL("画面面积不能超过 1920×1080。") }
+        guard max(width, height) <= min(width, height) * 3 else { return CWL("长宽比不能超过 3:1。") }
+        return nil
+    }
+
+    static func valid(width: Int, height: Int) -> Bool {
+        validationMessage(width: width, height: height) == nil
+    }
+
+    /// CarPlay 要求每边至少 320 像素；小屏仪表取能达标的最小整数倍作为源画布，
+    /// NiuOutput 再缩放到 `width`×`height` 后编码。
+    var sourceCanvas: (width: Int, height: Int) {
+        guard width > 0, height > 0 else { return (width, height) }
+        let shortest = min(width, height)
+        let factor = max(1, (DisplayViewArea.minimumSide + shortest - 1) / shortest)
+        return (width * factor, height * factor)
+    }
+
+    // 旧版本只保存宽度（按 5:3 推算高度）。保留同一个键，让已保存的选择在升级后仍然生效。
+    private static let widthKey = "niuVideo.width"
+    private static let heightKey = "niuVideo.height"
+
+    static func load(defaults: UserDefaults = .standard) -> NiuResolution {
+        guard defaults.object(forKey: widthKey) != nil else { return .w800 }
+        let width = defaults.integer(forKey: widthKey)
+        guard defaults.object(forKey: heightKey) != nil else {
+            // 旧版只写宽度：只接受当时存在的三个 NX 档，其余当作损坏数据回落到默认值。
+            return legacy.first { $0.width == width } ?? .w800
+        }
+        let height = defaults.integer(forKey: heightKey)
+        return valid(width: width, height: height) ? NiuResolution(width: width, height: height) : .w800
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        defaults.set(width, forKey: Self.widthKey)
+        defaults.set(height, forKey: Self.heightKey)
+    }
+}
+
+/// NIU 发送模式。四个 Android 官方尺寸与旧 NX / 自定义分开保存，避免 800×480
+/// 同时被“官方预设”和“旧 NX”勾中。
+enum NiuPreset: String, CaseIterable, Sendable {
+    case nxtHyper336 = "android.800x336"
+    case niuOS800x480 = "android.800x480"
+    case niuOS480x192 = "android.480x192"
+    case niuOS1024x600 = "android.1024x600"
+    case legacyNX = "legacy.nx"
+    case custom = "custom"
+
+    static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
+
+    var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
+
+    var resolution: NiuResolution? {
+        switch self {
+        case .nxtHyper336: return .w336
+        case .niuOS800x480: return .w800
+        case .niuOS480x192: return .w192
+        case .niuOS1024x600: return .w1024
+        case .legacyNX, .custom: return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .nxtHyper336: return CWL("800×336 · 2024 NXT Hyper 5 寸（优先试用）")
+        case .niuOS800x480: return CWL("800×480 · NIU OS / Hyper 备选")
+        case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
+        case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
+        case .legacyNX: return CWL("旧 NX 模式")
+        case .custom: return CWL("自定义尺寸…")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .nxtHyper336: return CWL("Android 预设 · 15 FPS / 1 Mbps · High 3.1 · 2 秒关键帧 · 未实车验证")
+        case .niuOS800x480: return CWL("NIU OS 或 NXT Hyper 备选 · 同样套用 Android 预设 · 未实车验证")
+        case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 未实车验证")
+        case .niuOS1024x600: return CWL("大屏仪表 · 同样套用 Android 预设 · 未实车验证")
+        case .legacyNX: return CWL("800×480 / 720×432 / 640×384 · 默认上 48 px · SPS 2.2/3.0 改写")
+        case .custom: return CWL("手动填写宽度和高度；保留实验尺寸")
+        }
+    }
+
+    /// 旧 NX 模式沿用按输出保存的边距；其他模式按画面尺寸分别保存。
+    func viewAreaVariant(resolution: NiuResolution) -> String? {
+        self == .legacyNX ? nil : "\(resolution.width)x\(resolution.height)"
+    }
+}
+
+enum NiuPresetStore {
+    static let key = "niuVideo.preset"
+
+    /// 读到旧版本没有模式键时，按已保存尺寸推断：旧 NX 三档为 legacyNX，其余为 custom。
+    static func load(defaults: UserDefaults = .standard, resolution: NiuResolution) -> NiuPreset {
+        if let raw = defaults.string(forKey: key), let preset = NiuPreset(rawValue: raw) {
+            return preset
+        }
+        let inferred: NiuPreset = resolution.isLegacyNXPreset ? .legacyNX : .custom
+        defaults.set(inferred.rawValue, forKey: key)
+        return inferred
+    }
+
+    static func save(_ preset: NiuPreset, defaults: UserDefaults = .standard) {
+        defaults.set(preset.rawValue, forKey: key)
     }
 }
 

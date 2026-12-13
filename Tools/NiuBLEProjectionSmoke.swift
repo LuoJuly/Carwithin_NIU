@@ -1,0 +1,454 @@
+import Foundation
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// Local smoke harness for App/NiuBLEProjection.swift.
+//
+// Build with Swift on a machine that has it, for example:
+//   swiftc -parse-as-library App/NiuBLEProjection.swift Tools/NiuBLEProjectionSmoke.swift -o niu-ble-smoke
+//
+// It uses the real sender and a mock peer. No radio, network, credentials or
+// vehicle connection is involved.
+
+private struct MockPeerFailure: Error {}
+
+private final class MockPeer: NiuBLEProjectionTransport {
+    let sessionToken: UInt32
+    var isConnected = true
+    var mtu: Int
+    var protocolVersion: Int
+
+    var failSends = false
+    var ignoreConfirms = 0
+    var ackIndexOverride: UInt16?
+    var ackSessionOverride: UInt32?
+
+    private(set) var messages: [NiuBLEProjectionMessage] = []
+    private(set) var descriptor: NiuBLEProjectionTransferDescriptor?
+    private(set) var metadata: NiuBLEProjectionMetadata?
+    private(set) var chunks: [UInt16: Data] = [:]
+    private(set) var confirmRequests: [UInt16] = []
+    private(set) var protocolViolation: String?
+    var acknowledgements: [NiuBLEProjectionAcknowledgement] = []
+
+    init(sessionToken: UInt32 = 0x1234_5678, mtu: Int, protocolVersion: Int) {
+        self.sessionToken = sessionToken
+        self.mtu = mtu
+        self.protocolVersion = protocolVersion
+    }
+
+    func send(_ message: NiuBLEProjectionMessage) throws {
+        if failSends {
+            throw MockPeerFailure()
+        }
+        messages.append(message)
+
+        switch message {
+        case .transferStart(let value):
+            descriptor = value
+            metadata = value.metadata
+        case .metadata(let value):
+            metadata = value
+        case .dataChunk(let index, let payload):
+            guard let descriptor = descriptor else {
+                protocolViolation = "data chunk before transfer start"
+                return
+            }
+            guard Int(index) < Int(descriptor.chunkCount) else {
+                protocolViolation = "chunk index \(index) outside descriptor"
+                return
+            }
+            guard !payload.isEmpty, payload.count <= descriptor.payloadBudget else {
+                protocolViolation = "chunk \(index) has invalid length \(payload.count)"
+                return
+            }
+            chunks[index] = payload
+        case .confirmRequest(let throughIndex):
+            confirmRequests.append(throughIndex)
+            guard let descriptor = descriptor, descriptor.chunkCount > 0 else {
+                protocolViolation = "confirm before transfer start"
+                return
+            }
+            let lastIndex = descriptor.chunkCount - 1
+            guard throughIndex <= lastIndex else {
+                protocolViolation = "confirm \(throughIndex) outside descriptor"
+                return
+            }
+            for index in 0...Int(throughIndex) {
+                if chunks[UInt16(index)] == nil {
+                    protocolViolation = "missing chunk \(index) at confirm \(throughIndex)"
+                    return
+                }
+            }
+            if ignoreConfirms > 0 {
+                ignoreConfirms -= 1
+                return
+            }
+            var ackIndex = ackIndexOverride ?? throughIndex
+            if ackIndex > lastIndex {
+                ackIndex = lastIndex
+            }
+            let session = ackSessionOverride ?? sessionToken
+            acknowledgements.append(NiuBLEProjectionAcknowledgement(
+                sessionToken: session,
+                confirmedThroughIndex: ackIndex
+            ))
+        }
+    }
+
+    func reassembledData() -> Data? {
+        guard let descriptor = descriptor, let metadata = metadata else { return nil }
+        var output = Data()
+        for index in 0..<Int(descriptor.chunkCount) {
+            guard let chunk = chunks[UInt16(index)] else { return nil }
+            output.append(chunk)
+        }
+        guard output.count == Int(metadata.byteLength) else { return nil }
+        return output
+    }
+}
+
+@main
+struct NiuBLEProjectionSmoke {
+    static func main() {
+        var failures = 0
+
+        func check(_ condition: Bool, _ name: String) {
+            if condition {
+                print("ok - \(name)")
+            } else {
+                print("FAIL - \(name)")
+                failures += 1
+            }
+        }
+
+        func expectError(_ name: String,
+                         _ expected: NiuBLEProjectionError,
+                         _ body: () throws -> Void) {
+            do {
+                try body()
+                check(false, "\(name): expected \(expected)")
+            } catch let error as NiuBLEProjectionError {
+                check(error == expected, "\(name): got \(error), expected \(expected)")
+            } catch {
+                check(false, "\(name): unexpected non-module error \(error)")
+            }
+        }
+
+        func hex(_ data: Data) -> String {
+            return data.map { String(format: "%02X", $0) }.joined(separator: " ")
+        }
+
+        func drain(_ peer: MockPeer,
+                   _ sender: NiuBLEProjectionSender,
+                   now: TimeInterval) throws {
+            while !peer.acknowledgements.isEmpty {
+                let ack = peer.acknowledgements.removeFirst()
+                try sender.receive(ack, now: now)
+            }
+        }
+
+        // Shared known-answer data; the Python reference uses the same values.
+        let knownMetadata = try! NiuBLEProjectionMetadata(width: 345,
+                                                          height: 255,
+                                                          byteLength: 12345)
+        check(hex(knownMetadata.encoded) == "01 59 00 FF 00 00 30 39 00 01 00 00",
+              "known metadata bytes")
+        check(NiuBLEProjectionChecksum.sum16.value(for: Data("NiuBLE".utf8)) == 0x01FF,
+              "known type-1 sum16")
+        let testCRC = NiuBLEProjectionChecksum.reflectedCRC32(polynomial: 0xEDB88320)
+        check(testCRC.value(for: Data("123456789".utf8)) == 0x2DFD2D88,
+              "known type-2 CRC32 with test polynomial")
+
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 20) == 15,
+              "payload budget MTU 23 / v20")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 21) == 8,
+              "payload budget MTU 23 / v21")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 100, protocolVersion: 20) == 89,
+              "payload budget MTU 100 / v20")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 100, protocolVersion: 21) == 82,
+              "payload budget MTU 100 / v21")
+        check(NiuBLEProjectionFraming.chunkCount(byteLength: 100, payloadBudget: 15) == 7,
+              "chunk count 100 / 15")
+        check(NiuBLEProjectionPacing.interval(speedKmh: nil) == 3,
+              "pacing fallback")
+        check(NiuBLEProjectionPacing.interval(speedKmh: 29.9) == 2,
+              "pacing below 30 km/h")
+        check(NiuBLEProjectionPacing.interval(speedKmh: 30) == 3,
+              "pacing at 30 km/h")
+
+        let vector = Data((0..<100).map { UInt8($0) })
+        check(vector.subdata(in: 90..<100).count == 10,
+              "known last chunk length 10")
+
+        let configuration = NiuBLEProjectionConfiguration()
+        let payload = syntheticPayload(count: 5000)
+        let peer = MockPeer(mtu: 100, protocolVersion: 21)
+        let sender = try! NiuBLEProjectionSender(transport: peer, configuration: configuration)
+
+        try! sender.begin(fileData: payload,
+                          width: 345,
+                          height: 255,
+                          speedKmh: nil,
+                          now: 0)
+        try! drain(peer, sender, now: 0)
+
+        check(peer.protocolViolation == nil, "peer saw no protocol violation")
+        check(sender.state == .completed, "loopback transfer completed")
+        check(peer.reassembledData() == payload, "loopback reassembled exact bytes")
+        check(peer.descriptor?.payloadBudget == 82, "descriptor uses budget 82")
+        check(peer.descriptor?.chunkCount == 61, "descriptor uses 61 chunks")
+        check(peer.confirmRequests == [29, 59, 60], "confirm each group of 30 and last")
+        check(peer.descriptor?.checksumValue == UInt32(sum16(payload)),
+              "descriptor checksum matches payload")
+        check(sender.jpegQuality == 0.70, "quality steps to 0.70 after first ACK")
+
+        expectError("pacing below 3 s fallback",
+                    .pacingWait(remaining: 0.5)) {
+            try sender.begin(fileData: payload,
+                             width: 345,
+                             height: 255,
+                             speedKmh: nil,
+                             now: 2.5)
+        }
+        check(sender.state == .completed, "pacing rejection leaves completed state")
+
+        sender.restart()
+        check(sender.jpegQuality == 0.50, "restart resets quality to 0.50")
+
+        // Missing first ACK: retry the same group, then finish.
+        let retryPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        retryPeer.ignoreConfirms = 1
+        let retrySender = try! NiuBLEProjectionSender(transport: retryPeer,
+                                                      configuration: configuration)
+        try! retrySender.begin(fileData: payload,
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        check(retryPeer.confirmRequests.count == 1, "retry peer ignored first confirm")
+        retrySender.tick(now: 5.1)
+        check(retryPeer.confirmRequests.count == 2, "timeout retried the group")
+        if case .awaitingAcknowledgement(_, let retryAttempt) = retrySender.state {
+            check(retryAttempt == 1, "retry attempt count is 1")
+        } else {
+            check(false, "retry sender still awaiting acknowledgement")
+        }
+        try! drain(retryPeer, retrySender, now: 5.1)
+        check(retrySender.state == .completed, "retry eventually completes")
+        check(retryPeer.reassembledData() == payload, "retry reassembled exact bytes")
+
+        // Never ACK: bounded retries must fail closed.
+        let timeoutPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        timeoutPeer.ignoreConfirms = 10
+        let timeoutSender = try! NiuBLEProjectionSender(transport: timeoutPeer,
+                                                        configuration: configuration)
+        try! timeoutSender.begin(fileData: payload,
+                                 width: 345,
+                                 height: 255,
+                                 speedKmh: nil,
+                                 now: 0)
+        for instant in [5.1, 10.2, 15.3, 20.4] {
+            timeoutSender.tick(now: instant)
+        }
+        if case .failed(.acknowledgementTimeout(let attempts)) = timeoutSender.state {
+            check(attempts == 4, "timeout fails after bounded attempts")
+        } else {
+            check(false, "timeout sender failed closed, got \(timeoutSender.state)")
+        }
+        check(timeoutPeer.confirmRequests.count == 4, "timeout sent initial plus 3 retries")
+
+        // Wrong index and wrong session are rejected.
+        let wrongPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        wrongPeer.ackIndexOverride = 0
+        let wrongSender = try! NiuBLEProjectionSender(transport: wrongPeer,
+                                                      configuration: configuration)
+        try! wrongSender.begin(fileData: payload,
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        let wrongAck = wrongPeer.acknowledgements.removeFirst()
+        expectError("stale ack index",
+                    .staleAcknowledgement(expected: 29, received: 0)) {
+            try wrongSender.receive(wrongAck, now: 0)
+        }
+        check(wrongSender.state == .failed(.staleAcknowledgement(expected: 29, received: 0)),
+              "stale ack fails closed")
+
+        let sessionPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        sessionPeer.ackSessionOverride = 0xDEAD_BEEF
+        let sessionSender = try! NiuBLEProjectionSender(transport: sessionPeer,
+                                                        configuration: configuration)
+        try! sessionSender.begin(fileData: payload,
+                                 width: 345,
+                                 height: 255,
+                                 speedKmh: nil,
+                                 now: 0)
+        let sessionAck = sessionPeer.acknowledgements.removeFirst()
+        expectError("stale session",
+                    .sessionMismatch(expected: sessionPeer.sessionToken,
+                                     received: 0xDEAD_BEEF)) {
+            try sessionSender.receive(sessionAck, now: 0)
+        }
+
+        // Disconnect and transport failure fail closed.
+        let disconnectPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let disconnectSender = try! NiuBLEProjectionSender(transport: disconnectPeer,
+                                                           configuration: configuration)
+        try! disconnectSender.begin(fileData: payload,
+                                    width: 345,
+                                    height: 255,
+                                    speedKmh: nil,
+                                    now: 0)
+        disconnectPeer.isConnected = false
+        disconnectSender.tick(now: 1)
+        check(disconnectSender.state == .failed(.disconnected),
+              "disconnect fails closed")
+
+        let brokenPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        brokenPeer.failSends = true
+        let brokenSender = try! NiuBLEProjectionSender(transport: brokenPeer,
+                                                       configuration: configuration)
+        expectError("transport send failure", .transportFailure) {
+            try brokenSender.begin(fileData: payload,
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 0)
+        }
+
+        // Boundary checks.
+        let smallPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let smallSender = try! NiuBLEProjectionSender(transport: smallPeer,
+                                                      configuration: configuration)
+        expectError("file below 2048 bytes", .fileTooSmall(2047)) {
+            try smallSender.begin(fileData: Data(count: 2047),
+                                  width: 345,
+                                  height: 255,
+                                  speedKmh: nil,
+                                  now: 0)
+        }
+
+        let smallLimitConfiguration = NiuBLEProjectionConfiguration(maximumFileBytes: 4096)
+        let largePeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let largeSender = try! NiuBLEProjectionSender(transport: largePeer,
+                                                      configuration: smallLimitConfiguration)
+        expectError("file above configured maximum", .fileTooLarge(5000)) {
+            try largeSender.begin(fileData: payload,
+                                  width: 345,
+                                  height: 255,
+                                  speedKmh: nil,
+                                  now: 0)
+        }
+
+        let badMetadataPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let badMetadataSender = try! NiuBLEProjectionSender(transport: badMetadataPeer,
+                                                            configuration: configuration)
+        expectError("zero width metadata", .invalidMetadata) {
+            try badMetadataSender.begin(fileData: Data(count: 2048),
+                                        width: 0,
+                                        height: 255,
+                                        speedKmh: nil,
+                                        now: 0)
+        }
+
+        let badTransportPeer = MockPeer(mtu: 1, protocolVersion: 20)
+        let badTransportSender = try! NiuBLEProjectionSender(transport: badTransportPeer,
+                                                             configuration: configuration)
+        expectError("MTU leaves no payload budget", .invalidTransport) {
+            try badTransportSender.begin(fileData: Data(count: 2048),
+                                         width: 345,
+                                         height: 255,
+                                         speedKmh: nil,
+                                         now: 0)
+        }
+
+        let hugeConfiguration = NiuBLEProjectionConfiguration(maximumFileBytes: 100000)
+        let hugePeer = MockPeer(mtu: 9, protocolVersion: 20)
+        let hugeSender = try! NiuBLEProjectionSender(transport: hugePeer,
+                                                     configuration: hugeConfiguration)
+        expectError("chunk count exceeds UInt16", .tooManyChunks(65536)) {
+            try hugeSender.begin(fileData: Data(count: 65536),
+                                 width: 345,
+                                 height: 255,
+                                 speedKmh: nil,
+                                 now: 0)
+        }
+
+        let busyPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let busySender = try! NiuBLEProjectionSender(transport: busyPeer,
+                                                     configuration: configuration)
+        try! busySender.begin(fileData: payload,
+                              width: 345,
+                              height: 255,
+                              speedKmh: nil,
+                              now: 0)
+        expectError("one file at a time", .busy) {
+            try busySender.begin(fileData: payload,
+                                 width: 345,
+                                 height: 255,
+                                 speedKmh: nil,
+                                 now: 1)
+        }
+
+        let clockPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let clockSender = try! NiuBLEProjectionSender(transport: clockPeer,
+                                                      configuration: configuration)
+        try! clockSender.begin(fileData: payload,
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 10)
+        clockSender.tick(now: 9)
+        check(clockSender.state == .failed(.nonMonotonicTime),
+              "clock regression fails closed")
+
+        #if canImport(UIKit)
+        let sourceSize = CGSize(width: 640, height: 480)
+        let source = UIGraphicsImageRenderer(size: sourceSize).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 320, height: 480))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 320, y: 0, width: 320, height: 480))
+        }
+        check(NiuBLEProjectionImageRenderer.render(source)?.size
+                == CGSize(width: 345, height: 255),
+              "UIKit render is 345x255")
+        check(NiuBLEProjectionImageRenderer.render(source)?.scale == 1,
+              "UIKit render scale is 1")
+        let jpeg50 = NiuBLEProjectionImageRenderer.renderJPEG(source, quality: 0.50)
+        check(jpeg50 != nil && (jpeg50?.count ?? 0) >= 2048,
+              "UIKit JPEG at 0.50 meets minimum size")
+        check(jpeg50?.first == 0xFF && jpeg50?.last == 0xD9,
+              "UIKit JPEG has SOI/EOI markers")
+        #endif
+
+        if failures == 0 {
+            print("NiuBLEProjectionSmoke: PASS")
+        } else {
+            print("NiuBLEProjectionSmoke: FAIL (\(failures) checks)")
+            fatalError("NiuBLEProjectionSmoke failed")
+        }
+    }
+
+    private static func syntheticPayload(count: Int) -> Data {
+        var data = Data(capacity: count)
+        var state: UInt32 = 0x1234_5678
+        for _ in 0..<count {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            data.append(UInt8((state >> 24) & 0xFF))
+        }
+        return data
+    }
+
+    private static func sum16(_ data: Data) -> UInt32 {
+        var total: UInt32 = 0
+        for byte in data {
+            total = (total + UInt32(byte)) & 0xFFFF
+        }
+        return total
+    }
+}
