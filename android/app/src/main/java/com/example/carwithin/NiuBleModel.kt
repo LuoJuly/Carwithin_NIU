@@ -142,6 +142,7 @@ internal data class NiuBleImageSummary(
     val payloadBudget: Int,
     val chunkCount: Int,
     val lastChunkBytes: Int,
+    val ackGroupSize: Int,
     val ackBatches: Int,
     val sum16: Int,
 )
@@ -190,8 +191,8 @@ internal fun niuBleLastChunkBytes(byteCount: Int, payloadBudget: Int): Int {
 }
 
 /** The tail group is acknowledged too, so a non-empty run always has at least one batch. */
-internal fun niuBleAckBatches(chunkCount: Int): Int =
-    if (chunkCount <= 0) 0 else (chunkCount + 29) / 30
+internal fun niuBleAckBatches(chunkCount: Int, groupSize: Int = 30): Int =
+    if (chunkCount <= 0 || groupSize <= 0) 0 else (chunkCount + groupSize - 1) / groupSize
 
 internal fun niuBleSum16(bytes: ByteArray): Int {
     var sum = 0
@@ -199,27 +200,41 @@ internal fun niuBleSum16(bytes: ByteArray): Int {
     return sum
 }
 
-/** Speed is intentionally absent offline; null means the safe 3 s interval. */
-internal fun niuBleImageIntervalMillis(speedKmh: Double?): Long =
-    if (speedKmh != null && speedKmh < 30.0) 2_000L else 3_000L
+/** Speed is intentionally absent offline; null means the fast/safe interval. */
+internal fun niuBleImageIntervalMillis(
+    speedKmh: Double?,
+    slowMillis: Long = 2_000L,
+    fastMillis: Long = 3_000L,
+): Long = if (speedKmh != null && speedKmh < 30.0) slowMillis else fastMillis
 
 internal fun niuBleImageSummary(
     jpeg: ByteArray,
     quality: Int,
     mtu: Int = NiuBleExampleMtu,
     protocolVersion: Int = NiuBleExampleProtocolVersion,
+    width: Int = NiuBleImageWidth,
+    height: Int = NiuBleImageHeight,
+    minBytes: Int = NiuBleImageMinBytes,
+    manualPayloadLimit: Int = 0,
+    ackGroupSize: Int = 30,
 ): NiuBleImageSummary {
-    val budget = niuBlePayloadBudget(mtu, protocolVersion)
-    val chunks = niuBleChunkCount(jpeg.size, budget)
+    val calculatedBudget = niuBlePayloadBudget(mtu, protocolVersion)
+    val effectiveBudget = if (manualPayloadLimit > 0) {
+        minOf(manualPayloadLimit, calculatedBudget)
+    } else {
+        calculatedBudget
+    }
+    val chunks = niuBleChunkCount(jpeg.size, effectiveBudget)
     return NiuBleImageSummary(
         quality = quality,
         byteCount = jpeg.size,
-        tooSmall = jpeg.size < NiuBleImageMinBytes,
-        metadataHex = niuBleHex(niuBleMetadata(length = jpeg.size)),
-        payloadBudget = budget,
+        tooSmall = jpeg.size < minBytes,
+        metadataHex = niuBleHex(niuBleMetadata(width = width, height = height, length = jpeg.size)),
+        payloadBudget = effectiveBudget,
         chunkCount = chunks,
-        lastChunkBytes = niuBleLastChunkBytes(jpeg.size, budget),
-        ackBatches = niuBleAckBatches(chunks),
+        lastChunkBytes = niuBleLastChunkBytes(jpeg.size, effectiveBudget),
+        ackGroupSize = ackGroupSize,
+        ackBatches = niuBleAckBatches(chunks, ackGroupSize),
         sum16 = niuBleSum16(jpeg),
     )
 }

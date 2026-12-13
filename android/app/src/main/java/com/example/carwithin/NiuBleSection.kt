@@ -55,6 +55,8 @@ internal fun NiuBleSection() {
     val state by controller.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var pendingPermission by remember { mutableStateOf<NiuBlePermissionRequest?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -127,10 +129,28 @@ internal fun NiuBleSection() {
         ) {
             Text("蓝牙导航图片预览（离线）")
         }
+        OutlinedButton(
+            onClick = { settingsOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("蓝牙参数")
+        }
     }
 
     if (previewOpen) {
-        NiuBleImagePreviewDialog(state.detectedProtocolVersion) { previewOpen = false }
+        NiuBleImagePreviewDialog(settings, state.detectedProtocolVersion) { previewOpen = false }
+    }
+
+    if (settingsOpen) {
+        NiuBleSettingsDialog(
+            initial = settings,
+            onDismiss = { settingsOpen = false },
+            onSave = { saved ->
+                NiuBleSettingsStore.save(context, saved)
+                settings = NiuBleSettingsStore.load(context)
+                settingsOpen = false
+            },
+        )
     }
 
     if (open) {
@@ -286,19 +306,27 @@ internal fun NiuBleSection() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        val exampleVersion = state.detectedProtocolVersion
-                            ?: NiuBleExampleProtocolVersion
-                        val versionLabel = if (state.detectedProtocolVersion != null) {
-                            "检测协议 v$exampleVersion（按服务推断）"
-                        } else {
-                            "未检测到小牛服务，示例假设 v$exampleVersion"
-                        }
-                        val examplePayload = niuBlePayloadBudget(
-                            NiuBleExampleMtu,
-                            exampleVersion,
+                        val effectiveVersion = settings.effectiveProtocolVersion(
+                            state.detectedProtocolVersion,
                         )
+                        val versionLabel = when {
+                            settings.protocolVersion != 0 ->
+                                "手动覆盖协议 v${settings.protocolVersion}（仅估算）"
+                            state.detectedProtocolVersion != null ->
+                                "检测协议 v$effectiveVersion（按服务推断）"
+                            else -> "未检测到小牛服务，示例假设协议 v$effectiveVersion"
+                        }
+                        val calculatedBudget = niuBlePayloadBudget(settings.mtu, effectiveVersion)
+                        val effectivePayload = settings.effectivePayloadBudget(
+                            state.detectedProtocolVersion,
+                        )
+                        val manualLimit = if (settings.payloadLimit > 0) {
+                            "，手动上限 ${settings.payloadLimit}"
+                        } else {
+                            ""
+                        }
                         Text(
-                            "仅枚举 UUID 与属性；未读取、写入或订阅任何特征。MTU 未知（本页未协商、未请求）。示例使用假设 MTU $NiuBleExampleMtu，$versionLabel / payload $examplePayload，均为示例，不代表真实连接。",
+                            "仅枚举 UUID 与属性；未读取、写入或订阅任何特征。真实 MTU 未知（本页未协商、未请求）。估算使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），均为估算，不代表真实连接。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

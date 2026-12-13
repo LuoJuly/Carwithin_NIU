@@ -39,12 +39,23 @@ import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 
 /** Offline sample graphic rendered locally; it does not depend on Bluetooth or GPS. */
-internal fun niuBleSampleRouteJpeg(quality: Int): ByteArray {
-    val bitmap = Bitmap.createBitmap(NiuBleImageWidth, NiuBleImageHeight, Bitmap.Config.ARGB_8888)
+internal fun niuBleSampleRouteJpeg(
+    quality: Int,
+    width: Int = NiuBleImageWidth,
+    height: Int = NiuBleImageHeight,
+): ByteArray {
+    val safeWidth = width.coerceIn(64, 1024)
+    val safeHeight = height.coerceIn(64, 1024)
+    val bitmap = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
     try {
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         canvas.drawColor(Color.rgb(12, 18, 26))
+        canvas.save()
+        canvas.scale(
+            safeWidth.toFloat() / NiuBleImageWidth,
+            safeHeight.toFloat() / NiuBleImageHeight,
+        )
 
         paint.style = Paint.Style.FILL
         paint.color = Color.rgb(20, 29, 39)
@@ -108,7 +119,8 @@ internal fun niuBleSampleRouteJpeg(quality: Int): ByteArray {
         canvas.drawText("离线生成 · 未连接 · 未发送", 18f, 52f, paint)
         paint.textSize = 13f
         paint.color = Color.rgb(90, 220, 255)
-        canvas.drawText("345 × 255 JPEG", 18f, 244f, paint)
+        canvas.drawText("$safeWidth × $safeHeight JPEG", 18f, 244f, paint)
+        canvas.restore()
 
         return ByteArrayOutputStream().use { output ->
             val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), output)
@@ -121,28 +133,41 @@ internal fun niuBleSampleRouteJpeg(quality: Int): ByteArray {
 
 @Composable
 internal fun NiuBleImagePreviewDialog(
+    settings: NiuBleSettings,
     detectedProtocolVersion: Int?,
     onDismiss: () -> Unit,
 ) {
-    val previews = remember {
-        listOf(
-            50 to niuBleSampleRouteJpeg(50),
-            70 to niuBleSampleRouteJpeg(70),
-        )
+    val firstJpeg = remember(settings.imageWidth, settings.imageHeight, settings.firstQuality) {
+        niuBleSampleRouteJpeg(settings.firstQuality, settings.imageWidth, settings.imageHeight)
     }
-    var quality by remember { mutableStateOf(50) }
-    val selected = previews.first { it.first == quality }
-    val jpeg = selected.second
-    val protocolVersion = detectedProtocolVersion ?: NiuBleExampleProtocolVersion
-    val summary = remember(quality, protocolVersion) {
-        niuBleImageSummary(jpeg, quality, protocolVersion = protocolVersion)
+    val subsequentJpeg = remember(
+        settings.imageWidth,
+        settings.imageHeight,
+        settings.subsequentQuality,
+    ) {
+        niuBleSampleRouteJpeg(settings.subsequentQuality, settings.imageWidth, settings.imageHeight)
     }
-    val versionLabel = if (detectedProtocolVersion != null) {
-        "协议 v$protocolVersion（BLE 检测）"
+    var firstFrame by remember { mutableStateOf(true) }
+    val jpeg = if (firstFrame) firstJpeg else subsequentJpeg
+    val quality = if (firstFrame) settings.firstQuality else settings.subsequentQuality
+    val summary = remember(firstFrame, settings, detectedProtocolVersion) {
+        settings.imageSummary(jpeg, quality, detectedProtocolVersion)
+    }
+    val effectiveVersion = settings.effectiveProtocolVersion(detectedProtocolVersion)
+    val versionLabel = when {
+        settings.protocolVersion != 0 -> "手动覆盖 v${settings.protocolVersion}（仅估算）"
+        detectedProtocolVersion != null -> "BLE 检测 v$detectedProtocolVersion（按服务推断）"
+        else -> "自动：未检测到小牛服务，示例假设 v$effectiveVersion"
+    }
+    val calculatedBudget = niuBlePayloadBudget(settings.mtu, effectiveVersion)
+    val payloadLabel = if (settings.payloadLimit > 0) {
+        "手动上限 ${settings.payloadLimit}，有效预算 ${summary.payloadBudget} = min(手动, 协议预算 $calculatedBudget)"
     } else {
-        "未检测到小牛服务，示例假设协议 v$protocolVersion"
+        "自动预算 ${summary.payloadBudget}（协议预算 $calculatedBudget）"
     }
-    val image = remember(quality) {
+    val slowInterval = settings.intervalMillis(29.9)
+    val fastInterval = settings.intervalMillis(30.0)
+    val image = remember(firstFrame, settings) {
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap()
     }
     AlertDialog(
@@ -151,7 +176,7 @@ internal fun NiuBleImagePreviewDialog(
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 540.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -162,18 +187,18 @@ internal fun NiuBleImagePreviewDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = quality == 50,
-                        onClick = { quality = 50 },
-                        label = { Text("首张 Q50") },
+                        selected = firstFrame,
+                        onClick = { firstFrame = true },
+                        label = { Text("首帧 Q${settings.firstQuality}") },
                     )
                     FilterChip(
-                        selected = quality == 70,
-                        onClick = { quality = 70 },
-                        label = { Text("后续 Q70") },
+                        selected = !firstFrame,
+                        onClick = { firstFrame = false },
+                        label = { Text("后续 Q${settings.subsequentQuality}") },
                     )
                 }
                 Text(
-                    "Q50 ${previews[0].second.size} 字节 · Q70 ${previews[1].second.size} 字节",
+                    "首帧 ${firstJpeg.size} 字节 · 后续 ${subsequentJpeg.size} 字节",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -181,10 +206,10 @@ internal fun NiuBleImagePreviewDialog(
                 if (image != null) {
                     Image(
                         bitmap = image,
-                        contentDescription = "345×255 离线示例导航路线 JPEG",
+                        contentDescription = "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(NiuBleImageWidth.toFloat() / NiuBleImageHeight)
+                            .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
                             .clip(RoundedCornerShape(6.dp)),
                         contentScale = ContentScale.Fit,
                     )
@@ -197,15 +222,15 @@ internal fun NiuBleImagePreviewDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "JPEG $NiuBleImageWidth×$NiuBleImageHeight · ${summary.byteCount} 字节 · 质量 ${summary.quality}",
+                    "JPEG ${settings.imageWidth}×${settings.imageHeight} · ${summary.byteCount} 字节 · 质量 ${summary.quality}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     if (summary.tooSmall) {
-                        "小于 $NiuBleImageMinBytes 字节，按规则跳过（示例未发送）。"
+                        "小于 ${settings.minImageBytes} 字节，按规则跳过（示例未发送）。"
                     } else {
-                        "≥ $NiuBleImageMinBytes 字节，满足示例阈值（未发送）。"
+                        "≥ ${settings.minImageBytes} 字节，满足示例阈值（未发送）。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -217,7 +242,12 @@ internal fun NiuBleImagePreviewDialog(
                     fontFamily = FontFamily.Monospace,
                 )
                 Text(
-                    "示例：$versionLabel / 假设 MTU $NiuBleExampleMtu / payload ${summary.payloadBudget} → ${summary.chunkCount} 块，末块 ${summary.lastChunkBytes} 字节；每 30 块请求确认，共 ${summary.ackBatches} 批（尾组也确认）。仅示例，真实 MTU 未协商。",
+                    "协议：$versionLabel；假设 MTU ${settings.mtu}（仅估算，不请求或修改真实射频 MTU）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "分片：$payloadLabel → ${summary.chunkCount} 块，末块 ${summary.lastChunkBytes} 字节；每组 ${summary.ackGroupSize} 片请求确认，共 ${summary.ackBatches} 批（尾组也确认）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -227,7 +257,7 @@ internal fun NiuBleImagePreviewDialog(
                     fontFamily = FontFamily.Monospace,
                 )
                 Text(
-                    "限速规则：<30 km/h 为 2 秒；≥30 km/h 为 3 秒；无速度输入按 3 秒。未读取 GPS 或速度。",
+                    "时序示例：低速（<30 km/h）$slowInterval ms；高速（≥30 km/h）$fastInterval ms；每批确认忙碌超时 ${settings.busyTimeoutMs} ms（仅估算）。未读取 GPS 或速度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

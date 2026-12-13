@@ -51,6 +51,7 @@ internal class NiuBleController(context: Context) {
     private var scanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
     private var gatt: BluetoothGatt? = null
+    private var scanDeviceLimit = NiuBleMaxDevices
 
     private val scanTimeout = Runnable {
         finishScanOnMain(
@@ -119,6 +120,8 @@ internal class NiuBleController(context: Context) {
 
     private fun startScanOnMain() {
         finishScanOnMain(null)
+        val settings = NiuBleSettingsStore.load(context)
+        scanDeviceLimit = settings.maxDevices
         if (!hasPermissions(context, scanPermissions())) {
             setStatus("请允许蓝牙扫描权限后重试")
             return
@@ -164,7 +167,7 @@ internal class NiuBleController(context: Context) {
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 candidate,
             )
-            main.postDelayed(scanTimeout, NiuBleScanTimeoutMs)
+            main.postDelayed(scanTimeout, settings.scanSeconds * 1000L)
         } catch (_: SecurityException) {
             finishScanOnMain("未授予蓝牙扫描权限，无法扫描")
         } catch (_: IllegalStateException) {
@@ -185,6 +188,7 @@ internal class NiuBleController(context: Context) {
             val devices = niuBleMergeDevice(
                 current.devices,
                 NiuBleDevice(address = address, name = name, rssi = result.rssi),
+                max = scanDeviceLimit,
             )
             if (devices !== current.devices) mutableState.value = current.copy(devices = devices)
         }
@@ -192,6 +196,7 @@ internal class NiuBleController(context: Context) {
 
     private fun connectOnMain(address: String) {
         finishScanOnMain("已停止扫描，正在连接…")
+        val settings = NiuBleSettingsStore.load(context)
         if (!hasPermissions(context, connectPermissions())) {
             setStatus("请允许蓝牙连接权限后重试")
             return
@@ -251,7 +256,7 @@ internal class NiuBleController(context: Context) {
                             closeGattOnMain()
                             setStatus("无法发现 GATT 服务，请重试")
                         } else {
-                            main.postDelayed(discoveryTimeout, NiuBleDiscoveryTimeoutMs)
+                            main.postDelayed(discoveryTimeout, settings.discoveryTimeoutSeconds * 1000L)
                         }
                     }
                 }
@@ -344,7 +349,7 @@ internal class NiuBleController(context: Context) {
             return
         }
         gatt = link
-        main.postDelayed(connectTimeout, NiuBleConnectTimeoutMs)
+        main.postDelayed(connectTimeout, settings.connectTimeoutSeconds * 1000L)
     }
 
     private fun finishScanOnMain(status: String?) {
