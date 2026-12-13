@@ -33,6 +33,8 @@ public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
     case unexpectedAcknowledgement(expected: UInt16, received: UInt16)
     case transportFailure
     case nonMonotonicTime
+    case invalidTime
+    case sessionNotBound
     case pacingWait(remaining: TimeInterval)
 
     public var description: String {
@@ -52,6 +54,8 @@ public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
         case .unexpectedAcknowledgement(let expected, let received): return "unexpected ack \(received), expected \(expected)"
         case .transportFailure: return "transport send failed"
         case .nonMonotonicTime: return "monotonic clock moved backwards"
+        case .invalidTime: return "time must be finite"
+        case .sessionNotBound: return "no file session is bound"
         case .pacingWait(let remaining): return "pacing wait \(remaining)s before next file"
         }
     }
@@ -136,14 +140,14 @@ public enum NiuBLEProjectionFraming {
 
     public static func chunkCount(byteLength: Int, payloadBudget: Int) -> Int {
         guard byteLength > 0, payloadBudget > 0 else { return 0 }
-        return (byteLength + payloadBudget - 1) / payloadBudget
+        return (byteLength - 1) / payloadBudget + 1
     }
 }
 
 public enum NiuBLEProjectionPacing {
     // 2 s below 30 km/h, 3 s at or above 30 km/h, safe 3 s fallback.
     public static func interval(speedKmh: Double?) -> TimeInterval {
-        guard let speedKmh = speedKmh else { return 3 }
+        guard let speedKmh = speedKmh, speedKmh.isFinite else { return 3 }
         return speedKmh >= 30 ? 3 : 2
     }
 }
@@ -187,7 +191,11 @@ public struct NiuBLEProjectionAcknowledgement: Equatable {
 
 // An explicitly supplied, already-authorized transport. Implementations are
 // responsible for the actual radio/wire behavior and for reporting truthful
-// connection and session state.
+// connection and session state. The sender captures sessionToken at begin()
+// and requires it to stay unchanged for that file; a token change fails the
+// active transfer closed. Offline adapters must therefore use a token that is
+// unique per file (or an equivalent local per-file binding), and rotate it
+// before the next begin().
 public protocol NiuBLEProjectionTransport: AnyObject {
     var sessionToken: UInt32 { get }
     var isConnected: Bool { get }
@@ -234,6 +242,7 @@ public final class NiuBLEProjectionSender {
     public private(set) var lastTransferDescriptor: NiuBLEProjectionTransferDescriptor?
 
     private let transport: NiuBLEProjectionTransport
+    private var boundSessionToken: UInt32?
     private var fileData = Data()
     private var payloadBudget = 0
     private var chunkCount = 0
@@ -250,7 +259,8 @@ public final class NiuBLEProjectionSender {
               configuration.chunkGroupSize > 0,
               configuration.chunkGroupSize <= Int(UInt16.max),
               configuration.maxRetriesPerGroup >= 0,
-              configuration.acknowledgementTimeout > 0 else {
+              configuration.acknowledgementTimeout > 0,
+              configuration.acknowledgementTimeout.isFinite else {
             throw NiuBLEProjectionError.invalidConfiguration
         }
         self.transport = transport
@@ -273,25 +283,32 @@ public final class NiuBLEProjectionSender {
         guard transport.isConnected else {
             throw NiuBLEProjectionError.notConnected
         }
-        guard fileData.count >= configuration.minimumFileBytes else {
-            throw NiuBLEProjectionError.fileTooSmall(fileData.count)
+
+        // Validate the caller's length before copying, then normalize slices to
+        // a zero-based Data so every chunk range starts at index 0 regardless
+        // of the caller's original startIndex.
+        let inputByteCount = fileData.count
+        guard inputByteCount >= configuration.minimumFileBytes else {
+            throw NiuBLEProjectionError.fileTooSmall(inputByteCount)
         }
-        guard fileData.count <= configuration.maximumFileBytes else {
-            throw NiuBLEProjectionError.fileTooLarge(fileData.count)
+        guard inputByteCount <= configuration.maximumFileBytes else {
+            throw NiuBLEProjectionError.fileTooLarge(inputByteCount)
         }
-        guard fileData.count <= Int(UInt32.max) else {
-            throw NiuBLEProjectionError.fileTooLarge(fileData.count)
+        guard inputByteCount <= Int(UInt32.max) else {
+            throw NiuBLEProjectionError.fileTooLarge(inputByteCount)
         }
+        let normalizedData = Data(fileData)
+        let byteCount = normalizedData.count
 
         let metadata = try NiuBLEProjectionMetadata(width: width,
                                                     height: height,
-                                                    byteLength: UInt32(fileData.count))
+                                                    byteLength: UInt32(byteCount))
         let budget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
                                                            protocolVersion: transport.protocolVersion)
         guard budget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
         }
-        let count = NiuBLEProjectionFraming.chunkCount(byteLength: fileData.count,
+        let count = NiuBLEProjectionFraming.chunkCount(byteLength: byteCount,
                                                        payloadBudget: budget)
         guard count > 0, count <= Int(UInt16.max) else {
             throw NiuBLEProjectionError.tooManyChunks(count)
@@ -312,10 +329,11 @@ public final class NiuBLEProjectionSender {
             chunkCount: UInt16(count),
             payloadBudget: budget,
             checksumType: checksum.type,
-            checksumValue: checksum.value(for: fileData)
+            checksumValue: checksum.value(for: normalizedData)
         )
 
-        self.fileData = fileData
+        self.boundSessionToken = transport.sessionToken
+        self.fileData = normalizedData
         self.payloadBudget = budget
         self.chunkCount = count
         self.groupStart = 0
@@ -335,13 +353,13 @@ public final class NiuBLEProjectionSender {
     @discardableResult
     public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState {
         guard isActive else { return state }
+        if let error = currentSessionError() {
+            fail(error)
+            return state
+        }
         do {
             try record(now: now)
         } catch {
-            return state
-        }
-        guard transport.isConnected else {
-            fail(.disconnected)
             return state
         }
         guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
@@ -367,13 +385,23 @@ public final class NiuBLEProjectionSender {
 
     public func receive(_ acknowledgement: NiuBLEProjectionAcknowledgement,
                         now: TimeInterval) throws {
-        guard transport.isConnected else {
-            let error = NiuBLEProjectionError.disconnected
+        guard isActive else {
+            let error = NiuBLEProjectionError.unexpectedAcknowledgement(
+                expected: expectedIndex,
+                received: acknowledgement.confirmedThroughIndex
+            )
             fail(error)
             throw error
         }
-        try record(now: now)
-
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        guard let boundSessionToken = boundSessionToken else {
+            let error = NiuBLEProjectionError.sessionNotBound
+            fail(error)
+            throw error
+        }
         guard case .awaitingAcknowledgement(let expected, _) = state else {
             let error = NiuBLEProjectionError.unexpectedAcknowledgement(
                 expected: expectedIndex,
@@ -382,9 +410,9 @@ public final class NiuBLEProjectionSender {
             fail(error)
             throw error
         }
-        guard acknowledgement.sessionToken == transport.sessionToken else {
+        guard acknowledgement.sessionToken == boundSessionToken else {
             let error = NiuBLEProjectionError.sessionMismatch(
-                expected: transport.sessionToken,
+                expected: boundSessionToken,
                 received: acknowledgement.sessionToken
             )
             fail(error)
@@ -403,6 +431,8 @@ public final class NiuBLEProjectionSender {
             throw error
         }
 
+        // Only a current, in-order ACK may advance the monotonic clock.
+        try record(now: now)
         confirmedThroughIndex = acknowledgement.confirmedThroughIndex
         if Int(acknowledgement.confirmedThroughIndex) >= chunkCount - 1 {
             complete(now: now)
@@ -423,6 +453,7 @@ public final class NiuBLEProjectionSender {
         jpegQuality = 0.50
         confirmedThroughIndex = nil
         lastTransferDescriptor = nil
+        boundSessionToken = nil
         fileData = Data()
         payloadBudget = 0
         chunkCount = 0
@@ -445,6 +476,10 @@ public final class NiuBLEProjectionSender {
                            expectedIndex: UInt16,
                            attempt: Int,
                            now: TimeInterval) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
         guard chunkCount > 0, start >= 0, start < chunkCount else {
             let error = NiuBLEProjectionError.invalidMetadata
             fail(error)
@@ -467,16 +502,33 @@ public final class NiuBLEProjectionSender {
             try emit(.dataChunk(index: UInt16(index),
                                 payload: fileData.subdata(in: lower..<upper)))
         }
-        try emit(.confirmRequest(throughIndex: expectedIndex))
 
+        // Enter the waiting state before emitting the confirm. A local peer may
+        // deliver its ACK synchronously from inside send(), and that ACK must
+        // be accepted without being overwritten when send() returns.
         self.groupStart = start
         self.expectedIndex = expectedIndex
         self.groupSentAt = now
         self.state = .awaitingAcknowledgement(expectedIndex: expectedIndex,
                                               attempt: attempt)
+        try emit(.confirmRequest(throughIndex: expectedIndex))
+    }
+
+    private func currentSessionError() -> NiuBLEProjectionError? {
+        guard transport.isConnected else { return .disconnected }
+        guard let boundSessionToken = boundSessionToken else { return .sessionNotBound }
+        let current = transport.sessionToken
+        guard current == boundSessionToken else {
+            return .sessionMismatch(expected: boundSessionToken, received: current)
+        }
+        return nil
     }
 
     private func emit(_ message: NiuBLEProjectionMessage) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
         do {
             try transport.send(message)
         } catch {
@@ -490,15 +542,22 @@ public final class NiuBLEProjectionSender {
         state = .completed
         jpegQuality = 0.70
         lastCompletedAt = now
+        boundSessionToken = nil
         fileData = Data()
     }
 
     private func fail(_ error: NiuBLEProjectionError) {
         state = .failed(error)
+        boundSessionToken = nil
         fileData = Data()
     }
 
     private func record(now: TimeInterval) throws {
+        guard now.isFinite else {
+            let error = NiuBLEProjectionError.invalidTime
+            fail(error)
+            throw error
+        }
         if let lastNow = lastNow, now < lastNow {
             let error = NiuBLEProjectionError.nonMonotonicTime
             fail(error)
@@ -514,11 +573,11 @@ public enum NiuBLEProjectionImageRenderer {
     public static let canvasHeight = 255
 
     // Aspect-fit the image onto a 345x255 black matte with renderer scale 1.
-    // UIImage.draw applies the source orientation, and the aspect calculation
-    // uses the orientation-adjusted display size.
+    // UIImage.size is already orientation-adjusted; UIImage.draw applies the
+    // source orientation exactly once.
     public static func render(_ image: UIImage) -> UIImage? {
         let target = CGSize(width: canvasWidth, height: canvasHeight)
-        let size = displaySize(of: image)
+        let size = image.size
         guard size.width > 0, size.height > 0 else { return nil }
 
         let format = UIGraphicsImageRendererFormat()
@@ -548,15 +607,6 @@ public enum NiuBLEProjectionImageRenderer {
     public static func jpegData(from image: UIImage, quality: Double) -> Data? {
         let clamped = min(max(quality, 0), 1)
         return image.jpegData(compressionQuality: CGFloat(clamped))
-    }
-
-    private static func displaySize(of image: UIImage) -> CGSize {
-        switch image.imageOrientation {
-        case .left, .leftMirrored, .right, .rightMirrored:
-            return CGSize(width: image.size.height, height: image.size.width)
-        default:
-            return image.size
-        }
     }
 }
 #endif

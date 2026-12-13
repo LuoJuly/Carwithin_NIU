@@ -15,7 +15,7 @@ import UIKit
 private struct MockPeerFailure: Error {}
 
 private final class MockPeer: NiuBLEProjectionTransport {
-    let sessionToken: UInt32
+    var sessionToken: UInt32
     var isConnected = true
     var mtu: Int
     var protocolVersion: Int
@@ -24,6 +24,8 @@ private final class MockPeer: NiuBLEProjectionTransport {
     var ignoreConfirms = 0
     var ackIndexOverride: UInt16?
     var ackSessionOverride: UInt32?
+    var deliverAcknowledgementsSynchronously = false
+    var acknowledgementHandler: ((NiuBLEProjectionAcknowledgement) -> Void)?
 
     private(set) var messages: [NiuBLEProjectionMessage] = []
     private(set) var descriptor: NiuBLEProjectionTransferDescriptor?
@@ -49,6 +51,10 @@ private final class MockPeer: NiuBLEProjectionTransport {
         case .transferStart(let value):
             descriptor = value
             metadata = value.metadata
+            chunks.removeAll()
+            confirmRequests.removeAll()
+            acknowledgements.removeAll()
+            protocolViolation = nil
         case .metadata(let value):
             metadata = value
         case .dataChunk(let index, let payload):
@@ -91,10 +97,15 @@ private final class MockPeer: NiuBLEProjectionTransport {
                 ackIndex = lastIndex
             }
             let session = ackSessionOverride ?? sessionToken
-            acknowledgements.append(NiuBLEProjectionAcknowledgement(
+            let acknowledgement = NiuBLEProjectionAcknowledgement(
                 sessionToken: session,
                 confirmedThroughIndex: ackIndex
-            ))
+            )
+            if deliverAcknowledgementsSynchronously, let handler = acknowledgementHandler {
+                handler(acknowledgement)
+            } else {
+                acknowledgements.append(acknowledgement)
+            }
         }
     }
 
@@ -178,6 +189,8 @@ struct NiuBLEProjectionSmoke {
               "pacing below 30 km/h")
         check(NiuBLEProjectionPacing.interval(speedKmh: 30) == 3,
               "pacing at 30 km/h")
+        check(NiuBLEProjectionPacing.interval(speedKmh: Double.nan) == 3,
+              "pacing non-finite speed fallback")
 
         let vector = Data((0..<100).map { UInt8($0) })
         check(vector.subdata(in: 90..<100).count == 10,
@@ -204,6 +217,49 @@ struct NiuBLEProjectionSmoke {
         check(peer.descriptor?.checksumValue == UInt32(sum16(payload)),
               "descriptor checksum matches payload")
         check(sender.jpegQuality == 0.70, "quality steps to 0.70 after first ACK")
+
+        // A peer that ACKs synchronously from inside send() must not lose the
+        // ACK because the sender entered its waiting state too late.
+        let synchronousPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        synchronousPeer.deliverAcknowledgementsSynchronously = true
+        let synchronousSender = try! NiuBLEProjectionSender(transport: synchronousPeer,
+                                                            configuration: configuration)
+        synchronousPeer.acknowledgementHandler = { [weak synchronousSender] ack in
+            guard let sender = synchronousSender else { return }
+            _ = try? sender.receive(ack, now: 0)
+        }
+        try! synchronousSender.begin(fileData: payload,
+                                     width: 345,
+                                     height: 255,
+                                     speedKmh: nil,
+                                     now: 0)
+        check(synchronousSender.state == .completed,
+              "synchronous ACK completes before begin returns")
+        check(synchronousPeer.acknowledgements.isEmpty,
+              "synchronous ACK was not queued twice")
+        check(synchronousPeer.reassembledData() == payload,
+              "synchronous ACK reassembled exact bytes")
+        check(synchronousPeer.confirmRequests == [29, 59, 60],
+              "synchronous ACK kept group confirms")
+
+        // A Data slice with a non-zero startIndex must be normalized to zero.
+        let prefix = Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE])
+        let outer = prefix + payload
+        let sliced = outer[prefix.count...]
+        let slicePeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let sliceSender = try! NiuBLEProjectionSender(transport: slicePeer,
+                                                      configuration: configuration)
+        try! sliceSender.begin(fileData: sliced,
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        try! drain(slicePeer, sliceSender, now: 0)
+        check(sliceSender.state == .completed, "Data slice transfer completes")
+        check(slicePeer.reassembledData() == Data(sliced),
+              "Data slice reassembled exact bytes")
+        check(slicePeer.descriptor?.metadata.byteLength == UInt32(payload.count),
+              "Data slice metadata length is zero-based")
 
         expectError("pacing below 3 s fallback",
                     .pacingWait(remaining: 0.5)) {
@@ -293,6 +349,35 @@ struct NiuBLEProjectionSmoke {
                                      received: 0xDEAD_BEEF)) {
             try sessionSender.receive(sessionAck, now: 0)
         }
+
+        // A live token change fails the current file closed. restart() binds
+        // the transport's new per-file token for a fresh transfer.
+        let rotationPeer = MockPeer(sessionToken: 0x1111_2222,
+                                    mtu: 100,
+                                    protocolVersion: 21)
+        let rotationSender = try! NiuBLEProjectionSender(transport: rotationPeer,
+                                                         configuration: configuration)
+        try! rotationSender.begin(fileData: payload,
+                                  width: 345,
+                                  height: 255,
+                                  speedKmh: nil,
+                                  now: 0)
+        rotationPeer.sessionToken = 0x3333_4444
+        rotationSender.tick(now: 1)
+        check(rotationSender.state == .failed(.sessionMismatch(expected: 0x1111_2222,
+                                                               received: 0x3333_4444)),
+              "live session change fails closed")
+        rotationSender.restart()
+        try! rotationSender.begin(fileData: payload,
+                                  width: 345,
+                                  height: 255,
+                                  speedKmh: nil,
+                                  now: 2)
+        try! drain(rotationPeer, rotationSender, now: 2)
+        check(rotationSender.state == .completed,
+              "restart binds the new session token")
+        check(rotationPeer.reassembledData() == payload,
+              "post-restart transfer reassembled exact bytes")
 
         // Disconnect and transport failure fail closed.
         let disconnectPeer = MockPeer(mtu: 100, protocolVersion: 21)
@@ -406,9 +491,70 @@ struct NiuBLEProjectionSmoke {
         check(clockSender.state == .failed(.nonMonotonicTime),
               "clock regression fails closed")
 
+        // A stale ACK is rejected before it can advance the monotonic clock.
+        let staleClockPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        staleClockPeer.ackIndexOverride = 0
+        let staleClockSender = try! NiuBLEProjectionSender(transport: staleClockPeer,
+                                                           configuration: configuration)
+        try! staleClockSender.begin(fileData: payload,
+                                    width: 345,
+                                    height: 255,
+                                    speedKmh: nil,
+                                    now: 0)
+        let staleClockAck = staleClockPeer.acknowledgements.removeFirst()
+        expectError("stale ack before clock update",
+                    .staleAcknowledgement(expected: 29, received: 0)) {
+            try staleClockSender.receive(staleClockAck, now: -5)
+        }
+        check(staleClockSender.state == .failed(.staleAcknowledgement(expected: 29,
+                                                                      received: 0)),
+              "stale ack beats clock regression")
+
+        let nonFinitePeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let nonFiniteSender = try! NiuBLEProjectionSender(transport: nonFinitePeer,
+                                                          configuration: configuration)
+        expectError("non-finite begin time", .invalidTime) {
+            try nonFiniteSender.begin(fileData: payload,
+                                      width: 345,
+                                      height: 255,
+                                      speedKmh: nil,
+                                      now: .nan)
+        }
+        check(nonFiniteSender.state == .failed(.invalidTime),
+              "non-finite begin time fails closed")
+
+        let nonFiniteTickPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let nonFiniteTickSender = try! NiuBLEProjectionSender(transport: nonFiniteTickPeer,
+                                                              configuration: configuration)
+        try! nonFiniteTickSender.begin(fileData: payload,
+                                       width: 345,
+                                       height: 255,
+                                       speedKmh: nil,
+                                       now: 0)
+        nonFiniteTickSender.tick(now: .infinity)
+        check(nonFiniteTickSender.state == .failed(.invalidTime),
+              "non-finite tick time fails closed")
+
+        let infiniteTimeoutConfiguration = NiuBLEProjectionConfiguration(
+            acknowledgementTimeout: .infinity
+        )
+        do {
+            _ = try NiuBLEProjectionSender(transport: nonFinitePeer,
+                                           configuration: infiniteTimeoutConfiguration)
+            check(false, "non-finite timeout rejected")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .invalidConfiguration,
+                  "non-finite timeout rejected")
+        } catch {
+            check(false, "non-finite timeout returned unexpected error")
+        }
+
         #if canImport(UIKit)
         let sourceSize = CGSize(width: 640, height: 480)
-        let source = UIGraphicsImageRenderer(size: sourceSize).image { context in
+        let sourceFormat = UIGraphicsImageRendererFormat()
+        sourceFormat.scale = 1
+        let source = UIGraphicsImageRenderer(size: sourceSize,
+                                             format: sourceFormat).image { context in
             UIColor.red.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 320, height: 480))
             UIColor.blue.setFill()
@@ -417,6 +563,14 @@ struct NiuBLEProjectionSmoke {
         check(NiuBLEProjectionImageRenderer.render(source)?.size
                 == CGSize(width: 345, height: 255),
               "UIKit render is 345x255")
+        if let cgImage = source.cgImage {
+            let rotated = UIImage(cgImage: cgImage,
+                                  scale: 1,
+                                  orientation: .right)
+            check(NiuBLEProjectionImageRenderer.render(rotated)?.size
+                    == CGSize(width: 345, height: 255),
+                  "UIKit oriented render is 345x255")
+        }
         check(NiuBLEProjectionImageRenderer.render(source)?.scale == 1,
               "UIKit render scale is 1")
         let jpeg50 = NiuBLEProjectionImageRenderer.renderJPEG(source, quality: 0.50)

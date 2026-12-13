@@ -11,6 +11,7 @@ Run on Windows:
 """
 
 import io
+import math
 import struct
 import sys
 
@@ -59,13 +60,19 @@ def payload_budget(mtu, version):
 def chunk_count(byte_length, budget):
     if byte_length <= 0 or budget <= 0:
         return 0
-    return (byte_length + budget - 1) // budget
+    return (byte_length - 1) // budget + 1
 
 
 def pacing_interval(speed_kmh):
-    if speed_kmh is None:
+    if speed_kmh is None or not math.isfinite(speed_kmh):
         return 3
     return 3 if speed_kmh >= 30 else 2
+
+
+def chunk_slice(data, index, budget, start_index=0):
+    lower = start_index + index * budget
+    upper = min(lower + budget, len(data))
+    return data[lower:upper]
 
 
 def sum16(data):
@@ -129,12 +136,14 @@ def validate_file(data, maximum=MAX_FILE_BYTES):
 class ReferencePeer:
     def __init__(self, *, session=0x12345678, ignore_confirms=0,
                  ack_index_override=None, ack_session_override=None,
-                 connected=True):
+                 connected=True, rotate_after_confirms=None):
         self.session = session
         self.ignore_confirms = ignore_confirms
         self.ack_index_override = ack_index_override
         self.ack_session_override = ack_session_override
         self.connected = connected
+        self.rotate_after_confirms = rotate_after_confirms
+        self.confirm_count = 0
         self.descriptor = None
         self.metadata = None
         self.chunks = {}
@@ -143,6 +152,10 @@ class ReferencePeer:
 
     def transfer_start(self, metadata, count, budget):
         self.metadata = metadata
+        self.confirm_count = 0
+        self.chunks = {}
+        self.confirms = []
+        self.acks = []
         self.descriptor = {
             "chunk_count": count,
             "payload_budget": budget,
@@ -169,6 +182,7 @@ class ReferencePeer:
         for index in range(through + 1):
             if index not in self.chunks:
                 raise ProtocolError("missing chunk %d at confirm" % index)
+        self.confirm_count += 1
         if self.ignore_confirms > 0:
             self.ignore_confirms -= 1
             return
@@ -181,6 +195,9 @@ class ReferencePeer:
         if ack_session is None:
             ack_session = self.session
         self.acks.append((ack_session, ack_index))
+        if (self.rotate_after_confirms is not None
+                and self.confirm_count >= self.rotate_after_confirms):
+            self.session = (self.session + 0x9E3779B1) & 0xFFFFFFFF
 
 
 def run_transfer(data, peer, *, group=GROUP_SIZE, max_retries=MAX_RETRIES):
@@ -190,6 +207,7 @@ def run_transfer(data, peer, *, group=GROUP_SIZE, max_retries=MAX_RETRIES):
     count = len(chunks)
     if count > 0xFFFF:
         raise ProtocolError("tooManyChunks(%d)" % count)
+    bound_session = peer.session
     peer.transfer_start(metadata, count, budget)
     peer.descriptor["checksum_value"] = sum16(data)
 
@@ -198,17 +216,21 @@ def run_transfer(data, peer, *, group=GROUP_SIZE, max_retries=MAX_RETRIES):
     while True:
         if not peer.connected:
             raise DisconnectedError("transport disconnected")
+        if peer.session != bound_session:
+            raise ProtocolError("session changed")
         if attempts > max_retries:
             raise AckTimeoutError("acknowledgement timeout after %d attempts" % (attempts + 1))
         end = min(start + group - 1, count - 1)
         for index in range(start, end + 1):
             peer.data_chunk(index, chunks[index])
         peer.confirm(end)
+        if peer.session != bound_session:
+            raise ProtocolError("session changed")
         if not peer.acks:
             attempts += 1
             continue
         ack_session, ack_index = peer.acks.pop(0)
-        if ack_session != peer.session:
+        if ack_session != bound_session:
             raise ProtocolError("session mismatch")
         if ack_index != end:
             raise ProtocolError("ack %d != expected %d" % (ack_index, end))
@@ -238,11 +260,16 @@ def main():
     check(pacing_interval(None) == 3, "pacing fallback")
     check(pacing_interval(29.9) == 2, "pacing below 30 km/h")
     check(pacing_interval(30) == 3, "pacing at 30 km/h")
+    check(pacing_interval(float("nan")) == 3, "pacing non-finite speed fallback")
 
     vector = bytes(range(100))
     parts = [vector[i:i + 15] for i in range(0, len(vector), 15)]
     check(len(parts) == 7 and len(parts[-1]) == 10,
           "known last chunk length 10")
+
+    decorated = b"prefix" + vector
+    check(chunk_slice(decorated, 0, 15, len(b"prefix")) == vector[:15],
+          "reference offset slice starts at logical zero")
 
     # Real synthetic JPEG at both quality steps.
     quality_50 = make_pattern_jpeg(50)
@@ -303,6 +330,14 @@ def main():
     except ProtocolError:
         check(True, "reference stale session rejected")
 
+    # A live token change fails the current file closed.
+    rotation_peer = ReferencePeer(rotate_after_confirms=1)
+    try:
+        run_transfer(quality_50, rotation_peer)
+        check(False, "reference live session change fails closed")
+    except ProtocolError:
+        check(True, "reference live session change fails closed")
+
     disconnected_peer = ReferencePeer(connected=False)
     try:
         run_transfer(quality_50, disconnected_peer)
@@ -322,6 +357,17 @@ def main():
         check(False, "reference rejects oversize file")
     except ValidationError:
         check(True, "reference rejects oversize file")
+
+    # Each new file binds the transport token as it exists at begin, so a
+    # restart after a token rotation succeeds with the new token.
+    restart_peer = ReferencePeer()
+    run_transfer(quality_50, restart_peer)
+    restart_peer.session = 0xCAFEBABE
+    _, restarted_data = run_transfer(quality_70, restart_peer)
+    check(restarted_data == quality_70,
+          "reference restart binds the new per-file session")
+    check(restart_peer.acks == [],
+          "reference restart leaves no stale queued ACK")
 
     # Quality ramp: 0.50 until first successful ACK, then 0.70, restart resets.
     quality = 50
