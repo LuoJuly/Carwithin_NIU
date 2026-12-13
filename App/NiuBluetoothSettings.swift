@@ -1,0 +1,583 @@
+import Foundation
+
+enum NiuBluetoothProtocolVersion: Int, CaseIterable, Sendable {
+    case auto = 0
+    case v10 = 10
+    case v20 = 20
+    case v21 = 21
+
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .v10: return "10"
+        case .v20: return "20"
+        case .v21: return "21"
+        }
+    }
+}
+
+enum NiuBluetoothSettingsField: String, CaseIterable, Sendable {
+    case scanDuration
+    case connectTimeout
+    case discoveryTimeout
+    case maximumDevices
+    case jpegWidth
+    case jpegHeight
+    case firstQuality
+    case subsequentQuality
+    case minimumImageLength
+    case slowRefresh
+    case fastRefresh
+    case busyTimeout
+    case protocolVersion
+    case mtu
+    case payloadLimit
+    case ackGroupSize
+
+    static var numericFields: [NiuBluetoothSettingsField] { allCases.filter { $0 != .protocolVersion } }
+
+    var title: String {
+        switch self {
+        case .scanDuration: return "扫描时长"
+        case .connectTimeout: return "连接超时"
+        case .discoveryTimeout: return "服务发现超时"
+        case .maximumDevices: return "最多显示设备"
+        case .jpegWidth: return "预览宽度"
+        case .jpegHeight: return "预览高度"
+        case .firstQuality: return "首帧 JPEG 质量"
+        case .subsequentQuality: return "后续 JPEG 质量"
+        case .minimumImageLength: return "最小图片长度"
+        case .slowRefresh: return "慢速刷新间隔（<30 km/h）"
+        case .fastRefresh: return "快速刷新间隔（≥30 km/h）"
+        case .busyTimeout: return "忙时超时"
+        case .protocolVersion: return "协议版本"
+        case .mtu: return "MTU"
+        case .payloadLimit: return "分片有效载荷上限"
+        case .ackGroupSize: return "每组确认片数"
+        }
+    }
+
+    var unit: String {
+        switch self {
+        case .scanDuration, .connectTimeout, .discoveryTimeout: return "秒"
+        case .maximumDevices: return "个"
+        case .jpegWidth, .jpegHeight: return "像素"
+        case .firstQuality, .subsequentQuality: return "%"
+        case .minimumImageLength, .mtu, .payloadLimit: return "字节"
+        case .slowRefresh, .fastRefresh, .busyTimeout: return "ms"
+        case .ackGroupSize: return "片"
+        case .protocolVersion: return ""
+        }
+    }
+
+    var range: ClosedRange<Int>? {
+        switch self {
+        case .scanDuration, .connectTimeout, .discoveryTimeout: return 3...60
+        case .maximumDevices: return 5...100
+        case .jpegWidth, .jpegHeight: return 64...1024
+        case .firstQuality, .subsequentQuality: return 1...100
+        case .minimumImageLength: return 0...65535
+        case .slowRefresh, .fastRefresh, .busyTimeout: return 100...60000
+        case .mtu: return 23...517
+        case .payloadLimit: return 1...506
+        case .ackGroupSize: return 1...255
+        case .protocolVersion: return nil
+        }
+    }
+
+    var rangeText: String {
+        switch self {
+        case .scanDuration, .connectTimeout, .discoveryTimeout: return "3–60 秒"
+        case .maximumDevices: return "5–100 个"
+        case .jpegWidth, .jpegHeight: return "64–1024 像素"
+        case .firstQuality, .subsequentQuality: return "1–100%"
+        case .minimumImageLength: return "0–65535 字节"
+        case .slowRefresh, .fastRefresh, .busyTimeout: return "100–60000 ms"
+        case .mtu: return "23–517 字节"
+        case .payloadLimit: return "0（自动）或 1–506 字节"
+        case .ackGroupSize: return "1–255 片"
+        case .protocolVersion: return "自动 / 10 / 20 / 21"
+        }
+    }
+
+    func isValid(_ value: Int) -> Bool {
+        if self == .payloadLimit {
+            return value == 0 || (range?.contains(value) ?? false)
+        }
+        return range?.contains(value) ?? true
+    }
+
+    var invalidMessage: String {
+        "\(title)需为 \(rangeText)。"
+    }
+}
+
+struct NiuBluetoothSettingsValidation: Equatable, Sendable {
+    let errors: [NiuBluetoothSettingsField: String]
+
+    var isValid: Bool { errors.isEmpty }
+
+    func error(for field: NiuBluetoothSettingsField) -> String? { errors[field] }
+}
+
+struct NiuBluetoothPreviewEstimate: Equatable, Sendable {
+    let width: Int
+    let height: Int
+    let byteCount: Int
+    let metadataByteCount: Int
+    let payloadBudget: Int
+    let chunkCount: Int
+    let ackGroupCount: Int
+    let isSkipped: Bool
+    let slowRefreshMilliseconds: Int
+    let fastRefreshMilliseconds: Int
+    let busyTimeoutMilliseconds: Int
+}
+
+/// Persistent, independent BLE connection, JPEG preview and transport estimates.
+struct NiuBluetoothSettings: Equatable, Sendable {
+    static let metadataByteCount = 12
+    static let validProtocolVersions = [10, 20, 21]
+    static var numericFields: [NiuBluetoothSettingsField] { NiuBluetoothSettingsField.numericFields }
+
+    var scanDurationSeconds = 12
+    var connectTimeoutSeconds = 12
+    var discoveryTimeoutSeconds = 8
+    var maximumDevices = 40
+
+    var jpegWidth = 345
+    var jpegHeight = 255
+    var firstJPEGQuality = 50
+    var subsequentJPEGQuality = 70
+    var minimumImageLength = 2048
+    var slowRefreshMilliseconds = 2000
+    var fastRefreshMilliseconds = 3000
+    var busyTimeoutMilliseconds = 4000
+
+    var protocolVersion: NiuBluetoothProtocolVersion = .auto
+    var mtu = 100
+    var payloadLimit = 0
+    var ackGroupSize = 30
+
+    static func key(for field: NiuBluetoothSettingsField) -> String {
+        "niuBluetooth.settings.\(field.rawValue)"
+    }
+
+    func value(for field: NiuBluetoothSettingsField) -> Int {
+        switch field {
+        case .scanDuration: return scanDurationSeconds
+        case .connectTimeout: return connectTimeoutSeconds
+        case .discoveryTimeout: return discoveryTimeoutSeconds
+        case .maximumDevices: return maximumDevices
+        case .jpegWidth: return jpegWidth
+        case .jpegHeight: return jpegHeight
+        case .firstQuality: return firstJPEGQuality
+        case .subsequentQuality: return subsequentJPEGQuality
+        case .minimumImageLength: return minimumImageLength
+        case .slowRefresh: return slowRefreshMilliseconds
+        case .fastRefresh: return fastRefreshMilliseconds
+        case .busyTimeout: return busyTimeoutMilliseconds
+        case .protocolVersion: return protocolVersion.rawValue
+        case .mtu: return mtu
+        case .payloadLimit: return payloadLimit
+        case .ackGroupSize: return ackGroupSize
+        }
+    }
+
+    mutating func setValue(_ value: Int, for field: NiuBluetoothSettingsField) {
+        switch field {
+        case .scanDuration: scanDurationSeconds = value
+        case .connectTimeout: connectTimeoutSeconds = value
+        case .discoveryTimeout: discoveryTimeoutSeconds = value
+        case .maximumDevices: maximumDevices = value
+        case .jpegWidth: jpegWidth = value
+        case .jpegHeight: jpegHeight = value
+        case .firstQuality: firstJPEGQuality = value
+        case .subsequentQuality: subsequentJPEGQuality = value
+        case .minimumImageLength: minimumImageLength = value
+        case .slowRefresh: slowRefreshMilliseconds = value
+        case .fastRefresh: fastRefreshMilliseconds = value
+        case .busyTimeout: busyTimeoutMilliseconds = value
+        case .protocolVersion: protocolVersion = NiuBluetoothProtocolVersion(rawValue: value) ?? .auto
+        case .mtu: mtu = value
+        case .payloadLimit: payloadLimit = value
+        case .ackGroupSize: ackGroupSize = value
+        }
+    }
+
+    func validate() -> NiuBluetoothSettingsValidation {
+        var errors: [NiuBluetoothSettingsField: String] = [:]
+        for field in Self.numericFields where !field.isValid(value(for: field)) {
+            errors[field] = field.invalidMessage
+        }
+        return NiuBluetoothSettingsValidation(errors: errors)
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> NiuBluetoothSettings {
+        var settings = NiuBluetoothSettings()
+        for field in numericFields {
+            guard let number = defaults.object(forKey: key(for: field)) as? NSNumber else { continue }
+            let value = number.intValue
+            if field.isValid(value) {
+                settings.setValue(value, for: field)
+            }
+        }
+        if let number = defaults.object(forKey: key(for: .protocolVersion)) as? NSNumber,
+           let version = NiuBluetoothProtocolVersion(rawValue: number.intValue) {
+            settings.protocolVersion = version
+        }
+        return settings
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        for field in Self.numericFields {
+            defaults.set(value(for: field), forKey: Self.key(for: field))
+        }
+        defaults.set(protocolVersion.rawValue, forKey: Self.key(for: .protocolVersion))
+    }
+
+    func resolvedProtocolVersion(detectedVersion: Int?) -> Int {
+        switch protocolVersion {
+        case .auto:
+            if let detectedVersion, Self.validProtocolVersions.contains(detectedVersion) {
+                return detectedVersion
+            }
+            return 21
+        case .v10: return 10
+        case .v20: return 20
+        case .v21: return 21
+        }
+    }
+
+    func protocolVersionDescription(detectedVersion: Int?) -> String {
+        switch protocolVersion {
+        case .auto:
+            if let detectedVersion, Self.validProtocolVersions.contains(detectedVersion) {
+                return "自动（按检测 \(detectedVersion)）"
+            }
+            return "自动（示例 21）"
+        case .v10: return "手动 10"
+        case .v20: return "手动 20"
+        case .v21: return "手动 21"
+        }
+    }
+
+    func protocolMTUBudget(protocolVersion: Int) -> Int {
+        guard mtu > 0, protocolVersion > 0 else { return 0 }
+        let versionOverhead = protocolVersion >= 21 ? 15 : 8
+        let notificationOverhead = mtu > 23 ? 3 : 0
+        return max(0, mtu - versionOverhead - notificationOverhead)
+    }
+
+    func effectivePayloadLimit(detectedVersion: Int?) -> Int {
+        let budget = protocolMTUBudget(protocolVersion: resolvedProtocolVersion(detectedVersion: detectedVersion))
+        guard payloadLimit > 0 else { return budget }
+        return min(payloadLimit, budget)
+    }
+
+    func previewEstimate(byteCount: Int, detectedVersion: Int?) -> NiuBluetoothPreviewEstimate {
+        let payload = effectivePayloadLimit(detectedVersion: detectedVersion)
+        let chunks = byteCount > 0 && payload > 0 ? (byteCount - 1) / payload + 1 : 0
+        let ackGroups = chunks > 0 ? (chunks + ackGroupSize - 1) / ackGroupSize : 0
+        return NiuBluetoothPreviewEstimate(
+            width: jpegWidth,
+            height: jpegHeight,
+            byteCount: byteCount,
+            metadataByteCount: Self.metadataByteCount,
+            payloadBudget: payload,
+            chunkCount: chunks,
+            ackGroupCount: ackGroups,
+            isSkipped: byteCount < minimumImageLength,
+            slowRefreshMilliseconds: slowRefreshMilliseconds,
+            fastRefreshMilliseconds: fastRefreshMilliseconds,
+            busyTimeoutMilliseconds: busyTimeoutMilliseconds
+        )
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
+
+/// Scrollable editor for all independent BLE settings. Nothing is committed until Save.
+final class NiuBluetoothSettingsViewController: UIViewController {
+    private let detectedVersion: Int?
+    private let onSave: (NiuBluetoothSettings) -> Void
+    private var draft: NiuBluetoothSettings
+    private var textFields: [NiuBluetoothSettingsField: UITextField] = [:]
+    private var errorLabels: [NiuBluetoothSettingsField: UILabel] = [:]
+    private let protocolControl = UISegmentedControl(items: NiuBluetoothProtocolVersion.allCases.map { $0.title })
+    private let effectiveLabel = UILabel()
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+
+    init(settings: NiuBluetoothSettings = .load(),
+         detectedVersion: Int? = nil,
+         onSave: @escaping (NiuBluetoothSettings) -> Void) {
+        self.draft = settings
+        self.detectedVersion = detectedVersion
+        self.onSave = onSave
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "蓝牙参数"
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancel))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "保存", style: .done, target: self, action: #selector(save))
+        buildLayout()
+    }
+
+    private func buildLayout() {
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.alwaysBounceVertical = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        effectiveLabel.font = .preferredFont(forTextStyle: .footnote)
+        effectiveLabel.textColor = .secondaryLabel
+        effectiveLabel.numberOfLines = 0
+
+        let connectionRows = [
+            row(.scanDuration), row(.connectTimeout), row(.discoveryTimeout), row(.maximumDevices)
+        ]
+        let imageRows = [
+            row(.jpegWidth), row(.jpegHeight), row(.firstQuality), row(.subsequentQuality),
+            row(.minimumImageLength), row(.slowRefresh), row(.fastRefresh), row(.busyTimeout)
+        ]
+        let transportRows = [protocolRow(), row(.mtu), row(.payloadLimit), row(.ackGroupSize), effectiveLabel]
+
+        stack.addArrangedSubview(section(
+            title: "连接控制",
+            footer: "仅影响下次扫描/连接；打开本页不需要蓝牙权限。",
+            views: connectionRows
+        ))
+        stack.addArrangedSubview(section(
+            title: "蓝牙导航图片 · 仅离线预览",
+            footer: "尺寸、质量和间隔只用于本地 JPEG 预览与估算，不读取 GPS 或速度，也不发送数据。",
+            views: imageRows
+        ))
+        stack.addArrangedSubview(section(
+            title: "传输估算",
+            footer: "协议、MTU、载荷和确认片数只用于估算；手动覆盖不会改变实际无线电 MTU 或车辆协议版本。",
+            views: transportRows
+        ))
+
+        let restore = UIButton(type: .system)
+        restore.setTitle("恢复默认（草稿）", for: .normal)
+        restore.setTitleColor(.systemBlue, for: .normal)
+        restore.layer.borderColor = UIColor.systemBlue.cgColor
+        restore.layer.borderWidth = 1
+        restore.layer.cornerRadius = 8
+        restore.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        restore.addAction(UIAction { [weak self] _ in self?.restoreDefaults() }, for: .touchUpInside)
+        stack.addArrangedSubview(restore)
+
+        protocolControl.selectedSegmentIndex = NiuBluetoothProtocolVersion.allCases.firstIndex(of: draft.protocolVersion) ?? 0
+        protocolControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let all = NiuBluetoothProtocolVersion.allCases
+            let index = max(0, min(self.protocolControl.selectedSegmentIndex, all.count - 1))
+            self.draft.protocolVersion = all[index]
+            self.updateEffectiveLabel()
+        }, for: .valueChanged)
+        updateEffectiveLabel()
+    }
+
+    private func section(title: String, footer: String, views: [UIView]) -> UIStackView {
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.numberOfLines = 0
+        let footerLabel = UILabel()
+        footerLabel.text = footer
+        footerLabel.font = .preferredFont(forTextStyle: .caption1)
+        footerLabel.textColor = .secondaryLabel
+        footerLabel.numberOfLines = 0
+        let body = UIStackView(arrangedSubviews: views)
+        body.axis = .vertical
+        body.spacing = 10
+        let result = UIStackView(arrangedSubviews: [titleLabel, body, footerLabel])
+        result.axis = .vertical
+        result.spacing = 8
+        return result
+    }
+
+    private func toolbar() -> UIToolbar {
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(endEditing))
+        ]
+        return bar
+    }
+
+    private func row(_ field: NiuBluetoothSettingsField) -> UIStackView {
+        let title = UILabel()
+        title.text = field.title
+        title.font = .preferredFont(forTextStyle: .subheadline)
+        title.numberOfLines = 0
+
+        let input = UITextField()
+        input.text = String(draft.value(for: field))
+        input.keyboardType = .numberPad
+        input.textAlignment = .right
+        input.borderStyle = .roundedRect
+        input.inputAccessoryView = toolbar()
+        input.accessibilityLabel = field.title
+        input.widthAnchor.constraint(equalToConstant: 92).isActive = true
+        input.addAction(UIAction { [weak self] _ in
+            self?.resetHint(field)
+            self?.updateEffectiveLabel()
+        }, for: .editingChanged)
+
+        let unit = UILabel()
+        unit.text = field.unit
+        unit.font = .preferredFont(forTextStyle: .footnote)
+        unit.textColor = .secondaryLabel
+        unit.setContentHuggingPriority(.required, for: .horizontal)
+
+        let top = UIStackView(arrangedSubviews: [title, input, unit])
+        top.axis = .horizontal
+        top.spacing = 8
+        top.alignment = .center
+
+        let error = UILabel()
+        error.font = .preferredFont(forTextStyle: .caption1)
+        error.textColor = .secondaryLabel
+        error.numberOfLines = 0
+        error.text = field.rangeText
+
+        let row = UIStackView(arrangedSubviews: [top, error])
+        row.axis = .vertical
+        row.spacing = 4
+        textFields[field] = input
+        errorLabels[field] = error
+        return row
+    }
+
+    private func protocolRow() -> UIStackView {
+        let title = UILabel()
+        title.text = NiuBluetoothSettingsField.protocolVersion.title
+        title.font = .preferredFont(forTextStyle: .subheadline)
+        let row = UIStackView(arrangedSubviews: [title, protocolControl])
+        row.axis = .vertical
+        row.spacing = 6
+        return row
+    }
+
+    @objc private func endEditing() {
+        view.endEditing(true)
+    }
+
+    @objc private func cancel() {
+        close()
+    }
+
+    @objc private func save() {
+        view.endEditing(true)
+        var candidate = draft
+        var errors: [NiuBluetoothSettingsField: String] = [:]
+        for field in NiuBluetoothSettings.numericFields {
+            let text = textFields[field]?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let value = Int(text), field.isValid(value) else {
+                errors[field] = field.invalidMessage
+                continue
+            }
+            candidate.setValue(value, for: field)
+        }
+        let validation = candidate.validate()
+        for (field, message) in validation.errors where errors[field] == nil {
+            errors[field] = message
+        }
+        guard errors.isEmpty else {
+            show(errors)
+            return
+        }
+        candidate.save()
+        onSave(candidate)
+        close()
+    }
+
+    private func restoreDefaults() {
+        draft = NiuBluetoothSettings()
+        protocolControl.selectedSegmentIndex = 0
+        for field in NiuBluetoothSettings.numericFields {
+            textFields[field]?.text = String(draft.value(for: field))
+            resetHint(field)
+        }
+        updateEffectiveLabel()
+    }
+
+    private func resetHint(_ field: NiuBluetoothSettingsField) {
+        guard let label = errorLabels[field] else { return }
+        label.text = field.rangeText
+        label.textColor = .secondaryLabel
+        label.isHidden = false
+    }
+
+    private func show(_ errors: [NiuBluetoothSettingsField: String]) {
+        for field in NiuBluetoothSettings.numericFields {
+            let label = errorLabels[field]
+            if let message = errors[field] {
+                label?.text = message
+                label?.textColor = .systemRed
+                label?.isHidden = false
+            } else {
+                resetHint(field)
+            }
+        }
+        if let first = NiuBluetoothSettings.numericFields.first(where: { errors[$0] != nil }) {
+            textFields[first]?.becomeFirstResponder()
+        }
+    }
+
+    private func parsedDraft() -> NiuBluetoothSettings? {
+        var candidate = draft
+        for field in NiuBluetoothSettings.numericFields {
+            guard let text = textFields[field]?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let value = Int(text), field.isValid(value) else { return nil }
+            candidate.setValue(value, for: field)
+        }
+        return candidate
+    }
+
+    private func updateEffectiveLabel() {
+        guard let candidate = parsedDraft() else {
+            effectiveLabel.text = "修正输入后显示有效协议、MTU 和载荷估算。"
+            return
+        }
+        let version = candidate.resolvedProtocolVersion(detectedVersion: detectedVersion)
+        let budget = candidate.protocolMTUBudget(protocolVersion: version)
+        let payload = candidate.effectivePayloadLimit(detectedVersion: detectedVersion)
+        let manual = candidate.payloadLimit > 0 ? "，手动上限 \(candidate.payloadLimit)" : "（自动）"
+        effectiveLabel.text = "\(candidate.protocolVersionDescription(detectedVersion: detectedVersion)) · MTU \(candidate.mtu) · 有效载荷 \(payload) 字节\(manual) · 协议预算 \(budget) 字节"
+    }
+
+    private func close() {
+        if let navigationController, navigationController.viewControllers.first === self {
+            dismiss(animated: true)
+        } else {
+            navigationController?.popViewController(animated: true)
+        }
+    }
+}
+#endif

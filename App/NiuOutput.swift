@@ -4,35 +4,30 @@ import VideoToolbox
 
 /// 小牛 Wi-Fi 投屏：TCP 11119 的 H.264 仪表推流。
 ///
-/// 目前只有 NX 风速 Pro 5 寸（800×480）完成实车验证；其余尺寸只说明该协议能发送，
+/// 目前只有 800×480 完成实车验证；其余尺寸只说明该协议能发送，
 /// 不代表某个机型一定支持。手机加入仪表热点或与仪表同一局域网后，作为 TCP 客户端连接：
 /// - 控制：`05 09` 握手、`05 07` 开始、`05 08` 结束（仪表回 `06 xx`）
 /// - 标准视频：`5A A5` + u16BE 长度 + 13 字节头（`03 05` + 6B 保留 + u24BE 整帧长度
 ///   + u16BE 倒计数分片号）+ H.264 Annex-B + 2B 校验 + `0x96`
-/// - 2025 NX 实验：`5A A5` + u16BE 长度 + `03 05` + u32BE 时间戳 + `4C` + u32BE 整帧长度
+/// - 时间戳＋字节偏移：`5A A5` + u16BE 长度 + `03 05` + u32BE 时间戳 + `4C` + u32BE 整帧长度
 ///   + u32BE 偏移 + H.264 Annex-B + `0x96`（无 CRC、无倒计数）
-/// - 每片数据 ≤ 4096 字节；标准档旧 NX 校验固定 `00 00`，Android 官方预设写 CRC16
+/// - 每片数据 ≤ 4096 字节；倒计数格式可用 CRC16（默认）或 `00 00`
 ///
-/// 编码要求（旧 NX / 兼容档）：H.264 High、无 B 帧、无 AUD、IDR 约 1 秒并重复 SPS/PPS。
-/// VideoToolbox 的 AutoLevel 会选 High@3.0，旧 NX 档在发送前把 SPS 的 level_idc
-/// 改写为 2.2，与官方码流一致；实际单参考帧、≤ 1.2 Mbps 都在 Level 2.2 限制内。
+/// 编码要求：H.264 High、无 B 帧、无 AUD、默认 1 秒 IDR 并重复 SPS/PPS。
+/// VideoToolbox 的等级由预设决定：标准预设优先 High@3.1，超出 Level 3.1
+/// 限制时回落到 High AutoLevel；自定义尺寸使用 High AutoLevel。
 ///
-/// 四个 Android 官方预设（800×336 / 800×480 / 480×192 / 1024×600）改用
-/// 15 FPS、1 Mbps、High@3.1、2 秒 IDR，并保留 VideoToolbox 原始 SPS，不再改写等级。
-/// 2025 NX 实验档同样从 15 FPS / 1 Mbps / High@3.1 / 2 秒开始，只切换分片格式。
-/// 1024×600 等尺寸或用户手动提高帧率后会按需回落到 High AutoLevel。
+/// 四个标准预设（800×336 / 800×480 / 480×192 / 1024×600）默认 60 FPS、固定 6 Mbps。
+/// 关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；标准预设选择只会重置帧率、码率和分片格式。
 ///
 /// 实车反馈长时间/拖动地图后出现马赛克，官方码流只按需发送（平均约 4 FPS，
 /// 动画时约 13 FPS）。这里做了三件事：
-/// 1. 静止画面去重，不再按固定帧率重复编码/发送同一张图（按模式每 1–2 秒补一个关键帧）；
+/// 1. 静止画面去重，不再按固定帧率重复编码/发送同一张图（按关键帧间隔补关键帧）；
 /// 2. 解码队列积压时整条解码链复位并等待 IDR，避免丢帧后参考帧错位造成的花屏；
-/// 3. 帧率、分辨率、码率可在输出设置里调整；旧 NX 默认保留 800×480、60 FPS、6 Mbps。
+/// 3. 帧率、分辨率、码率、关键帧、SPS 声明和校验可在输出设置里独立调整。
 final class NiuOutput: @unchecked Sendable {
     /// 解码队列上限；超过后丢弃到下一个关键帧并重连解码器，保证不破坏参考链。
     static let maximumQueuedFrames = 10
-    /// 旧 NX / 自定义档静止画面最多重复发送的间隔（秒）。1 秒一个 IDR，避免长期只有
-    /// P 帧导致仪表解码器参考漂移；Android 官方预设在 `Session.keepAlive` 里改用 2 秒。
-    static let staticKeepAlive = 1.0
 
     private let queue = DispatchQueue(label: "CarWithin.niu", qos: .userInitiated)
     private var session: Session?
@@ -285,10 +280,11 @@ final class NiuOutput: @unchecked Sendable {
                     Thread.sleep(forTimeInterval: min(pausedUntil - now, 0.02))
                     continue
                 }
-                if settings.autoRefresh != .off,
-                   now - lastAutoRefresh >= Double(settings.autoRefresh.rawValue) {
+                if NiuAutoRefreshSchedule.isDue(rawMilliseconds: settings.autoRefresh.rawValue,
+                                                elapsed: now - lastAutoRefresh) {
                     lastAutoRefresh = now
-                    requestSoftRefresh(pause: settings.autoRefresh.pause, resetSource: false, quiet: true)
+                    // 自动计时刷新不主动停顿；手动刷新仍按原有 pause 行为。
+                    requestSoftRefresh(pause: 0, resetSource: false, quiet: true)
                     continue
                 }
                 if settings.refreshAfterMotion {
@@ -315,18 +311,20 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 if let frame {
                     let packetData: Data
-                    if let level = spsLevel {
-                        packetData = NiuProtocol.patchingLevel(frame.data, level: level)
+                    if let level = settings.spsLevel.levelIDC {
+                        packetData = NiuSPSLevelEditor.patchingLevel(frame.data, level: level)
                     } else {
                         packetData = frame.data
                     }
                     let packets: [Data]
-                    if settings.preset.usesNX2025Framing {
+                    if settings.format == .timestampOffset {
                         // 时间戳每个访问单元只取一次，所有分片共享；先转 UInt64 毫秒再由 builder 截断到 u32。
                         let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
-                        packets = NiuPacketBuilder.nx2025Packets(for: packetData, timestampMilliseconds: timestamp)
+                        packets = NiuPacketBuilder.timestampOffsetPackets(for: packetData,
+                                                                           timestampMilliseconds: timestamp)
                     } else {
-                        packets = NiuPacketBuilder.standardPackets(for: packetData, checksum: usesAndroidPreset)
+                        packets = NiuPacketBuilder.standardPackets(for: packetData,
+                                                                  checksum: settings.checksum == .crc16)
                     }
                     if !packets.isEmpty {
                         if settings.fragmentedWrite {
@@ -365,14 +363,12 @@ final class NiuOutput: @unchecked Sendable {
 
         private var startTime = ProcessInfo.processInfo.systemUptime
 
-        private var usesAndroidPreset: Bool { settings.preset.isAndroidOfficial }
-        /// Android 官方预设和 2025 NX 实验档 2 秒一个 IDR；旧 NX / 自定义继续 1 秒。
-        private var usesTwoSecondKeyframes: Bool { settings.preset.usesTwoSecondKeyframes }
-        private var keyframeInterval: TimeInterval { usesTwoSecondKeyframes ? 2 : 1 }
-        private var keepAlive: TimeInterval { usesTwoSecondKeyframes ? 2 : NiuOutput.staticKeepAlive }
-        /// Android / 2025 NX 预设固定 High@3.1；手动调高帧率或自定义大尺寸超过 Level 3.1 时交给 AutoLevel。
+        /// 关键帧和静止画面补帧都由独立设置决定，默认 1 秒。
+        private var keyframeInterval: TimeInterval { TimeInterval(settings.keyframeInterval.rawValue) }
+        private var keepAlive: TimeInterval { keyframeInterval }
+        /// 标准预设优先 High@3.1；手动调高帧率或大尺寸超过 Level 3.1 时交给 AutoLevel。
         private var encoderProfileLevel: CFString {
-            guard usesTwoSecondKeyframes else { return kVTProfileLevel_H264_High_AutoLevel }
+            guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             let width = settings.resolution.width, height = settings.resolution.height
             let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
             let macroblocksPerSecond = macroblocks * settings.frameRate.rawValue
@@ -380,18 +376,6 @@ final class NiuOutput: @unchecked Sendable {
                 return kVTProfileLevel_H264_High_AutoLevel
             }
             return kVTProfileLevel_H264_High_3_1
-        }
-
-        /// 800×480 在 Level 2.2 下最高约 27 FPS；更高帧率必须声明 Level 3.0，否则
-        /// SPS 与实际 MB/s 不符，部分仪表解码器会直接花屏或拒解。
-        /// 只对旧 NX 档（800×480/720×432/640×384）做这个改写；Android 官方预设和
-        /// 1024×600 等尺寸保留 VideoToolbox 的原始 SPS。
-        private var spsLevel: UInt8? {
-            guard settings.preset == .legacyNX, settings.resolution.isLegacyNXPreset else { return nil }
-            let width = settings.resolution.width, height = settings.resolution.height
-            let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
-            let maxFPSForLevel22 = macroblocks > 0 ? 40_500 / macroblocks : 0
-            return settings.frameRate.rawValue <= maxFPSForLevel22 ? 22 : 30
         }
 
         func append(_ data: Data, keyframe: Bool) {
@@ -505,7 +489,7 @@ final class NiuOutput: @unchecked Sendable {
             guard let image = latest else { return nil }
             let hash = Self.fingerprint(image)
             // 同一张画面不重复编码/发送；但拖动结束刚静止时先补一个 IDR，
-            // 尽快清掉上一帧残留的块效应/马赛克，之后按模式每 1–2 秒保活一次。
+            // 尽快清掉上一帧残留的块效应/马赛克，之后按关键帧间隔补一个 IDR。
             if hash == lastSentHash, now - lastSentAt < keepAlive {
                 if now - lastSentAt < 0.6 || lastSentWasKeyframe {
                     lock.withLock { skippedStatic += 1 }
@@ -519,7 +503,7 @@ final class NiuOutput: @unchecked Sendable {
                     encoder = try H264Encoder(width: resolution.width, height: resolution.height,
                                               fps: settings.frameRate.rawValue, bitrate: settings.bitrate,
                                               profileLevel: encoderProfileLevel,
-                                              keyframeInterval: usesTwoSecondKeyframes ? 2 : 1) { [weak self] result in
+                                              keyframeInterval: settings.keyframeInterval.rawValue) { [weak self] result in
                         guard let self else { return }
                         self.lock.withLock { self.encoded = result }
                     }
@@ -764,8 +748,8 @@ enum NiuFrameRate: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .fps13: CWL("13 FPS（旧 NX）")
-        case .fps15: CWL("15 FPS（Android 官方）")
+        case .fps13: "13 FPS"
+        case .fps15: CWL("15 FPS（小牛 Android 原始参考）")
         default: "\(rawValue) FPS"
         }
     }
@@ -824,7 +808,7 @@ enum NiuBitrate: Int, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .auto: CWL("自动")
-        case .mbps1: CWL("1 Mbps（Android 官方）")
+        case .mbps1: CWL("1 Mbps（小牛 Android 原始参考）")
         default: "\(rawValue) Mbps"
         }
     }
@@ -856,22 +840,14 @@ enum NiuAutoRefresh: Int, CaseIterable, Sendable {
         guard self != .off else { return CWL("关闭") }
         return String(format: "%g 秒", Double(rawValue) / 1000)
     }
-
-    /// 高频档不能暂停 1 秒，否则 1 秒刷新会变成一直在暂停。
-    var pause: TimeInterval {
-        guard rawValue > 0 else { return 0 }
-        let interval = Double(rawValue) / 1000
-        if interval <= 1.0 { return 0 }
-        return min(1.0, interval * 0.2)
-    }
 }
 
 struct NiuVideoSettings: Equatable {
-    // 全新安装对齐 2024 NXT Hyper：先试 Android 官方 800×336 / 15 FPS / 1 Mbps。
-    var frameRate: NiuFrameRate = .fps15
+    // 全新安装对齐四个标准预设：800×336 / 60 FPS / 固定 6 Mbps。
+    var frameRate: NiuFrameRate = .fps60
     var resolution: NiuResolution = .w336
     var quality: NiuQuality = .extreme
-    var bitrateLimit: NiuBitrate = .mbps1
+    var bitrateLimit: NiuBitrate = .mbps6
     var sourceFrameRate: NiuSourceFrameRate = .fps60
     /// true = 每个 4096 字节分片单独 write 并间隔；false = 整帧一次 write。
     var fragmentedWrite = true
@@ -880,8 +856,16 @@ struct NiuVideoSettings: Equatable {
     var autoRefresh: NiuAutoRefresh = .ms3000
     /// 拖动/大幅变化结束后立即做一次内部刷新。
     var refreshAfterMotion = true
-    /// 四个 Android 官方尺寸 / 旧 NX / 自定义分开保存，决定 SPS 改写、关键帧间隔和边距分组。
+    /// 四个标准尺寸与自定义分开保存；只决定尺寸和编码器等级，不联动其他设置。
     var preset: NiuPreset = .nxtHyper336
+    /// 全部预设默认 1 秒；与帧率、码率、校验、SPS 声明互不影响。
+    var keyframeInterval: NiuKeyframeInterval = .second1
+    /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。
+    var spsLevel: NiuSPSLevel = .auto
+    /// 分片线上格式；与分辨率、预设、校验设置相互独立。
+    var format: NiuFragmentFormat = .countdown
+    /// 标准分片尾部 2 字节；时间戳＋字节偏移格式没有校验字段。
+    var checksum: NiuFragmentChecksum = .crc16
 
     private static let frameRateKey = "niuVideo.frameRate"
     private static let qualityKey = "niuVideo.quality"
@@ -893,10 +877,15 @@ struct NiuVideoSettings: Equatable {
     private static let legacyAutoRefreshKey = "niuVideo.autoRefresh"
     private static let refreshAfterMotionKey = "niuVideo.refreshAfterMotion"
     private static let recommendedDefaultsKey = "niuVideo.recommendedDefaults.1_5_31"
+    private static let keyframeIntervalKey = "niuVideo.keyframeInterval"
+    private static let spsLevelKey = "niuVideo.spsLevel"
+    private static let checksumKey = "niuVideo.fragmentChecksum"
+    private static let independentDefaultsKey = "niuVideo.independentDefaults.1_5_32"
     private static let knownKeys = [
         NiuPresetStore.key, "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
-        autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey
+        autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
+        keyframeIntervalKey, spsLevelKey, NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
     ]
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
@@ -908,10 +897,19 @@ struct NiuVideoSettings: Equatable {
         }
         var settings = NiuVideoSettings()
         let storedResolution = NiuResolution.load(defaults: defaults)
-        settings.preset = NiuPresetStore.load(defaults: defaults, resolution: storedResolution)
-        settings.resolution = settings.preset.resolution ?? storedResolution
-        // 旧存档缺少某个键时，继续按旧 NX 的默认值补，而不是跳到 Android 预设。
-        if !settings.preset.usesTwoSecondKeyframes {
+        let presetLoad = NiuPresetStore.loadResult(defaults: defaults, resolution: storedResolution)
+        settings.preset = presetLoad.preset
+        if presetLoad.migratedFromTimestampExperimental {
+            settings.resolution = .w800
+        } else {
+            settings.resolution = settings.preset.resolution ?? storedResolution
+        }
+        // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，自定义沿用 60 FPS / 6 Mbps。
+        // 已保存的显式选择随后覆盖。
+        if let presetDefaults = settings.preset.standardVideoDefaults {
+            settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
+            settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
+        } else {
             settings.frameRate = .fps60
             settings.bitrateLimit = .mbps6
         }
@@ -921,6 +919,11 @@ struct NiuVideoSettings: Equatable {
            let quality = NiuQuality(rawValue: defaults.integer(forKey: qualityKey)) { settings.quality = quality }
         if defaults.object(forKey: bitrateKey) != nil,
            let bitrate = NiuBitrate(rawValue: defaults.integer(forKey: bitrateKey)) { settings.bitrateLimit = bitrate }
+        // 旧 2025 实验档迁移到自定义 800×480：缺少帧率/码率时沿用该档的 15 FPS / 1 Mbps。
+        if presetLoad.migratedFromTimestampExperimental {
+            if defaults.object(forKey: frameRateKey) == nil { settings.frameRate = .fps15 }
+            if defaults.object(forKey: bitrateKey) == nil { settings.bitrateLimit = .mbps1 }
+        }
         if defaults.object(forKey: sourceFrameRateKey) != nil,
            let source = NiuSourceFrameRate(rawValue: defaults.integer(forKey: sourceFrameRateKey)) { settings.sourceFrameRate = source }
         if defaults.object(forKey: fragmentedWriteKey) != nil {
@@ -940,6 +943,51 @@ struct NiuVideoSettings: Equatable {
             let seconds = defaults.integer(forKey: legacyAutoRefreshKey)
             if seconds > 0, let refresh = NiuAutoRefresh(rawValue: seconds * 1000) { settings.autoRefresh = refresh }
         }
+        // 独立设置：显式存档优先，缺失时用默认值（1 秒 / 自动 / CRC16 / 倒计数）。
+        if defaults.object(forKey: keyframeIntervalKey) != nil,
+           let interval = NiuKeyframeInterval(rawValue: defaults.integer(forKey: keyframeIntervalKey)) {
+            settings.keyframeInterval = interval
+        }
+        if defaults.object(forKey: spsLevelKey) != nil,
+           let level = NiuSPSLevel(rawValue: defaults.integer(forKey: spsLevelKey)) {
+            settings.spsLevel = level
+        }
+        settings.format = NiuFragmentFormatStore.load(defaults: defaults)
+        if defaults.object(forKey: checksumKey) != nil,
+           let checksum = NiuFragmentChecksum(rawValue: defaults.integer(forKey: checksumKey)) {
+            settings.checksum = checksum
+        }
+        // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
+        let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
+        if presetLoad.migratedFromLegacyNX {
+            if defaults.object(forKey: checksumKey) == nil { settings.checksum = .zero }
+            if defaults.object(forKey: spsLevelKey) == nil {
+                if settings.resolution.isLegacyNXPreset {
+                    settings.spsLevel = NiuSPSLevel.legacyInitialLevel(width: settings.resolution.width,
+                                                                       height: settings.resolution.height,
+                                                                       frameRate: settings.frameRate.rawValue)
+                } else {
+                    settings.spsLevel = .auto
+                }
+            }
+            DisplayViewArea.migrateLegacyNIUMargins(to: settings.resolution, defaults: defaults)
+        } else if isFirstIndependentLoad, settings.preset == .custom,
+                  !presetLoad.migratedFromTimestampExperimental,
+                  defaults.object(forKey: checksumKey) == nil {
+            // 1.5.31 的自定义尺寸一直写 00 00 校验；升级时保留该行为作为初始值。
+            // 时间戳实验档迁移不适用：首次切回倒计数应保持默认 CRC16。
+            settings.checksum = .zero
+        }
+        // 旧 2025 实验档迁移：固定 800×480、时间戳＋字节偏移格式，并复制实验档边距。
+        if presetLoad.migratedFromTimestampExperimental {
+            if defaults.object(forKey: NiuFragmentFormatStore.key) == nil {
+                settings.format = .timestampOffset
+            }
+            DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
+        }
+        if isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+            settings.save(defaults: defaults)
+        }
         return settings
     }
 
@@ -954,6 +1002,11 @@ struct NiuVideoSettings: Equatable {
         defaults.set(fragmentDelayMs, forKey: Self.fragmentDelayKey)
         defaults.set(autoRefresh.rawValue, forKey: Self.autoRefreshMillisecondsKey)
         defaults.set(refreshAfterMotion, forKey: Self.refreshAfterMotionKey)
+        defaults.set(keyframeInterval.rawValue, forKey: Self.keyframeIntervalKey)
+        defaults.set(spsLevel.rawValue, forKey: Self.spsLevelKey)
+        NiuFragmentFormatStore.save(format, defaults: defaults)
+        defaults.set(checksum.rawValue, forKey: Self.checksumKey)
+        defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
     }
 
@@ -971,30 +1024,4 @@ enum NiuProtocol {
     static let handshake = Data([0x5a, 0xa5, 0x00, 0x0a, 0x05, 0x09, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1c, 0xd3, 0x96])
     static let start = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x07, 0x00, 0x34, 0x68, 0x96])
     static let end = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x08, 0x00, 0x60, 0xb2, 0x96])
-
-    /// VideoToolbox 输出 High@自动等级；旧 NX 档按分辨率×帧率改写 SPS level_idc
-    /// （≤27 FPS 用 2.2，更高用 3.0），其他尺寸不调用这里。
-    static func patchingLevel(_ accessUnit: Data, level: UInt8) -> Data {
-        guard let units = try? AnnexB.units(in: accessUnit) else { return accessUnit }
-        var changed = false
-        var patched: [Data] = []
-        patched.reserveCapacity(units.count)
-        for unit in units {
-            guard unit.count >= 4, unit[0] & 0x1f == 7, unit[3] != level else {
-                patched.append(unit)
-                continue
-            }
-            var copy = unit
-            copy[3] = level
-            patched.append(copy)
-            changed = true
-        }
-        guard changed else { return accessUnit }
-        var result = Data()
-        for unit in patched {
-            result.append(contentsOf: [0, 0, 0, 1])
-            result.append(unit)
-        }
-        return result
-    }
 }

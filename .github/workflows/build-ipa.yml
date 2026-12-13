@@ -32,6 +32,18 @@ jobs:
           xcodebuild -version
           echo "XCODE_VERSION=$(xcodebuild -version | head -n 1)" >> "$GITHUB_ENV"
 
+      - name: Run NIU display smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            Sources/TDSCarKitCore/Localization.swift \
+            App/DisplayViewArea.swift \
+            App/NiuBluetoothSettings.swift \
+            Tools/NiuDisplaySmoke.swift \
+            -o "$RUNNER_TEMP/niu-display-smoke"
+          "$RUNNER_TEMP/niu-display-smoke"
+
       - name: Build unsigned app
         shell: bash
         run: |

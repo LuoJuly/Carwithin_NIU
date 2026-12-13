@@ -1,11 +1,12 @@
 import Foundation
 
-/// Pure settings checks for NIU Wi-Fi sizing and saved display margins.
+/// Pure settings checks for NIU Wi-Fi sizing, saved display margins, preset video defaults,
+/// fragment formats and the auto-refresh millisecond-to-second schedule.
 ///
 /// macOS run command (no app target, no third-party dependencies):
-///   swiftc -swift-version 5 Sources/TDSCarKitCore/Localization.swift \
-///     App/DisplayViewArea.swift Tools/NiuDisplaySmoke.swift -o /tmp/niu-display-smoke
-///   /tmp/niu-display-smoke
+///   swiftc -parse-as-library -swift-version 5 Sources/TDSCarKitCore/Localization.swift \
+///     App/DisplayViewArea.swift Tools/NiuDisplaySmoke.swift -o "$RUNNER_TEMP/niu-display-smoke"
+///   "$RUNNER_TEMP/niu-display-smoke"
 @main
 struct NiuDisplaySmoke {
     static func main() {
@@ -18,12 +19,18 @@ struct NiuDisplaySmoke {
         validationBounds()
         sourceCanvas()
         presets(defaults)
+        presetDefaults()
+        independentSettings(defaults)
+        bluetoothServiceIdentification()
+        bluetoothSettings()
+        spsEditing()
+        autoRefreshSchedule()
         packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: legacy width-only, presets/mode, packet lengths/CRC/NX2025, source canvas and margins")
+        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping and 16 BLE settings, auto-refresh seconds, both wire formats and margins")
     }
 
-    /// Old versions wrote only `niuVideo.width`; the three NX presets must survive, anything else falls back.
+    /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
     private static func resolutionPersistence(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         defaults.set(800, forKey: "niuVideo.width")
@@ -110,7 +117,7 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution(width: 0, height: 0).sourceCanvas == (0, 0))
     }
 
-    /// Four Android official presets must stay in the documented order, map to their sending size,
+    /// Four standard presets must stay in the documented order, map to their sending size,
     /// keep a 960×384 CarPlay source for 480×192, and persist the selected mode.
     private static func presets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
@@ -133,27 +140,276 @@ struct NiuDisplaySmoke {
             precondition(NiuPresetStore.load(defaults: defaults, resolution: .w192) == preset,
                          "\(preset) must not depend on the stored size after reload")
         }
-        precondition(NiuPreset.legacyNX.resolution == nil)
         precondition(NiuPreset.custom.resolution == nil)
-        precondition(NiuPreset.experimentalCases == [.nx2025Experimental])
-        precondition(!NiuPreset.nx2025Experimental.isAndroidOfficial)
-        precondition(NiuPreset.nx2025Experimental.usesNX2025Framing)
-        precondition(NiuPreset.nx2025Experimental.usesTwoSecondKeyframes)
-        precondition(NiuPreset.nx2025Experimental.resolution == .w800)
-        precondition(NiuPreset.nx2025Experimental.viewAreaVariant(resolution: .w800)
-                     != NiuPreset.niuOS800x480.viewAreaVariant(resolution: .w800))
-        NiuPresetStore.save(.nx2025Experimental, defaults: defaults)
-        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == .nx2025Experimental)
+        precondition(NiuPreset.custom.viewAreaVariant(resolution: .w800) == Optional("800x480"))
 
-        // Old installs without a mode key infer legacy NX for 800×480/720×432/640×384, custom otherwise.
+        // Old 2025 experiment key migrates to custom 800×480 with timestamp format.
+        defaults.set(NiuPresetStore.timestampExperimentalValue, forKey: NiuPresetStore.key)
+        let experimental = NiuPresetStore.loadResult(defaults: defaults, resolution: .w800)
+        precondition(experimental.preset == .custom && experimental.migratedFromTimestampExperimental)
+        precondition(!experimental.migratedFromLegacyNX)
+        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.custom.rawValue)
+
+        // Old `legacy.nx` and old sizeless mode keys migrate to custom without changing the size.
+        defaults.set(NiuPresetStore.legacyValue, forKey: NiuPresetStore.key)
+        let legacyValue = NiuPresetStore.loadResult(defaults: defaults, resolution: .w800)
+        precondition(legacyValue.preset == .custom && legacyValue.migratedFromLegacyNX)
+        precondition(!legacyValue.migratedFromTimestampExperimental)
+        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.custom.rawValue)
+
+        // Old installs without a mode key: 800×480/720×432/640×384 were NX; other sizes were custom.
         defaults.removeObject(forKey: NiuPresetStore.key)
-        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == .legacyNX)
+        let inferredLegacy = NiuPresetStore.loadResult(defaults: defaults, resolution: .w800)
+        precondition(inferredLegacy.preset == .custom && inferredLegacy.migratedFromLegacyNX)
         defaults.removeObject(forKey: NiuPresetStore.key)
-        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w720) == .legacyNX)
+        let inferredOther = NiuPresetStore.loadResult(defaults: defaults, resolution: .w1024)
+        precondition(inferredOther.preset == .custom && !inferredOther.migratedFromLegacyNX)
         defaults.removeObject(forKey: NiuPresetStore.key)
-        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w1024) == .custom)
-        defaults.removeObject(forKey: NiuPresetStore.key)
-        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w192) == .custom)
+        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w720) == .custom)
+    }
+
+    /// Fresh installs and explicit taps on the four standard sizes apply 60 FPS / fixed 6 Mbps.
+    /// Custom sizes keep the saved choices.
+    private static func presetDefaults() {
+        precondition(NiuPreset.androidCases.count == 4)
+        for preset in NiuPreset.androidCases {
+            precondition(preset.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6),
+                         "\(preset) must default to 60 FPS / 6 Mbps")
+        }
+        precondition(NiuPreset.custom.standardVideoDefaults == nil)
+    }
+
+    /// Keyframe, fragment format, checksum and SPS declaration are independent settings with defaults.
+    private static func independentSettings(_ defaults: UserDefaults) {
+        precondition(NiuKeyframeInterval.allCases.map(\.rawValue) == [1, 2])
+        precondition(NiuKeyframeInterval.second1.rawValue == 1, "all presets default to a 1 s keyframe")
+        precondition(NiuFragmentFormat.allCases.map(\.rawValue) == [0, 1])
+        precondition(NiuFragmentFormat.countdown.rawValue == 0, "countdown is the default format")
+        precondition(NiuFragmentFormat.timestampOffset.rawValue == 1)
+        precondition(NiuFragmentFormat.countdown != .timestampOffset)
+        defaults.removeObject(forKey: NiuFragmentFormatStore.key)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .countdown)
+        NiuFragmentFormatStore.save(.timestampOffset, defaults: defaults)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .timestampOffset)
+        NiuFragmentFormatStore.save(.countdown, defaults: defaults)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .countdown)
+        precondition(NiuFragmentChecksum.allCases.map(\.rawValue) == [1, 0])
+        precondition(NiuFragmentChecksum.crc16.rawValue == 1, "CRC16 is the default checksum")
+        precondition(NiuSPSLevel.allCases.map(\.rawValue) == [0, 22, 30, 31, 32, 40, 42])
+        precondition(NiuSPSLevel.auto.levelIDC == nil)
+        precondition(NiuSPSLevel.level22.levelIDC == 22)
+        precondition(NiuSPSLevel.level31.levelIDC == 31)
+        precondition(NiuSPSLevel.level42.levelIDC == 42)
+        // Legacy NX migration variants: ≤27 FPS declared 2.2, faster declared 3.0.
+        precondition(NiuSPSLevel.legacyInitialLevel(width: 800, height: 480, frameRate: 20) == .level22)
+        precondition(NiuSPSLevel.legacyInitialLevel(width: 800, height: 480, frameRate: 60) == .level30)
+        precondition(NiuSPSLevel.legacyInitialLevel(width: 640, height: 384, frameRate: 30) == .level22)
+        precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
+    }
+
+    /// Exact NIU service UUIDs map to protocol versions; HID/name/wrong suffix must not match.
+    private static func bluetoothServiceIdentification() {
+        let prefix = "8ec94e30-f315-4f60-9fb8-838830da"
+        let v10 = NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea50"])
+        precondition(v10?.protocolVersion == 10)
+        precondition(v10?.serviceUUID == "\(prefix)ea50")
+        let expectedV10Characteristics: [String] = [
+            "8ec94e31-f315-4f60-9fb8-838830daea50",
+            "8ec94e32-f315-4f60-9fb8-838830daea50"
+        ]
+        precondition((v10?.characteristicUUIDs ?? []) == expectedV10Characteristics)
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea51"])?.protocolVersion == 20)
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea52"])?.protocolVersion == 21)
+        let expectedV21Characteristics: [String] = [
+            "8ec94e31-f315-4f60-9fb8-838830daea52",
+            "8ec94e32-f315-4f60-9fb8-838830daea52"
+        ]
+        precondition((NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea52"])?.characteristicUUIDs ?? [])
+                     == expectedV21Characteristics)
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: [
+            "\(prefix)ea52", "\(prefix)ea51", "\(prefix)ea50"
+        ])?.protocolVersion == 10, "service priority must be 10 → 20 → 21")
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)EA50".uppercased()])?.protocolVersion == 10)
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["00001812-0000-1000-8000-00805f9b34fb"]) == nil,
+                     "HID alone must not identify NIU")
+        precondition(NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea53"]) == nil,
+                     "wrong service suffix must not match")
+
+        guard let match = v10 else { preconditionFailure("missing v10 match") }
+        precondition(NiuBluetoothServiceIdentifier.pairStatus(for: match, characteristicUUIDs: nil) == .notChecked)
+        precondition(NiuBluetoothServiceIdentifier.pairStatus(
+            for: match, characteristicUUIDs: match.characteristicUUIDs
+        ) == .complete)
+        precondition(NiuBluetoothServiceIdentifier.pairStatus(
+            for: match, characteristicUUIDs: match.characteristicUUIDs.map { $0.uppercased() }
+        ) == .complete)
+        precondition(NiuBluetoothServiceIdentifier.pairStatus(
+            for: match, characteristicUUIDs: [match.characteristicUUIDs[0]]
+        ) == .missing)
+        precondition(NiuBluetoothServiceIdentifier.pairStatus(
+            for: match, characteristicUUIDs: [
+                match.characteristicUUIDs[0],
+                "8ec94e32-f315-4f60-9fb8-838830daea51"
+            ]
+        ) == .missing, "wrong characteristic suffix must be missing")
+    }
+
+    /// Persistent BLE settings: defaults, ranges, independent fields and preview estimates.
+    private static func bluetoothSettings() {
+        let base = NiuBluetoothSettings()
+        precondition(base.scanDurationSeconds == 12)
+        precondition(base.connectTimeoutSeconds == 12)
+        precondition(base.discoveryTimeoutSeconds == 8)
+        precondition(base.maximumDevices == 40)
+        precondition(base.jpegWidth == 345)
+        precondition(base.jpegHeight == 255)
+        precondition(base.firstJPEGQuality == 50)
+        precondition(base.subsequentJPEGQuality == 70)
+        precondition(base.minimumImageLength == 2048)
+        precondition(base.slowRefreshMilliseconds == 2000)
+        precondition(base.fastRefreshMilliseconds == 3000)
+        precondition(base.busyTimeoutMilliseconds == 4000)
+        precondition(base.protocolVersion == .auto)
+        precondition(base.mtu == 100)
+        precondition(base.payloadLimit == 0)
+        precondition(base.ackGroupSize == 30)
+        precondition(base.validate().isValid)
+        precondition(base.protocolMTUBudget(protocolVersion: 21) == 82)
+        precondition(base.effectivePayloadLimit(detectedVersion: nil) == 82)
+        precondition(base.resolvedProtocolVersion(detectedVersion: 20) == 20)
+        precondition(base.protocolVersionDescription(detectedVersion: nil) == "自动（示例 21）")
+
+        var manual = base
+        manual.protocolVersion = .v10
+        precondition(manual.resolvedProtocolVersion(detectedVersion: 21) == 10)
+        precondition(manual.protocolVersionDescription(detectedVersion: 21) == "手动 10")
+
+        var smallMTU = manual
+        smallMTU.mtu = 23
+        smallMTU.protocolVersion = .v21
+        precondition(smallMTU.protocolMTUBudget(protocolVersion: 21) == 8)
+        precondition(smallMTU.effectivePayloadLimit(detectedVersion: nil) == 8)
+        smallMTU.payloadLimit = 100
+        precondition(smallMTU.effectivePayloadLimit(detectedVersion: nil) == 8,
+                     "manual payload must be capped by protocol/MTU budget")
+        precondition(smallMTU.payloadLimit == 100, "manual payload must not be overwritten")
+        manual.protocolVersion = .v21
+        manual.mtu = 517
+        manual.payloadLimit = 506
+        precondition(manual.protocolMTUBudget(protocolVersion: 21) == 499)
+        precondition(manual.effectivePayloadLimit(detectedVersion: nil) == 499)
+        manual.payloadLimit = 20
+        precondition(manual.effectivePayloadLimit(detectedVersion: nil) == 20)
+
+        let estimate = base.previewEstimate(byteCount: 30 * 82, detectedVersion: nil)
+        precondition(estimate.chunkCount == 30 && estimate.ackGroupCount == 1)
+        precondition(base.previewEstimate(byteCount: 30 * 82 + 1, detectedVersion: nil).ackGroupCount == 2)
+        precondition(base.previewEstimate(byteCount: 61 * 82, detectedVersion: nil).ackGroupCount == 3)
+        precondition(estimate.metadataByteCount == 12)
+        precondition(estimate.slowRefreshMilliseconds == 2000)
+        precondition(estimate.fastRefreshMilliseconds == 3000)
+        precondition(estimate.busyTimeoutMilliseconds == 4000)
+        precondition(base.previewEstimate(byteCount: 2047, detectedVersion: nil).isSkipped)
+        precondition(!base.previewEstimate(byteCount: 2048, detectedVersion: nil).isSkipped)
+
+        // Every numeric field is independent.
+        for field in NiuBluetoothSettings.numericFields {
+            var changed = base
+            let newValue = field == .payloadLimit ? 100 : (field.range?.lowerBound ?? 0)
+            changed.setValue(newValue, for: field)
+            precondition(changed.value(for: field) == newValue)
+            for other in NiuBluetoothSettings.numericFields where other != field {
+                precondition(changed.value(for: other) == base.value(for: other))
+            }
+        }
+        var protocolChanged = base
+        protocolChanged.protocolVersion = .v20
+        for field in NiuBluetoothSettings.numericFields {
+            precondition(protocolChanged.value(for: field) == base.value(for: field))
+        }
+
+        var invalid = base
+        invalid.scanDurationSeconds = 2
+        invalid.jpegWidth = 63
+        invalid.firstJPEGQuality = 0
+        invalid.mtu = 22
+        invalid.payloadLimit = 507
+        invalid.ackGroupSize = 0
+        let validation = invalid.validate()
+        precondition(!validation.isValid)
+        precondition(validation.error(for: .scanDuration) != nil)
+        precondition(validation.error(for: .jpegWidth) != nil)
+        precondition(validation.error(for: .payloadLimit) != nil)
+        precondition(validation.error(for: .ackGroupSize) != nil)
+
+        var customized = base
+        customized.scanDurationSeconds = 30
+        customized.connectTimeoutSeconds = 20
+        customized.discoveryTimeoutSeconds = 15
+        customized.maximumDevices = 80
+        customized.jpegWidth = 640
+        customized.jpegHeight = 480
+        customized.firstJPEGQuality = 40
+        customized.subsequentJPEGQuality = 85
+        customized.minimumImageLength = 4096
+        customized.slowRefreshMilliseconds = 1500
+        customized.fastRefreshMilliseconds = 2500
+        customized.busyTimeoutMilliseconds = 5000
+        customized.protocolVersion = .v20
+        customized.mtu = 185
+        customized.payloadLimit = 150
+        customized.ackGroupSize = 21
+        let suite = "CarWithin.NiuBluetoothSettingsSmoke"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("settings defaults") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        customized.save(defaults: defaults)
+        precondition(NiuBluetoothSettings.load(defaults: defaults) == customized)
+        defaults.set("bad", forKey: NiuBluetoothSettings.key(for: .scanDuration))
+        defaults.set(1000, forKey: NiuBluetoothSettings.key(for: .connectTimeout))
+        defaults.set(507, forKey: NiuBluetoothSettings.key(for: .payloadLimit))
+        defaults.set(999, forKey: NiuBluetoothSettings.key(for: .protocolVersion))
+        let restored = NiuBluetoothSettings.load(defaults: defaults)
+        precondition(restored.scanDurationSeconds == 12)
+        precondition(restored.connectTimeoutSeconds == 12)
+        precondition(restored.payloadLimit == 0)
+        precondition(restored.protocolVersion == .auto)
+    }
+
+    /// Manual SPS declaration changes only level_idc; auto and already-matching levels return the input.
+    private static func spsEditing() {
+        let accessUnit = hexBytes("000000016764002a0000000165aabb")
+        precondition(NiuSPSLevelEditor.patchingLevel(accessUnit, level: 31)
+                     == hexBytes("000000016764001f0000000165aabb"),
+                     "SPS level_idc must be the only edited byte")
+        precondition(NiuSPSLevelEditor.patchingLevel(accessUnit, level: nil) == accessUnit,
+                     "auto must keep the original SPS")
+        precondition(NiuSPSLevelEditor.patchingLevel(accessUnit, level: 42) == accessUnit,
+                     "matching level must keep the original access unit")
+        precondition(NiuSPSLevelEditor.patchingLevel(hexBytes("0000016742001f00000165aa"), level: 30)
+                     == hexBytes("0000016742001e00000165aa"),
+                     "3-byte start codes must be preserved while patching level_idc")
+        precondition(NiuSPSLevelEditor.patchingLevel(hexBytes("000000016764002a0000000165aabb00ff"), level: 31)
+                     == hexBytes("000000016764001f0000000165aabb00ff"),
+                     "trailing data must be preserved byte-for-byte")
+        let idrOnly = hexBytes("00000001658888")
+        precondition(NiuSPSLevelEditor.patchingLevel(idrOnly, level: 31) == idrOnly,
+                     "non-SPS access units must stay unchanged")
+    }
+
+    /// `NiuAutoRefresh` stores milliseconds while the pump compares systemUptime seconds.
+    private static func autoRefreshSchedule() {
+        precondition(!NiuAutoRefreshSchedule.isDue(rawMilliseconds: 3000, elapsed: 2.999),
+                     "3 s refresh must not fire just before 3 s")
+        precondition(NiuAutoRefreshSchedule.isDue(rawMilliseconds: 3000, elapsed: 3),
+                     "3 s refresh must fire at 3 s")
+        precondition(!NiuAutoRefreshSchedule.isDue(rawMilliseconds: 200, elapsed: 0.199),
+                     "200 ms refresh must not fire at 199 ms")
+        precondition(NiuAutoRefreshSchedule.isDue(rawMilliseconds: 200, elapsed: 0.2),
+                     "200 ms refresh must fire at 200 ms")
+        precondition(NiuAutoRefreshSchedule.isDue(rawMilliseconds: 200, elapsed: 5))
+        precondition(!NiuAutoRefreshSchedule.isDue(rawMilliseconds: 0, elapsed: 3600),
+                     "disabled refresh must never fire")
     }
 
     private static func packetVectors() {
@@ -165,9 +421,9 @@ struct NiuDisplaySmoke {
         precondition(uint16(standard[0], at: 2) == 21)
         precondition(standard[0].count == 4 + 21)
 
-        let legacy = NiuPacketBuilder.standardPackets(for: accessUnit, checksum: false)
-        precondition(legacy[0] == hexBytes("5aa50015030500000000000000000500000000000165000096"),
-                     "legacy trailer must stay 00 00 96")
+        let zeroChecksum = NiuPacketBuilder.standardPackets(for: accessUnit, checksum: false)
+        precondition(zeroChecksum[0] == hexBytes("5aa50015030500000000000000000500000000000165000096"),
+                     "00 00 trailer must stay 00 00 96")
 
         var slicedBase = Data([0xee])
         slicedBase.append(contentsOf: accessUnit)
@@ -193,24 +449,24 @@ struct NiuDisplaySmoke {
         precondition(uint16(standard4097[1], at: 2) == 17)
         precondition(standard4097.allSatisfy { $0.count == 4 + Int(uint16($0, at: 2)) })
 
-        let nx = NiuPacketBuilder.nx2025Packets(for: accessUnit, timestampMilliseconds: 0x1234_5678)
+        let nx = NiuPacketBuilder.timestampOffsetPackets(for: accessUnit, timestampMilliseconds: 0x1234_5678)
         precondition(nx.count == 1)
         precondition(nx[0] == hexBytes("5aa500150305123456784c0000000500000000000000016596"),
-                     "2025 NX packet vector mismatch")
+                     "timestamp＋offset packet vector mismatch")
         precondition(uint16(nx[0], at: 2) == 21)
         precondition(nx[0].count == 4 + 21)
 
-        let truncated = NiuPacketBuilder.nx2025Packets(for: accessUnit, timestampMilliseconds: 0x1_0000_0001)
+        let truncated = NiuPacketBuilder.timestampOffsetPackets(for: accessUnit, timestampMilliseconds: 0x1_0000_0001)
         precondition(uint32(truncated[0], at: 6) == 1, "timestamp must truncate to low 32 bits")
 
-        let nx4096 = NiuPacketBuilder.nx2025Packets(for: Data(repeating: 0x5a, count: 4096),
+        let nx4096 = NiuPacketBuilder.timestampOffsetPackets(for: Data(repeating: 0x5a, count: 4096),
                                                     timestampMilliseconds: 0x1_0000_0001)
         precondition(nx4096.count == 1)
         precondition(uint32(nx4096[0], at: 6) == 1)
         precondition(uint16(nx4096[0], at: 2) == 4112)
         precondition(nx4096[0].count == 4 + 4112)
 
-        let nx4097 = NiuPacketBuilder.nx2025Packets(for: Data(repeating: 0x5a, count: 4097),
+        let nx4097 = NiuPacketBuilder.timestampOffsetPackets(for: Data(repeating: 0x5a, count: 4097),
                                                     timestampMilliseconds: 0x1_2345_6789)
         precondition(nx4097.count == 2)
         precondition(uint32(nx4097[0], at: 6) == 0x2345_6789)
@@ -252,22 +508,43 @@ struct NiuDisplaySmoke {
 
     private static func margins(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        // Android official presets default to full screen and never inherit the legacy 48 px top margin.
-        for instrument in ["800x336", "800x480", "480x192", "1024x600"] {
+        // Standard presets default to full screen and never inherit the legacy 48 px top margin.
+        for instrument in ["800x336", "800x480", "480x192", "1024x600", "720x432", "640x384"] {
             precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == .full,
                          "\(instrument) must default to full screen")
         }
-        // First legacy NX load applies the verified 48 px top margin once.
-        precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
-        precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
+        // NIU no longer has an output-wide margin; remaining nil-instrument loads are full.
+        precondition(DisplayViewArea.load(output: 63, defaults: defaults) == .full)
 
-        // Non-legacy NIU sizes are stored separately and default to full screen.
+        // Legacy NX migration copies the old output-wide margins (or the old 48 px default) to the size key.
+        defaults.set([0, 0, 48, 0], forKey: "carPlayViewArea.63")
+        DisplayViewArea.migrateLegacyNIUMargins(to: .w800, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: "800x480", defaults: defaults) == DisplayViewArea(top: 48))
+        DisplayViewArea(top: 10).save(output: 63, instrument: "800x480", defaults: defaults)
+        DisplayViewArea.migrateLegacyNIUMargins(to: .w800, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: "800x480", defaults: defaults) == DisplayViewArea(top: 10),
+                     "an existing size-specific margin must win over migration")
+        defaults.removeObject(forKey: "carPlayViewArea.63")
+        defaults.removeObject(forKey: "carPlayViewArea.63.720x432")
+        DisplayViewArea.migrateLegacyNIUMargins(to: .w720, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: "720x432", defaults: defaults) == DisplayViewArea(top: 48),
+                     "missing old margins must migrate the former 48 px default")
+
+        // Old timestamp-format experimental margins migrate to the 800×480 size key; existing size wins.
+        defaults.set([0, 0, 20, 0], forKey: "carPlayViewArea.63.experimental.nx2025.800x480")
+        defaults.removeObject(forKey: "carPlayViewArea.63.800x480")
+        DisplayViewArea.migrateTimestampExperimentalMargins(to: .w800, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: "800x480", defaults: defaults) == DisplayViewArea(top: 20))
+        DisplayViewArea(top: 12).save(output: 63, instrument: "800x480", defaults: defaults)
+        DisplayViewArea.migrateTimestampExperimentalMargins(to: .w800, defaults: defaults)
+        precondition(DisplayViewArea.load(output: 63, instrument: "800x480", defaults: defaults) == DisplayViewArea(top: 12),
+                     "an existing 800×480 margin must win over experimental migration")
+
+        // NIU sizes are stored separately and default to full screen.
         let instrument = "480x272"
         precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == .full)
         DisplayViewArea(top: 8, bottom: 4).save(output: 63, instrument: instrument, defaults: defaults)
         precondition(DisplayViewArea.load(output: 63, instrument: instrument, defaults: defaults) == DisplayViewArea(top: 8, bottom: 4))
-        // The legacy NX margins are untouched by a size-specific save.
-        precondition(DisplayViewArea.load(output: 63, defaults: defaults) == DisplayViewArea(top: 48))
 
         // Restoring the size-specific area to full removes its key and reloads as full.
         DisplayViewArea.full.save(output: 63, instrument: instrument, defaults: defaults)

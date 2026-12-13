@@ -38,35 +38,24 @@ struct DisplayViewArea: Equatable {
     private static let kove800XHardOutputID = 46
     // 春风 800NK Advanced 的仪表顶部栏约盖住 22 px。
     private static let cfmoto800NKAdvancedOutputID = 67
-    // 小牛 Wi-Fi 投屏（63）：仅旧 NX 模式沿用 NX 风速 Pro 5 寸顶部状态栏 48 px 默认边距。
+    // 小牛 Wi-Fi 投屏（63）。旧版曾按输出保存默认 48 px 边距，迁移时按尺寸复制。
     private static let niuOutputID = 63
-    private static let niuDefaultAppliedKey = "carPlayViewArea.niuTop48.1_5_31"
 
     /// `instrument` 区分同一输出的不同仪表/画面尺寸，留空表示沿用按输出保存的边距。
     private static func key(_ output: Int, instrument: String?) -> String {
         "carPlayViewArea.\(output)" + (instrument.map { "." + $0 } ?? "")
     }
 
-    /// 出厂默认显示区域；用户保存过的值优先。
-    /// Android 官方 NIU 预设按画面尺寸传入 instrument，默认全屏；旧 NX 留空且默认上 48 px。
+    /// 出厂默认显示区域；用户保存过的值优先。NIU 各尺寸默认全屏。
     private static func defaultArea(output: Int, instrument: String? = nil) -> DisplayViewArea {
-        if output == niuOutputID, instrument != nil { return .full }
         switch output {
         case kove800XHardOutputID: return DisplayViewArea(bottom: 30)
         case cfmoto800NKAdvancedOutputID: return DisplayViewArea(top: 22)
-        case niuOutputID: return DisplayViewArea(top: 48)
         default: return .full
         }
     }
 
     static func load(output: Int, instrument: String? = nil, defaults: UserDefaults = .standard) -> DisplayViewArea {
-        // 1.5.31 首次启动把小牛旧 NX 默认上边距设为 48 px；只执行一次，之后尊重用户调整。
-        if instrument == nil, output == niuOutputID, !defaults.bool(forKey: niuDefaultAppliedKey) {
-            let area = DisplayViewArea(top: 48)
-            area.save(output: output, instrument: instrument, defaults: defaults)
-            defaults.set(true, forKey: niuDefaultAppliedKey)
-            return area
-        }
         guard let values = defaults.array(forKey: key(output, instrument: instrument)) as? [Int], values.count == 4 else {
             return defaultArea(output: output, instrument: instrument)
         }
@@ -80,12 +69,36 @@ struct DisplayViewArea: Equatable {
             defaults.set([left, right, top, bottom], forKey: Self.key(output, instrument: instrument))
         }
     }
+
+    /// 旧 NX 存档只有按输出保存的边距（默认上 48 px），迁移到自定义尺寸时复制到尺寸键；
+    /// 旧键保持不动，已存在的尺寸键优先。
+    static func migrateLegacyNIUMargins(to resolution: NiuResolution, defaults: UserDefaults = .standard) {
+        let legacyKey = key(niuOutputID, instrument: nil)
+        let targetKey = key(niuOutputID, instrument: "\(resolution.width)x\(resolution.height)")
+        guard defaults.object(forKey: targetKey) == nil else { return }
+        if let values = defaults.array(forKey: legacyKey) as? [Int], values.count == 4 {
+            defaults.set(values, forKey: targetKey)
+        } else {
+            defaults.set([0, 0, 48, 0], forKey: targetKey)
+        }
+    }
+
+    /// 旧 2025 实验档使用独立边距键；迁移为自定义 800×480 时复制到尺寸键。
+    /// 旧键保持不动，已存在的尺寸键优先。
+    static func migrateTimestampExperimentalMargins(to resolution: NiuResolution, defaults: UserDefaults = .standard) {
+        let sourceKey = key(niuOutputID, instrument: "experimental.nx2025.\(resolution.width)x\(resolution.height)")
+        let targetKey = key(niuOutputID, instrument: "\(resolution.width)x\(resolution.height)")
+        guard defaults.object(forKey: targetKey) == nil,
+              let values = defaults.array(forKey: sourceKey) as? [Int], values.count == 4 else { return }
+        defaults.set(values, forKey: targetKey)
+    }
 }
 
 /// 小牛 Wi-Fi 投屏（TCP 11119）的画面尺寸。
 ///
 /// 800×336 / 800×480 / 480×192 / 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏
-/// 选择逻辑；只有旧 NX 风速 Pro 5 寸的 800×480 有实车记录，其他尺寸和机型都未实车验证。
+/// 选择逻辑，本 App 的四个标准预设默认 60 FPS / 固定 6 Mbps；只有 800×480 有实车记录，
+/// 其他尺寸和机型都未实车验证。
 struct NiuResolution: Equatable, Sendable {
     let width: Int
     let height: Int
@@ -100,17 +113,18 @@ struct NiuResolution: Equatable, Sendable {
     static let w360 = NiuResolution(width: 360, height: 360)
     static let w320 = NiuResolution(width: 320, height: 240)
 
-    /// 旧 NX 风速 Pro 5 寸的 800×480；仅此尺寸有项目实车记录。
+    /// 800×480 是唯一有项目实车记录的尺寸。
     static let verified = w800
-    /// 四个 Android 官方 Wi-Fi 投屏尺寸，设置里按此顺序一键套用官方编码参数。
+    /// 四个标准 Wi-Fi 投屏尺寸，设置里按此顺序一键套用本 App 的 60 FPS / 6 Mbps。
     static let androidPresets: [NiuResolution] = [w336, w800, w192, w1024]
-    /// 旧 NX 档：继续使用 SPS 等级改写和共享的顶部 48 px 边距。
+    /// 早期只保存宽度时存在的三个尺寸；仅用于旧存档迁移和旧宽度解析。
     static let legacy: [NiuResolution] = [w800, w720, w640]
-    /// 仅作为实验档提供，不标注机型的尺寸。
+    /// 仅作为自定义尺寸提供，不标注机型的尺寸。
     static let experimental: [NiuResolution] = [w480, w360, w320]
     static let presets: [NiuResolution] = androidPresets + experimental + [w720, w640]
 
     var title: String { "\(width)×\(height)" }
+    /// 早期旧 NX 的三个尺寸；仅用于旧存档迁移。
     var isLegacyNXPreset: Bool { Self.legacy.contains(self) }
 
     static let minimumSide = 240
@@ -164,25 +178,17 @@ struct NiuResolution: Equatable, Sendable {
     }
 }
 
-/// NIU 发送模式。四个 Android 官方尺寸与旧 NX / 自定义分开保存，避免 800×480
-/// 同时被“官方预设”和“旧 NX”勾中。
+/// NIU 发送模式。四个标准尺寸与自定义分开保存。
 enum NiuPreset: String, CaseIterable, Sendable {
     case nxtHyper336 = "android.800x336"
     case niuOS800x480 = "android.800x480"
     case niuOS480x192 = "android.480x192"
     case niuOS1024x600 = "android.1024x600"
-    case nx2025Experimental = "experimental.nx2025pro5"
-    case legacyNX = "legacy.nx"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
-    static let experimentalCases: [NiuPreset] = [.nx2025Experimental]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
-    var isExperimentalNX2025: Bool { self == .nx2025Experimental }
-    var usesNX2025Framing: Bool { isExperimentalNX2025 }
-    /// Android 官方预设和 2025 NX 实验档都从 15 FPS / 2 秒关键帧开始。
-    var usesTwoSecondKeyframes: Bool { isAndroidOfficial || isExperimentalNX2025 }
 
     var resolution: NiuResolution? {
         switch self {
@@ -190,8 +196,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return .w800
         case .niuOS480x192: return .w192
         case .niuOS1024x600: return .w1024
-        case .nx2025Experimental: return .w800
-        case .legacyNX, .custom: return nil
+        case .custom: return nil
         }
     }
 
@@ -201,41 +206,233 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · NIU OS / Hyper 备选")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
-        case .nx2025Experimental: return CWL("800×480 · 2025 NX 5 寸（实验）")
-        case .legacyNX: return CWL("旧 NX 模式")
         case .custom: return CWL("自定义尺寸…")
         }
     }
 
     var detail: String {
         switch self {
-        case .nxtHyper336: return CWL("Android 预设 · 15 FPS / 1 Mbps · High 3.1 · 2 秒关键帧 · 未实车验证")
-        case .niuOS800x480: return CWL("NIU OS 或 NXT Hyper 备选 · 同样套用 Android 预设 · 未实车验证")
+        case .nxtHyper336: return CWL("标准预设 · 60 FPS / 6 Mbps · 未实车验证")
+        case .niuOS800x480: return CWL("NIU OS 或 NXT Hyper 备选 · 同样套用标准预设 · 未实车验证")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 未实车验证")
-        case .niuOS1024x600: return CWL("大屏仪表 · 同样套用 Android 预设 · 未实车验证")
-        case .nx2025Experimental: return CWL("手动实验分片格式 · 15 FPS / 1 Mbps · 映射未验证")
-        case .legacyNX: return CWL("800×480 / 720×432 / 640×384 · 默认上 48 px · SPS 2.2/3.0 改写")
-        case .custom: return CWL("手动填写宽度和高度；保留实验尺寸")
+        case .niuOS1024x600: return CWL("大屏仪表 · 同样套用标准预设 · 未实车验证")
+        case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
         }
     }
 
-    /// 旧 NX 模式沿用按输出保存的边距；其他模式按画面尺寸分别保存。
-    /// 2025 NX 实验档使用独立 variant，避免和官方 800×480 共用边距。
+    /// 按画面尺寸分别保存边距。
     func viewAreaVariant(resolution: NiuResolution) -> String? {
-        if self == .legacyNX { return nil }
-        if self == .nx2025Experimental {
-            return "experimental.nx2025.\(resolution.width)x\(resolution.height)"
+        "\(resolution.width)x\(resolution.height)"
+    }
+}
+
+/// 标准分片的两种线上格式；与分辨率、预设和校验设置相互独立。
+enum NiuFragmentFormat: Int, CaseIterable, Sendable {
+    case countdown = 0
+    case timestampOffset = 1
+
+    var title: String {
+        switch self {
+        case .countdown: return CWL("倒计数（标准）")
+        case .timestampOffset: return CWL("时间戳＋字节偏移")
         }
-        return "\(resolution.width)x\(resolution.height)"
+    }
+}
+
+/// 分片格式的独立存档键；默认倒计数。
+enum NiuFragmentFormatStore {
+    static let key = "niuVideo.fragmentFormat"
+
+    static func load(defaults: UserDefaults = .standard) -> NiuFragmentFormat {
+        NiuFragmentFormat(rawValue: defaults.integer(forKey: key)) ?? .countdown
+    }
+
+    static func save(_ format: NiuFragmentFormat, defaults: UserDefaults = .standard) {
+        defaults.set(format.rawValue, forKey: key)
+    }
+}
+
+/// 官方 NIU Android 5.20.8 通过精确服务 UUID 推断协议版本。
+struct NiuBluetoothServiceMatch: Equatable, Sendable {
+    let serviceUUID: String
+    let protocolVersion: Int
+    let characteristicUUIDs: [String]
+}
+
+enum NiuBluetoothCharacteristicPairStatus: Equatable, Sendable {
+    case notChecked
+    case complete
+    case missing
+}
+
+/// 只做本地 UUID 识别；不连接、不读写特征、不推断车辆授权或投屏能力。
+enum NiuBluetoothServiceIdentifier {
+    static let serviceUUIDs: [(uuid: String, protocolVersion: Int)] = [
+        ("8ec94e30-f315-4f60-9fb8-838830daea50", 10),
+        ("8ec94e30-f315-4f60-9fb8-838830daea51", 20),
+        ("8ec94e30-f315-4f60-9fb8-838830daea52", 21)
+    ]
+
+    /// 精确、大小写不敏感；按 10 → 20 → 21 的优先级返回第一个匹配服务。
+    static func match(serviceUUIDs: [String]) -> NiuBluetoothServiceMatch? {
+        let found = Set(serviceUUIDs.map { $0.lowercased() })
+        guard let service = NiuBluetoothServiceIdentifier.serviceUUIDs.first(where: {
+            found.contains($0.uuid.lowercased())
+        }) else { return nil }
+        let suffix = String(service.uuid.suffix(4))
+        return NiuBluetoothServiceMatch(
+            serviceUUID: service.uuid,
+            protocolVersion: service.protocolVersion,
+            characteristicUUIDs: [
+                "8ec94e31-f315-4f60-9fb8-838830da\(suffix)",
+                "8ec94e32-f315-4f60-9fb8-838830da\(suffix)"
+            ]
+        )
+    }
+
+    /// `nil` 表示尚未检查；两者都存在才算 complete。
+    static func pairStatus(for match: NiuBluetoothServiceMatch,
+                          characteristicUUIDs: [String]?) -> NiuBluetoothCharacteristicPairStatus {
+        guard let characteristicUUIDs else { return .notChecked }
+        let found = Set(characteristicUUIDs.map { $0.lowercased() })
+        return match.characteristicUUIDs.allSatisfy { found.contains($0.lowercased()) } ? .complete : .missing
+    }
+}
+
+/// 预设对应的发送参数原始值。用 Int 而不是 `NiuFrameRate` / `NiuBitrate`，
+/// 这样纯设置测试不必编译 VideoToolbox 相关文件。
+struct NiuPresetVideoDefaults: Equatable, Sendable {
+    let frameRate: Int
+    let bitrateMbps: Int
+}
+
+extension NiuPreset {
+    /// 四个标准尺寸在全新安装或显式点选时套用 60 FPS / 固定 6 Mbps；
+    /// 自定义返回 nil，不覆盖已保存的帧率/码率。
+    var standardVideoDefaults: NiuPresetVideoDefaults? {
+        switch self {
+        case .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
+            return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
+        case .custom:
+            return nil
+        }
+    }
+}
+
+/// 关键帧（IDR）与静止画面补帧间隔。所有预设默认 1 秒。
+enum NiuKeyframeInterval: Int, CaseIterable, Sendable {
+    case second1 = 1
+    case second2 = 2
+
+    var title: String {
+        switch self {
+        case .second1: return CWL("1 秒（默认）")
+        case .second2: return CWL("2 秒（更省码率）")
+        }
+    }
+}
+
+/// 手写 SPS 的 level_idc；`auto` 保留 VideoToolbox 原始 SPS。
+enum NiuSPSLevel: Int, CaseIterable, Sendable {
+    case auto = 0
+    case level22 = 22
+    case level30 = 30
+    case level31 = 31
+    case level32 = 32
+    case level40 = 40
+    case level42 = 42
+
+    var title: String {
+        switch self {
+        case .auto: return CWL("自动（0，保留原始 SPS）")
+        case .level22: return "2.2（22）"
+        case .level30: return "3.0（30）"
+        case .level31: return "3.1（31）"
+        case .level32: return "3.2（32）"
+        case .level40: return "4.0（40）"
+        case .level42: return "4.2（42）"
+        }
+    }
+
+    var levelIDC: UInt8? { self == .auto ? nil : UInt8(rawValue) }
+
+    /// 旧 NX 存档迁移时按原规则推算初始声明：≤27 FPS 用 2.2，更高用 3.0。
+    /// 只用于早期 800×480 / 720×432 / 640×384 占位尺寸。
+    static func legacyInitialLevel(width: Int, height: Int, frameRate: Int) -> NiuSPSLevel {
+        let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
+        guard macroblocks > 0 else { return .auto }
+        let maxFPSForLevel22 = 40_500 / macroblocks
+        return frameRate <= maxFPSForLevel22 ? .level22 : .level30
+    }
+}
+
+/// 标准分片尾部的 2 字节校验。时间戳＋字节偏移格式没有校验字段，始终不适用。
+enum NiuFragmentChecksum: Int, CaseIterable, Sendable {
+    case crc16 = 1
+    case zero = 0
+
+    var title: String {
+        switch self {
+        case .crc16: return CWL("CRC16（默认）")
+        case .zero: return CWL("00 00（兼容旧写法）")
+        }
+    }
+}
+
+/// 自动刷新计时。`NiuAutoRefresh` 保存的是毫秒，而发送循环用 systemUptime 秒计时，
+/// 必须先把毫秒换算成秒再比较，否则 3 秒档会变成约 50 分钟一次。
+enum NiuAutoRefreshSchedule {
+    /// `rawMilliseconds <= 0`（关闭）永不触发。
+    static func isDue(rawMilliseconds: Int, elapsed: TimeInterval) -> Bool {
+        guard rawMilliseconds > 0 else { return false }
+        return elapsed >= Double(rawMilliseconds) / 1000
+    }
+}
+
+/// 只改写输出码流 SPS 的 level_idc（兼容性声明），不改变编码器或仪表硬件能力。
+/// `level == nil` 时原样返回，保留 VideoToolbox 的原始 SPS。
+enum NiuSPSLevelEditor {
+    static func patchingLevel(_ accessUnit: Data, level: UInt8?) -> Data {
+        guard let level else { return accessUnit }
+        var bytes = [UInt8](accessUnit)
+        var starts: [(offset: Int, length: Int)] = []
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == 0, bytes[index + 1] == 0 {
+                if bytes[index + 2] == 1 {
+                    starts.append((index, 3)); index += 3; continue
+                }
+                if index + 3 < bytes.count, bytes[index + 2] == 0, bytes[index + 3] == 1 {
+                    starts.append((index, 4)); index += 4; continue
+                }
+            }
+            index += 1
+        }
+        guard let first = starts.first, bytes.prefix(first.offset).allSatisfy({ $0 == 0 }) else {
+            return accessUnit
+        }
+        var changed = false
+        for (unitIndex, start) in starts.enumerated() {
+            let begin = start.offset + start.length
+            let end = unitIndex + 1 < starts.count ? starts[unitIndex + 1].offset : bytes.count
+            guard end > begin else { return accessUnit }
+            guard end - begin >= 4, bytes[begin] & 0x1f == 7 else { continue }
+            let levelIndex = begin + 3
+            if bytes[levelIndex] != level {
+                bytes[levelIndex] = level
+                changed = true
+            }
+        }
+        return changed ? Data(bytes) : accessUnit
     }
 }
 
 enum NiuPacketBuilder {
     static let maximumFragment = 4096
 
-    /// 标准 / 旧 NX 分片：`5A A5 | u16BE(13+fragment+3) | 03 05 | 6B 保留 |
+    /// 标准分片：`5A A5 | u16BE(13+fragment+3) | 03 05 | 6B 保留 |
     /// u24BE(整帧长度) | u16BE(倒计数分片号) | chunk | u16BE 校验 | 96`。
-    /// `checksum` 为 true 时写 Android 官方 CRC16，否则保留旧 NX 的 `00 00`。
+    /// `checksum` 为 true 时写 CRC16，否则写兼容的 `00 00`。
     static func standardPackets(for accessUnit: Data, checksum: Bool) -> [Data] {
         guard !accessUnit.isEmpty, accessUnit.count <= 0xFF_FFFF else { return [] }
         let count = (accessUnit.count + maximumFragment - 1) / maximumFragment
@@ -263,9 +460,9 @@ enum NiuPacketBuilder {
         return result
     }
 
-    /// 2025 NX 实验分片：`5A A5 | u16BE(chunk+16) | 03 05 | u32BE(毫秒时间戳) |
+    /// 时间戳＋字节偏移分片：`5A A5 | u16BE(chunk+16) | 03 05 | u32BE(毫秒时间戳) |
     /// 4C | u32BE(整帧长度) | u32BE(偏移) | chunk | 96`，无 CRC、无倒计数。
-    static func nx2025Packets(for accessUnit: Data, timestampMilliseconds: UInt64) -> [Data] {
+    static func timestampOffsetPackets(for accessUnit: Data, timestampMilliseconds: UInt64) -> [Data] {
         guard !accessUnit.isEmpty, accessUnit.count <= Int(UInt32.max) else { return [] }
         let count = (accessUnit.count + maximumFragment - 1) / maximumFragment
         let base = accessUnit.startIndex
@@ -327,15 +524,44 @@ enum NiuPacketBuilder {
 
 enum NiuPresetStore {
     static let key = "niuVideo.preset"
+    /// 旧版 `legacy.nx` 原始值；只用于迁移识别，不再作为可选模式。
+    static let legacyValue = "legacy.nx"
+    /// 旧版 2025 实验档原始值；只用于迁移为自定义 800×480 + 时间戳格式。
+    static let timestampExperimentalValue = "experimental.nx2025pro5"
 
-    /// 读到旧版本没有模式键时，按已保存尺寸推断：旧 NX 三档为 legacyNX，其余为 custom。
-    static func load(defaults: UserDefaults = .standard, resolution: NiuResolution) -> NiuPreset {
-        if let raw = defaults.string(forKey: key), let preset = NiuPreset(rawValue: raw) {
-            return preset
+    struct LoadResult: Equatable, Sendable {
+        let preset: NiuPreset
+        let migratedFromLegacyNX: Bool
+        let migratedFromTimestampExperimental: Bool
+    }
+
+    /// 旧模式迁移为自定义：保留已存尺寸、帧率、码率，其余初始值由调用方补。
+    static func loadResult(defaults: UserDefaults = .standard, resolution: NiuResolution) -> LoadResult {
+        if let raw = defaults.string(forKey: key) {
+            if raw == legacyValue {
+                defaults.set(NiuPreset.custom.rawValue, forKey: key)
+                return LoadResult(preset: .custom, migratedFromLegacyNX: true,
+                                  migratedFromTimestampExperimental: false)
+            }
+            if raw == timestampExperimentalValue {
+                defaults.set(NiuPreset.custom.rawValue, forKey: key)
+                return LoadResult(preset: .custom, migratedFromLegacyNX: false,
+                                  migratedFromTimestampExperimental: true)
+            }
+            if let preset = NiuPreset(rawValue: raw) {
+                return LoadResult(preset: preset, migratedFromLegacyNX: false,
+                                  migratedFromTimestampExperimental: false)
+            }
         }
-        let inferred: NiuPreset = resolution.isLegacyNXPreset ? .legacyNX : .custom
-        defaults.set(inferred.rawValue, forKey: key)
-        return inferred
+        // 无模式键：早期 800×480 / 720×432 / 640×384 视为旧 NX 存档，其余按自定义迁移。
+        let migrated = resolution.isLegacyNXPreset
+        defaults.set(NiuPreset.custom.rawValue, forKey: key)
+        return LoadResult(preset: .custom, migratedFromLegacyNX: migrated,
+                          migratedFromTimestampExperimental: false)
+    }
+
+    static func load(defaults: UserDefaults = .standard, resolution: NiuResolution) -> NiuPreset {
+        loadResult(defaults: defaults, resolution: resolution).preset
     }
 
     static func save(_ preset: NiuPreset, defaults: UserDefaults = .standard) {

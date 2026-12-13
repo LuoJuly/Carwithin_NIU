@@ -356,7 +356,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return CWL("{1}（CarPlay 源 {2}×{3}）", [settings.resolution.title,
             String(source.width), String(source.height)])
     }
-    /// 旧 NX 档沿用按输出保存的边距；Android 官方预设和其他尺寸用「宽x高」分组，默认全屏。
+    /// NIU 预设按画面尺寸分组保存边距，默认全屏。
     private var niuViewAreaVariant: String? {
         let settings = NiuVideoSettings.load()
         return settings.preset.viewAreaVariant(resolution: settings.resolution)
@@ -4044,9 +4044,9 @@ extension ReceiverViewController {
                 headerRows.insert(.info(CWL("仪表与源画面"), niuSendSummary(NiuVideoSettings.load())), at: 0)
             }
             let marginFooter = output == HeadUnitOutput.niu.rawValue
-                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。旧 NX 三档共享一组边距并默认上 48 px；Android 官方预设和实验尺寸按画面尺寸分别保存，默认全屏。下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
+                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。NIU 各预设和尺寸按画面尺寸分别保存，默认全屏；顶部留白可在这里调整。下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
                 : CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
-            var sections = [
+            return [
                 SettingsSection(self.headUnitOutput.selectedTitle, headerRows),
                 SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "") + marginFooter, [
                     margin(CWL("左"), \.left, limit: plan.width),
@@ -4060,18 +4060,6 @@ extension ReceiverViewController {
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }])
             ]
-            if output == HeadUnitOutput.niu.rawValue, instrument == nil {
-                sections.append(SettingsSection(footer: CWL("NX 风速 Pro 5 寸的顶部状态栏会盖住画面上沿约 48 px；800×480/720×432/640×384 旧档共享这组边距。建议先确认「全屏」下 CarPlay 能正常启动，再套用这个预设；重启 CarPlay 后生效。"), [
-                    .action(CWL("避让仪表顶部状态栏（上 48 px）"), icon: ("arrow.down.to.line", .systemGreen)) { [unowned self] in
-                        guard !self.running else { return }
-                        var area = DisplayViewArea.load(output: output, instrument: instrument)
-                        area.top = 48
-                        area.save(output: output, instrument: instrument)
-                        (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
-                    }
-                ]))
-            }
-            return sections
         }
     }
 
@@ -4083,11 +4071,15 @@ extension ReceiverViewController {
                 var settings = NiuVideoSettings.load()
                 settings.preset = preset
                 settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-                if preset.isAndroidOfficial || preset.isExperimentalNX2025 {
-                    // Android 5.20.8 官方 / 2025 NX 实验档起始参数：H.264、15 FPS、
-                    // 1,000,000 bit/s、High@3.1、2 秒关键帧；选择预设时一次性套用。
-                    settings.frameRate = .fps15
-                    settings.bitrateLimit = .mbps1
+                if let presetDefaults = preset.standardVideoDefaults {
+                    // 四个标准尺寸显式点选：H.264、60 FPS、固定 6,000,000 bit/s；
+                    // 关键帧、SPS 声明、分片格式和校验等独立设置保持不变。
+                    settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
+                    settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
+                }
+                if preset.isAndroidOfficial {
+                    // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
+                    settings.format = .countdown
                 }
                 settings.save()
                 self.refreshNiuIdleStatus()
@@ -4099,23 +4091,22 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().preset == preset }
                 return row
             }
-            func legacyRow(_ resolution: NiuResolution, subtitle: String) -> SettingsRow {
-                var row = SettingsRow.action(resolution.title) { apply(.legacyNX, resolution: resolution) }
+            func customRow(_ resolution: NiuResolution, subtitle: String) -> SettingsRow {
+                var row = SettingsRow.action(resolution.title) { apply(.custom, resolution: resolution) }
                 row.subtitle = { subtitle }
                 row.checked = {
                     let settings = NiuVideoSettings.load()
-                    return settings.preset == .legacyNX && settings.resolution == resolution
+                    return settings.preset == .custom && settings.resolution == resolution
                 }
                 return row
             }
-            let legacyRows = [
-                legacyRow(.w800, subtitle: CWL("NX 风速 Pro 5 寸实车记录 · 顶部 48 px · SPS 2.2/3.0 改写")),
-                legacyRow(.w720, subtitle: CWL("旧 NX 实验档 · 顶部 48 px · SPS 2.2/3.0 改写")),
-                legacyRow(.w640, subtitle: CWL("旧 NX 实验档 · 顶部 48 px · SPS 2.2/3.0 改写"))
+            let sizeRows = [
+                customRow(.w720, subtitle: CWL("早期尺寸 · 默认全屏 · 编码设置独立")),
+                customRow(.w640, subtitle: CWL("早期尺寸 · 默认全屏 · 编码设置独立"))
             ]
             let experimentalRows = NiuResolution.experimental.map { resolution in
                 var row = SettingsRow.action(resolution.title) { apply(.custom, resolution: resolution) }
-                row.subtitle = { CWL("实验尺寸，未验证具体仪表；默认全屏") }
+                row.subtitle = { CWL("自定义尺寸，未验证具体仪表；默认全屏") }
                 row.checked = {
                     let settings = NiuVideoSettings.load()
                     return settings.preset == .custom && settings.resolution == resolution
@@ -4128,13 +4119,15 @@ extension ReceiverViewController {
             custom.subtitle = { CWL("当前 {1}；未知屏幕可自行填写", [NiuVideoSettings.load().resolution.title]) }
             custom.checked = {
                 let settings = NiuVideoSettings.load()
-                return settings.preset == .custom && !NiuResolution.experimental.contains(settings.resolution)
+                return settings.preset == .custom
+                    && !NiuResolution.experimental.contains(settings.resolution)
+                    && settings.resolution != .w720
+                    && settings.resolution != .w640
             }
             return [
-                SettingsSection(CWL("Android 官方预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会同时套用 15 FPS、1 Mbps、High 3.1、2 秒关键帧，且不改写 SPS；四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
-                SettingsSection(CWL("实验协议（未验证）"), footer: CWL("2025 NX 5 寸使用手动实验分片格式：800×480、15 FPS、1 Mbps、High 3.1、2 秒关键帧，独立显示区域。该映射未实车验证，也不代表仪表型号会自动识别。"), NiuPreset.experimentalCases.map(presetRow)),
-                SettingsSection(CWL("旧 NX 模式"), footer: CWL("保留原有 800×480 / 720×432 / 640×384 行为：共享顶部 48 px 默认边距，发送前按分辨率改写 SPS 等级。800×480 有 NX 风速 Pro 5 寸实车记录；720×432、640×384 仅协议可发送。"), legacyRows),
-                SettingsSection(CWL("其他实验尺寸"), footer: CWL("以下只说明 TCP 11119 / H.264 协议能发送这些尺寸，没有验证过具体仪表；仪表可能不缩放、裁切或拒收。480×272 仪表对应的视频尺寸是上方的 480×192。"), experimentalRows),
+                SettingsSection(CWL("标准预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会套用 60 FPS、固定 6 Mbps，并把分片格式重置为默认倒计数；关键帧、SPS 声明和校验是独立设置，不会被预设改动。四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("更多尺寸"), footer: CWL("720×432 / 640×384 按自定义尺寸处理：独立边距和编码设置，默认全屏。仅协议可发送，未验证具体仪表。"), sizeRows),
+                SettingsSection(CWL("其他自定义尺寸"), footer: CWL("以下只说明 TCP 11119 / H.264 协议能发送这些尺寸，没有验证过具体仪表；仪表可能不缩放、裁切或拒收。480×272 仪表对应的视频尺寸是上方的 480×192。"), experimentalRows),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080，长宽比不超过 3:1。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。"), [custom])
             ]
         }
@@ -4198,7 +4191,7 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().frameRate == rate }
                 return row
             }
-            return [SettingsSection(footer: CWL("Android 官方预设为 15 FPS；13 FPS 仅用于旧 NX 参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。手动改高后编码器会自动改用 H.264 High AutoLevel。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(footer: CWL("标准预设默认 60 FPS；小牛 Android 原始参考为 15 FPS，13 FPS 仅作低码率参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。修改后下次启动 CarPlay 生效。"), rows)]
         }
     }
 
@@ -4236,7 +4229,7 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().autoRefresh == refresh }
                 return row
             }
-            return [SettingsSection(footer: CWL("每隔设定时间自动请求新的 CarPlay 关键帧、重建发送编码器并强制新 IDR，不重连 TCP。≤1 秒档不暂停，画面不会频繁黑屏；1.5 秒起自动停顿约间隔的 20%（最长 1 秒）让仪表解码队列排空。用于缓解长时间停放后的“越放越糊”。"), rows)]
+            return [SettingsSection(footer: CWL("每隔设定时间自动请求新的 CarPlay 关键帧、重建发送编码器并强制新 IDR，不重连 TCP；自动计时刷新不暂停画面。手动「刷新画面（不重连）」仍会短暂停顿。用于缓解长时间停放后的“越放越糊”。"), rows)]
         }
     }
 
@@ -4275,7 +4268,84 @@ extension ReceiverViewController {
                 }
                 return row
             }
-            return [SettingsSection(footer: CWL("Android 官方预设为固定 1 Mbps；自动档按 宽×高×帧率×画质 计算，最高 6 Mbps。仪表端持续花屏时，先固定 2–4 Mbps 测试是画质不足还是解码器扛不住；固定码率下「画质」不再生效。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(footer: CWL("标准预设固定 6 Mbps；小牛 Android 原始参考为 1 Mbps。自动档按 宽×高×帧率×画质 计算，最高 6 Mbps。仪表端持续花屏时，先固定 2–4 Mbps 测试是画质不足还是解码器扛不住；固定码率下「画质」不再生效。修改后下次启动 CarPlay 生效。"), rows)]
+        }
+    }
+
+    fileprivate func niuKeyframePage() -> SettingsPageController {
+        page(CWL("关键帧间隔")) { [unowned self] in
+            let rows = NiuKeyframeInterval.allCases.map { interval in
+                var row = SettingsRow.action(interval.title) { [unowned self] in
+                    guard !self.running else { return }
+                    var settings = NiuVideoSettings.load()
+                    settings.keyframeInterval = interval
+                    settings.save()
+                    self.refreshNiuIdleStatus()
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().keyframeInterval == interval }
+                return row
+            }
+            return [SettingsSection(footer: CWL("关键帧（IDR）和静止画面补帧都按此间隔发送，默认 1 秒。1 秒更抗丢帧，2 秒更省码率；与帧率、码率、校验、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"), rows)]
+        }
+    }
+
+    fileprivate func niuSPSLevelPage() -> SettingsPageController {
+        page(CWL("H.264 等级（SPS 声明）")) { [unowned self] in
+            let rows = NiuSPSLevel.allCases.map { level in
+                var row = SettingsRow.action(level.title) { [unowned self] in
+                    guard !self.running else { return }
+                    var settings = NiuVideoSettings.load()
+                    settings.spsLevel = level
+                    settings.save()
+                    self.refreshNiuIdleStatus()
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().spsLevel == level }
+                return row
+            }
+            return [SettingsSection(footer: CWL("只改写输出码流 SPS 的 level_idc，用于兼容性排查；不会改变编码器或仪表硬件的实际能力。声明低于实际码流可能花屏或拒解，高于仪表支持也可能被拒绝。自动（0）保留 VideoToolbox 原始 SPS。修改后下次启动 CarPlay 生效。"), rows)]
+        }
+    }
+
+    fileprivate func niuFragmentFormatPage() -> SettingsPageController {
+        page(CWL("分片格式")) { [unowned self] in
+            let rows = NiuFragmentFormat.allCases.map { format in
+                var row = SettingsRow.action(format.title) { [unowned self] in
+                    guard !self.running else { return }
+                    var settings = NiuVideoSettings.load()
+                    settings.format = format
+                    settings.save()
+                    self.refreshNiuIdleStatus()
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().format == format }
+                return row
+            }
+            return [SettingsSection(footer: CWL("倒计数是标准分片格式；时间戳＋字节偏移由发送端自动填写时间戳、整帧长度和偏移，该格式没有校验字段。分片格式与分辨率、帧率、码率、关键帧、SPS 声明和校验互不影响。修改后下次启动 CarPlay 生效。"), rows)]
+        }
+    }
+
+    fileprivate func niuChecksumPage() -> SettingsPageController {
+        page(CWL("分片校验")) { [unowned self] in
+            if NiuVideoSettings.load().format == .timestampOffset {
+                return [SettingsSection(footer: CWL("时间戳＋字节偏移分片格式没有校验字段，因此固定无校验；切换到倒计数格式后才能选择 CRC16 或 00 00。"), [
+                    .info(CWL("分片校验"), CWL("不适用（时间戳格式无校验字段）"))
+                ])]
+            }
+            let rows = NiuFragmentChecksum.allCases.map { checksum in
+                var row = SettingsRow.action(checksum.title) { [unowned self] in
+                    guard !self.running else { return }
+                    var settings = NiuVideoSettings.load()
+                    settings.checksum = checksum
+                    settings.save()
+                    self.refreshNiuIdleStatus()
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().checksum == checksum }
+                return row
+            }
+            return [SettingsSection(footer: CWL("标准分片末尾的 2 字节校验：CRC16 为默认，00 00 用于兼容旧写法。仅影响倒计数格式，不改变时间戳＋字节偏移格式；与帧率、关键帧、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"), rows)]
         }
     }
 
@@ -5005,14 +5075,22 @@ extension ReceiverViewController {
         case .niu:
             let niuSettings = NiuVideoSettings.load()
             return [
-                SettingsSection(outputMode.title, footer: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动 CarPlay；仪表 IP 可留空使用当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认 2024 NXT Hyper 5 寸的 800×336，但该机型尚未实车验证；无画面时改试 800×480。四个 Android 官方预设会套用 15 FPS、1 Mbps、High 3.1、2 秒关键帧，不改写 SPS，默认全屏。旧 NX 模式保留 800×480 / 720×432 / 640×384、顶部 48 px 默认边距和 SPS 改写；已有保存的尺寸 / 帧率 / 码率不会被覆盖。其他尺寸按实验档。此模式不请求 GPS，也不按车速自动降帧。拖动地图后仍有彩色噪点时，先点「刷新画面」；长期仍有则调整码率 / 画质或源帧率。修改尺寸 / 帧率 / 画质 / 源帧率后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, footer: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动 CarPlay；仪表 IP 可留空使用当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认 2024 NXT Hyper 5 寸的 800×336，但该机型尚未实车验证；无画面时改试 800×480。四个标准预设默认 60 FPS、固定 6 Mbps。帧率、码率、关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；顶部留白在下方「CarPlay 显示区域」里调整。已有保存的尺寸 / 帧率 / 码率不会被覆盖。此模式不请求 GPS，也不按车速自动降帧。拖动地图后仍有彩色噪点时，先点「刷新画面」；长期仍有则调整码率 / 画质或源帧率。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验后需重新启动 CarPlay 生效。"), [
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: CWL("留空使用网关")),
                     .info(CWL("当前预设"), niuSettings.preset.title),
-                    .info(CWL("发送规格"), "\(niuSendSummary(niuSettings)) · H.264 · \(niuSettings.frameRate.rawValue) FPS · \(niuSettings.bitrate / 1000) kbps · 源 \(niuSettings.sourceFrameRate.rawValue) FPS"),
+                    .info(CWL("发送规格"), "\(niuSendSummary(niuSettings)) · H.264 · \(niuSettings.frameRate.rawValue) FPS · \(niuSettings.bitrate / 1000) kbps · 源 \(niuSettings.sourceFrameRate.rawValue) FPS · \(niuSettings.format.title)"),
+                    .info(CWL("独立设置"), "分片 \(niuSettings.format.title) · 关键帧 \(niuSettings.keyframeInterval.title) · SPS \(niuSettings.spsLevel.title) · \(niuSettings.format == .timestampOffset ? CWL("校验不适用") : niuSettings.checksum.title)"),
                     .page(CWL("帧率"), detail: { "\(NiuVideoSettings.load().frameRate.rawValue) FPS" }) { [unowned self] in self.niuFrameRatePage() },
                     .page(CWL("仪表与分辨率"), detail: { NiuVideoSettings.load().resolution.title }) { [unowned self] in self.niuResolutionPage() },
                     .page(CWL("画质"), detail: { NiuVideoSettings.load().quality.title }) { [unowned self] in self.niuQualityPage() },
                     .page(CWL("码率"), detail: { NiuVideoSettings.load().bitrateLimit.title }) { [unowned self] in self.niuBitratePage() },
+                    .page(CWL("关键帧间隔"), detail: { NiuVideoSettings.load().keyframeInterval.title }) { [unowned self] in self.niuKeyframePage() },
+                    .page(CWL("H.264 等级（SPS 声明）"), detail: { NiuVideoSettings.load().spsLevel.title }) { [unowned self] in self.niuSPSLevelPage() },
+                    .page(CWL("分片格式"), detail: { NiuVideoSettings.load().format.title }) { [unowned self] in self.niuFragmentFormatPage() },
+                    .page(CWL("分片校验"), detail: {
+                        let settings = NiuVideoSettings.load()
+                        return settings.format == .timestampOffset ? CWL("不适用") : settings.checksum.title
+                    }) { [unowned self] in self.niuChecksumPage() },
                     .page(CWL("CarPlay 源帧率"), detail: { "\(NiuVideoSettings.load().sourceFrameRate.rawValue) FPS" }) { [unowned self] in self.niuSourceFrameRatePage() },
                     .action(CWL("逐片发送（兼容模式）"), icon: ("square.stack.3d.up", .systemBlue), detail: { NiuVideoSettings.load().fragmentedWrite ? CWL("开") : CWL("关") }) { [unowned self] in
                         guard !self.running else { return }
@@ -5031,6 +5109,9 @@ extension ReceiverViewController {
                     .action(CWL("重连仪表（深度刷新）"), icon: ("bolt.horizontal.circle", .systemOrange), detail: { CWL("重连 TCP，约 1.5 秒黑屏") }) { [unowned self] in
                         self.receiver.reconnectNiuVideo()
                         self.log("小牛投屏：手动重连仪表")
+                    },
+                    .action(CWL("小牛蓝牙连接"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("仅扫描/连接并查看 GATT 服务") }) { [unowned self] in
+                        self.settingsNavigation?.pushViewController(NiuBluetoothViewController(), animated: true)
                     },
                     .info(CWL("传输"), "TCP 11119 · 4096 字节分片"),
                     .note(niuStatus)
