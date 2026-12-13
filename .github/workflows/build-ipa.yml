@@ -1,0 +1,133 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-ipa.yml
+      - App/**
+      - Sources/**
+      - TDSCarKit.xcodeproj/**
+      - Tools/Niu*Smoke.swift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Unsigned iPhone IPA
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode version
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          echo "XCODE_VERSION=$(xcodebuild -version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Build unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/Derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+      - name: Package sanitized IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/TDSCarKit.app"
+
+          if [ ! -d "$APP" ]; then
+            echo "Build did not produce $APP" >&2
+            exit 1
+          fi
+          if [ ! -f "$APP/Info.plist" ]; then
+            echo "Missing Info.plist in $APP" >&2
+            exit 1
+          fi
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist" || true)"
+          if [ -z "$executable" ] || [ ! -x "$APP/$executable" ]; then
+            echo "Missing executable '$executable' in $APP" >&2
+            exit 1
+          fi
+
+          forbidden="$(find "$APP" -type f \( \
+            -iname 'certificate.p7b' -o \
+            -iname 'leaf.cer' -o \
+            -iname 'private.x963' -o \
+            -iname '*.pk8' -o \
+            -iname '*.p12' -o \
+            -iname '*.pfx' -o \
+            -iname '*.p7b' -o \
+            -iname '*.cer' -o \
+            -iname '*.x963' -o \
+            -iname '*.key' -o \
+            -iname '*.pem' -o \
+            -iname '*.mobileprovision' -o \
+            -iname '*.provisionprofile' \
+            \) -print)"
+          if [ -n "$forbidden" ]; then
+            echo "Identity or provisioning material found in app bundle:" >&2
+            printf '%s\n' "$forbidden" >&2
+            exit 1
+          fi
+
+          stage="$(mktemp -d "$RUNNER_TEMP/payload.XXXXXX")"
+          mkdir "$stage/Payload"
+          ditto "$APP" "$stage/Payload/TDSCarKit.app"
+
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p "$out"
+          short_sha="${GITHUB_SHA:0:7}"
+          ipa_name="CarWithin-NIU-${short_sha}-unsigned.ipa"
+          ( cd "$stage" && zip -qry -X "$out/$ipa_name" Payload )
+          unzip -tq "$out/$ipa_name"
+
+          ( cd "$out" && shasum -a 256 "$ipa_name" > SHA256SUMS.txt )
+          sha256="$(cut -d ' ' -f 1 "$out/SHA256SUMS.txt")"
+          size="$(stat -f%z "$out/$ipa_name")"
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" || true)"
+          bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || true)"
+          bundle_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist" || true)"
+          extensions="0"
+          if [ -d "$stage/Payload/TDSCarKit.app/PlugIns" ]; then
+            extensions="$(find "$stage/Payload/TDSCarKit.app/PlugIns" -maxdepth 1 -type d -name '*.appex' | wc -l | tr -d ' ')"
+          fi
+
+          {
+            echo "### Unsigned iPhone IPA"
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Xcode: $XCODE_VERSION"
+            echo "- Bundle: \`$bundle_id\` version $bundle_version build $bundle_build"
+            echo "- Embedded extensions: $extensions"
+            echo "- IPA: \`$ipa_name\` ($size bytes)"
+            echo "- SHA-256: \`$sha256\`"
+            echo "- Signing: disabled (\`CODE_SIGNING_ALLOWED=NO\`), no identity or provisioning files packaged"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarWithin-NIU-unsigned-ipa
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
