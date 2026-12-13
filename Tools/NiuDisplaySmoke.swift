@@ -368,7 +368,7 @@ struct NiuDisplaySmoke {
         precondition(packet.last == 0x96)
         precondition(hasValidCRC(packet), "CRC16 must cover every preceding byte")
 
-        let slicedBase = Data([0xee]); slicedBase.append(contentsOf: accessUnit)
+        var slicedBase = Data([0xee]); slicedBase.append(contentsOf: accessUnit)
         precondition(NiuPacketBuilder.timestampCountdownPackets(for: slicedBase[1...],
                                                                 timestampSeconds: 0x1234_5678)[0] == packet,
                      "builder must honor a non-zero startIndex")
