@@ -128,6 +128,7 @@ private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
     var mtu = 100
     var maximumWriteLength = 32
     var autoComplete = true
+    var completeWithFailure = false
     var encode: (NiuBLEProjectionMessage) -> Data = { _ in Data([0x01, 0x02]) }
 
     private(set) var frames: [Data] = []
@@ -141,7 +142,7 @@ private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
                               completion: @escaping (Result<Void, Error>) -> Void) {
         frames.append(frame)
         if autoComplete {
-            completion(.success(()))
+            completion(completeWithFailure ? .failure(MockPeerFailure()) : .success(()))
         } else {
             completions.append(completion)
         }
@@ -992,6 +993,195 @@ struct NiuBLEProjectionSmoke {
         check(jpeg50?.first == 0xFF && jpeg50?.last == 0xD9,
               "UIKit JPEG has SOI/EOI markers")
         #endif
+
+        // MARK: Navigation sender over the authorized transport (queued writes + ACKs)
+
+        let queueChannel = MockNavigationChannel()
+        queueChannel.mtu = 30
+        queueChannel.protocolVersion = 21
+        queueChannel.maximumWriteLength = 32
+        queueChannel.encode = { _ in Data([0x7A]) }
+        let queueTransport = NiuBLEProjectionNavigationTransport(channel: queueChannel, timeout: 1)
+        let queueSender = try! NiuBLEProjectionSender(
+            transport: queueTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 1024,
+                                                         chunkGroupSize: 2,
+                                                         acknowledgementTimeout: 1)
+        )
+        let queueData = Data(repeating: 0x41, count: 40)
+        try! queueSender.begin(fileData: queueData,
+                               width: 4,
+                               height: 4,
+                               speedKmh: nil,
+                               now: 0)
+        check(queueSender.state == .awaitingAcknowledgement(expectedIndex: 1, attempt: 0),
+              "navigation sender waits for the first group ACK")
+        check(queueTransport.pendingWriteCount == 0,
+              "navigation transport drains queued writes")
+        check(queueChannel.frames.count == 5,
+              "navigation sender wrote transfer start, metadata and first group")
+
+        let wrongSessionAck = NiuBLEProjectionAcknowledgement(
+            sessionToken: queueTransport.sessionToken &+ 1,
+            confirmedThroughIndex: 1
+        )
+        check(!NiuBLEProjectionAckGate.accepts(wrongSessionAck,
+                                               sessionToken: queueTransport.sessionToken,
+                                               chunkCount: 4),
+              "ACK gate rejects a stale session before the sender sees it")
+        let inRangeAck = NiuBLEProjectionAcknowledgement(
+            sessionToken: queueTransport.sessionToken,
+            confirmedThroughIndex: 1
+        )
+        check(NiuBLEProjectionAckGate.accepts(inRangeAck,
+                                              sessionToken: queueTransport.sessionToken,
+                                              chunkCount: 4),
+              "ACK gate accepts a bound in-range acknowledgement")
+        check(!NiuBLEProjectionAckGate.accepts(
+                NiuBLEProjectionAcknowledgement(sessionToken: queueTransport.sessionToken,
+                                                confirmedThroughIndex: 4),
+                sessionToken: queueTransport.sessionToken,
+                chunkCount: 4),
+              "ACK gate rejects an out-of-range group")
+        check(!NiuBLEProjectionAckGate.accepts(
+                NiuBLEProjectionAcknowledgement(sessionToken: queueTransport.sessionToken,
+                                                confirmedThroughIndex: 1,
+                                                missingIndices: [1, 1]),
+                sessionToken: queueTransport.sessionToken,
+                chunkCount: 4),
+              "ACK gate rejects duplicate missing indices")
+
+        try! queueSender.receive(inRangeAck, now: 1)
+        check(queueSender.state == .awaitingAcknowledgement(expectedIndex: 3, attempt: 0),
+              "navigation sender advances after a validated ACK")
+        try! queueSender.receive(NiuBLEProjectionAcknowledgement(
+                                    sessionToken: queueTransport.sessionToken,
+                                    confirmedThroughIndex: 3),
+                                 now: 2)
+        check(queueSender.state == .completed,
+              "navigation sender completes after all validated ACKs")
+
+        let deadChannel = MockNavigationChannel()
+        deadChannel.isReady = false
+        let deadTransport = NiuBLEProjectionNavigationTransport(channel: deadChannel, timeout: 1)
+        check(!deadTransport.isConnected,
+              "navigation transport reports a missing authorized channel")
+        do {
+            try deadTransport.send(.confirmRequest(throughIndex: 0))
+            check(false, "navigation transport rejects send without a ready channel")
+        } catch let error as NiuBLEProjectionNavigationTransportError {
+            check(error == .staleConnection,
+                  "navigation transport rejects send without a ready channel")
+        } catch {
+            check(false, "navigation transport unexpected error without a ready channel")
+        }
+
+        let failingChannel = MockNavigationChannel()
+        failingChannel.encode = { _ in Data([0x01]) }
+        failingChannel.completeWithFailure = true
+        let failingTransport = NiuBLEProjectionNavigationTransport(channel: failingChannel,
+                                                                   timeout: 1)
+        let failingSender = try! NiuBLEProjectionSender(
+            transport: failingTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 1024,
+                                                         chunkGroupSize: 2,
+                                                         acknowledgementTimeout: 1)
+        )
+        var beginFailed = false
+        do {
+            try failingSender.begin(fileData: Data(repeating: 0x42, count: 40),
+                                    width: 4,
+                                    height: 4,
+                                    speedKmh: nil,
+                                    now: 0)
+        } catch {
+            beginFailed = true
+        }
+        check(beginFailed, "navigation sender fails closed on a GATT write error")
+        check(failingSender.state == .failed(.disconnected),
+              "navigation sender observes the closed transport after the GATT write error")
+        check(failingTransport.state == .failed(.writeFailed),
+              "navigation transport records the GATT write error")
+
+        // MARK: Diagnostic log (bounded, throttled, privacy-preserving)
+
+        var diagnosticLog = NiuBLEDiagnosticLog(capacity: 4, notificationAggregationInterval: 1)
+        let logStart = Date(timeIntervalSince1970: 1_700_000_000)
+        diagnosticLog.record(.connected(serviceCount: 3), at: logStart)
+        diagnosticLog.record(.limits(withResponse: 20, withoutResponse: 182), at: logStart)
+        check(diagnosticLog.entryCount == 2, "diagnostic log records events")
+        diagnosticLog.record(.notifications(count: 2, bytes: 10),
+                             at: logStart.addingTimeInterval(0.2))
+        diagnosticLog.record(.notifications(count: 3, bytes: 15),
+                             at: logStart.addingTimeInterval(0.4))
+        check(diagnosticLog.entryCount == 3, "diagnostic log throttles RX notification bursts")
+        check(diagnosticLog.rxPackets == 5 && diagnosticLog.rxBytes == 25,
+              "diagnostic log keeps exact throttled RX totals")
+        diagnosticLog.flush(at: logStart.addingTimeInterval(0.5))
+        check(diagnosticLog.entryCount == 4, "diagnostic log flush emits pending RX")
+        if case .notifications(let aggregatedCount, let aggregatedBytes)? = diagnosticLog.entries.last?.event {
+            check(aggregatedCount == 3 && aggregatedBytes == 15,
+                  "diagnostic log aggregates RX counts")
+        } else {
+            check(false, "diagnostic log aggregates RX counts")
+        }
+
+        diagnosticLog.record(.transmitStart(bytes: 20), at: logStart.addingTimeInterval(0.6))
+        diagnosticLog.record(.transmitComplete(bytes: 20, elapsedMilliseconds: 7),
+                             at: logStart.addingTimeInterval(0.7))
+        diagnosticLog.record(.transmitStart(bytes: 20), at: logStart.addingTimeInterval(0.75))
+        diagnosticLog.record(.transmitFailure(bytes: 20, errorCode: 6),
+                             at: logStart.addingTimeInterval(0.8))
+        check(diagnosticLog.txWrites == 2 && diagnosticLog.txBytes == 40,
+              "diagnostic log totals TX writes")
+        check(diagnosticLog.txFailures == 1, "diagnostic log totals TX failures")
+        diagnosticLog.record(.acknowledgement(group: 29, missing: 0),
+                             at: logStart.addingTimeInterval(0.9))
+        check(diagnosticLog.acknowledgedGroups == 1, "diagnostic log totals confirmed ACKs")
+        check(diagnosticLog.elapsed(at: logStart.addingTimeInterval(2)) == 2,
+              "diagnostic log reports elapsed time")
+
+        for code in 0..<10 {
+            diagnosticLog.record(.disconnected(code: code), at: logStart.addingTimeInterval(3))
+        }
+        check(diagnosticLog.entryCount == 4, "diagnostic log stays bounded")
+        check(diagnosticLog.droppedCount == 15, "diagnostic log counts dropped entries")
+        check(diagnosticLog.entries.map { $0.sequence } ==
+                diagnosticLog.entries.map { $0.sequence }.sorted(),
+              "diagnostic log keeps sequence order")
+        check(diagnosticLog.recentEntries(limit: 2).count == 2,
+              "diagnostic log exposes recent entries")
+
+        var orderLog = NiuBLEDiagnosticLog(capacity: 8, notificationAggregationInterval: 10)
+        let orderStart = Date(timeIntervalSince1970: 1_700_000_100)
+        orderLog.record(.connected(serviceCount: 1), at: orderStart)
+        orderLog.record(.notifications(count: 2, bytes: 8),
+                        at: orderStart.addingTimeInterval(0.1))
+        orderLog.record(.notifications(count: 1, bytes: 4),
+                        at: orderStart.addingTimeInterval(0.2))
+        orderLog.record(.transmitStart(bytes: 12), at: orderStart.addingTimeInterval(0.3))
+        check(orderLog.entryCount == 4,
+              "diagnostic log flushes pending RX before a TX event")
+        if orderLog.entries.count == 4,
+           case .notifications(let burstCount, let burstBytes) = orderLog.entries[2].event,
+           case .transmitStart(let firstTX) = orderLog.entries[3].event {
+            check(burstCount == 1 && burstBytes == 4 && firstTX == 12,
+                  "diagnostic log flushes the pending RX aggregate first")
+            check(orderLog.entries[2].timestamp < orderLog.entries[3].timestamp,
+                  "diagnostic log preserves RX chronology before TX")
+        } else {
+            check(false, "diagnostic log flushes the pending RX aggregate first")
+        }
+        diagnosticLog.clear(at: logStart.addingTimeInterval(10))
+        check(diagnosticLog.entryCount == 0
+                && diagnosticLog.txWrites == 0
+                && diagnosticLog.rxPackets == 0
+                && diagnosticLog.acknowledgedGroups == 0,
+              "diagnostic log clears entries and totals")
+        check(diagnosticLog.elapsed(at: logStart.addingTimeInterval(12)) == 2,
+              "diagnostic log restarts elapsed time after clear")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

@@ -24,6 +24,15 @@ protocol NiuBLEAuthorizedNavigationProvider: AnyObject {
     func receiveNavigationNotification(_ data: Data)
 }
 
+/// Optional, opt-in provider capability. Only a provider that explicitly checks
+/// its own framing may turn a verified RX data field into a semantic ACK; this
+/// app never parses arbitrary notifications itself, and a provider without this
+/// capability never produces a business ACK.
+protocol NiuBLEAuthorizedNavigationAckSource: AnyObject {
+    func parseNavigationAcknowledgement(_ data: Data,
+                                        sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement?
+}
+
 enum NiuBLEAuthorizedNavigationError: Error, Equatable {
     case noProvider
     case notListening
@@ -51,7 +60,13 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
     private let generation: UInt32
     private let validation: () -> Bool
     private var pendingCompletion: ((Result<Void, Error>) -> Void)?
+    private var pendingByteCount = 0
+    private var writeStartedAt: Date?
     private var closed = false
+
+    /// Controlled metadata only: byte counts and numeric error codes.
+    var onWriteStarted: ((Int) -> Void)?
+    var onWriteFinished: ((Int, Int, Int?) -> Void)?
 
     init(peripheral: CBPeripheral,
          characteristic: CBCharacteristic,
@@ -102,6 +117,9 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
             return
         }
         pendingCompletion = completion
+        pendingByteCount = frame.count
+        writeStartedAt = Date()
+        onWriteStarted?(frame.count)
         peripheral.writeValue(frame, for: characteristic, type: .withResponse)
     }
 
@@ -110,6 +128,9 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
         guard characteristic === self.characteristic,
               let completion = pendingCompletion else { return }
         pendingCompletion = nil
+        let elapsed = writeStartedAt.map { Int(max(0, Date().timeIntervalSince($0)) * 1000) } ?? 0
+        writeStartedAt = nil
+        onWriteFinished?(pendingByteCount, elapsed, (error as NSError?)?.code)
         if let error {
             completion(.failure(error))
             return
@@ -124,6 +145,7 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
     func invalidate() {
         precondition(Thread.isMainThread)
         closed = true
+        writeStartedAt = nil
         guard let completion = pendingCompletion else { return }
         pendingCompletion = nil
         completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
@@ -134,9 +156,11 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
 ///
 /// It scans, connects and discovers GATT services. After an exact NIU service and
 /// both characteristics are found, the user may explicitly enable or disable
-/// notifications. The reviewed UI never writes or authenticates. An internal,
-/// explicitly injected authorized provider may use a bound write adapter; no
-/// default provider exists and an active notification is not a business session.
+/// notifications. No default provider exists: without an explicitly injected
+/// authorized provider the page only reads notification counters and never writes
+/// a characteristic. A bound write adapter is used only by the user-confirmed
+/// single sample navigation test, and an active notification is not a business
+/// session.
 final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelegate, CBPeripheralDelegate {
     /// Which entry opened the page. Diagnostics keeps the scan flow first; the experiment page
     /// leads with the offline preview and Bluetooth parameters. Neither mode auto-scans or sends.
@@ -168,7 +192,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let forgetDashboardButton = UIButton(type: .system)
     private let notificationStatusLabel = UILabel()
     private let notificationButton = UIButton(type: .system)
-    private let writeTestButton = UIButton(type: .system)
+    private let notificationTestStatusLabel = UILabel()
+    private let notificationTestButton = UIButton(type: .system)
+    private let sampleWriteStatusLabel = UILabel()
+    private let sampleWriteButton = UIButton(type: .system)
+    private let logTextView = UITextView()
+    private let logStatusLabel = UILabel()
+    private let copyLogButton = UIButton(type: .system)
+    private let clearLogButton = UIButton(type: .system)
+    private let exportLogButton = UIButton(type: .system)
 
     private var central: CBCentralManager?
     private var scanWorkItem: DispatchWorkItem?
@@ -220,6 +252,66 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var navigationTransport: NiuBLEProjectionNavigationTransport?
     private var navigationGeneration: UInt32 = 0
 
+    /// RX observation window for 仪表通知配置测试. It never writes.
+    private static let notificationObservationSeconds: TimeInterval = 3
+    /// Sample write test pacing: tick the sender while waiting for verified ACKs.
+    private static let sampleWriteTickSeconds: TimeInterval = 0.5
+    /// The write test only ever sends this one small, locally rendered sample.
+    private static let sampleNavigationWidth = 345
+    private static let sampleNavigationHeight = 255
+    private static let sampleJPEGMaximumQuality = 50
+    /// Conservative local test cap; it is not a claim about dashboard limits.
+    private static let sampleMaximumBytes = 32 * 1024
+
+    private enum NotificationTestPhase: Equatable {
+        case idle
+        case subscribing
+        case observing
+        case stopping
+    }
+
+    private enum NotificationTestOutcome: Equatable {
+        case succeeded
+        case failed
+        case timedOut
+        case cancelled
+        case unavailable
+
+        var logState: NiuBLEDiagnosticLog.TestState {
+            switch self {
+            case .succeeded: return .succeeded
+            case .failed, .timedOut: return .failed
+            case .cancelled: return .cancelled
+            case .unavailable: return .unavailable
+            }
+        }
+    }
+
+    private var notificationTestPhase: NotificationTestPhase = .idle
+    private var notificationTestWorkItem: DispatchWorkItem?
+    private var notificationTestObservedPackets = 0
+    private var notificationTestObservedBytes = 0
+    private var notificationRequestedAt: Date?
+
+    private var sampleWriteSender: NiuBLEProjectionSender?
+    private var sampleWriteTimer: DispatchWorkItem?
+    private var sampleWriteRequestGeneration = 0
+    private var sampleWriteStartedAt: Date?
+    private var sampleWriteChunkCount = 0
+    private var sampleWriteByteCount = 0
+
+    /// Bounded, in-memory only. It deliberately survives disconnects and is never
+    /// written to disk, uploaded or shared without an explicit user action.
+    private var diagnosticLog = NiuBLEDiagnosticLog()
+    private var logRefreshWorkItem: DispatchWorkItem?
+    private let logTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+
     private var maximumDevices: Int { activeScanDeviceLimit }
 
     override func viewDidLoad() {
@@ -239,6 +331,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.suspendForBackground()
         }
         setStatus(CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
+        refreshDiagnosticLogUI()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -299,8 +392,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         ])
 
         noticeLabel.text = presentationMode == .projectionExperiment
-            ? CWL("蓝牙投屏仍是实验：这里先做离线导航图压缩、分片与本地回环演示，并集中查看蓝牙参数；不会自动扫描、不会连接车辆，也不会通过蓝牙发送画面或写入特征。实际投屏请用「小牛 Wi-Fi 投屏」，扫描、通知与调试在「蓝牙连接与调试」。")
-            : CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收；未接入车辆授权，不能通过蓝牙投屏，也不会写入特征。Wi-Fi 投屏可独立使用。")
+            ? CWL("蓝牙投屏仍是实验：这里先做离线导航图压缩、分片与本地回环演示，并集中查看蓝牙参数；不会自动扫描、不会连接车辆，也不会通过蓝牙发送画面或写入特征。实际投屏请用“小牛 Wi-Fi 投屏”，扫描、通知与调试在“蓝牙连接与调试”。")
+            : CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收。未接入已授权导航适配器时，不会写入任何特征；诊断测试只验证真实通知配置，或通过已授权适配器发送一张本地示例导航图。Wi-Fi 投屏可独立使用。")
         noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
         noticeLabel.textColor = .secondaryLabel
         noticeLabel.numberOfLines = 0
@@ -393,14 +486,70 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         notificationButton.isHidden = true
         notificationButton.addAction(UIAction { [weak self] _ in self?.notificationButtonTapped() }, for: .touchUpInside)
 
-        writeTestButton.setTitle(CWL("打开双机写入回显测试"), for: .normal)
-        writeTestButton.setTitleColor(.systemBlue, for: .normal)
-        writeTestButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        writeTestButton.layer.borderColor = UIColor.systemBlue.cgColor
-        writeTestButton.layer.borderWidth = 1
-        writeTestButton.layer.cornerRadius = 8
-        writeTestButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        writeTestButton.addAction(UIAction { [weak self] _ in self?.openWriteEchoTest() }, for: .touchUpInside)
+        notificationTestStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        notificationTestStatusLabel.textColor = .secondaryLabel
+        notificationTestStatusLabel.numberOfLines = 0
+        notificationTestStatusLabel.text = CWL("通知配置测试：尚未运行。测试会真实订阅精确匹配的小牛通知，观察约 3 秒后停止并确认已取消订阅；只验证通知配置，不解析、不写入。")
+
+        notificationTestButton.setTitle(CWL("仪表通知配置测试"), for: .normal)
+        notificationTestButton.setTitleColor(.systemBlue, for: .normal)
+        notificationTestButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        notificationTestButton.layer.borderColor = UIColor.systemBlue.cgColor
+        notificationTestButton.layer.borderWidth = 1
+        notificationTestButton.layer.cornerRadius = 8
+        notificationTestButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        notificationTestButton.isHidden = true
+        notificationTestButton.addAction(UIAction { [weak self] _ in self?.startNotificationConfigurationTest() }, for: .touchUpInside)
+
+        sampleWriteStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        sampleWriteStatusLabel.textColor = .secondaryLabel
+        sampleWriteStatusLabel.numberOfLines = 0
+        sampleWriteStatusLabel.text = CWL("写入测试：未接入已授权导航适配器，本机不会写入任何特征。接入已授权适配器、连接精确匹配的小牛仪表并确认通知已激活后，可发送一张本地生成的示例导航图。")
+
+        sampleWriteButton.setTitle(CWL("仪表写入测试"), for: .normal)
+        sampleWriteButton.setTitleColor(.systemBlue, for: .normal)
+        sampleWriteButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        sampleWriteButton.layer.borderColor = UIColor.systemBlue.cgColor
+        sampleWriteButton.layer.borderWidth = 1
+        sampleWriteButton.layer.cornerRadius = 8
+        sampleWriteButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        sampleWriteButton.isHidden = true
+        sampleWriteButton.addAction(UIAction { [weak self] _ in self?.sampleWriteTestTapped() }, for: .touchUpInside)
+
+        logTextView.isEditable = false
+        logTextView.isSelectable = true
+        logTextView.alwaysBounceVertical = true
+        logTextView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        logTextView.textColor = .label
+        logTextView.backgroundColor = .secondarySystemBackground
+        logTextView.layer.cornerRadius = 8
+        logTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        logTextView.heightAnchor.constraint(equalToConstant: 190).isActive = true
+        logTextView.text = CWL("日志仅保存在本机内存，不含原始字节、设备标识、名称或错误描述；不会自动上传。")
+
+        logStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        logStatusLabel.textColor = .secondaryLabel
+        logStatusLabel.numberOfLines = 0
+        logStatusLabel.text = CWL("诊断日志：记录连接、角色、写入上限、通知请求与结果、TX 写入字节与完成情况、RX 计数及已确认业务 ACK。")
+
+        for (button, title) in [(copyLogButton, CWL("复制日志")),
+                                (clearLogButton, CWL("清空日志")),
+                                (exportLogButton, CWL("导出蓝牙日志"))] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.layer.borderColor = UIColor.systemBlue.cgColor
+            button.layer.borderWidth = 1
+            button.layer.cornerRadius = 8
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        }
+        copyLogButton.addAction(UIAction { [weak self] _ in self?.copyDiagnosticLog() }, for: .touchUpInside)
+        clearLogButton.addAction(UIAction { [weak self] _ in self?.clearDiagnosticLog() }, for: .touchUpInside)
+        exportLogButton.addAction(UIAction { [weak self] _ in self?.exportDiagnosticLog() }, for: .touchUpInside)
+        let logButtons = UIStackView(arrangedSubviews: [copyLogButton, clearLogButton, exportLogButton])
+        logButtons.axis = .horizontal
+        logButtons.spacing = 8
+        logButtons.distribution = .fillEqually
 
         for list in [devicesStack, servicesStack, characteristicsStack, previewStack] {
             list.axis = .vertical
@@ -441,9 +590,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(makeSection(title: CWL("实时通知（可选）"), views: [
             notificationStatusLabel, notificationButton
         ]))
-        stack.addArrangedSubview(makeSection(title: CWL("蓝牙写入测试（双机）"), views: [
-            makePlaceholder(CWL("用两台 iPhone 测量真实 GATT 有响应写入与通知回显往返。仅在测试页手动启动，使用独立测试服务；不扫描、不连接、不写入车辆。")),
-            writeTestButton
+        stack.addArrangedSubview(makeSection(title: CWL("仪表诊断测试（仅蓝牙连接与调试）"), views: [
+            notificationTestStatusLabel, notificationTestButton,
+            sampleWriteStatusLabel, sampleWriteButton
+        ]))
+        stack.addArrangedSubview(makeSection(title: CWL("BLE 诊断日志"), views: [
+            logTextView, logStatusLabel, logButtons
         ]))
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(previewSection)
@@ -452,7 +604,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         footer.font = .preferredFont(forTextStyle: .caption1)
         footer.textColor = .tertiaryLabel
         footer.numberOfLines = 0
-        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令。")
+        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令；诊断日志仅保存在本机内存，只有手动导出时才会生成临时文本，且不会自动上传。")
         stack.addArrangedSubview(footer)
     }
 
@@ -520,21 +672,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.setStatus(CWL("蓝牙参数已保存，将在下次扫描/连接时生效。"))
         }
         isShowingSettings = true
-        if let navigationController {
-            navigationController.pushViewController(controller, animated: true)
-        } else {
-            let navigation = UINavigationController(rootViewController: controller)
-            navigation.modalPresentationStyle = .formSheet
-            present(navigation, animated: true)
-        }
-    }
-
-    /// Opens the two-device BLE echo test. It is intentionally isolated from the
-    /// vehicle browser: the browser radio is disposed first, leaving this page no
-    /// chance to run a vehicle connection concurrently with the test managers.
-    private func openWriteEchoTest() {
-        disposeBluetooth()
-        let controller = NiuBLEEchoTestViewController()
         if let navigationController {
             navigationController.pushViewController(controller, animated: true)
         } else {
@@ -792,6 +929,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // MARK: - Opt-in notifications (receive only)
 
     private func notificationButtonTapped() {
+        // The configuration test owns the subscription while it runs; it must not
+        // be stopped or restarted manually in the middle.
+        guard notificationTestPhase == .idle else { return }
         switch notificationPhase {
         case .listening:
             stopNotifications()
@@ -820,6 +960,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         notificationPacketCount = 0
         notificationByteCount = 0
         notificationPhase = .subscribing
+        notificationRequestedAt = Date()
+        appendDiagnosticLog(.notificationRequest(enable: true))
         updateNotificationUI()
         setStatus(CWL("正在请求开启通知…（仅接收，不写入；业务会话仍未接入）"))
         peripheral.setNotifyValue(true, for: characteristic)
@@ -841,6 +983,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let epoch = connectionEpoch
         notificationEpoch = epoch
         notificationPhase = .stopping
+        notificationRequestedAt = Date()
+        appendDiagnosticLog(.notificationRequest(enable: false))
+        if notificationTestPhase == .observing {
+            // A manual stop during the observation window ends the sample early.
+            notificationTestObservedPackets = notificationPacketCount
+            notificationTestObservedBytes = notificationByteCount
+            notificationTestPhase = .stopping
+        }
         updateNotificationUI()
         guard peripheral.state == .connected, characteristic.isNotifying else {
             notificationWorkItem?.cancel()
@@ -848,6 +998,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             notificationPhase = .stopped
             notificationPacketCount = 0
             notificationByteCount = 0
+            if notificationTestPhase == .stopping {
+                finishNotificationTest(.failed,
+                                       packets: notificationTestObservedPackets,
+                                       bytes: notificationTestObservedBytes,
+                                       detail: CWL("设备已断开或不再处于订阅状态，无法确认取消订阅，测试未通过。"))
+            }
             updateNotificationUI()
             return
         }
@@ -873,16 +1029,25 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.notificationWorkItem = nil
             switch self.notificationPhase {
             case .subscribing, .stopping:
+                let enabling = self.notificationPhase == .subscribing
+                let elapsed = self.consumeNotificationRequestElapsed()
                 self.notificationPhase = .timedOut
                 self.notificationPacketCount = 0
                 self.notificationByteCount = 0
                 self.notificationRequestGeneration += 1
+                self.appendDiagnosticLog(.notificationTimedOut(enable: enabling,
+                                                               elapsedMilliseconds: elapsed))
+                self.finishNotificationTest(.timedOut,
+                                            packets: self.notificationTestObservedPackets,
+                                            bytes: self.notificationTestObservedBytes,
+                                            detail: CWL("通知操作超时，已断开并清理连接。"))
+                self.cancelSampleWriteTest(detail: CWL("通知操作超时，已停止后续写入。"))
                 if peripheral.state == .connected, characteristic.isNotifying {
                     peripheral.setNotifyValue(false, for: characteristic)
                 }
                 self.setStatus(CWL("通知操作超时，已断开并清理连接，不会重试旧特征。"))
                 self.central?.cancelPeripheralConnection(peripheral)
-                self.finishConnectionState()
+                self.finishConnectionState(reason: 1)
             default:
                 break
             }
@@ -892,6 +1057,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetNotificationState(disable: Bool) {
+        if notificationTestPhase != .idle {
+            finishNotificationTest(.cancelled,
+                                   packets: notificationTestObservedPackets,
+                                   bytes: notificationTestObservedBytes,
+                                   detail: CWL("通知状态已复位（断开、进入后台或服务变化），测试未完成。"))
+        }
+        cancelSampleWriteTest(detail: CWL("通知状态已复位（断开、进入后台或服务变化），已停止后续写入。"))
         invalidateNavigationTransport()
         notificationWorkItem?.cancel()
         notificationWorkItem = nil
@@ -923,13 +1095,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             isBusy = false
         }
         notificationButton.isEnabled = hasRoles && connectedPeripheral != nil && !isDisposed && !isBusy
+            && notificationTestPhase == .idle
+        notificationTestButton.isHidden = !hasRoles
+        sampleWriteButton.isHidden = !hasRoles
         switch notificationPhase {
         case .listening:
             notificationButton.setTitle(CWL("停止通知"), for: .normal)
         default:
             notificationButton.setTitle(CWL("开启通知"), for: .normal)
         }
+        notificationTestButton.setTitle(notificationTestPhase == .idle
+                                            ? CWL("仪表通知配置测试")
+                                            : CWL("通知配置测试进行中…"),
+                                        for: .normal)
+        if notificationPhase == .listening || notificationPhase == .subscribing || notificationPhase == .stopping {
+            notificationTestButton.isEnabled = false
+        } else {
+            notificationTestButton.isEnabled = hasRoles && connectedPeripheral != nil && !isDisposed
+        }
         notificationStatusLabel.text = notificationStatusText()
+        updateDiagnosticToolControls()
     }
 
     private func notificationStatusText() -> String {
@@ -961,6 +1146,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         notificationWorkItem?.cancel()
         notificationWorkItem = nil
         notificationRequestGeneration += 1
+        if notificationTestPhase != .idle {
+            finishNotificationTest(.failed,
+                                   packets: notificationPacketCount,
+                                   bytes: notificationByteCount,
+                                   detail: CWL("通知状态失败，已断开并复位。"))
+        }
+        cancelSampleWriteTest(detail: CWL("通知状态失败，已停止后续写入。"))
         notificationPacketCount = 0
         notificationByteCount = 0
         invalidateNavigationTransport()
@@ -1022,6 +1214,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateNIUSummary()
         updateNotificationUI()
         updateRadioDetails(for: peripheral)
+        appendDiagnosticLog(.serviceMatched(protocolVersion: match.protocolVersion,
+                                            notifyRole: resolution.roles != nil,
+                                            transmitRole: resolution.roles != nil,
+                                            acknowledgedWrite: resolution.roles?.isAcknowledgedWriteAvailable == true))
     }
 
     private func pureProperties(_ properties: CBCharacteristicProperties) -> NiuBLECharacteristicProperties {
@@ -1032,6 +1228,494 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if properties.contains(.notify) { result.insert(.notify) }
         if properties.contains(.indicate) { result.insert(.indicate) }
         return result
+    }
+
+    // MARK: - Dashboard diagnostic tests (real GATT, gated writes)
+
+    private func startNotificationConfigurationTest() {
+        guard notificationTestPhase == .idle else { return }
+        guard !isDisposed, let peripheral = connectedPeripheral, peripheral.state == .connected else {
+            setNotificationTestResult(.unavailable, detail: CWL("未连接仪表。请先连接并完成服务发现。"))
+            return
+        }
+        switch notificationPhase {
+        case .listening:
+            setNotificationTestResult(.unavailable, detail: CWL("通知已处于开启状态。本测试要求从“未订阅”开始；请先手动停止通知再重试，测试不会干扰现有订阅。"))
+            return
+        case .subscribing, .stopping:
+            setNotificationTestResult(.unavailable, detail: CWL("通知正在切换，请等待完成后再测试。"))
+            return
+        case .off, .stopped, .timedOut, .error:
+            break
+        }
+        guard roleResolution.roles != nil,
+              let notify = notifyCharacteristic,
+              notify.properties.contains(.notify) else {
+            setNotificationTestResult(.unavailable, detail: CWL("未找到精确匹配的小牛通知特征，无法测试通知配置。"))
+            return
+        }
+        guard !notify.isNotifying else {
+            setNotificationTestResult(.unavailable, detail: CWL("设备仍报告通知已开启。本测试要求从“未订阅”开始；请先停止通知，测试不会打断现有订阅。"))
+            return
+        }
+        notificationTestPhase = .subscribing
+        notificationTestObservedPackets = 0
+        notificationTestObservedBytes = 0
+        notificationTestStatusLabel.text = CWL("通知配置测试进行中：正在请求订阅真实 GATT 通知…（仅配置与计数，不解析、不写入）")
+        appendDiagnosticLog(.test(kind: .notificationConfiguration,
+                                  state: .started,
+                                  packets: 0,
+                                  bytes: 0))
+        startNotifications()
+        guard notificationPhase == .subscribing else {
+            finishNotificationTest(.failed,
+                                   packets: 0,
+                                   bytes: 0,
+                                   detail: CWL("订阅请求未发出：连接、角色或通知状态已变化。"))
+            return
+        }
+    }
+
+    private func scheduleNotificationTestObservation(epoch: Int) {
+        notificationTestWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isDisposed,
+                  self.notificationTestPhase == .observing,
+                  self.connectionEpoch == epoch,
+                  self.notificationPhase == .listening else { return }
+            self.notificationTestWorkItem = nil
+            self.notificationTestObservedPackets = self.notificationPacketCount
+            self.notificationTestObservedBytes = self.notificationByteCount
+            self.notificationTestPhase = .stopping
+            self.notificationTestStatusLabel.text = CWL("观察结束：收到 \(self.notificationTestObservedPackets) 包 / \(self.notificationTestObservedBytes) 字节，正在请求停止通知并等待设备确认…")
+            self.stopNotifications()
+            if self.notificationPhase != .stopping {
+                self.finishNotificationTest(.failed,
+                                            packets: self.notificationTestObservedPackets,
+                                            bytes: self.notificationTestObservedBytes,
+                                            detail: CWL("停止请求未发出或连接已变化，无法确认取消订阅，测试未通过。"))
+            }
+        }
+        notificationTestWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NiuBluetoothViewController.notificationObservationSeconds,
+                                      execute: work)
+    }
+
+    private func finishNotificationTest(_ outcome: NotificationTestOutcome,
+                                        packets: Int,
+                                        bytes: Int,
+                                        detail: String?) {
+        guard notificationTestPhase != .idle else { return }
+        notificationTestWorkItem?.cancel()
+        notificationTestWorkItem = nil
+        notificationTestPhase = .idle
+        setNotificationTestResult(outcome, detail: detail, packets: packets, bytes: bytes)
+        updateNotificationUI()
+    }
+
+    private func setNotificationTestResult(_ outcome: NotificationTestOutcome,
+                                           detail: String?,
+                                           packets: Int = 0,
+                                           bytes: Int = 0) {
+        let title: String
+        switch outcome {
+        case .succeeded: title = CWL("通知配置测试成功")
+        case .failed: title = CWL("通知配置测试失败")
+        case .timedOut: title = CWL("通知配置测试超时")
+        case .cancelled: title = CWL("通知配置测试已取消")
+        case .unavailable: title = CWL("通知配置测试不可用")
+        }
+        var text = CWL("\(title)：RX 通知 \(packets) 包 / \(bytes) 字节；TX 写入 0 次；业务 ACK 0 组（未确认）。本测试只验证通知订阅与取消订阅，不解析、不写入、不发送任何车辆指令。")
+        if let detail {
+            text += "\n" + detail
+        }
+        notificationTestStatusLabel.text = text
+        appendDiagnosticLog(.test(kind: .notificationConfiguration,
+                                  state: outcome.logState,
+                                  packets: packets,
+                                  bytes: bytes))
+    }
+
+    private func consumeNotificationRequestElapsed() -> Int {
+        guard let start = notificationRequestedAt else { return 0 }
+        notificationRequestedAt = nil
+        return Int(max(0, Date().timeIntervalSince(start)) * 1000)
+    }
+
+    // MARK: - Authorized sample navigation write (single file, explicit confirm)
+
+    private func sampleWriteTestTapped() {
+        guard sampleWriteSender == nil else {
+            sampleWriteStatusLabel.text = CWL("写入测试不可用：已有传输进行中，请等待完成或重置。")
+            return
+        }
+        guard let provider = navigationProvider else {
+            setSampleWriteUnavailable(CWL("未接入已授权导航适配器：本机没有任何已授权的 NIU 导航编码器，因此不会写入特征。接入适配器并确认其已就绪后可重试。"))
+            return
+        }
+        guard provider is NiuBLEAuthorizedNavigationAckSource else {
+            setSampleWriteUnavailable(CWL("已授权适配器未提供已验证业务 ACK 解析，无法确认仪表是否接收；为避免误报成功，不会写入。"))
+            return
+        }
+        guard !isDisposed,
+              let peripheral = connectedPeripheral,
+              peripheral.state == .connected else {
+            setSampleWriteUnavailable(CWL("请先连接仪表并完成服务发现。"))
+            return
+        }
+        guard notificationPhase == .listening else {
+            setSampleWriteUnavailable(CWL("请先在“实时通知”中开启通知并确认已激活；写入测试要求通知处于已确认状态。"))
+            return
+        }
+        guard isNavigationProviderLive(provider) else {
+            setSampleWriteUnavailable(CWL("已授权适配器未就绪、与当前连接不匹配，或 TX 特征不支持有响应写入；请重新连接或检查适配器。"))
+            return
+        }
+        if navigationTransport == nil {
+            rebuildNavigationTransport()
+        }
+        guard let transport = navigationTransport,
+              transport.isConnected,
+              transport.pendingWriteCount == 0,
+              transport.state == .idle else {
+            setSampleWriteUnavailable(CWL("已授权写入通道未就绪或仍有未完成写入；不会并发发送，请稍后重试。"))
+            return
+        }
+        guard let data = sampleNavigationJPEG() else {
+            setSampleWriteUnavailable(CWL("无法生成本地 345×255 示例导航图，未发送。"))
+            return
+        }
+        guard data.count <= NiuBluetoothViewController.sampleMaximumBytes else {
+            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节超过测试上限 \(NiuBluetoothViewController.sampleMaximumBytes) 字节，未发送。"))
+            return
+        }
+        guard data.count >= settings.minimumImageLength else {
+            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节小于最小长度 \(settings.minimumImageLength) 字节，未发送。"))
+            return
+        }
+        let peer = peripheral.identifier
+        let epoch = connectionEpoch
+        let alert = UIAlertController(
+            title: CWL("确认安全停车"),
+            message: CWL("将通过已授权适配器向当前仪表写入一张本地生成的 345×255 示例导航图（\(data.count) 字节）。请确认车辆已安全停放；只会发送这一次，不会自动重复。"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
+            self?.performSampleWriteTest(expectedPeer: peer,
+                                         expectedEpoch: epoch,
+                                         expectedProvider: provider,
+                                         expectedTransport: transport)
+        })
+        present(alert, animated: true)
+    }
+
+    private func performSampleWriteTest(expectedPeer: UUID,
+                                        expectedEpoch: Int,
+                                        expectedProvider: NiuBLEAuthorizedNavigationProvider,
+                                        expectedTransport: NiuBLEProjectionNavigationTransport) {
+        guard sampleWriteSender == nil,
+              !isDisposed,
+              notificationPhase == .listening,
+              connectionEpoch == expectedEpoch,
+              let peripheral = connectedPeripheral,
+              peripheral.identifier == expectedPeer,
+              peripheral.state == .connected,
+              let provider = navigationProvider,
+              provider === expectedProvider,
+              provider is NiuBLEAuthorizedNavigationAckSource,
+              navigationTransport === expectedTransport,
+              expectedTransport.isConnected,
+              expectedTransport.pendingWriteCount == 0,
+              expectedTransport.state == .idle,
+              isNavigationProviderLive(provider) else {
+            setSampleWriteUnavailable(CWL("确认后连接、适配器或写入通道已变化，已取消本次写入。"))
+            return
+        }
+        guard let data = sampleNavigationJPEG() else {
+            setSampleWriteUnavailable(CWL("无法生成本地 345×255 示例导航图，未发送。"))
+            return
+        }
+        let current = settings
+        guard data.count <= NiuBluetoothViewController.sampleMaximumBytes else {
+            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节超过测试上限 \(NiuBluetoothViewController.sampleMaximumBytes) 字节，未发送。"))
+            return
+        }
+        guard data.count >= current.minimumImageLength else {
+            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节小于最小长度 \(current.minimumImageLength) 字节，未发送。"))
+            return
+        }
+        let configuration = NiuBLEProjectionConfiguration(
+            minimumFileBytes: current.minimumImageLength,
+            maximumFileBytes: max(current.minimumImageLength, NiuBluetoothViewController.sampleMaximumBytes),
+            chunkGroupSize: current.ackGroupSize,
+            maxRetriesPerGroup: 3,
+            acknowledgementTimeout: max(0.2, TimeInterval(current.busyTimeoutMilliseconds) / 1000),
+            maxPayloadBudget: current.payloadLimit > 0 ? current.payloadLimit : nil
+        )
+        let sender: NiuBLEProjectionSender
+        do {
+            sender = try NiuBLEProjectionSender(transport: expectedTransport,
+                                                configuration: configuration)
+        } catch {
+            setSampleWriteUnavailable(CWL("发送器配置无效，未写入。"))
+            return
+        }
+        sampleWriteRequestGeneration += 1
+        sampleWriteSender = sender
+        sampleWriteStartedAt = Date()
+        sampleWriteByteCount = data.count
+        sampleWriteChunkCount = 0
+        appendDiagnosticLog(.test(kind: .sampleWrite,
+                                  state: .started,
+                                  packets: 0,
+                                  bytes: data.count))
+        do {
+            try sender.begin(fileData: data,
+                             width: UInt16(NiuBluetoothViewController.sampleNavigationWidth),
+                             height: UInt16(NiuBluetoothViewController.sampleNavigationHeight),
+                             speedKmh: nil,
+                             now: ProcessInfo.processInfo.systemUptime)
+        } catch {
+            finishSampleWriteTest(.failed,
+                                  detail: CWL("发送未开始：\(String(describing: error))"))
+            return
+        }
+        publishSampleWriteProgress(sender)
+        scheduleSampleWriteTick(generation: sampleWriteRequestGeneration)
+        updateDiagnosticToolControls()
+    }
+
+    private func scheduleSampleWriteTick(generation: Int) {
+        sampleWriteTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.sampleWriteSender != nil,
+                  self.sampleWriteRequestGeneration == generation else { return }
+            self.sampleWriteTick(generation: generation)
+        }
+        sampleWriteTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NiuBluetoothViewController.sampleWriteTickSeconds, execute: work)
+    }
+
+    private func sampleWriteTick(generation: Int) {
+        guard let sender = sampleWriteSender,
+              sampleWriteRequestGeneration == generation else { return }
+        guard sender.isActive else {
+            publishSampleWriteOutcome(sender)
+            return
+        }
+        _ = sender.tick(now: ProcessInfo.processInfo.systemUptime)
+        if sender.isActive {
+            publishSampleWriteProgress(sender)
+            scheduleSampleWriteTick(generation: generation)
+        } else {
+            publishSampleWriteOutcome(sender)
+        }
+    }
+
+    private func publishSampleWriteProgress(_ sender: NiuBLEProjectionSender) {
+        sampleWriteChunkCount = Int(sender.lastTransferDescriptor?.chunkCount ?? 0)
+        guard case .awaitingAcknowledgement(let expected, let attempt) = sender.state else { return }
+        let confirmed = sender.confirmedThroughIndex.map { String($0) } ?? CWL("无")
+        sampleWriteStatusLabel.text = CWL("写入中：等待仪表确认到分片 \(expected)（第 \(attempt + 1) 次）· 已确认 \(confirmed) · 共 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节。")
+    }
+
+    private func publishSampleWriteOutcome(_ sender: NiuBLEProjectionSender) {
+        switch sender.state {
+        case .completed:
+            finishSampleWriteTest(.succeeded, detail: nil)
+        case .failed(let error):
+            finishSampleWriteTest(.failed, detail: CWL("发送器报告：\(String(describing: error))"))
+        case .idle, .awaitingAcknowledgement:
+            finishSampleWriteTest(.cancelled, detail: CWL("发送器未处于活动状态。"))
+        }
+    }
+
+    private func cancelSampleWriteTest(detail: String) {
+        guard sampleWriteSender != nil else { return }
+        finishSampleWriteTest(.cancelled, detail: detail)
+    }
+
+    private func finishSampleWriteTest(_ outcome: NiuBLEDiagnosticLog.TestState, detail: String?) {
+        sampleWriteTimer?.cancel()
+        sampleWriteTimer = nil
+        guard sampleWriteSender != nil else { return }
+        sampleWriteSender = nil
+        let elapsed = sampleWriteStartedAt.map { max(0, Date().timeIntervalSince($0)) } ?? 0
+        sampleWriteStartedAt = nil
+        invalidateNavigationTransport()
+        appendDiagnosticLog(.test(kind: .sampleWrite,
+                                  state: outcome,
+                                  packets: sampleWriteChunkCount,
+                                  bytes: sampleWriteByteCount))
+        let seconds = String(format: "%.1f", elapsed)
+        switch outcome {
+        case .succeeded:
+            sampleWriteStatusLabel.text = CWL("写入测试成功：仪表已确认全部 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节（耗时 \(seconds) 秒）。仅发送了一张本地示例导航图。")
+        case .failed:
+            sampleWriteStatusLabel.text = CWL("写入测试失败：\(detail ?? CWL("未获得全部确认")) · \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节 · 耗时 \(seconds) 秒。已停止后续写入，未发送任何其他数据。")
+        case .cancelled:
+            sampleWriteStatusLabel.text = CWL("写入测试已取消：\(detail ?? CWL("状态已复位")) · 已停止后续写入。")
+        case .started, .unavailable:
+            sampleWriteStatusLabel.text = detail ?? CWL("写入测试状态已更新。")
+        }
+        updateDiagnosticToolControls()
+    }
+
+    private func setSampleWriteUnavailable(_ detail: String) {
+        sampleWriteStatusLabel.text = CWL("写入测试不可用：") + detail
+        appendDiagnosticLog(.test(kind: .sampleWrite, state: .unavailable, packets: 0, bytes: 0))
+        updateDiagnosticToolControls()
+    }
+
+    private func sampleNavigationJPEG() -> Data? {
+        guard let image = sampleNavigationImage(
+            width: NiuBluetoothViewController.sampleNavigationWidth,
+            height: NiuBluetoothViewController.sampleNavigationHeight
+        ) else { return nil }
+        let quality = min(NiuBluetoothViewController.sampleJPEGMaximumQuality,
+                          max(1, settings.firstJPEGQuality))
+        return image.jpegData(compressionQuality: CGFloat(quality) / 100)
+    }
+
+    private func updateDiagnosticToolControls() {
+        guard isViewLoaded else { return }
+        let connected = connectedPeripheral != nil && !isDisposed
+        sampleWriteButton.isEnabled = connected
+            && notificationPhase == .listening
+            && sampleWriteSender == nil
+            && notificationTestPhase == .idle
+    }
+
+    // MARK: - BLE diagnostic log
+
+    private func appendDiagnosticLog(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
+        diagnosticLog.record(event, at: date)
+        scheduleDiagnosticLogRefresh()
+    }
+
+    private func scheduleDiagnosticLogRefresh() {
+        guard isViewLoaded, logRefreshWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.logRefreshWorkItem = nil
+            self.refreshDiagnosticLogUI()
+        }
+        logRefreshWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func refreshDiagnosticLogUI() {
+        guard isViewLoaded else { return }
+        logTextView.text = diagnosticLogText()
+    }
+
+    private func diagnosticLogText() -> String {
+        let elapsed = Int(diagnosticLog.elapsed(at: Date()))
+        var lines: [String] = [
+            CWL("CarWithin 蓝牙诊断日志（本机内存，手动导出）"),
+            CWL("共 \(diagnosticLog.entryCount) 条 · 丢弃 \(diagnosticLog.droppedCount) 条 · 已记录 \(elapsed) 秒"),
+            CWL("累计 RX \(diagnosticLog.rxPackets) 包 / \(diagnosticLog.rxBytes) 字节 · TX \(diagnosticLog.txWrites) 次 / \(diagnosticLog.txBytes) 字节（失败 \(diagnosticLog.txFailures)）· 已确认业务 ACK \(diagnosticLog.acknowledgedGroups) 组"),
+            CWL("不含原始字节、设备标识、名称、凭据或错误描述；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
+            ""
+        ]
+        let entries = diagnosticLog.entries
+        if entries.isEmpty {
+            lines.append(CWL("暂无日志。"))
+        } else {
+            for entry in entries {
+                lines.append("\(logTimeFormatter.string(from: entry.timestamp))  \(diagnosticLogLine(entry))")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func diagnosticLogLine(_ entry: NiuBLEDiagnosticLog.Entry) -> String {
+        switch entry.event {
+        case .connected(let services):
+            return CWL("连接 · GATT 服务 \(services) 个")
+        case .serviceMatched(let version, let notifyRole, let transmitRole, let acknowledgedWrite):
+            return CWL("小牛服务 · 协议版本 \(version) · 通知特征 \(flagText(notifyRole)) · TX 特征 \(flagText(transmitRole)) · 有响应写入 \(flagText(acknowledgedWrite))")
+        case .limits(let withResponse, let withoutResponse):
+            return CWL("写入上限 · 有响应 \(withResponse) 字节 · 无响应 \(withoutResponse) 字节")
+        case .disconnected(let code):
+            return CWL("断开 · 原因码 \(code)")
+        case .notificationRequest(let enable):
+            let action = enable ? CWL("订阅") : CWL("取消订阅")
+            return CWL("通知请求 · \(action)")
+        case .notificationConfirmed(let enable, let elapsed):
+            let action = enable ? CWL("订阅") : CWL("取消订阅")
+            return CWL("通知已确认 · \(action) · \(elapsed) 毫秒")
+        case .notificationFailed(let enable, let elapsed, let errorCode):
+            let action = enable ? CWL("订阅") : CWL("取消订阅")
+            return CWL("通知失败 · \(action) · \(elapsed) 毫秒 · 错误码 \(errorCode)")
+        case .notificationTimedOut(let enable, let elapsed):
+            let action = enable ? CWL("订阅") : CWL("取消订阅")
+            return CWL("通知超时 · \(action) · \(elapsed) 毫秒")
+        case .notifications(let count, let bytes):
+            return CWL("RX 通知 · +\(count) 包 · +\(bytes) 字节")
+        case .transmitStart(let bytes):
+            return CWL("TX 写入开始 · \(bytes) 字节 · 有响应")
+        case .transmitComplete(let bytes, let elapsed):
+            return CWL("TX 写入完成 · \(bytes) 字节 · \(elapsed) 毫秒")
+        case .transmitFailure(let bytes, let errorCode):
+            return CWL("TX 写入失败 · \(bytes) 字节 · 错误码 \(errorCode)")
+        case .acknowledgement(let group, let missing):
+            return CWL("业务 ACK 已确认 · 分片组 \(group) · 缺失 \(missing)")
+        case .test(let kind, let state, let packets, let bytes):
+            let name = kind == .sampleWrite ? CWL("仪表写入测试") : CWL("仪表通知配置测试")
+            let stateText: String
+            switch state {
+            case .started: stateText = CWL("开始")
+            case .succeeded: stateText = CWL("成功")
+            case .failed: stateText = CWL("失败")
+            case .cancelled: stateText = CWL("取消")
+            case .unavailable: stateText = CWL("不可用")
+            }
+            return CWL("\(name) · \(stateText) · 分片/包 \(packets) · 字节 \(bytes)")
+        }
+    }
+
+    private func flagText(_ value: Bool) -> String {
+        value ? CWL("是") : CWL("否")
+    }
+
+    private func copyDiagnosticLog() {
+        diagnosticLog.flush(at: Date())
+        UIPasteboard.general.string = diagnosticLogText()
+        logStatusLabel.text = CWL("已复制到剪贴板（仅本机内存内容，不含设备标识或原始字节）。")
+    }
+
+    private func clearDiagnosticLog() {
+        diagnosticLog.clear(at: Date())
+        refreshDiagnosticLogUI()
+        logStatusLabel.text = CWL("日志已清空。连接与通知不受影响，新的记录会继续追加。")
+    }
+
+    private func exportDiagnosticLog() {
+        diagnosticLog.flush(at: Date())
+        guard let data = diagnosticLogText().data(using: .utf8) else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CarWithin-BLE-log-\(UUID().uuidString).txt")
+        do {
+            try data.write(to: url, options: [.atomic])
+        } catch {
+            logStatusLabel.text = CWL("导出失败：无法生成临时日志文件（错误码 \((error as NSError).code)）。")
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = exportLogButton
+            popover.sourceRect = exportLogButton.bounds
+            popover.permittedArrowDirections = .any
+        }
+        present(activity, animated: true) { [weak self] in
+            self?.logStatusLabel.text = CWL("已生成一次性临时日志文件，分享完成或取消后立即删除；不会自动上传。")
+        }
     }
 
     // MARK: - Internal authorized navigation injection
@@ -1161,6 +1845,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let self, let provider else { return }
             self.deliverEphemeralNavigationNotification(data, to: provider, epoch: epoch)
         }
+        channel.onWriteStarted = { [weak self] bytes in
+            self?.appendDiagnosticLog(.transmitStart(bytes: bytes))
+        }
+        channel.onWriteFinished = { [weak self] bytes, elapsed, errorCode in
+            guard let self else { return }
+            if let errorCode {
+                self.appendDiagnosticLog(.transmitFailure(bytes: bytes, errorCode: errorCode))
+            } else {
+                self.appendDiagnosticLog(.transmitComplete(bytes: bytes,
+                                                          elapsedMilliseconds: elapsed))
+            }
+        }
         navigationGeneration = generation
         navigationChannel = channel
         navigationTransport = transport
@@ -1175,6 +1871,36 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               navigationProvider === provider,
               isNavigationProviderLive(provider) else { return }
         provider.receiveNavigationNotification(data)
+        handleSampleWriteNotification(data, from: provider)
+    }
+
+    /// Only a verified, session-bound ACK supplied by an opt-in provider may reach
+    /// the sender. Raw notifications are never interpreted here.
+    private func handleSampleWriteNotification(_ data: Data,
+                                               from provider: NiuBLEAuthorizedNavigationProvider) {
+        guard let sender = sampleWriteSender,
+              let transport = navigationTransport,
+              let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource,
+              let acknowledgement = ackSource.parseNavigationAcknowledgement(
+                  data,
+                  sessionToken: transport.sessionToken),
+              NiuBLEProjectionAckGate.accepts(acknowledgement,
+                                              sessionToken: transport.sessionToken,
+                                              chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0) else {
+            return
+        }
+        do {
+            try sender.receive(acknowledgement, now: ProcessInfo.processInfo.systemUptime)
+            appendDiagnosticLog(.acknowledgement(group: Int(acknowledgement.confirmedThroughIndex),
+                                                 missing: acknowledgement.missingIndices.count))
+        } catch {
+            // The sender already fails closed; the outcome is published below.
+        }
+        if sender.isActive {
+            publishSampleWriteProgress(sender)
+        } else {
+            publishSampleWriteOutcome(sender)
+        }
     }
 
     private func invalidateNavigationTransport() {
@@ -1338,7 +2064,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   self.connectingPeripheral === peripheral else { return }
             self.setStatus(CWL("连接超时，已取消并清理连接。"))
             self.central?.cancelPeripheralConnection(peripheral)
-            self.finishConnectionState()
+            self.finishConnectionState(reason: 1)
         }
         connectWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
@@ -1369,6 +2095,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let timeout = TimeInterval(settings.discoveryTimeoutSeconds)
         setStatus(CWL("已连接 \(displayName(peripheral))，正在发现 GATT 服务…（\(Int(timeout)) 秒超时）"))
         updateRadioDetails(for: peripheral)
+        appendDiagnosticLog(.connected(serviceCount: peripheral.services?.count ?? 0))
         peripheral.discoverServices(nil)
         scheduleDiscoveryTimeout(for: peripheral)
     }
@@ -1378,7 +2105,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem?.cancel()
         connectWorkItem = nil
         let detail = error?.localizedDescription ?? CWL("未知错误")
-        finishConnectionState()
+        finishConnectionState(reason: 2)
         controllerPhase = .error
         setStatus(CWL("连接失败：\(detail)"))
     }
@@ -1387,7 +2114,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed,
               connectedPeripheral === peripheral || connectingPeripheral === peripheral else { return }
         let detail = error?.localizedDescription
-        finishConnectionState()
+        finishConnectionState(reason: detail == nil ? 0 : 2)
         if let detail {
             setStatus(CWL("连接已断开：\(detail)"))
         } else {
@@ -1405,7 +2132,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   self.connectedPeripheral === peripheral else { return }
             self.setStatus(CWL("发现 GATT 服务超时，已断开并清理。"))
             self.central?.cancelPeripheralConnection(peripheral)
-            self.finishConnectionState()
+            self.finishConnectionState(reason: 1)
         }
         discoveryWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
@@ -1419,10 +2146,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
-        finishConnectionState()
+        finishConnectionState(reason: 4)
     }
 
-    private func finishConnectionState() {
+    private func finishConnectionState(reason: Int = 0) {
+        appendDiagnosticLog(.disconnected(code: reason))
         connectionEpoch += 1
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
@@ -1594,7 +2322,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               notify === characteristic else { return }
         notificationWorkItem?.cancel()
         notificationWorkItem = nil
+        let wasEnabling: Bool?
+        switch notificationPhase {
+        case .subscribing: wasEnabling = true
+        case .stopping: wasEnabling = false
+        default: wasEnabling = nil
+        }
+        let elapsed = consumeNotificationRequestElapsed()
         if let error {
+            if let enabling = wasEnabling {
+                appendDiagnosticLog(.notificationFailed(enable: enabling,
+                                                        elapsedMilliseconds: elapsed,
+                                                        errorCode: (error as NSError).code))
+            }
             failNotificationState(error.localizedDescription)
             return
         }
@@ -1604,22 +2344,47 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 failNotificationState(CWL("设备未开启通知"))
                 return
             }
+            appendDiagnosticLog(.notificationConfirmed(enable: true,
+                                                       elapsedMilliseconds: elapsed))
             notificationPhase = .listening
             setStatus(CWL("通知已开启，仅显示包数与字节数；不写入，业务会话未接入。"))
+            if notificationTestPhase == .subscribing {
+                notificationTestPhase = .observing
+                scheduleNotificationTestObservation(epoch: connectionEpoch)
+            }
         case .stopping:
             guard !characteristic.isNotifying else {
                 failNotificationState(CWL("设备未停止通知"))
                 return
             }
+            appendDiagnosticLog(.notificationConfirmed(enable: false,
+                                                       elapsedMilliseconds: elapsed))
             notificationPhase = .stopped
             notificationPacketCount = 0
             notificationByteCount = 0
+            if notificationTestPhase == .stopping {
+                finishNotificationTest(.succeeded,
+                                       packets: notificationTestObservedPackets,
+                                       bytes: notificationTestObservedBytes,
+                                       detail: nil)
+            }
         case .listening:
             guard !characteristic.isNotifying else { return }
+            if notificationTestPhase == .observing {
+                notificationTestObservedPackets = notificationPacketCount
+                notificationTestObservedBytes = notificationByteCount
+            }
             notificationPhase = .stopped
             notificationPacketCount = 0
             notificationByteCount = 0
             invalidateNavigationTransport()
+            appendDiagnosticLog(.notificationConfirmed(enable: false, elapsedMilliseconds: 0))
+            if notificationTestPhase == .observing {
+                finishNotificationTest(.failed,
+                                       packets: notificationTestObservedPackets,
+                                       bytes: notificationTestObservedBytes,
+                                       detail: CWL("设备在观察期间自行停止通知，测试未通过。"))
+            }
             setStatus(CWL("设备已停止通知；业务会话仍未接入。"))
         default:
             return
@@ -1648,6 +2413,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         notificationPacketCount += 1
         notificationByteCount += max(0, characteristic.value?.count ?? 0)
+        appendDiagnosticLog(.notifications(count: 1,
+                                           bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
         if let value = characteristic.value, let transport = navigationTransport {
             transport.deliverNotification(value, generation: navigationGeneration)
@@ -1676,7 +2443,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         setStatus(CWL("小牛 GATT 服务已变化，已停止通知并断开连接。"))
         resetNotificationState(disable: true)
         central?.cancelPeripheralConnection(peripheral)
-        finishConnectionState()
+        finishConnectionState(reason: 5)
     }
 
     private func updateRadioDetails(for peripheral: CBPeripheral) {
@@ -1699,6 +2466,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             transmitText = CWL("TX 未确认")
         }
         radioDetailsLabel.text = CWL("系统报告有响应写入观察上限 \(withResponseText) 字节（不是 MTU）；无响应写入 \(withoutResponseText) 字节。\(transmitText)。仅显示，不写入。")
+        appendDiagnosticLog(.limits(withResponse: withResponse, withoutResponse: withoutResponse))
     }
 
     private func propertyText(_ properties: CBCharacteristicProperties) -> String {
@@ -1721,7 +2489,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
-        finishConnectionState()
+        finishConnectionState(reason: 3)
         setScanButtonTitle(CWL("重新扫描附近蓝牙设备"))
         setStatus(CWL("应用进入后台，扫描与连接已停止并清理。回到前台可重新扫描。"))
     }
@@ -1923,1229 +2691,5 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             ])
             context.cgContext.restoreGState()
         }
-    }
-}
-
-// MARK: - Two-device BLE write/echo test
-
-/// Test-only GATT frame used by `NiuBLEEchoTestViewController`.
-///
-/// The service is created by this app on both peers and is never used for
-/// vehicle traffic. Frames carry a private magic, a protocol version, a random
-/// per-run identifier and a sequence number. Payload bytes are deterministic
-/// pseudo-random test data, never credentials, images or navigation content.
-private enum NiuBLEEchoFrame {
-    static let serviceUUID = CBUUID(string: "6F2D0001-9A3B-4C7E-8B5D-2E1F4A6C8B90")
-    static let characteristicUUID = CBUUID(string: "6F2D0002-9A3B-4C7E-8B5D-2E1F4A6C8B90")
-    static let magic: [UInt8] = [0x43, 0x57, 0x45, 0x54] // "CWET"
-    static let version: UInt8 = 1
-    static let typeRequest: UInt8 = 0x01
-    static let typeResponse: UInt8 = 0x81
-    static let typeReady: UInt8 = 0x02
-    static let headerLength = 14
-    static let maxFrameLength = 180
-    static let conservativeFrameLength = 20
-
-    struct Parsed {
-        let type: UInt8
-        let runID: UInt32
-        let sequence: UInt32
-        let payload: Data
-    }
-
-    static func makeFrame(type: UInt8, runID: UInt32, sequence: UInt32, payload: Data) -> Data {
-        var bytes = magic
-        bytes.append(version)
-        bytes.append(type)
-        appendUInt32(runID, to: &bytes)
-        appendUInt32(sequence, to: &bytes)
-        bytes.append(contentsOf: payload)
-        return Data(bytes)
-    }
-
-    static func parse(_ data: Data) -> Parsed? {
-        let bytes = [UInt8](data)
-        guard bytes.count >= headerLength,
-              bytes[0..<4].elementsEqual(magic),
-              bytes[4] == version else {
-            return nil
-        }
-        let runID = UInt32(bytes[6]) << 24
-            | UInt32(bytes[7]) << 16
-            | UInt32(bytes[8]) << 8
-            | UInt32(bytes[9])
-        let sequence = UInt32(bytes[10]) << 24
-            | UInt32(bytes[11]) << 16
-            | UInt32(bytes[12]) << 8
-            | UInt32(bytes[13])
-        return Parsed(
-            type: bytes[5],
-            runID: runID,
-            sequence: sequence,
-            payload: Data(bytes[headerLength...])
-        )
-    }
-
-    static func payload(runID: UInt32, sequence: UInt32, length: Int) -> Data {
-        guard length > 0 else { return Data() }
-        var state = runID ^ (sequence &* 0x9E37_79B9) ^ 0xA5A5_5A5A
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(length)
-        for _ in 0..<length {
-            state = state &* 1_664_525 &+ 1_013_904_223
-            bytes.append(UInt8(truncatingIfNeeded: state >> 24))
-        }
-        return Data(bytes)
-    }
-
-    private static func appendUInt32(_ value: UInt32, to bytes: inout [UInt8]) {
-        bytes.append(UInt8((value >> 24) & 0xFF))
-        bytes.append(UInt8((value >> 16) & 0xFF))
-        bytes.append(UInt8((value >> 8) & 0xFF))
-        bytes.append(UInt8(value & 0xFF))
-    }
-}
-
-/// A deliberately isolated two-phone GATT write/echo bench.
-///
-/// Both roles are opt-in: no manager is created until the user taps start.
-/// The echo role advertises only the private test service above; the sender
-/// scans only for that service, subscribes, and sends one bounded test packet
-/// at a time, waiting for both the write acknowledgement and an exact echo.
-/// Leaving the page or backgrounding the app tears everything down.
-private final class NiuBLEEchoTestViewController: UIViewController,
-    CBCentralManagerDelegate,
-    CBPeripheralManagerDelegate,
-    CBPeripheralDelegate {
-
-    private enum EchoRole {
-        case none
-        case echo
-        case sender
-    }
-
-    private enum SenderPhase {
-        case idle
-        case scanning
-        case connecting
-        case discovering
-        case subscribing
-        case ready
-    }
-
-    private struct PendingEcho {
-        let central: CBCentral
-        let data: Data
-        let isEchoResponse: Bool
-    }
-
-    private let scrollView = UIScrollView()
-    private let stack = UIStackView()
-    private let instructionsLabel = UILabel()
-    private let roleControl = UISegmentedControl(items: [CWL("回显端"), CWL("发送端")])
-    private let roleDescriptionLabel = UILabel()
-    private let startButton = UIButton(type: .system)
-    private let stopButton = UIButton(type: .system)
-    private let statusLabel = UILabel()
-    private let detailsLabel = UILabel()
-    private let packetControl = UISegmentedControl(items: [CWL("1 包"), CWL("30 包"), CWL("100 包")])
-    private let lengthControl = UISegmentedControl(items: [CWL("20 字节"), CWL("协商上限")])
-    private let testButton = UIButton(type: .system)
-    private let stopTestButton = UIButton(type: .system)
-    private let summaryLabel = UILabel()
-    private let copyButton = UIButton(type: .system)
-    private let limitationsLabel = UILabel()
-
-    private var backgroundObserver: NSObjectProtocol?
-    private var role: EchoRole = .none
-    private var senderPhase: SenderPhase = .idle
-    private var previousIdleTimerDisabled = false
-
-    private var peripheralManager: CBPeripheralManager?
-    private var echoCharacteristic: CBMutableCharacteristic?
-    private var echoRunID: UInt32 = 1
-    private var isAdvertising = false
-    private var subscribedCentrals: [CBCentral] = []
-    private var pendingEchoes: [PendingEcho] = []
-    private var echoValidWriteCount = 0
-    private var echoInvalidWriteCount = 0
-    private var echoOversizeWriteCount = 0
-    private var echoSentCount = 0
-    private var echoDroppedCount = 0
-
-    private var centralManager: CBCentralManager?
-    private var testPeripheral: CBPeripheral?
-    private var testCharacteristic: CBCharacteristic?
-    private var peerFrameLimit = NiuBLEEchoFrame.conservativeFrameLength
-    private var maximumWriteLength = 0
-
-    private var flowTimeoutWorkItem: DispatchWorkItem?
-    private var packetTimeoutWorkItem: DispatchWorkItem?
-    private var overallTimeoutWorkItem: DispatchWorkItem?
-
-    private var isTestRunning = false
-    private var awaitingPacket = false
-    private var currentWriteAck = false
-    private var currentEchoMatched = false
-    private var currentSequence = 0
-    private var currentPayload = Data()
-    private var testRunID: UInt32 = 1
-    private var testTotal = 1
-    private var testSent = 0
-    private var testWriteAcks = 0
-    private var testWriteErrors = 0
-    private var testMatched = 0
-    private var testTimeouts = 0
-    private var testMismatches = 0
-    private var testInvalidResponses = 0
-    private var testBytes = 0
-    private var effectiveFrameLength = 0
-    private var testStartDate: Date?
-    private var currentPacketStart: Date?
-    private var rttTotal: TimeInterval = 0
-    private var rttMin: TimeInterval = .greatestFiniteMagnitude
-    private var rttMax: TimeInterval = 0
-    private var hasSummary = false
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = CWL("蓝牙写入测试")
-        view.backgroundColor = .systemBackground
-        buildLayout()
-        roleControl.selectedSegmentIndex = 0
-        packetControl.selectedSegmentIndex = 0
-        lengthControl.selectedSegmentIndex = 0
-        updateRoleSelection()
-        updateControls()
-        updateDetails()
-        setStatus(CWL("尚未启动。请先在另一台 iPhone 上启动回显端，再在本机启动发送端。"))
-
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.stopEverything(announce: false)
-            self.setStatus(CWL("已进入后台，测试和蓝牙角色已停止；回到前台后需重新启动。"), isError: false)
-        }
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        stopEverything(announce: false)
-    }
-
-    deinit {
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-        }
-    }
-
-    // MARK: Layout
-
-    private func buildLayout() {
-        scrollView.alwaysBounceVertical = true
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scrollView)
-
-        stack.axis = .vertical
-        stack.spacing = 18
-        stack.alignment = .fill
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
-        ])
-
-        instructionsLabel.text = CWL("需要两台 iPhone，均安装同一 IPA，并都打开本页。第一台选择“回显端”并点“启动回显端”；第二台选择“发送端”并点“启动发送端”。连接就绪后选择包数和包长，再点“开始发送测试包”。两台都需保持本页在前台并彼此靠近；本页会自动保持屏幕常亮。测试只使用本页新建的固定测试服务，不扫描、不连接、不写入任何车辆。")
-        instructionsLabel.font = .preferredFont(forTextStyle: .subheadline)
-        instructionsLabel.textColor = .secondaryLabel
-        instructionsLabel.numberOfLines = 0
-
-        roleControl.addAction(UIAction { [weak self] _ in self?.roleSelectionChanged() }, for: .valueChanged)
-
-        roleDescriptionLabel.font = .preferredFont(forTextStyle: .footnote)
-        roleDescriptionLabel.textColor = .secondaryLabel
-        roleDescriptionLabel.numberOfLines = 0
-
-        configureActionButton(startButton, title: CWL("启动回显端"), color: .systemBlue)
-        startButton.addAction(UIAction { [weak self] _ in self?.startRoleTapped() }, for: .touchUpInside)
-
-        configureActionButton(stopButton, title: CWL("停止并断开"), color: .systemRed)
-        stopButton.addAction(UIAction { [weak self] _ in self?.stopRoleTapped() }, for: .touchUpInside)
-
-        statusLabel.font = .preferredFont(forTextStyle: .footnote)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.numberOfLines = 0
-
-        detailsLabel.font = .preferredFont(forTextStyle: .footnote)
-        detailsLabel.textColor = .secondaryLabel
-        detailsLabel.numberOfLines = 0
-
-        packetControl.selectedSegmentIndex = 0
-        lengthControl.selectedSegmentIndex = 0
-
-        configureActionButton(testButton, title: CWL("开始发送测试包"), color: .systemBlue)
-        testButton.addAction(UIAction { [weak self] _ in self?.startTestTapped() }, for: .touchUpInside)
-
-        configureActionButton(stopTestButton, title: CWL("停止测试并断开"), color: .systemRed)
-        stopTestButton.addAction(UIAction { [weak self] _ in self?.stopTestTapped() }, for: .touchUpInside)
-
-        summaryLabel.font = .preferredFont(forTextStyle: .footnote)
-        summaryLabel.textColor = .label
-        summaryLabel.numberOfLines = 0
-        summaryLabel.text = CWL("尚未运行测试。")
-
-        configureActionButton(copyButton, title: CWL("复制摘要（不含标识）"), color: .systemBlue)
-        copyButton.isEnabled = false
-        copyButton.addAction(UIAction { [weak self] _ in self?.copySummary() }, for: .touchUpInside)
-
-        limitationsLabel.text = CWL("说明与限制：测试只在本页前台运行，进入后台或离开页面会立即停止广播、扫描、测试并断开连接；屏幕常亮仅在角色运行期间开启。同一台 iPhone 不能同时充当发送端与回显端，必须两台设备。回显端只接受符合本页私有帧格式、长度不超过 180 字节的写入，并只向发起写入且已订阅的中心回显；无效帧返回写入失败。发送端只扫描本页固定测试服务，不连接车辆，也不发送车辆指令或导航数据。若未收到对端能力通知，发送端按 20 字节保守包长工作；协商包长受写入上限与对端通知上限共同限制。")
-        limitationsLabel.font = .preferredFont(forTextStyle: .caption1)
-        limitationsLabel.textColor = .secondaryLabel
-        limitationsLabel.numberOfLines = 0
-
-        stack.addArrangedSubview(makeLabel(CWL("双机蓝牙写入回显（测试）"), style: .headline, color: .label))
-        stack.addArrangedSubview(instructionsLabel)
-        stack.addArrangedSubview(makeSection(title: CWL("角色"), views: [
-            roleControl, roleDescriptionLabel, startButton, stopButton
-        ]))
-        stack.addArrangedSubview(makeSection(title: CWL("状态"), views: [statusLabel]))
-        stack.addArrangedSubview(makeSection(title: CWL("统计"), views: [detailsLabel]))
-        stack.addArrangedSubview(makeSection(title: CWL("发送端测试"), views: [
-            makeLabel(CWL("每次只发送一包；必须同时收到写入确认与完全一致的回显，才会计为匹配。任何必达条件失败都会停止测试并断开，避免误报成功。")),
-            packetControl,
-            lengthControl,
-            testButton,
-            stopTestButton
-        ]))
-        stack.addArrangedSubview(makeSection(title: CWL("结果摘要"), views: [summaryLabel, copyButton]))
-        stack.addArrangedSubview(limitationsLabel)
-    }
-
-    private func makeSection(title: String, views: [UIView]) -> UIStackView {
-        let titleLabel = makeLabel(title, style: .headline, color: .label)
-        let body = UIStackView(arrangedSubviews: views)
-        body.axis = .vertical
-        body.spacing = 8
-        let section = UIStackView(arrangedSubviews: [titleLabel, body])
-        section.axis = .vertical
-        section.spacing = 8
-        return section
-    }
-
-    private func makeLabel(_ text: String,
-                           style: UIFont.TextStyle = .footnote,
-                           color: UIColor = .secondaryLabel) -> UILabel {
-        let label = UILabel()
-        label.text = text
-        label.font = .preferredFont(forTextStyle: style)
-        label.textColor = color
-        label.numberOfLines = 0
-        return label
-    }
-
-    private func configureActionButton(_ button: UIButton, title: String, color: UIColor) {
-        button.setTitle(title, for: .normal)
-        button.setTitleColor(color, for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        button.layer.borderColor = color.cgColor
-        button.layer.borderWidth = 1
-        button.layer.cornerRadius = 8
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-    }
-
-    private func setStatus(_ text: String, isError: Bool = false) {
-        statusLabel.text = text
-        statusLabel.textColor = isError ? .systemRed : .secondaryLabel
-    }
-
-    private func updateRoleSelection() {
-        let isEcho = roleControl.selectedSegmentIndex == 0
-        startButton.setTitle(isEcho ? CWL("启动回显端") : CWL("启动发送端"), for: .normal)
-        roleDescriptionLabel.text = isEcho
-            ? CWL("回显端：广播固定测试服务，校验每一条写入，并只向发起写入的已订阅中心发送完全一致的回显。")
-            : CWL("发送端：只扫描固定测试服务，连接并订阅后逐包写入，等待写入确认和完全一致的回显。")
-    }
-
-    private func updateControls() {
-        let hasRole = role != .none
-        startButton.isEnabled = !hasRole
-        stopButton.isEnabled = hasRole
-        roleControl.isEnabled = !hasRole && !isTestRunning
-        let senderReady = role == .sender && senderPhase == .ready && !isTestRunning
-        packetControl.isEnabled = senderReady
-        lengthControl.isEnabled = senderReady
-        testButton.isEnabled = senderReady
-        stopTestButton.isEnabled = isTestRunning
-        copyButton.isEnabled = hasSummary
-    }
-
-    private func updateDetails() {
-        switch role {
-        case .none:
-            detailsLabel.text = CWL("尚未启动蓝牙角色。启动后在此显示连接、上限与逐包统计。")
-        case .echo:
-            let state = isAdvertising ? CWL("广播中") : CWL("等待蓝牙就绪")
-            var lines = [
-                CWL("回显端：\(state)"),
-                CWL("已订阅中心：\(subscribedCentrals.count)"),
-                CWL("有效写入：\(echoValidWriteCount)，无效写入：\(echoInvalidWriteCount)，超长拒绝：\(echoOversizeWriteCount)"),
-                CWL("已回显：\(echoSentCount)，待发送：\(pendingEchoes.count)，丢弃：\(echoDroppedCount)")
-            ]
-            lines.append(CWL("测试单包上限：180 字节，按订阅中心的实际通知上限逐台限制。"))
-            detailsLabel.text = lines.joined(separator: "\n")
-        case .sender:
-            var lines = [CWL("发送端：\(senderPhaseText())")]
-            if maximumWriteLength > 0 {
-                lines.append(CWL("本机写入上限：\(maximumWriteLength) 字节，对端通知上限：\(peerFrameLimit) 字节"))
-            }
-            if effectiveFrameLength > 0 {
-                lines.append(CWL("本次有效包长：\(effectiveFrameLength) 字节"))
-            }
-            if testSent > 0 || isTestRunning {
-                let average = testMatched > 0 ? rttTotal / Double(testMatched) : 0
-                lines.append(CWL("已发送：\(testSent)，写入确认：\(testWriteAcks)，写入错误：\(testWriteErrors)"))
-                lines.append(CWL("匹配：\(testMatched)，超时：\(testTimeouts)，回显不一致：\(testMismatches)，无效帧：\(testInvalidResponses)"))
-                lines.append(CWL("平均往返：\(milliseconds(average))，匹配数据：\(byteText(testBytes))"))
-            }
-            detailsLabel.text = lines.joined(separator: "\n")
-        }
-    }
-
-    private func senderPhaseText() -> String {
-        switch senderPhase {
-        case .idle: return CWL("未启动")
-        case .scanning: return CWL("扫描测试服务中")
-        case .connecting: return CWL("连接中")
-        case .discovering: return CWL("发现服务与特征中")
-        case .subscribing: return CWL("订阅回显通知中")
-        case .ready: return CWL("已连接并订阅")
-        }
-    }
-
-    // MARK: Role lifecycle
-
-    private func roleSelectionChanged() {
-        stopEverything(announce: false)
-        updateRoleSelection()
-        updateDetails()
-        setStatus(CWL("角色已切换。点击启动按钮后才会创建蓝牙管理器。"))
-    }
-
-    private func startRoleTapped() {
-        let selected = roleControl.selectedSegmentIndex
-        stopEverything(announce: false)
-        if selected == 0 {
-            startEchoRole()
-        } else {
-            startSenderRole()
-        }
-    }
-
-    private func startEchoRole() {
-        role = .echo
-        echoRunID = UInt32.random(in: 1...UInt32.max)
-        resetTestState()
-        hasSummary = false
-        summaryLabel.text = CWL("尚未运行测试。")
-        copyButton.isEnabled = false
-        beginScreenAwake()
-        peripheralManager = CBPeripheralManager(
-            delegate: self,
-            queue: .main,
-            options: [CBPeripheralManagerOptionShowPowerAlertKey: true]
-        )
-        setStatus(CWL("正在启动回显端蓝牙…"))
-        updateControls()
-        updateDetails()
-    }
-
-    private func startSenderRole() {
-        role = .sender
-        senderPhase = .idle
-        resetTestState()
-        hasSummary = false
-        summaryLabel.text = CWL("尚未运行测试。")
-        copyButton.isEnabled = false
-        peerFrameLimit = NiuBLEEchoFrame.conservativeFrameLength
-        maximumWriteLength = 0
-        beginScreenAwake()
-        centralManager = CBCentralManager(
-            delegate: self,
-            queue: .main,
-            options: [CBCentralManagerOptionShowPowerAlertKey: true]
-        )
-        setStatus(CWL("正在启动发送端蓝牙…"))
-        updateControls()
-        updateDetails()
-    }
-
-    private func stopRoleTapped() {
-        stopEverything(announce: true)
-    }
-
-    private func stopEverything(announce: Bool) {
-        if isTestRunning {
-            endTest(reason: CWL("测试已停止。"), isError: false, disconnect: false)
-        }
-        teardownRadio()
-        if announce {
-            setStatus(CWL("已停止测试并断开。可重新选择角色并启动。"), isError: false)
-        }
-        updateControls()
-        updateDetails()
-    }
-
-    private func teardownRadio() {
-        cancelFlowTimeout()
-        cancelPacketTimeout()
-        cancelOverallTimeout()
-
-        centralManager?.stopScan()
-        if let peripheral = testPeripheral {
-            peripheral.delegate = nil
-            centralManager?.cancelPeripheralConnection(peripheral)
-        }
-        centralManager?.delegate = nil
-        centralManager = nil
-        testPeripheral = nil
-        testCharacteristic = nil
-        senderPhase = .idle
-
-        peripheralManager?.stopAdvertising()
-        peripheralManager?.removeAllServices()
-        peripheralManager?.delegate = nil
-        peripheralManager = nil
-        echoCharacteristic = nil
-        isAdvertising = false
-        subscribedCentrals.removeAll()
-        pendingEchoes.removeAll()
-
-        if role != .none {
-            restoreScreenAwake()
-        }
-        role = .none
-        isTestRunning = false
-        awaitingPacket = false
-    }
-
-    private func beginScreenAwake() {
-        previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
-    }
-
-    private func restoreScreenAwake() {
-        UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
-    }
-
-    private func failSender(_ message: String) {
-        if isTestRunning {
-            endTest(reason: message, isError: true, disconnect: false)
-        }
-        teardownRadio()
-        setStatus(message, isError: true)
-        updateControls()
-        updateDetails()
-    }
-
-    // MARK: Sender flow
-
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard role == .sender else { return }
-        switch central.state {
-        case .poweredOn:
-            guard senderPhase == .idle else { return }
-            beginScan()
-        case .poweredOff:
-            failSender(CWL("蓝牙已关闭。请打开系统蓝牙后重试。"))
-        case .unauthorized:
-            failSender(CWL("蓝牙权限不可用。请检查系统设置后重试。"))
-        case .unsupported:
-            failSender(CWL("此设备不支持蓝牙低功耗。"))
-        case .resetting:
-            setStatus(CWL("蓝牙正在重置，请稍候…"))
-        case .unknown:
-            setStatus(CWL("等待蓝牙状态…"))
-        @unknown default:
-            setStatus(CWL("蓝牙状态未知。"))
-        }
-    }
-
-    private func beginScan() {
-        senderPhase = .scanning
-        centralManager?.scanForPeripherals(
-            withServices: [NiuBLEEchoFrame.serviceUUID],
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-        )
-        setStatus(CWL("正在扫描回显端（仅测试服务，最长 15 秒）…"))
-        scheduleFlowTimeout(seconds: 15) { [weak self] in
-            guard let self, self.role == .sender, self.senderPhase == .scanning else { return }
-            self.failSender(CWL("扫描超时：未找到回显端。请确认另一台 iPhone 已启动回显端并保持本页在前台。"))
-        }
-        updateControls()
-        updateDetails()
-    }
-
-    func centralManager(_ central: CBCentralManager,
-                        didDiscover peripheral: CBPeripheral,
-                        advertisementData: [String: Any],
-                        rssi RSSI: NSNumber) {
-        guard role == .sender, senderPhase == .scanning, testPeripheral == nil else { return }
-        central.stopScan()
-        cancelFlowTimeout()
-        senderPhase = .connecting
-        testPeripheral = peripheral
-        peripheral.delegate = self
-        setStatus(CWL("找到回显端，正在连接…"))
-        scheduleFlowTimeout(seconds: 10) { [weak self] in
-            guard let self, self.role == .sender, self.senderPhase == .connecting else { return }
-            self.failSender(CWL("连接超时：请确认回显端仍在前台且两台设备靠近。"))
-        }
-        central.connect(peripheral, options: nil)
-        updateControls()
-        updateDetails()
-    }
-
-    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard role == .sender, peripheral === testPeripheral else { return }
-        cancelFlowTimeout()
-        senderPhase = .discovering
-        setStatus(CWL("已连接，正在发现测试服务…"))
-        peripheral.discoverServices([NiuBLEEchoFrame.serviceUUID])
-        scheduleFlowTimeout(seconds: 10) { [weak self] in
-            guard let self, self.role == .sender, self.senderPhase == .discovering else { return }
-            self.failSender(CWL("服务发现超时，已停止。"))
-        }
-        updateControls()
-        updateDetails()
-    }
-
-    func centralManager(_ central: CBCentralManager,
-                        didFailToConnect peripheral: CBPeripheral,
-                        error: Error?) {
-        guard role == .sender, peripheral === testPeripheral else { return }
-        failSender(CWL("连接失败，已停止。请确认回显端仍在前台。"))
-    }
-
-    func centralManager(_ central: CBCentralManager,
-                        didDisconnectPeripheral peripheral: CBPeripheral,
-                        error: Error?) {
-        guard role == .sender, peripheral === testPeripheral else { return }
-        testPeripheral = nil
-        testCharacteristic = nil
-        if isTestRunning {
-            endTest(reason: CWL("连接已断开，测试停止。"), isError: true, disconnect: false)
-        }
-        teardownRadio()
-        setStatus(CWL("连接已断开，测试已停止。可重新启动发送端。"), isError: true)
-        updateControls()
-        updateDetails()
-    }
-
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard role == .sender, peripheral === testPeripheral, senderPhase == .discovering else { return }
-        cancelFlowTimeout()
-        if error != nil {
-            failSender(CWL("服务发现失败，已停止。"))
-            return
-        }
-        guard let service = peripheral.services?.first(where: { $0.uuid == NiuBLEEchoFrame.serviceUUID }) else {
-            failSender(CWL("未发现测试服务，已停止。"))
-            return
-        }
-        peripheral.discoverCharacteristics([NiuBLEEchoFrame.characteristicUUID], for: service)
-        scheduleFlowTimeout(seconds: 10) { [weak self] in
-            guard let self, self.role == .sender, self.senderPhase == .discovering else { return }
-            self.failSender(CWL("特征发现超时，已停止。"))
-        }
-    }
-
-    func peripheral(_ peripheral: CBPeripheral,
-                    didDiscoverCharacteristicsFor service: CBService,
-                    error: Error?) {
-        guard role == .sender, peripheral === testPeripheral, senderPhase == .discovering else { return }
-        cancelFlowTimeout()
-        if error != nil {
-            failSender(CWL("特征发现失败，已停止。"))
-            return
-        }
-        guard let characteristic = service.characteristics?.first(where: {
-            $0.uuid == NiuBLEEchoFrame.characteristicUUID
-        }) else {
-            failSender(CWL("未发现测试特征，已停止。"))
-            return
-        }
-        guard characteristic.properties.contains(.write),
-              characteristic.properties.contains(.notify) else {
-            failSender(CWL("测试特征属性不完整，已拒绝使用。"))
-            return
-        }
-        testCharacteristic = characteristic
-        senderPhase = .subscribing
-        setStatus(CWL("已找到测试特征，正在订阅回显通知…"))
-        peripheral.setNotifyValue(true, for: characteristic)
-        scheduleFlowTimeout(seconds: 10) { [weak self] in
-            guard let self, self.role == .sender, self.senderPhase == .subscribing else { return }
-            self.failSender(CWL("订阅超时，已停止。"))
-        }
-        updateControls()
-        updateDetails()
-    }
-
-    func peripheral(_ peripheral: CBPeripheral,
-                    didUpdateNotificationStateFor characteristic: CBCharacteristic,
-                    error: Error?) {
-        guard role == .sender,
-              peripheral === testPeripheral,
-              characteristic.uuid == NiuBLEEchoFrame.characteristicUUID else { return }
-        cancelFlowTimeout()
-        if error != nil {
-            failSender(CWL("订阅回显通知失败，已停止。"))
-            return
-        }
-        guard characteristic.isNotifying else {
-            failSender(CWL("对端未确认订阅，已停止。"))
-            return
-        }
-        senderPhase = .ready
-        maximumWriteLength = peripheral.maximumWriteValueLength(for: .withResponse)
-        setStatus(CWL("已连接并订阅。等待对端能力通知；未收到时按 20 字节保守包长工作。"))
-        updateControls()
-        updateDetails()
-    }
-
-    func peripheral(_ peripheral: CBPeripheral,
-                    didWriteValueFor characteristic: CBCharacteristic,
-                    error: Error?) {
-        guard role == .sender,
-              peripheral === testPeripheral,
-              characteristic.uuid == NiuBLEEchoFrame.characteristicUUID,
-              isTestRunning,
-              awaitingPacket else { return }
-        if error != nil {
-            testWriteErrors += 1
-            endTest(reason: CWL("写入失败，测试停止。"), isError: true, disconnect: true)
-            return
-        }
-        testWriteAcks += 1
-        currentWriteAck = true
-        completeCurrentPacketIfReady()
-        updateDetails()
-    }
-
-    func peripheral(_ peripheral: CBPeripheral,
-                    didUpdateValueFor characteristic: CBCharacteristic,
-                    error: Error?) {
-        guard role == .sender,
-              peripheral === testPeripheral,
-              characteristic.uuid == NiuBLEEchoFrame.characteristicUUID else { return }
-        if error != nil {
-            if isTestRunning {
-                endTest(reason: CWL("接收回显失败，测试停止。"), isError: true, disconnect: true)
-            } else {
-                setStatus(CWL("接收回显失败。"), isError: true)
-            }
-            return
-        }
-        guard let data = characteristic.value, let parsed = NiuBLEEchoFrame.parse(data) else {
-            testInvalidResponses += 1
-            updateDetails()
-            return
-        }
-        switch parsed.type {
-        case NiuBLEEchoFrame.typeReady:
-            guard parsed.payload.count == 2 else {
-                testInvalidResponses += 1
-                updateDetails()
-                return
-            }
-            let payloadBytes = [UInt8](parsed.payload)
-            let advertised = Int(payloadBytes[0]) | (Int(payloadBytes[1]) << 8)
-            guard advertised >= NiuBLEEchoFrame.headerLength + 1,
-                  advertised <= NiuBLEEchoFrame.maxFrameLength else {
-                testInvalidResponses += 1
-                updateDetails()
-                return
-            }
-            peerFrameLimit = advertised
-            if !isTestRunning {
-                setStatus(CWL("对端能力已就绪：单包上限 \(advertised) 字节。可以开始测试。"))
-            }
-            updateDetails()
-        case NiuBLEEchoFrame.typeResponse:
-            handleEcho(parsed)
-        default:
-            testInvalidResponses += 1
-            updateDetails()
-        }
-    }
-
-    private func handleEcho(_ parsed: NiuBLEEchoFrame.Parsed) {
-        guard isTestRunning, awaitingPacket else { return }
-        guard parsed.runID == testRunID else {
-            testInvalidResponses += 1
-            updateDetails()
-            return
-        }
-        guard parsed.sequence == currentSequence else { return }
-        guard parsed.payload == currentPayload else {
-            testMismatches += 1
-            endTest(reason: CWL("第 \(currentSequence + 1) 包回显内容不一致，测试停止。"),
-                    isError: true,
-                    disconnect: true)
-            return
-        }
-        currentEchoMatched = true
-        completeCurrentPacketIfReady()
-    }
-
-    private func completeCurrentPacketIfReady() {
-        guard isTestRunning, awaitingPacket, currentWriteAck, currentEchoMatched else { return }
-        let now = Date()
-        let rtt = now.timeIntervalSince(currentPacketStart ?? now)
-        awaitingPacket = false
-        cancelPacketTimeout()
-        testMatched += 1
-        testBytes += effectiveFrameLength
-        rttTotal += rtt
-        rttMin = min(rttMin, rtt)
-        rttMax = max(rttMax, rtt)
-        currentSequence += 1
-        if currentSequence >= testTotal {
-            endTest(reason: CWL("测试完成：全部包均获得写入确认与完全一致的回显。"),
-                    isError: false,
-                    disconnect: false)
-        } else {
-            sendNextPacket()
-        }
-    }
-
-    // MARK: Sender test
-
-    private func startTestTapped() {
-        guard role == .sender,
-              senderPhase == .ready,
-              let peripheral = testPeripheral,
-              let characteristic = testCharacteristic,
-              !isTestRunning else {
-            setStatus(CWL("发送端尚未就绪，无法开始测试。"), isError: true)
-            return
-        }
-        let requested = lengthControl.selectedSegmentIndex == 0
-            ? NiuBLEEchoFrame.conservativeFrameLength
-            : NiuBLEEchoFrame.maxFrameLength
-        let writeLimit = peripheral.maximumWriteValueLength(for: .withResponse)
-        let cap = min(requested, min(writeLimit, peerFrameLimit))
-        guard cap >= NiuBLEEchoFrame.headerLength + 1 else {
-            setStatus(CWL("当前协商包长不足，无法发送测试帧。"), isError: true)
-            return
-        }
-        maximumWriteLength = writeLimit
-        effectiveFrameLength = cap
-        testTotal = [1, 30, 100][max(0, min(2, packetControl.selectedSegmentIndex))]
-        testRunID = UInt32.random(in: 1...UInt32.max)
-        testSent = 0
-        testWriteAcks = 0
-        testWriteErrors = 0
-        testMatched = 0
-        testTimeouts = 0
-        testMismatches = 0
-        testInvalidResponses = 0
-        testBytes = 0
-        rttTotal = 0
-        rttMin = .greatestFiniteMagnitude
-        rttMax = 0
-        currentSequence = 0
-        currentPayload = Data()
-        testStartDate = Date()
-        isTestRunning = true
-        awaitingPacket = false
-        hasSummary = false
-        summaryLabel.text = CWL("测试进行中…")
-        setStatus(CWL("测试中：有效包长 \(cap) 字节，共 \(testTotal) 包。"))
-        updateControls()
-        updateDetails()
-        scheduleOverallTimeout()
-        sendNextPacket()
-    }
-
-    private func sendNextPacket() {
-        guard isTestRunning,
-              currentSequence < testTotal,
-              let peripheral = testPeripheral,
-              let characteristic = testCharacteristic else {
-            if isTestRunning {
-                endTest(reason: CWL("测试连接不可用，已停止。"), isError: true, disconnect: true)
-            }
-            return
-        }
-        let payloadLength = effectiveFrameLength - NiuBLEEchoFrame.headerLength
-        guard payloadLength > 0 else {
-            endTest(reason: CWL("有效包长无效，已停止。"), isError: true, disconnect: true)
-            return
-        }
-        let payload = NiuBLEEchoFrame.payload(
-            runID: testRunID,
-            sequence: UInt32(currentSequence),
-            length: payloadLength
-        )
-        let frame = NiuBLEEchoFrame.makeFrame(
-            type: NiuBLEEchoFrame.typeRequest,
-            runID: testRunID,
-            sequence: UInt32(currentSequence),
-            payload: payload
-        )
-        guard frame.count == effectiveFrameLength else {
-            endTest(reason: CWL("测试帧长度异常，已停止。"), isError: true, disconnect: true)
-            return
-        }
-        currentPayload = payload
-        currentWriteAck = false
-        currentEchoMatched = false
-        currentPacketStart = Date()
-        awaitingPacket = true
-        testSent += 1
-        setStatus(CWL("测试中：\(testSent)/\(testTotal)，等待写入确认与回显…"))
-        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
-        schedulePacketTimeout()
-        updateDetails()
-    }
-
-    private func schedulePacketTimeout() {
-        cancelPacketTimeout()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isTestRunning, self.awaitingPacket else { return }
-            self.testTimeouts += 1
-            self.endTest(reason: CWL("第 \(self.currentSequence + 1) 包超时，测试停止。"),
-                         isError: true,
-                         disconnect: true)
-        }
-        packetTimeoutWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
-    }
-
-    private func scheduleOverallTimeout() {
-        cancelOverallTimeout()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isTestRunning else { return }
-            self.endTest(reason: CWL("测试总时长超过 60 秒，已停止。"), isError: true, disconnect: true)
-        }
-        overallTimeoutWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: item)
-    }
-
-    private func stopTestTapped() {
-        guard isTestRunning else { return }
-        endTest(reason: CWL("测试已手动停止并断开。"), isError: false, disconnect: true)
-    }
-
-    private func endTest(reason: String, isError: Bool, disconnect: Bool) {
-        guard isTestRunning else { return }
-        isTestRunning = false
-        awaitingPacket = false
-        cancelPacketTimeout()
-        cancelOverallTimeout()
-        summaryLabel.text = makeSummary(reason: reason)
-        hasSummary = true
-        setStatus(reason, isError: isError)
-        if disconnect {
-            teardownRadio()
-        }
-        updateControls()
-        updateDetails()
-    }
-
-    private func makeSummary(reason: String) -> String {
-        let elapsed = testStartDate.map { Date().timeIntervalSince($0) } ?? 0
-        let averageRTT = testMatched > 0 ? rttTotal / Double(testMatched) : 0
-        let minText = testMatched > 0 ? milliseconds(rttMin) : "—"
-        let maxText = testMatched > 0 ? milliseconds(rttMax) : "—"
-        let speed = (elapsed > 0 && testBytes > 0) ? Double(testBytes) / 1024 / elapsed : 0
-        var lines = [
-            CWL("蓝牙写入回显测试摘要"),
-            CWL("角色：发送端"),
-            CWL("结果：匹配 \(testMatched) / \(testSent) 包（目标 \(testTotal)）"),
-            CWL("写入确认：\(testWriteAcks)，写入错误：\(testWriteErrors)"),
-            CWL("超时：\(testTimeouts)，回显不一致：\(testMismatches)，无效帧：\(testInvalidResponses)"),
-            CWL("有效包长：\(effectiveFrameLength) 字节（本机写入上限 \(maximumWriteLength)，对端通知上限 \(peerFrameLimit)）"),
-            CWL("平均往返：\(milliseconds(averageRTT))（最小 \(minText)，最大 \(maxText)）"),
-            CWL("匹配数据：\(byteText(testBytes))，用时 \(String(format: "%.2f s", elapsed))，约 \(String(format: "%.1f", speed)) KB/s"),
-            CWL("状态：\(reason)")
-        ]
-        if testMatched == 0 {
-            lines.append(CWL("注意：没有任何包同时满足写入确认与完全一致回显，不能视为成功。"))
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func copySummary() {
-        guard let text = summaryLabel.text, hasSummary else { return }
-        UIPasteboard.general.string = text
-        setStatus(CWL("摘要已复制（不含设备标识、UUID 或随机标识）。"), isError: false)
-    }
-
-    private func milliseconds(_ value: TimeInterval) -> String {
-        guard value.isFinite else { return "—" }
-        return String(format: "%.1f ms", value * 1000)
-    }
-
-    private func byteText(_ bytes: Int) -> String {
-        if bytes < 1024 { return "\(bytes) B" }
-        return String(format: "%.2f KB", Double(bytes) / 1024)
-    }
-
-    private func resetTestState() {
-        testSent = 0
-        testWriteAcks = 0
-        testWriteErrors = 0
-        testMatched = 0
-        testTimeouts = 0
-        testMismatches = 0
-        testInvalidResponses = 0
-        testBytes = 0
-        effectiveFrameLength = 0
-        rttTotal = 0
-        rttMin = .greatestFiniteMagnitude
-        rttMax = 0
-        currentSequence = 0
-        currentPayload = Data()
-        testStartDate = nil
-        currentPacketStart = nil
-        isTestRunning = false
-        awaitingPacket = false
-        currentWriteAck = false
-        currentEchoMatched = false
-    }
-
-    // MARK: Timeouts
-
-    private func scheduleFlowTimeout(seconds: TimeInterval, _ action: @escaping () -> Void) {
-        cancelFlowTimeout()
-        let item = DispatchWorkItem(block: action)
-        flowTimeoutWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
-    }
-
-    private func cancelFlowTimeout() {
-        flowTimeoutWorkItem?.cancel()
-        flowTimeoutWorkItem = nil
-    }
-
-    private func cancelPacketTimeout() {
-        packetTimeoutWorkItem?.cancel()
-        packetTimeoutWorkItem = nil
-    }
-
-    private func cancelOverallTimeout() {
-        overallTimeoutWorkItem?.cancel()
-        overallTimeoutWorkItem = nil
-    }
-
-    // MARK: Echo role
-
-    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        guard role == .echo else { return }
-        switch peripheral.state {
-        case .poweredOn:
-            guard echoCharacteristic == nil else { return }
-            let characteristic = CBMutableCharacteristic(
-                type: NiuBLEEchoFrame.characteristicUUID,
-                properties: [.write, .notify],
-                value: nil,
-                permissions: [.writeable]
-            )
-            let service = CBMutableService(type: NiuBLEEchoFrame.serviceUUID, primary: true)
-            service.characteristics = [characteristic]
-            echoCharacteristic = characteristic
-            peripheral.add(service)
-            setStatus(CWL("蓝牙已就绪，正在注册测试服务…"))
-        case .poweredOff:
-            isAdvertising = false
-            peripheral.stopAdvertising()
-            peripheral.removeAllServices()
-            echoCharacteristic = nil
-            setStatus(CWL("蓝牙已关闭。请打开系统蓝牙后重试。"), isError: true)
-        case .unauthorized:
-            setStatus(CWL("蓝牙权限不可用。请检查系统设置后重试。"), isError: true)
-        case .unsupported:
-            setStatus(CWL("此设备不支持蓝牙外设角色。"), isError: true)
-        case .resetting:
-            setStatus(CWL("蓝牙正在重置，请稍候…"))
-        case .unknown:
-            setStatus(CWL("等待蓝牙状态…"))
-        @unknown default:
-            setStatus(CWL("蓝牙状态未知。"))
-        }
-        updateDetails()
-    }
-
-    func peripheralManager(_ peripheral: CBPeripheralManager,
-                           didAdd service: CBService,
-                           error: Error?) {
-        guard role == .echo, service.uuid == NiuBLEEchoFrame.serviceUUID else { return }
-        if error != nil {
-            setStatus(CWL("注册测试服务失败，已停止。"), isError: true)
-            return
-        }
-        peripheral.startAdvertising([
-            CBAdvertisementDataServiceUUIDsKey: [NiuBLEEchoFrame.serviceUUID],
-            CBAdvertisementDataLocalNameKey: "CWL-Echo"
-        ])
-        setStatus(CWL("回显端正在广播测试服务，等待另一台 iPhone 连接…"))
-        updateDetails()
-    }
-
-    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
-        guard role == .echo else { return }
-        if error != nil {
-            isAdvertising = false
-            setStatus(CWL("开始广播失败，已停止。请重试。"), isError: true)
-        } else {
-            isAdvertising = true
-            setStatus(CWL("回显端已广播测试服务。请在另一台 iPhone 上启动发送端。"))
-        }
-        updateDetails()
-    }
-
-    func peripheralManager(_ peripheral: CBPeripheralManager,
-                           central: CBCentral,
-                           didSubscribeTo characteristic: CBCharacteristic) {
-        guard role == .echo, characteristic.uuid == NiuBLEEchoFrame.characteristicUUID else { return }
-        if !isSubscribed(central) {
-            subscribedCentrals.append(central)
-        }
-        let cap = min(
-            NiuBLEEchoFrame.maxFrameLength,
-            max(NiuBLEEchoFrame.conservativeFrameLength, Int(central.maximumUpdateValueLength))
-        )
-        let ready = NiuBLEEchoFrame.makeFrame(
-            type: NiuBLEEchoFrame.typeReady,
-            runID: echoRunID,
-            sequence: 0,
-            payload: Data([UInt8(cap & 0xFF), UInt8((cap >> 8) & 0xFF)])
-        )
-        queueEcho(ready, to: central, isEchoResponse: false)
-        setStatus(CWL("已有一个中心订阅测试特征。等待写入并回显…"))
-        updateDetails()
-    }
-
-    func peripheralManager(_ peripheral: CBPeripheralManager,
-                           central: CBCentral,
-                           didUnsubscribeFrom characteristic: CBCharacteristic) {
-        guard role == .echo, characteristic.uuid == NiuBLEEchoFrame.characteristicUUID else { return }
-        subscribedCentrals.removeAll { $0.identifier == central.identifier }
-        pendingEchoes.removeAll { $0.central.identifier == central.identifier }
-        updateDetails()
-    }
-
-    func peripheralManager(_ peripheral: CBPeripheralManager,
-                           didReceiveWrite requests: [CBATTRequest]) {
-        guard let first = requests.first else { return }
-        guard requests.count == 1 else {
-            echoInvalidWriteCount += 1
-            peripheral.respond(to: first, withResult: .requestNotSupported)
-            updateDetails()
-            return
-        }
-        guard role == .echo,
-              peripheral === peripheralManager,
-              first.characteristic.uuid == NiuBLEEchoFrame.characteristicUUID,
-              isSubscribed(first.central) else {
-            echoInvalidWriteCount += 1
-            peripheral.respond(to: first, withResult: .writeNotPermitted)
-            updateDetails()
-            return
-        }
-        guard first.offset == 0,
-              let value = first.value,
-              value.count <= NiuBLEEchoFrame.maxFrameLength,
-              let parsed = NiuBLEEchoFrame.parse(value),
-              parsed.type == NiuBLEEchoFrame.typeRequest,
-              !parsed.payload.isEmpty else {
-            echoInvalidWriteCount += 1
-            peripheral.respond(to: first, withResult: .invalidAttributeValueLength)
-            updateDetails()
-            return
-        }
-        let echo = NiuBLEEchoFrame.makeFrame(
-            type: NiuBLEEchoFrame.typeResponse,
-            runID: parsed.runID,
-            sequence: parsed.sequence,
-            payload: parsed.payload
-        )
-        let notificationLimit = Int(first.central.maximumUpdateValueLength)
-        guard notificationLimit <= 0 || echo.count <= notificationLimit else {
-            echoOversizeWriteCount += 1
-            peripheral.respond(to: first, withResult: .invalidAttributeValueLength)
-            updateDetails()
-            return
-        }
-        echoValidWriteCount += 1
-        peripheral.respond(to: first, withResult: .success)
-        queueEcho(echo, to: first.central)
-        updateDetails()
-    }
-
-    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        guard role == .echo, !pendingEchoes.isEmpty else { return }
-        flushPendingEchoes()
-    }
-
-    private func isSubscribed(_ central: CBCentral) -> Bool {
-        subscribedCentrals.contains { $0.identifier == central.identifier }
-    }
-
-    private func queueEcho(_ data: Data, to central: CBCentral, isEchoResponse: Bool = true) {
-        guard let manager = peripheralManager, let characteristic = echoCharacteristic else {
-            if isEchoResponse {
-                echoDroppedCount += 1
-            }
-            return
-        }
-        if manager.updateValue(data, for: characteristic, onSubscribedCentrals: [central]) {
-            if isEchoResponse {
-                echoSentCount += 1
-            }
-            return
-        }
-        if pendingEchoes.count < 16 {
-            pendingEchoes.append(PendingEcho(
-                central: central,
-                data: data,
-                isEchoResponse: isEchoResponse
-            ))
-        } else if isEchoResponse {
-            echoDroppedCount += 1
-        }
-    }
-
-    private func flushPendingEchoes() {
-        guard let manager = peripheralManager, let characteristic = echoCharacteristic else { return }
-        var remaining: [PendingEcho] = []
-        for item in pendingEchoes {
-            if isSubscribed(item.central),
-               manager.updateValue(item.data, for: characteristic, onSubscribedCentrals: [item.central]) {
-                if item.isEchoResponse {
-                    echoSentCount += 1
-                }
-            } else if isSubscribed(item.central) {
-                remaining.append(item)
-            } else if item.isEchoResponse {
-                echoDroppedCount += 1
-            }
-        }
-        pendingEchoes = remaining
-        updateDetails()
     }
 }

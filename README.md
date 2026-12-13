@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
 
@@ -12,9 +12,9 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 ## 下载与安装
 
-| 平台 | 本分支发布包 | 选择文件 |
+| 平台 | 构建与下载 | 选择文件 |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32（37）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
+| iPhone | [iOS 1.5.32（38）· Actions](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
 | Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
 > **iPhone 车型预设**　在「设置 → 车型预设 → 小牛」按实际安装的仪表选择。2024 NXT Hyper 5 寸默认 800×260，2026 NX 风速 Pro 5 寸使用 800×480。升级保留原设置，请手动点选新车型。800×260 仍待实车验证，原 800×336 可在「仪表与分辨率」中选择。Android 默认仍为 800×336。
@@ -44,7 +44,11 @@ iPhone 进入「设置 → 当前输出 → 小牛」，选择「蓝牙连接与
 
 iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数和本地文件传输测试。两个蓝牙入口都会保留当前输出选择。实车视频投屏请选「Wi-Fi 投屏」。
 
-**双机测试**　两台 iPhone 安装同一版本，进入「蓝牙连接与调试 → 打开双机写入回显测试」。先在第一台启动「回显端」，再在第二台启动「发送端」。连接就绪后发送测试包，两台都保持前台。发送端可复制包含写入确认、匹配数、超时和往返时间的摘要。测试只使用两台手机之间的专用服务，不向仪表写入。
+**iPhone 实车调试**　停车后打开「蓝牙连接与调试」，连接自己的仪表并核对小牛服务与收发特征。保持通知关闭，点「仪表通知配置测试」，查看开启和恢复关闭的结果。仪表可能在观察期间没有主动发送数据。
+
+**仪表写入测试**　向导航通道发送样图需要小牛授权会话。当前公开 IPA 没有该会话，不能发送样图。导入 CarPlay 的 MFi 身份也无法提供小牛蓝牙授权。系统确认一次写入、仪表确认图片分片、仪表实际显示是三个不同的结果。
+
+**导出蓝牙日志**　测试后留在当前页面，点「导出蓝牙日志」保存 TXT。日志记录连接、通知、数据长度、写入结果和错误等信息，省略原始报文、设备名称及身份凭据。离开页面前请先导出。
 
 **实车通知**　停车后连接自己的仪表，确认收发特征匹配，再点「开启通知」。页面只统计收到的通知包数和字节数。完成后点「停止通知」。收到通知能确认仪表向手机发过数据，无法据此判断它是否支持接收导航图片。
 
@@ -194,7 +198,7 @@ xcodebuild -downloadPlatform iOS -buildVersion 18.2
 
 ## MFi 身份文件（必须自己提供）
 
-iOS `niu.4` 支持在签名安装后打开「设置 → MFi 身份」，一次选中以下三个配套文件。
+iOS Actions 构建 38 支持在签名安装后打开「设置 → MFi 身份」，一次选中以下三个配套文件。
 
 ```text
 certificate.p7b
@@ -289,7 +293,7 @@ Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa
 SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 ```
 
-这个历史版本没有应用内身份导入菜单。需要在安装后导入身份时，请下载上方的 iOS `niu.4` 版本。
+这个历史版本没有应用内身份导入菜单。需要在安装后导入身份时，请下载上方的 iOS Actions 构建 38。
 
 ## 致谢
 

@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
 
@@ -12,12 +12,12 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 ## Download and install
 
-| Platform | Release | Which file to use |
+| Platform | Build | Which file to use |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32 (37)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.4) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
+| iPhone | [iOS 1.5.32 (38) · Actions](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
 | Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
-Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Both releases include `SHA256SUMS.txt`.
+Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Sign in to GitHub, open a successful iOS Actions run and download `CarWithin-NIU-unsigned-ipa` under Artifacts. Both builds include `SHA256SUMS.txt`.
 
 On iPhone, open **Settings → 车型预设 → 小牛** and choose the display actually installed. The 2024 NXT Hyper 5-inch preset uses 800×260 and the 2026 NX 风速 Pro 5-inch uses 800×480. Upgrades preserve your saved settings, so select the new preset manually. The 800×260 setting still needs hardware testing. The previous 800×336 size remains available and is still the Android default.
 
@@ -58,7 +58,11 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 On iOS, open Settings → Current Output → 小牛. Choose 蓝牙投屏（实验） for an offline image preview and local transfer test, or 蓝牙连接与调试 to scan and inspect devices. Both shortcuts preserve your saved output. Select Wi-Fi 投屏 for video.
 
-For a BLE write and notification test, open 蓝牙连接与调试 → 打开双机写入回显测试 on two iPhones running the same build. Start the echo role (回显端) first, then the sender (发送端). Keep both apps in the foreground and send test packets. Copy the sender’s summary to review write acknowledgments, matching replies, timeouts and round-trip times. This dedicated test service runs between phones and sends nothing to the vehicle.
+**iPhone dashboard diagnostics**  While parked, connect to your dashboard and check the NIU service and characteristic pair. With notifications off, tap 仪表通知配置测试 to request notifications, observe traffic and restore the off state. A quiet dashboard may send no packets during this interval.
+
+**Navigation write test**  仪表写入测试 requires an authorized NIU session to send a sample image. The public IPA has no such session. A CarPlay MFi identity cannot provide it. A GATT write confirmation, a dashboard acknowledgment and a visible image each require separate verification.
+
+**Export**  Tap 导出蓝牙日志 to save a TXT report before leaving the diagnostics screen. It records connection events, notification counts, lengths, write results and errors. Raw data, device names and credentials are excluded.
 
 Open the NIU Bluetooth connection screen, allow scanning and choose your own device. The screen lists GATT services and characteristics. It infers protocol version 10, 20 or 21 from matching service UUIDs and checks the characteristic pair. Leaving the screen disconnects the session.
 

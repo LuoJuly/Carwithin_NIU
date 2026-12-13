@@ -1592,6 +1592,194 @@ public enum NiuBLEProjectionImageRenderer {
 }
 #endif
 
+/// Pre-filter for provider-decoded ACKs. Only an ACK bound to the exact live
+/// session token and a non-empty, in-range group may be handed to the sender.
+public enum NiuBLEProjectionAckGate {
+    public static func accepts(_ acknowledgement: NiuBLEProjectionAcknowledgement,
+                               sessionToken: UInt32,
+                               chunkCount: UInt16) -> Bool {
+        guard chunkCount > 0,
+              acknowledgement.sessionToken == sessionToken,
+              acknowledgement.confirmedThroughIndex < chunkCount,
+              acknowledgement.missingIndices.count <= NiuBLEProjectionInnerAck.maximumMissingCount,
+              Set(acknowledgement.missingIndices).count == acknowledgement.missingIndices.count else {
+            return false
+        }
+        return true
+    }
+}
+
+/// Bounded, in-memory BLE diagnostic log.
+///
+/// It stores only controlled event codes with numeric metadata and timestamps.
+/// There is deliberately no free-text API, so raw bytes, identifiers, names,
+/// credentials, user data and device error strings cannot be recorded. RX
+/// notifications are aggregated and throttled; totals stay exact.
+public struct NiuBLEDiagnosticLog {
+    public enum TestKind: Int, Equatable {
+        case notificationConfiguration = 1
+        case sampleWrite = 2
+    }
+
+    public enum TestState: Int, Equatable {
+        case started = 1
+        case succeeded = 2
+        case failed = 3
+        case cancelled = 4
+        case unavailable = 5
+    }
+
+    public enum Event: Equatable {
+        case connected(serviceCount: Int)
+        case serviceMatched(protocolVersion: Int,
+                            notifyRole: Bool,
+                            transmitRole: Bool,
+                            acknowledgedWrite: Bool)
+        case limits(withResponse: Int, withoutResponse: Int)
+        case disconnected(code: Int)
+        case notificationRequest(enable: Bool)
+        case notificationConfirmed(enable: Bool, elapsedMilliseconds: Int)
+        case notificationFailed(enable: Bool, elapsedMilliseconds: Int, errorCode: Int)
+        case notificationTimedOut(enable: Bool, elapsedMilliseconds: Int)
+        case notifications(count: Int, bytes: Int)
+        case transmitStart(bytes: Int)
+        case transmitComplete(bytes: Int, elapsedMilliseconds: Int)
+        case transmitFailure(bytes: Int, errorCode: Int)
+        case acknowledgement(group: Int, missing: Int)
+        case test(kind: TestKind, state: TestState, packets: Int, bytes: Int)
+    }
+
+    public struct Entry: Equatable {
+        public let sequence: Int
+        public let timestamp: Date
+        public let event: Event
+
+        public init(sequence: Int, timestamp: Date, event: Event) {
+            self.sequence = sequence
+            self.timestamp = timestamp
+            self.event = event
+        }
+    }
+
+    public let capacity: Int
+    public let notificationAggregationInterval: TimeInterval
+
+    public private(set) var entries: [Entry] = []
+    public private(set) var droppedCount = 0
+    public private(set) var startedAt: Date?
+    public private(set) var rxPackets = 0
+    public private(set) var rxBytes = 0
+    public private(set) var txWrites = 0
+    public private(set) var txBytes = 0
+    public private(set) var txFailures = 0
+    public private(set) var acknowledgedGroups = 0
+
+    private var nextSequence = 1
+    private var lastNotificationFlush: Date?
+    private var pendingNotificationCount = 0
+    private var pendingNotificationBytes = 0
+    private var pendingNotificationStartedAt: Date?
+
+    public init(capacity: Int = 256, notificationAggregationInterval: TimeInterval = 1) {
+        self.capacity = max(1, capacity)
+        let interval = notificationAggregationInterval.isFinite ? notificationAggregationInterval : 1
+        self.notificationAggregationInterval = max(0, interval)
+    }
+
+    public var entryCount: Int { entries.count }
+
+    public func elapsed(at date: Date) -> TimeInterval {
+        guard let startedAt else { return 0 }
+        return max(0, date.timeIntervalSince(startedAt))
+    }
+
+    public func recentEntries(limit: Int) -> ArraySlice<Entry> {
+        guard limit > 0 else { return entries.suffix(0) }
+        return entries.suffix(limit)
+    }
+
+    public mutating func record(_ event: Event, at date: Date) {
+        if startedAt == nil {
+            startedAt = date
+        }
+        switch event {
+        case .notifications(let count, let bytes):
+            rxPackets += max(0, count)
+            rxBytes += max(0, bytes)
+            pendingNotificationCount += max(0, count)
+            pendingNotificationBytes += max(0, bytes)
+            if pendingNotificationStartedAt == nil {
+                pendingNotificationStartedAt = date
+            }
+            if let last = lastNotificationFlush,
+               date.timeIntervalSince(last) < notificationAggregationInterval {
+                return
+            }
+            flushPendingNotification(at: date)
+        case .transmitStart(let bytes):
+            flushPendingNotification(at: date)
+            txWrites += 1
+            txBytes += max(0, bytes)
+            append(event, at: date)
+        case .transmitFailure:
+            flushPendingNotification(at: date)
+            txFailures += 1
+            append(event, at: date)
+        case .acknowledgement:
+            flushPendingNotification(at: date)
+            acknowledgedGroups += 1
+            append(event, at: date)
+        default:
+            flushPendingNotification(at: date)
+            append(event, at: date)
+        }
+    }
+
+    public mutating func flush(at date: Date) {
+        flushPendingNotification(at: date)
+    }
+
+    public mutating func clear(at date: Date? = nil) {
+        entries.removeAll()
+        droppedCount = 0
+        startedAt = date
+        rxPackets = 0
+        rxBytes = 0
+        txWrites = 0
+        txBytes = 0
+        txFailures = 0
+        acknowledgedGroups = 0
+        nextSequence = 1
+        lastNotificationFlush = nil
+        pendingNotificationCount = 0
+        pendingNotificationBytes = 0
+        pendingNotificationStartedAt = nil
+    }
+
+    /// Emits a pending RX aggregate with its original timestamp, so a later
+    /// non-notification event never appears before an earlier RX burst.
+    private mutating func flushPendingNotification(at date: Date) {
+        guard pendingNotificationCount > 0 || pendingNotificationBytes > 0 else { return }
+        let timestamp = pendingNotificationStartedAt ?? date
+        pendingNotificationStartedAt = nil
+        lastNotificationFlush = date
+        let aggregated = Event.notifications(count: pendingNotificationCount,
+                                             bytes: pendingNotificationBytes)
+        pendingNotificationCount = 0
+        pendingNotificationBytes = 0
+        append(aggregated, at: timestamp)
+    }
+
+    private mutating func append(_ event: Event, at date: Date) {
+        if entries.count >= capacity {
+            entries.removeFirst()
+            droppedCount += 1
+        }
+        entries.append(Entry(sequence: nextSequence, timestamp: date, event: event))
+        nextSequence += 1
+    }
+}
+
 private extension Data {
     mutating func appendBigEndian(_ value: UInt16) {
         append(UInt8(truncatingIfNeeded: value >> 8))
