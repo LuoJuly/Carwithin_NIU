@@ -8,6 +8,7 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -201,10 +202,7 @@ public class ThinkerRideProtocolTest {
             ExecutionException error = assertThrows(ExecutionException.class, () -> started.get(3, TimeUnit.SECONDS));
             assertTrue(error.getCause() instanceof IOException);
             for (int port : new int[]{ThinkerRideConnection.CONTROL_PORT, ThinkerRideConnection.MIRROR_PORT, ThinkerRideConnection.VIDEO_PORT}) {
-                try (ServerSocket bound = new ServerSocket()) {
-                    bound.setReuseAddress(true);
-                    bound.bind(new InetSocketAddress(local, port));
-                }
+                bindEventually(local, port);
             }
         }
     }
@@ -251,6 +249,30 @@ public class ThinkerRideProtocolTest {
         new Thread(task, "thinkerride-test").start();
         assertTrue("All listeners must be ready before BLE starts", ble.listening.await(3, TimeUnit.SECONDS));
         return task;
+    }
+
+    // Linux can briefly retain closed listener handles after shutdownNow() returns while accept threads exit.
+    private static void bindEventually(InetAddress address, int port) throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        BindException last = null;
+        while (true) {
+            try (ServerSocket bound = new ServerSocket()) {
+                bound.setReuseAddress(true);
+                bound.bind(new InetSocketAddress(address, port));
+                return;
+            } catch (BindException e) {
+                last = e;
+            }
+            if (System.nanoTime() >= deadline) {
+                throw last;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            }
+        }
     }
 
     private static Socket connect(InetAddress address, int port) throws IOException {
