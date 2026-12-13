@@ -19,13 +19,15 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Both releases include `SHA256SUMS.txt`.
 
-**2024 NXT Hyper 5-inch** owners can try 800×336 first, followed by 800×480. Start with countdown packets and CRC16. On a modified vehicle, choose the display actually installed. These settings still need hardware testing.
+On iPhone, open **Settings → 车型预设 → 小牛** and choose the display actually installed. The 2024 NXT Hyper 5-inch preset uses 800×260 and the 2026 NX 风速 Pro 5-inch uses 800×480. Upgrades preserve your saved settings, so select the new preset manually. The 800×260 setting still needs hardware testing. The previous 800×336 size remains available and is still the Android default.
 
 ## Quick start
 
 On iOS, sign and install the IPA. In Settings → MFi 身份, select your authorized `certificate.p7b`, `leaf.cer` and `private.x963` together. The app saves the identity in the device Keychain after local checks. Stop projection to replace or remove the stored identity. Your original files stay intact. Keep the private key out of public repositories and logs.
 
-The Wi-Fi form can read the current network name when the signed app has the Wi-Fi information entitlement and permission to use precise location. Otherwise, enter the name manually. To use a saved Wi-Fi password, copy it from iPhone Settings after authentication, then paste it in the app.
+In the Wi-Fi form, tap 读取当前 Wi-Fi 名称 to read the network name. 打开系统设置 opens the app’s iOS settings. On return the app tries to fill in the name if both fields are empty. This requires the Wi-Fi information entitlement and precise location permission. You can also enter the name manually.
+
+For local CarPlay on a protected network, enter the password once even when already connected. Copy it from iPhone Settings after authentication and paste it into the app. The app can reuse passwords saved in its own Keychain. If your signature only supports temporary storage, enter it again on the next launch. Choose an open network only for a hotspot without a password.
 
 1. Park the vehicle, open the dashboard's projection screen, close any app using the connection and join the dashboard Wi-Fi network.
 2. On iOS select the NIU Wi-Fi output. On [Android](android/README.en.md) select a NIU dashboard under Current Output, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
@@ -55,6 +57,8 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 ## NIU Bluetooth
 
 On iOS, open Settings → Current Output → 小牛. Choose 蓝牙投屏（实验） for an offline image preview and local transfer test, or 蓝牙连接与调试 to scan and inspect devices. Both shortcuts preserve your saved output. Select Wi-Fi 投屏 for video.
+
+For a BLE write and notification test, open 蓝牙连接与调试 → 打开双机写入回显测试 on two iPhones running the same build. Start the echo role (回显端) first, then the sender (发送端). Keep both apps in the foreground and send test packets. Copy the sender’s summary to review write acknowledgments, matching replies, timeouts and round-trip times. This dedicated test service runs between phones and sends nothing to the vehicle.
 
 Open the NIU Bluetooth connection screen, allow scanning and choose your own device. The screen lists GATT services and characteristics. It infers protocol version 10, 20 or 21 from matching service UUIDs and checks the characteristic pair. Leaving the screen disconnects the session.
 

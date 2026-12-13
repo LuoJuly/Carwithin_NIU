@@ -82,6 +82,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let locationManager = CLLocationManager()
     private var awaitingNetworkPermission = false
     private var activeWiFiForm: UUID?
+    /// Wi-Fi form that asked to open this App's Settings; consumed once on the next activation.
+    private var settingsReturnWiFiForm: UUID?
     private var fetchingNetwork = false
     private var canDetectWiFiName: Bool { (Bundle.main.object(forInfoDictionaryKey: "TDSWiFiNameDetection") as? String) == "YES" }
     /// The settings sheet while it is shown.
@@ -2146,6 +2148,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         view.endEditing(true)
         refreshCurrentNetwork(requestPermission: true, manualRequest: true)
     }
+    private func openWiFiFormSettings(for form: UUID) {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        settingsReturnWiFiForm = form
+        UIApplication.shared.open(url) { [weak self] opened in
+            guard let self, !opened, self.settingsReturnWiFiForm == form else { return }
+            self.settingsReturnWiFiForm = nil
+            self.alert(CWL("无法打开系统设置"), CWL("请在 iPhone「设置」→「无线局域网」中手动连接，并在这里填写 Wi-Fi 名称和密码。"))
+        }
+    }
+    /// One-shot: a form left blank before opening Settings reads the current name after returning.
+    private func readWiFiNameAfterSettingsReturn(for form: UUID) {
+        guard activeWiFiForm == form, !running, !waitingForNetwork,
+              (ssidField.text ?? "").isEmpty, (passwordField.text ?? "").isEmpty,
+              !ssidField.isFirstResponder, !passwordField.isFirstResponder else { return }
+        refreshCurrentNetwork(requestPermission: true, manualRequest: true)
+    }
     private func showWiFiPasswordHelp() {
         settingsNavigation?.view.endEditing(true)
         alert(CWL("如何查看 Wi-Fi 密码"), CWL("App 无法读取系统保存的 Wi-Fi 密码。请在 iPhone「设置」→「无线局域网」中点当前网络右侧的 ⓘ，点「密码」，通过 Face ID 或 Touch ID 验证后复制密码，再回到这里粘贴到密码栏。iOS 18 及以上还可在「密码」App 的「无线局域网」中查看。"))
@@ -2961,6 +2979,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        if let form = settingsReturnWiFiForm {
+            settingsReturnWiFiForm = nil
+            readWiFiNameAfterSettingsReturn(for: form)
+        }
         refreshNetworkAddresses()
         refreshProjectionActivity()
         runPendingProjectionCommand()
@@ -4210,36 +4232,50 @@ extension ReceiverViewController {
         }
     }
 
+    /// 选择小牛预设的唯一入口：尺寸、60 FPS / 6 Mbps、倒计数和存档保持一致。
+    /// `selectingOutput` 用于车型预设页，直接切到小牛 Wi-Fi 投屏。
+    @discardableResult
+    private func applyNiuPreset(_ preset: NiuPreset, resolution: NiuResolution? = nil,
+                                selectingOutput: Bool = false) -> Bool {
+        guard !running, !waitingForNetwork else { return false }
+        var settings = NiuVideoSettings.load()
+        settings.preset = preset
+        settings.resolution = preset.resolution ?? resolution ?? settings.resolution
+        if let presetDefaults = preset.standardVideoDefaults {
+            // 显式点选标准/车型预设：H.264、60 FPS、固定 6,000,000 bit/s；
+            // 关键帧、SPS 声明、分片格式和校验等独立设置保持不变。
+            settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
+            settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
+        }
+        if preset.standardVideoDefaults != nil {
+            // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
+            settings.format = .countdown
+        }
+        settings.save()
+        if selectingOutput {
+            headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niu.menuIndex
+            headUnitOutputChanged()
+        }
+        refreshNiuIdleStatus()
+        reloadVisibleSettings()
+        return true
+    }
+
     /// Third level: NIU instrument/sending resolution, including custom sizes.
     fileprivate func niuResolutionPage() -> SettingsPageController {
         page(CWL("仪表与分辨率")) { [unowned self] in
-            func apply(_ preset: NiuPreset, resolution: NiuResolution? = nil) {
-                guard !self.running else { return }
-                var settings = NiuVideoSettings.load()
-                settings.preset = preset
-                settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-                if let presetDefaults = preset.standardVideoDefaults {
-                    // 四个标准尺寸显式点选：H.264、60 FPS、固定 6,000,000 bit/s；
-                    // 关键帧、SPS 声明、分片格式和校验等独立设置保持不变。
-                    settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
-                    settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
-                }
-                if preset.isAndroidOfficial {
-                    // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
-                    settings.format = .countdown
-                }
-                settings.save()
-                self.refreshNiuIdleStatus()
-                (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
-            }
             func presetRow(_ preset: NiuPreset) -> SettingsRow {
-                var row = SettingsRow.action(preset.title) { apply(preset) }
+                var row = SettingsRow.action(preset.title) { [unowned self] in
+                    self.applyNiuPreset(preset)
+                }
                 row.subtitle = { preset.detail }
                 row.checked = { NiuVideoSettings.load().preset == preset }
                 return row
             }
             func customRow(_ resolution: NiuResolution, subtitle: String) -> SettingsRow {
-                var row = SettingsRow.action(resolution.title) { apply(.custom, resolution: resolution) }
+                var row = SettingsRow.action(resolution.title) { [unowned self] in
+                    self.applyNiuPreset(.custom, resolution: resolution)
+                }
                 row.subtitle = { subtitle }
                 row.checked = {
                     let settings = NiuVideoSettings.load()
@@ -4252,7 +4288,9 @@ extension ReceiverViewController {
                 customRow(.w640, subtitle: CWL("早期尺寸 · 默认全屏 · 编码设置独立"))
             ]
             let experimentalRows = NiuResolution.experimental.map { resolution in
-                var row = SettingsRow.action(resolution.title) { apply(.custom, resolution: resolution) }
+                var row = SettingsRow.action(resolution.title) { [unowned self] in
+                    self.applyNiuPreset(.custom, resolution: resolution)
+                }
                 row.subtitle = { CWL("自定义尺寸，未验证具体仪表；默认全屏") }
                 row.checked = {
                     let settings = NiuVideoSettings.load()
@@ -4272,7 +4310,8 @@ extension ReceiverViewController {
                     && settings.resolution != .w640
             }
             return [
-                SettingsSection(CWL("标准预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会套用 60 FPS、固定 6 Mbps，并把分片格式重置为默认倒计数；关键帧、SPS 声明和校验是独立设置，不会被预设改动。四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("小牛 iOS 默认车型"), footer: CWL("NXT Hyper 2024 5 寸使用 800×260，是全新安装的默认尺寸；NX 风速 Pro 2026 5 寸复用下方 800×480（NIU OS 兼容）。点选会套用 60 FPS、固定 6 Mbps，并把分片格式重置为默认倒计数；关键帧、SPS 声明和校验是独立设置，不会被预设改动。未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), [presetRow(.nxtHyper260)]),
+                SettingsSection(CWL("Android 官方尺寸（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：800×336 是 NXT Hyper 2024 5 寸的旧备选，800×480 用于 NX 风速 Pro 2026 5 寸（NIU OS 兼容），另有 480×192 和 1024×600。点选同样套用 60 FPS、固定 6 Mbps，并把分片格式重置为默认倒计数；关键帧、SPS 声明和校验是独立设置，不会被预设改动。四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(CWL("更多尺寸"), footer: CWL("720×432 / 640×384 按自定义尺寸处理：独立边距和编码设置，默认全屏。仅协议可发送，未验证具体仪表。"), sizeRows),
                 SettingsSection(CWL("其他自定义尺寸"), footer: CWL("以下只说明 TCP 11119 / H.264 协议能发送这些尺寸，没有验证过具体仪表；仪表可能不缩放、裁切或拒收。480×272 仪表对应的视频尺寸是上方的 480×192。"), experimentalRows),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。"), [custom])
@@ -4291,12 +4330,7 @@ extension ReceiverViewController {
             let width = Int(alert?.textFields?.first?.text ?? "") ?? 0
             let height = Int(alert?.textFields?.last?.text ?? "") ?? 0
             guard NiuResolution.valid(width: width, height: height) else { return }
-            var settings = NiuVideoSettings.load()
-            settings.preset = .custom
-            settings.resolution = NiuResolution(width: width, height: height)
-            settings.save()
-            self.refreshNiuIdleStatus()
-            (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+            self.applyNiuPreset(.custom, resolution: NiuResolution(width: width, height: height))
         }
         confirm.isEnabled = false
         var validate: (() -> Void)?
@@ -4851,6 +4885,12 @@ extension ReceiverViewController {
                     guard !self.running else { return }
                     self.detectNetwork()
                 })
+                current.append(.action(CWL("打开系统设置"), icon: ("gear", .systemGray)) { [unowned self] in
+                    guard !self.running else { return }
+                    self.settingsNavigation?.view.endEditing(true)
+                    self.view.endEditing(true)
+                    self.openWiFiFormSettings(for: form)
+                })
                 current.append(.action(CWL("如何查看 Wi-Fi 密码"), icon: ("questionmark.circle", .systemGray)) { [unowned self] in
                     self.showWiFiPasswordHelp()
                 })
@@ -4867,13 +4907,17 @@ extension ReceiverViewController {
             ]
             var sections: [SettingsSection] = []
             if !current.isEmpty { sections.append(SettingsSection(current)) }
-            sections.append(SettingsSection(footer: editingLockedFooter ?? CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"), fields))
+            let footer = editingLockedFooter ?? (editable
+                ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。返回时若名称和密码仍为空，会自动读取当前 Wi-Fi 名称并复用本 App 已保存的密码；iOS 不向 App 提供系统 Wi-Fi 密码。返回自动保存，同名网络会更新原预设，兼容信道通常保持 36。")
+                : CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"))
+            sections.append(SettingsSection(footer: footer, fields))
             if editable, passwordStatus.text?.isEmpty == false { sections.append(SettingsSection([.note(passwordStatus)])) }
             return sections
         }
         controller.onLeave = { [weak self] in
             guard let self, self.activeWiFiForm == form else { return }
             self.activeWiFiForm = nil
+            self.settingsReturnWiFiForm = nil
             self.awaitingNetworkPermission = false
             guard editable, !self.running, !self.waitingForNetwork else { return }
             let hasName = !(self.ssidField.text ?? "").isEmpty
@@ -5030,7 +5074,25 @@ extension ReceiverViewController {
                 row.onDelete = { [weak self] in self?.deleteVehiclePreset(entry.id) }
                 return row
             }
-            return [SettingsSection(actions), SettingsSection(CWL("已导入车型"), rows)]
+            let niuRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
+                var row = SettingsRow.action(preset.modelName ?? preset.title) { [weak self] in
+                    self?.applyNiuPreset(preset, selectingOutput: true)
+                }
+                row.subtitle = {
+                    let parts: [String?] = [preset.resolution?.title, preset.detail]
+                    return parts.compactMap { $0 }.joined(separator: " · ")
+                }
+                row.checked = { [weak self] in
+                    guard let self, self.outputMode == .niu else { return false }
+                    return NiuVideoSettings.load().preset == preset
+                }
+                return row
+            }
+            return [
+                SettingsSection(actions),
+                SettingsSection(CWL("小牛"), footer: CWL("直接选择仪表上实际安装的 5 寸车型，无需导入配置文件。选择后会切换到小牛 Wi-Fi 投屏并保存尺寸；运行中或等待网络时不能切换。"), niuRows),
+                SettingsSection(CWL("已导入车型"), rows)
+            ]
         }
     }
 
@@ -5237,7 +5299,7 @@ extension ReceiverViewController {
         case .niu:
             let niuSettings = NiuVideoSettings.load()
             return [
-                SettingsSection(outputMode.title, footer: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动 CarPlay；仪表 IP 可留空使用当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认 2024 NXT Hyper 5 寸的 800×336，但该机型尚未实车验证；无画面时改试 800×480。四个标准预设默认 60 FPS、固定 6 Mbps。帧率、码率、关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；顶部留白在下方「CarPlay 显示区域」里调整。已有保存的尺寸 / 帧率 / 码率不会被覆盖。此模式不请求 GPS，也不按车速自动降帧。拖动地图后仍有彩色噪点时，先点「刷新画面」；长期仍有则调整码率 / 画质或源帧率。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, footer: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动 CarPlay；仪表 IP 可留空使用当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；小牛 NX 风速 Pro 2026 5 寸使用 800×480（NIU OS 兼容），旧 800×336 仍作为备选。这些机型均未实车验证；无画面时可在「车型预设」或「仪表与分辨率」中切换。四个 Android 标准预设默认 60 FPS、固定 6 Mbps。帧率、码率、关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；顶部留白在下方「CarPlay 显示区域」里调整。已有保存的尺寸 / 帧率 / 码率不会被覆盖。此模式不请求 GPS，也不按车速自动降帧。拖动地图后仍有彩色噪点时，先点「刷新画面」；长期仍有则调整码率 / 画质或源帧率。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验后需重新启动 CarPlay 生效。"), [
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: CWL("留空使用网关")),
                     .info(CWL("当前预设"), niuSettings.preset.title),
                     .info(CWL("发送规格"), "\(niuSendSummary(niuSettings)) · H.264 · \(niuSettings.frameRate.rawValue) FPS · \(niuSettings.bitrate / 1000) kbps · 源 \(niuSettings.sourceFrameRate.rawValue) FPS · \(niuSettings.format.title)"),

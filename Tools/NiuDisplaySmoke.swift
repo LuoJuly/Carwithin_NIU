@@ -30,7 +30,7 @@ struct NiuDisplaySmoke {
         autoRefreshSchedule()
         packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -58,6 +58,8 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution.load(defaults: defaults) == .w192, "480×192 must persist")
         NiuResolution.w336.save(defaults: defaults)
         precondition(NiuResolution.load(defaults: defaults) == .w336, "800×336 must persist")
+        NiuResolution.w260.save(defaults: defaults)
+        precondition(NiuResolution.load(defaults: defaults) == .w260, "800×260 must persist")
 
         // Height without a width is malformed and must not resurrect a half-written selection.
         defaults.removeObject(forKey: "niuVideo.width")
@@ -81,7 +83,7 @@ struct NiuDisplaySmoke {
     }
 
     private static func validationBounds() {
-        for (width, height) in [(240, 240), (240, 720), (640, 1920), (1920, 1080), (800, 480), (800, 336), (1024, 600), (480, 272), (480, 192), (360, 360), (320, 240)] {
+        for (width, height) in [(240, 240), (240, 720), (640, 1920), (1920, 1080), (800, 260), (800, 480), (800, 336), (1024, 600), (480, 272), (480, 192), (360, 360), (320, 240)] {
             precondition(NiuResolution.valid(width: width, height: height), "\(width)×\(height) should be valid")
             precondition(NiuResolution.validationMessage(width: width, height: height) == nil)
         }
@@ -111,6 +113,7 @@ struct NiuDisplaySmoke {
             precondition(canvas.width == resolution.width && canvas.height == resolution.height, "\(resolution.title) needs no upscale")
         }
         let scaled: [(NiuResolution, Int, Int)] = [
+            (.w260, 1600, 520),
             (.w192, 960, 384),
             (.w480, 960, 544),
             (.w360, 360, 360),
@@ -153,6 +156,25 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.custom.resolution == nil)
         precondition(NiuPreset.custom.viewAreaVariant(resolution: .w800) == Optional("800x480"))
 
+        // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
+        // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480])
+        precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
+        precondition(NiuPreset.nxtHyper260.resolution == .w260)
+        precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
+        let niuCanvas = NiuResolution.w260.sourceCanvas
+        precondition(niuCanvas == (1600, 520), "800×260 must use a 1600×520 CarPlay canvas")
+        NiuPresetStore.save(.nxtHyper260, defaults: defaults)
+        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w336) == .nxtHyper260,
+                     "iOS NXT Hyper preset must survive reload")
+        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.nxtHyper260.rawValue)
+        NiuResolution.w336.save(defaults: defaults)
+        NiuPresetStore.save(.nxtHyper336, defaults: defaults)
+        precondition(NiuResolution.load(defaults: defaults) == .w336,
+                     "existing 800×336 preference must survive")
+        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w336) == .nxtHyper336,
+                     "existing 800×336 preset must survive")
+
         // Old 2025 experiment key migrates to custom 800×480 with timestamp format.
         defaults.set(NiuPresetStore.timestampExperimentalValue, forKey: NiuPresetStore.key)
         let experimental = NiuPresetStore.loadResult(defaults: defaults, resolution: .w800)
@@ -178,11 +200,11 @@ struct NiuDisplaySmoke {
         precondition(NiuPresetStore.load(defaults: defaults, resolution: .w720) == .custom)
     }
 
-    /// Fresh installs and explicit taps on the four standard sizes apply 60 FPS / fixed 6 Mbps.
-    /// Custom sizes keep the saved choices.
+    /// Fresh installs and explicit taps on the four Android sizes plus the iOS NXT Hyper preset
+    /// apply 60 FPS / fixed 6 Mbps. Custom sizes keep the saved choices.
     private static func presetDefaults() {
         precondition(NiuPreset.androidCases.count == 4)
-        for preset in NiuPreset.androidCases {
+        for preset in NiuPreset.androidCases + [.nxtHyper260] {
             precondition(preset.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6),
                          "\(preset) must default to 60 FPS / 6 Mbps")
         }

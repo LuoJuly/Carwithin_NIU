@@ -14,11 +14,12 @@ import VideoToolbox
 /// - 每片数据 ≤ 4096 字节；倒计数格式可用 CRC16（默认）或 `00 00`
 ///
 /// 编码要求：H.264 High、无 B 帧、无 AUD、默认 1 秒 IDR 并重复 SPS/PPS。
-/// VideoToolbox 的等级由预设决定：标准预设优先 High@3.1，超出 Level 3.1
-/// 限制时回落到 High AutoLevel；自定义尺寸使用 High AutoLevel。
+/// VideoToolbox 的等级由预设决定：Android 标准预设优先 High@3.1，超出 Level 3.1
+/// 限制时回落到 High AutoLevel；iOS 车型预设和自定义尺寸使用 High AutoLevel。
 ///
-/// 四个标准预设（800×336 / 800×480 / 480×192 / 1024×600）默认 60 FPS、固定 6 Mbps。
-/// 关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；标准预设选择只会重置帧率、码率和分片格式。
+/// 小牛 iOS 车型预设默认 800×260（NXT Hyper 2024 5 寸）；四个 Android 标准预设
+/// （800×336 / 800×480 / 480×192 / 1024×600）默认 60 FPS、固定 6 Mbps。
+/// 关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；预设选择只会重置帧率、码率和分片格式。
 ///
 /// 实车反馈长时间/拖动地图后出现马赛克，官方码流只按需发送（平均约 4 FPS，
 /// 动画时约 13 FPS）。这里做了三件事：
@@ -366,7 +367,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 关键帧和静止画面补帧都由独立设置决定，默认 1 秒。
         private var keyframeInterval: TimeInterval { TimeInterval(settings.keyframeInterval.rawValue) }
         private var keepAlive: TimeInterval { keyframeInterval }
-        /// 标准预设优先 High@3.1；手动调高帧率或大尺寸超过 Level 3.1 时交给 AutoLevel。
+        /// Android 标准预设优先 High@3.1；超出 Level 3.1 或使用 iOS 车型预设时交给 AutoLevel。
         private var encoderProfileLevel: CFString {
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             let width = settings.resolution.width, height = settings.resolution.height
@@ -843,9 +844,9 @@ enum NiuAutoRefresh: Int, CaseIterable, Sendable {
 }
 
 struct NiuVideoSettings: Equatable {
-    // 全新安装对齐四个标准预设：800×336 / 60 FPS / 固定 6 Mbps。
+    // 全新安装对齐小牛 iOS 车型预设：NXT Hyper 2024 5 寸 800×260 / 60 FPS / 固定 6 Mbps。
     var frameRate: NiuFrameRate = .fps60
-    var resolution: NiuResolution = .w336
+    var resolution: NiuResolution = .w260
     var quality: NiuQuality = .extreme
     var bitrateLimit: NiuBitrate = .mbps6
     var sourceFrameRate: NiuSourceFrameRate = .fps60
@@ -856,8 +857,8 @@ struct NiuVideoSettings: Equatable {
     var autoRefresh: NiuAutoRefresh = .ms3000
     /// 拖动/大幅变化结束后立即做一次内部刷新。
     var refreshAfterMotion = true
-    /// 四个标准尺寸与自定义分开保存；只决定尺寸和编码器等级，不联动其他设置。
-    var preset: NiuPreset = .nxtHyper336
+    /// 小牛 iOS 车型预设与四个 Android 尺寸分开保存；只决定尺寸和编码器等级，不联动其他设置。
+    var preset: NiuPreset = .nxtHyper260
     /// 全部预设默认 1 秒；与帧率、码率、校验、SPS 声明互不影响。
     var keyframeInterval: NiuKeyframeInterval = .second1
     /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。

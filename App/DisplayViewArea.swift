@@ -96,13 +96,16 @@ struct DisplayViewArea: Equatable {
 
 /// 小牛 Wi-Fi 投屏（TCP 11119）的画面尺寸。
 ///
-/// 800×336 / 800×480 / 480×192 / 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏
-/// 选择逻辑，本 App 的四个标准预设默认 60 FPS / 固定 6 Mbps；只有 800×480 有实车记录，
-/// 其他尺寸和机型都未实车验证。
+/// 800×260 是小牛 NXT Hyper 2024 5 寸的 iOS 车型预设；800×336 / 800×480 / 480×192 /
+/// 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏选择逻辑，本 App 的四个 Android 标准预设
+/// 默认 60 FPS / 固定 6 Mbps；只有 800×480 有实车记录，其他尺寸和机型都未实车验证。
 struct NiuResolution: Equatable, Sendable {
     let width: Int
     let height: Int
 
+    /// 小牛 NXT Hyper 2024 5 寸：iOS 车型预设的默认发送尺寸。
+    static let w260 = NiuResolution(width: 800, height: 260)
+    /// 旧版 NXT Hyper 5 寸备选尺寸，已保存的选择继续有效。
     static let w336 = NiuResolution(width: 800, height: 336)
     static let w800 = NiuResolution(width: 800, height: 480)
     static let w720 = NiuResolution(width: 720, height: 432)
@@ -177,20 +180,34 @@ struct NiuResolution: Equatable, Sendable {
     }
 }
 
-/// NIU 发送模式。四个标准尺寸与自定义分开保存。
+/// NIU 发送模式。Android 标准尺寸、iOS 车型预设与自定义分开保存。
 enum NiuPreset: String, CaseIterable, Sendable {
     case nxtHyper336 = "android.800x336"
     case niuOS800x480 = "android.800x480"
     case niuOS480x192 = "android.480x192"
     case niuOS1024x600 = "android.1024x600"
+    /// 小牛 iOS 车型预设的稳定原始值；不是 Android 官方尺寸，旧存档不受影响。
+    case nxtHyper260 = "ios.800x260"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
+    /// 车型预设页直接列出的两个小牛 5 寸车型；800×480 复用 NIU OS 兼容尺寸。
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
+    /// 车型预设页显示的机型名；纯尺寸档返回 nil。
+    var modelName: String? {
+        switch self {
+        case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
+        case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
+        default: return nil
+        }
+    }
+
     var resolution: NiuResolution? {
         switch self {
+        case .nxtHyper260: return .w260
         case .nxtHyper336: return .w336
         case .niuOS800x480: return .w800
         case .niuOS480x192: return .w192
@@ -201,8 +218,9 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .nxtHyper336: return CWL("800×336 · 2024 NXT Hyper 5 寸（优先试用）")
-        case .niuOS800x480: return CWL("800×480 · NIU OS / Hyper 备选")
+        case .nxtHyper260: return CWL("800×260 · 小牛 NXT Hyper 2024 5 寸（默认）")
+        case .nxtHyper336: return CWL("800×336 · NXT Hyper 2024 5 寸（旧备选）")
+        case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
         case .custom: return CWL("自定义尺寸…")
@@ -211,8 +229,9 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     var detail: String {
         switch self {
-        case .nxtHyper336: return CWL("标准预设 · 60 FPS / 6 Mbps · 未实车验证")
-        case .niuOS800x480: return CWL("NIU OS 或 NXT Hyper 备选 · 同样套用标准预设 · 未实车验证")
+        case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 60 FPS / 6 Mbps · 未实车验证")
+        case .nxtHyper336: return CWL("旧版备选尺寸 · 60 FPS / 6 Mbps · 未实车验证")
+        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 60 FPS / 6 Mbps · 未实车验证")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 同样套用标准预设 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -306,11 +325,11 @@ struct NiuPresetVideoDefaults: Equatable, Sendable {
 }
 
 extension NiuPreset {
-    /// 四个标准尺寸在全新安装或显式点选时套用 60 FPS / 固定 6 Mbps；
+    /// 四个 Android 标准尺寸和新 iOS 车型预设在全新安装或显式点选时套用 60 FPS / 固定 6 Mbps；
     /// 自定义返回 nil，不覆盖已保存的帧率/码率。
     var standardVideoDefaults: NiuPresetVideoDefaults? {
         switch self {
-        case .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
+        case .nxtHyper260, .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
         case .custom:
             return nil
