@@ -169,7 +169,7 @@ internal enum NiuBLEImageFrame {
         appendUInt32(index32, to: &frame)
         appendUInt16(size, to: &frame)
         frame.append(contentsOf: bytes)
-        frame.append(checksum(frame, count: frame.count))
+        frame.append(checksum([UInt8](frame), count: frame.count))
         return frame
     }
 
@@ -205,7 +205,7 @@ internal enum NiuBLEImageFrame {
         frame.append(0x0D)
         frame.append(0x00)
         frame.append(protected)
-        frame.append(checksum(frame, count: frame.count))
+        frame.append(checksum([UInt8](frame), count: frame.count))
         return frame
     }
 
@@ -220,7 +220,7 @@ internal enum NiuBLEImageFrame {
         frame.append(target)
         frame.append(subtype)
         frame.append(body)
-        frame.append(checksum(frame, count: frame.count))
+        frame.append(checksum([UInt8](frame), count: frame.count))
         frame.append(tailByte)
         return frame
     }

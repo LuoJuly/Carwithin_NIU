@@ -543,7 +543,7 @@ struct NiuBLEImageFrameSmoke {
         if let protected = toyProtect(payload) {
             frame.append(protected)
         }
-        frame.append(checksum(frame, count: frame.count))
+        frame.append(checksum([UInt8](frame), count: frame.count))
         return frame
     }
 
