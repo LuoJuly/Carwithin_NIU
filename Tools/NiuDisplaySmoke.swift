@@ -73,7 +73,11 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution.load(defaults: defaults) == .w800)
         defaults.set(240, forKey: "niuVideo.width")
         defaults.set(724, forKey: "niuVideo.height")
-        precondition(NiuResolution.load(defaults: defaults) == .w800)
+        precondition(NiuResolution.load(defaults: defaults) == NiuResolution(width: 240, height: 724))
+        // Wide and tall custom sizes must both survive a reload.
+        let wide = NiuResolution(width: 724, height: 240)
+        wide.save(defaults: defaults)
+        precondition(NiuResolution.load(defaults: defaults) == wide)
     }
 
     private static func validationBounds() {
