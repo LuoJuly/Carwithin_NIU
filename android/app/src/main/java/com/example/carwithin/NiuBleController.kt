@@ -24,6 +24,7 @@ internal data class NiuBleUiState(
     val devices: List<NiuBleDevice> = emptyList(),
     val scanning: Boolean = false,
     val status: String = "尚未扫描附近蓝牙设备。",
+    val phase: NiuBleConnectionPhase = NiuBleConnectionPhase.IDLE,
     val connectingAddress: String? = null,
     val connectedAddress: String? = null,
     val connectedName: String? = null,
@@ -62,14 +63,14 @@ internal class NiuBleController(context: Context) {
     private val connectTimeout = Runnable {
         if (mutableState.value.connectingAddress != null) {
             closeGattOnMain()
-            setStatus("蓝牙连接超时，请重试")
+            setStatus("蓝牙连接超时，请重试", NiuBleConnectionPhase.ERROR)
         }
     }
     private val discoveryTimeout = Runnable {
         val current = mutableState.value
         if (current.connectedAddress != null && current.services.isEmpty()) {
             closeGattOnMain()
-            setStatus("GATT 服务发现超时，请重试")
+            setStatus("GATT 服务发现超时，请重试", NiuBleConnectionPhase.ERROR)
         }
     }
 
@@ -84,7 +85,7 @@ internal class NiuBleController(context: Context) {
     fun disconnect() = main.post {
         finishScanOnMain(null)
         closeGattOnMain()
-        setStatus("已断开蓝牙连接")
+        setStatus("已断开蓝牙连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
     fun onScreenExit() = main.post {
@@ -92,7 +93,7 @@ internal class NiuBleController(context: Context) {
             mutableState.value.connectingAddress != null
         finishScanOnMain(null)
         closeGattOnMain()
-        if (active) setStatus("已停止蓝牙扫描并断开连接")
+        if (active) setStatus("已停止蓝牙扫描并断开连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
     fun onBackground() = main.post {
@@ -100,7 +101,7 @@ internal class NiuBleController(context: Context) {
             mutableState.value.connectingAddress != null
         finishScanOnMain(null)
         closeGattOnMain()
-        if (active) setStatus("应用进入后台，已停止蓝牙扫描并断开连接")
+        if (active) setStatus("应用进入后台，已停止蓝牙扫描并断开连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
     fun release() = main.post {
@@ -198,21 +199,21 @@ internal class NiuBleController(context: Context) {
         finishScanOnMain("已停止扫描，正在连接…")
         val settings = NiuBleSettingsStore.load(context)
         if (!hasPermissions(context, connectPermissions())) {
-            setStatus("请允许蓝牙连接权限后重试")
+            setStatus("请允许蓝牙连接权限后重试", NiuBleConnectionPhase.ERROR)
             return
         }
         val adapter = try { bluetoothAdapter() } catch (_: SecurityException) { null }
         if (adapter == null) {
-            setStatus("此设备不支持蓝牙")
+            setStatus("此设备不支持蓝牙", NiuBleConnectionPhase.ERROR)
             return
         }
         if (!try { adapter.isEnabled } catch (_: SecurityException) { false }) {
-            setStatus("请先在系统设置中开启蓝牙")
+            setStatus("请先在系统设置中开启蓝牙", NiuBleConnectionPhase.ERROR)
             return
         }
         closeGattOnMain()
         val device = try { adapter.getRemoteDevice(address) } catch (_: RuntimeException) {
-            setStatus("无法连接该蓝牙设备，请重新扫描")
+            setStatus("无法连接该蓝牙设备，请重新扫描", NiuBleConnectionPhase.ERROR)
             return
         }
         val token = generation.next()
@@ -226,6 +227,7 @@ internal class NiuBleController(context: Context) {
             services = emptyList(),
             protocolMatches = emptyList(),
             detectedProtocolVersion = null,
+            phase = NiuBleConnectionPhase.CONNECTING,
             status = "正在连接 $displayName…",
         )
         val callback = object : BluetoothGattCallback() {
@@ -237,7 +239,11 @@ internal class NiuBleController(context: Context) {
                     ) {
                         val wasConnected = mutableState.value.connectedAddress != null
                         closeGattOnMain()
-                        setStatus(if (wasConnected) "蓝牙连接已断开（$status）" else "蓝牙连接失败（$status）")
+                        setStatus(
+                            if (wasConnected) "蓝牙连接已断开（$status）" else "蓝牙连接失败（$status）",
+                            if (wasConnected) NiuBleConnectionPhase.DISCONNECTED
+                            else NiuBleConnectionPhase.ERROR,
+                        )
                         return@post
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
@@ -249,12 +255,13 @@ internal class NiuBleController(context: Context) {
                             services = emptyList(),
                             protocolMatches = emptyList(),
                             detectedProtocolVersion = null,
-                            status = "已连接，正在发现 GATT 服务…",
+                            phase = NiuBleConnectionPhase.CONNECTED,
+                            status = "仅 GATT 已连接，正在发现服务…",
                         )
                         val started = try { gatt.discoverServices() } catch (_: SecurityException) { false }
                         if (!started) {
                             closeGattOnMain()
-                            setStatus("无法发现 GATT 服务，请重试")
+                            setStatus("无法发现 GATT 服务，请重试", NiuBleConnectionPhase.ERROR)
                         } else {
                             main.postDelayed(discoveryTimeout, settings.discoveryTimeoutSeconds * 1000L)
                         }
@@ -268,7 +275,7 @@ internal class NiuBleController(context: Context) {
                     main.removeCallbacks(discoveryTimeout)
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         closeGattOnMain()
-                        setStatus("GATT 服务发现失败（$status）")
+                        setStatus("GATT 服务发现失败（$status）", NiuBleConnectionPhase.ERROR)
                         return@post
                     }
                     val allServices = try {
@@ -293,7 +300,7 @@ internal class NiuBleController(context: Context) {
                     }
                     if (mapped.isEmpty()) {
                         closeGattOnMain()
-                        setStatus("未发现 GATT 服务，请重试")
+                        setStatus("未发现 GATT 服务，请重试", NiuBleConnectionPhase.ERROR)
                         return@post
                     }
                     val matches = niuBleDetectServices(mapped)
@@ -320,13 +327,18 @@ internal class NiuBleController(context: Context) {
                         service.copy(characteristics = characteristics)
                     }
                     val detectedVersion = niuBleDetectedProtocolVersion(matches)
-                    val detection = if (detectedVersion == null) "未识别到小牛服务"
-                    else "协议版本 ${detectedVersion}（按服务推断）"
+                    val phase = if (detectedVersion != null) {
+                        NiuBleConnectionPhase.SERVICE_DETECTED
+                    } else {
+                        NiuBleConnectionPhase.CONNECTED
+                    }
                     mutableState.value = mutableState.value.copy(
                         services = services,
                         protocolMatches = matches,
                         detectedProtocolVersion = detectedVersion,
-                        status = "已连接并发现 ${allServices.size} 个 GATT 服务 · $detection" +
+                        phase = phase,
+                        status = niuBleConnectionPhaseText(phase, detectedVersion) +
+                            " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
                     )
                 }
@@ -336,16 +348,16 @@ internal class NiuBleController(context: Context) {
             device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
         } catch (_: SecurityException) {
             closeGattOnMain()
-            setStatus("未授予蓝牙连接权限，无法连接")
+            setStatus("未授予蓝牙连接权限，无法连接", NiuBleConnectionPhase.ERROR)
             return
         } catch (_: RuntimeException) {
             closeGattOnMain()
-            setStatus("蓝牙连接失败，请重新扫描")
+            setStatus("蓝牙连接失败，请重新扫描", NiuBleConnectionPhase.ERROR)
             return
         }
         if (link == null) {
             closeGattOnMain()
-            setStatus("蓝牙连接失败，请重新扫描")
+            setStatus("蓝牙连接失败，请重新扫描", NiuBleConnectionPhase.ERROR)
             return
         }
         gatt = link
@@ -397,8 +409,15 @@ internal class NiuBleController(context: Context) {
         }
     }
 
-    private fun setStatus(message: String) {
-        mutableState.value = mutableState.value.copy(scanning = false, status = message)
+    private fun setStatus(
+        message: String,
+        phase: NiuBleConnectionPhase = mutableState.value.phase,
+    ) {
+        mutableState.value = mutableState.value.copy(
+            scanning = false,
+            phase = phase,
+            status = message,
+        )
     }
 
     private fun bluetoothAdapter(): BluetoothAdapter? =

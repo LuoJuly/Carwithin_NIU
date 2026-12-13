@@ -22,12 +22,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +39,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /** Offline sample graphic rendered locally; it does not depend on Bluetooth or GPS. */
@@ -170,6 +177,13 @@ internal fun NiuBleImagePreviewDialog(
     val image = remember(firstFrame, settings) {
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap()
     }
+    val scope = rememberCoroutineScope()
+    var transferBusy by remember { mutableStateOf(false) }
+    var transferStatus by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(jpeg, settings) {
+        transferBusy = false
+        transferStatus = null
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("蓝牙导航图片预览（离线）") },
@@ -189,11 +203,13 @@ internal fun NiuBleImagePreviewDialog(
                     FilterChip(
                         selected = firstFrame,
                         onClick = { firstFrame = true },
+                        enabled = !transferBusy,
                         label = { Text("首帧 Q${settings.firstQuality}") },
                     )
                     FilterChip(
                         selected = !firstFrame,
                         onClick = { firstFrame = false },
+                        enabled = !transferBusy,
                         label = { Text("后续 Q${settings.subsequentQuality}") },
                     )
                 }
@@ -258,6 +274,53 @@ internal fun NiuBleImagePreviewDialog(
                 )
                 Text(
                     "时序示例：低速（<30 km/h）$slowInterval ms；高速（≥30 km/h）$fastInterval ms；每批确认忙碌超时 ${settings.busyTimeoutMs} ms（仅估算）。未读取 GPS 或速度。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (transferBusy) return@OutlinedButton
+                        transferBusy = true
+                        transferStatus = "文件传输 · 仅本地回环：正在传输 ${jpeg.size} 字节…"
+                        val transferVersion = settings.effectiveProtocolVersion(detectedProtocolVersion)
+                        scope.launch {
+                            val outcome = withContext(Dispatchers.Default) {
+                                val loopback = NiuBleLocalLoopbackSession(
+                                    mtu = settings.mtu,
+                                    protocolVersion = transferVersion,
+                                    dropOneChunk = true,
+                                )
+                                val result = NiuBleFileTransfer.transfer(
+                                    file = jpeg,
+                                    settings = settings,
+                                    session = loopback,
+                                    verifyReassembled = {
+                                        loopback.assembledBytes()?.contentEquals(jpeg) == true
+                                    },
+                                    isCancelled = { !scope.isActive },
+                                )
+                                result to loopback.simulatedLosses
+                            }
+                            val result = outcome.first
+                            val losses = outcome.second
+                            transferStatus = when {
+                                result.skipped -> "文件传输 · 仅本地回环：已跳过（${result.reason}）"
+                                result.success -> "文件传输 · 仅本地回环：成功\n" +
+                                    "${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · " +
+                                    "重传 ${result.retransmits} 片 · 模拟丢失 $losses 片 · 完整性：一致"
+                                else -> "文件传输 · 仅本地回环：失败（${result.reason}）"
+                            }
+                            transferBusy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !transferBusy,
+                ) {
+                    Text(if (transferBusy) "本地回环传输中…" else "本地文件传输测试")
+                }
+                Text(
+                    transferStatus ?: "仅本地回环，不连接车辆、不读写 BLE、不发送网络数据；会模拟丢失 1 片以验证选择性重传。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

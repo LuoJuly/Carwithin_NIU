@@ -26,6 +26,31 @@ internal const val NiuBleImageMinBytes = 2048
 internal const val NiuBleExampleProtocolVersion = 21
 internal const val NiuBleExampleMtu = 100
 
+internal enum class NiuBleConnectionPhase {
+    IDLE,
+    CONNECTING,
+    CONNECTED,
+    SERVICE_DETECTED,
+    DISCONNECTED,
+    ERROR,
+}
+
+internal fun niuBleConnectionPhaseText(
+    phase: NiuBleConnectionPhase,
+    detectedVersion: Int?,
+): String = when (phase) {
+    NiuBleConnectionPhase.IDLE -> "尚未连接蓝牙；仅扫描与发现 GATT。"
+    NiuBleConnectionPhase.CONNECTING -> "正在连接蓝牙（仅 GATT）…"
+    NiuBleConnectionPhase.CONNECTED -> "仅 GATT 已连接，正在发现服务…"
+    NiuBleConnectionPhase.SERVICE_DETECTED -> if (detectedVersion != null) {
+        "仅 GATT；已识别小牛服务（协议版本 $detectedVersion，按服务推断），等待授权车辆会话。未读取、写入或订阅，也未发送文件。"
+    } else {
+        "仅 GATT 服务发现；未识别到小牛服务。未读取、写入或订阅。"
+    }
+    NiuBleConnectionPhase.DISCONNECTED -> "蓝牙连接已断开。"
+    NiuBleConnectionPhase.ERROR -> "蓝牙连接或服务发现失败。"
+}
+
 internal data class NiuBleDevice(
     val address: String,
     val name: String?,

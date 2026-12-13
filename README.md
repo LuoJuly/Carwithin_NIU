@@ -1,18 +1,25 @@
-# CarWithin · 小牛 Wi-Fi 仪表投屏
+# CarWithin
 
-> 基于 [CarWithin 8faf3c2](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545)，支持 iPhone 本机 CarPlay 与 Android 本机 CarLife 向小牛仪表发送 H.264。新功能需要从源码构建。仓库已有的 1.5.31 IPA 仍是此前的 5 寸版本。
->
-> iOS 保留分支版本 **1.5.31（35）**，Android 基于上游 **1.1.3**。
-> 许可证：**AGPL-3.0**（见 `LICENSE`）
-> 上游说明：原始 `README.md` / `README.en.md` 保留为 `README.upstream.md` / `README.upstream.en.md`
->
-> **2024 NXT Hyper 5 寸** 建议先试 800×336，再试 800×480。**2025 NX 5 寸（实验）** 使用独立的分片格式。两款都需要实车验证。
->
-> 本修改版由 **DeepSeek V4.1 Flash** 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
+[English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
----
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1)
 
-## 下载当前源码的构建产物
+CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
+
+> 本修改版由 ChatGPT 6.3 Astra 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
+
+![CarWithin 连接示意图，展示手机、浏览器、无线 CarLife 与兼容仪表的连接方式](docs/images/carwithin-connections-zh.png)
+
+## 下载与安装
+
+| 平台 | 本分支发布包 | 选择文件 |
+| --- | --- | --- |
+| iPhone | [iOS 1.5.32（36）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.1) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
+| Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
+
+> **2024 NXT Hyper 5 寸** 建议先试 800×336，再试 800×480。先用默认的倒计数分片和 CRC16。改装车请按实际仪表选择，仍需实车验证。
+
+## GitHub Actions 构建产物
 
 在 GitHub 登录后打开下列工作流，选择成功的运行记录，在页面底部的 Artifacts 下载压缩包。每次构建都附有 `SHA256SUMS.txt`，产物保留 14 天。两项工作流均可在 Actions 中手动运行。
 
@@ -27,22 +34,56 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 1. 手机加入仪表 Wi-Fi，退出占用投屏的其他应用。
 2. 在 [Android 端](android/README.md) 选择小牛和对应仪表，使用当前 Wi-Fi 热点（AP），启动本机 CarLife 投屏。通过仪表网关连接 TCP 11119。
-3. 四档可选 800×336、800×480、480×192、1024×600。2025 NX 另有同为 800×480 的实验选项，参考 [SakanaToT 的分片实现](https://github.com/SakanaToT/Carwithin-NX2025pro5inch/commit/bd76a3a0)。该格式也可在 iOS 单独选择。
+3. 选择分辨率后，打开小牛投屏设置。输出帧率与 CarLife 源帧率分开设置。要试 60 FPS，请把源帧率也设为 60 FPS。
 
 两端都需要仪表提供兼容的视频接收服务。仅支持蓝牙导航的仪表尚不能使用此功能。[蓝牙图片模块](docs/小牛蓝牙图片本地验证.md)只做离线验证。
+
+## 小牛蓝牙连接
+
+选择小牛输出后，打开「小牛蓝牙连接」，允许扫描并点选自己的仪表。连接成功后可以查看设备公布的 GATT 服务并手动断开。设备名称可能重复，请核对短标识。退出此页面会断开本次连接。
+
+无需扫描即可打开「蓝牙参数」。16 项参数可分别修改，点「保存」后下次启动仍会保留。取消会放弃修改，恢复默认也需保存。
+
+| 分组 | 可单独调整的参数 | 生效范围 |
+| --- | --- | --- |
+| 连接 | 扫描时长、连接超时、服务发现超时、最多显示设备数 | 下次扫描或连接 |
+| 导航图片 | 宽、高、首帧 JPEG 质量、后续 JPEG 质量、最小文件长度、低速间隔、高速间隔、忙碌超时 | 本地样例和刷新时机估算 |
+| 传输 | 协议版本、MTU、分片载荷上限、每组确认片数 | 估算分片数和确认次数 |
+
+客户端按服务 UUID 推断协议版本 10、20 或 21。未检测到版本时，自动模式以 21 为例。默认样图是 345×255 JPEG。手动修改预览参数不会改变真实 MTU 或设备协议。当前未接入车辆授权会话，不发送图片。Wi-Fi 投屏无需先连接蓝牙。
+
+在导航图片预览中点「本地文件传输测试」，手机会用样例 JPEG 模拟丢失一片、请求补发、重组图片，并逐字节比较结果。即使通过测试，也只能确认手机内的收发逻辑。实车连接页仍只检查 GATT 服务，未接入可用的车辆文件会话。
+
+## 两端的小牛投屏设置
+
+四档标准尺寸为 800×336、800×480、480×192 和 1024×600。默认请求 **H.264、60 FPS、6 Mbps、1 秒关键帧**。这些是本项目的目标值。实际帧率取决于画面源、编码器、网络和仪表。
+
+| 可单独调整 | 可选值或用途 |
+| --- | --- |
+| 帧率 | 10、13、15、20、30、40、50、60 FPS |
+| 码率 | 固定 1–6 Mbps 或自动，画质选项只影响自动码率 |
+| 顶部留白 | 在显示区域调整上边距，默认全屏。可调范围取决于源画布大小 |
+| 关键帧间隔 | 1 秒或 2 秒。手动刷新可能提前触发关键帧 |
+| H.264 等级 | 默认自动。手动设为 2.2、3.0、3.1、3.2、4.0、4.2 只改 SPS 中的等级声明，不会提高仪表解码能力 |
+| 分片格式 | 默认倒计数，也可选择时间戳＋字节偏移。分辨率不变时可单独切换 |
+| 分片校验 | 倒计数格式可选 CRC16 或 `00 00`。时间戳格式没有校验字段，切回倒计数可继续使用原来的校验选择 |
+
+**原 NX 风速 Pro 5 寸**可从 800×480、倒计数、`00 00`、顶部留白 48 px 开始。复现原适配版 60 FPS 的等级声明可选 3.0。720×432 和 640×384 仍可选。
+
+**原 2025 NX 实验档**可用 800×480 加「时间戳＋字节偏移」复现分片方式，原试用参数为 15 FPS、1 Mbps。参考 [SakanaToT 的分片实现](https://github.com/SakanaToT/Carwithin-NX2025pro5inch/commit/bd76a3a0c0da2524beff68198b3af43d876e7449)。两种格式每片最多承载 4096 字节视频，额外开销均为 20 字节。请按仪表能识别的格式选择。
 
 ## iOS 功能
 
 - 本机 CarPlay 画面投到小牛 Wi-Fi 仪表。NX 风速 Pro 5 寸有实车记录，2024 NXT Hyper 5 寸等仍待实车验证。[车型与投屏能力清单](docs/小牛GO投屏与仪表适配.md)
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
-- H.264 High、无 B 帧、无 AUD；旧 NX 约 1 秒 IDR 并重复 SPS/PPS，Android 官方预设为 2 秒 IDR 且保留原始 SPS
-- Android 官方预设按顺序提供 800×336（2024 NXT Hyper 优先试用）、800×480、480×192、1024×600，一键套用 15 FPS / 1 Mbps / High 3.1 / 2 秒关键帧
-- 保留旧 NX 的 800×480 / 720×432 / 640×384、实验尺寸与自定义；帧率 10–60 FPS，码率 1–6 Mbps 或自动
+- H.264 High，无 B 帧，关键帧携带 SPS/PPS
+- 四个标准预设均可一键套用，优先试用 2024 NXT Hyper 的 800×336
+- 支持其他常用尺寸与自定义分辨率
 - CarPlay 源帧率 30/60 FPS；480×192 自动使用 960×384 源画布
-- 静止画面去重；静止时按模式每 1–2 秒补 IDR
+- 静止画面去重，按关键帧间隔补发 IDR
 - 逐片发送与 0–100 ms 分片间隔，缓解仪表解码花屏
 - 内部刷新（不重连 TCP）、深度刷新、定时自动刷新、大变化后自动刷新
-- 旧 NX 三档共享顶部 48 px 的默认避让设置；Android 官方预设和其他尺寸默认全屏，按宽高分别保存边距
+- 可在「CarPlay 显示区域」为不同画布分别设置边距
 - 断线自动重连；本机 Wi-Fi 地址变化自动重新解析
 - 不请求 GPS，也不在缺少车速数据时实现按速度降帧
 
@@ -64,7 +105,7 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 1. 安装 App（见「签名与安装」）。
 2. 仪表通电，手机在系统设置加入仪表热点。
 3. 打开 CarWithin，选择「小牛 Wi-Fi 投屏」。在输出设置中填写仪表 IP。使用仪表热点时，可留空尝试网关。
-4. 停止 CarPlay 后在「仪表与分辨率」中先试 2024 NXT Hyper 的 800×336 预设；无画面再试 800×480。旧 NX 仪表继续选「旧 NX 模式」。点选 Android 预设会同时套用 15 FPS、1 Mbps、High 3.1、2 秒关键帧。短边不足 320 像素时，应用会放大源画布，再按选定尺寸缩小编码。
+4. 停止 CarPlay 后在「仪表与分辨率」中选择尺寸，再调整上表的选项。短边不足 320 像素时，应用会放大源画布，再按选定尺寸缩小编码。
 5. 查看仪表是否出画，按实际遮挡调整「CarPlay 显示区域」。边距以源画布像素为单位，重新启动 CarPlay 后生效。
 
 ### 默认参数（全新安装）
@@ -73,9 +114,9 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 |---|---|
 | 预设 | 800×336 · 2024 NXT Hyper 5 寸（优先试用） |
 | 分辨率 | 800×336 |
-| 输出帧率 | 15 FPS（Android 官方） |
-| 编码 | H.264 High 3.1 · 2 秒关键帧 · 保留原始 SPS |
-| 码率 | 1 Mbps |
+| 输出帧率 | 60 FPS |
+| 编码 | H.264 High · 1 秒关键帧 · SPS 等级自动 |
+| 码率 | 固定 6 Mbps |
 | 画质 | 极清（仅自动码率时生效） |
 | CarPlay 源帧率 | 60 FPS |
 | 逐片发送 | 开 |
@@ -84,7 +125,7 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 | 大变化后刷新画面 | 开 |
 | CarPlay 显示区域 | 全屏 |
 
-只有完全没有保存过 NIU 设置的全新安装才会写入以上默认值。已有安装会保留原来的尺寸、帧率、码率和旧 NX 行为（含顶部 48 px 与 SPS 改写），不会被新预设覆盖。
+已有安装会保留已保存的帧率和码率。如需切换到新版默认值，请重新选择标准预设，再调整其他选项。
 
 ---
 
@@ -92,18 +133,18 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 | 设置 | 作用 |
 |---|---|
-| 帧率 | 发送到仪表的输出帧率；Android 官方预设为 15 FPS，源只有 30 FPS 时 >30 不会产生更多新画面 |
-| 仪表与分辨率 | 四个 Android 官方预设一键套用；旧 NX 与自定义单独选择 |
+| 帧率 | 输出目标帧率，源只有 30 FPS 时调高输出帧率不会产生更多新画面 |
+| 仪表与分辨率 | 四个标准预设、其他尺寸与自定义分辨率 |
 | 画质 | 自动码率下的 bit/px：省流 0.10 / 标准 0.16 / 清晰 0.24 / 超清 0.32 / 极清 0.40 |
-| 码率 | 自动或固定 1–6 Mbps；Android 官方预设为固定 1 Mbps，固定后「画质」不再生效 |
-| CarPlay 源帧率 | 30/60 FPS；60 FPS 让每帧运动量减半，P 帧更小 |
+| 码率 | 自动或固定 1–6 Mbps |
+| CarPlay 源帧率 | 30 或 60 FPS |
 | 逐片发送 | 每个 4096 字节分片单独 write，缓解仪表大突发写入花屏 |
 | 逐片发送间隔 | 0–100 ms；越大越稳，但帧率会下降 |
 | 自动刷新画面 | 每 N 秒重建编码器并补新 IDR，不重连 TCP |
 | 大变化后刷新画面 | 拖动/大幅重绘结束约 0.3 秒后自动刷新一次 |
 | 刷新画面（不重连） | 暂停 1 秒、重建编解码器、请求新关键帧；不重连 |
 | 重连仪表（深度刷新） | 额外重连 NIU TCP，约 1.5 秒黑屏，最后手段 |
-| CarPlay 显示区域 | 上/下/左/右留黑，避让仪表自带状态栏或浮窗；仅旧 NX 默认上 48 px |
+| CarPlay 显示区域 | 上下左右分别留黑，避让仪表自带状态栏或浮窗 |
 
 ---
 
@@ -126,7 +167,7 @@ xattr -cr TDSCarKit.app
 find TDSCarKit.app -name "._*" -delete
 mkdir Payload && cp -R TDSCarKit.app Payload/
 xattr -cr Payload
-zip -qry -X CarWithin-1.5.31-niu-unsigned.ipa Payload
+zip -qry -X CarWithin-1.5.32-niu-unsigned.ipa Payload
 ```
 
 首次使用 Xcode 16.2 可能需要：
@@ -187,6 +228,12 @@ App/BundledIdentity/
 
 ---
 
+## 调试日志
+
+- Android 打开「设置 → 诊断与实验 → 连接日志」，可查看、复制或导出最近 200 条记录。导出文本会遮盖常见网络地址和标识，分享前仍请检查内容。
+- iOS 打开「设置 → 日志」复制诊断记录。打开调试模式可保存和分享更长的历史记录。
+- 排查时记下仪表型号、固件、画面尺寸、分片格式、校验方式和问题发生时间。蓝牙只需记录协议版本及配套特征匹配状态，无需公开车辆序列号。
+
 ## 常见问题
 
 ### 仪表连接失败：`bind 192.168.x.x:0 失败 (49)`
@@ -211,23 +258,25 @@ errno 49 = `EADDRNOTAVAIL`，当前 Wi-Fi 地址不可用或不是仪表热点�
 2. 开启「大变化后刷新画面」；
 3. 开启「逐片发送」，间隔从 1 → 5 → 10 → 20 ms 逐档试；
 4. 提高码率/画质，或把 CarPlay 源帧率改为 60；
-5. 仍花可试旧 NX 的 720×432，或降低帧率/码率；
+5. 仍花可试 720×432，或降低帧率、码率。
 6. 只有「重连仪表」能恢复时，说明仪表需要 TCP 层复位。
 
 ### 顶部被仪表状态栏遮挡
 
-设置 → 输出设置 → 小牛 → CarPlay 显示区域。旧 NX 模式默认已设上边距 48 px；不够可加到 56/64。Android 官方预设和其他尺寸默认全屏，需要时单独调整。
+在「设置 → 输出设置 → 小牛 → CarPlay 显示区域」调整顶部留白。800×480 可先试 48 px，其他尺寸以界面允许的范围为准。
 
 ---
 
 ## 文档
 
-- [使用说明](docs/使用说明.md)
+- [小牛 Wi-Fi 与蓝牙适配依据](docs/小牛GO投屏与仪表适配.md)
+- [上游说明（中文）](README.upstream.md) · [Upstream guide (English)](README.upstream.en.md)
+- [1.5.31 历史使用说明](docs/使用说明.md)
 - [开发记录与版本历史](docs/小牛5寸仪表适配-开发记录与版本历史.md)
 - [协议抓包与压测报告](docs/小牛5寸仪表适配-调研报告-20261210.md)
 - 上游 CarWithin 文档：`README.upstream.md`
 
-## Release
+## 历史版本 1.5.31
 
 ```text
 Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa
@@ -240,8 +289,8 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 
 - 感谢 **xmz**（GitHub: [xmz28](https://github.com/xmz28)）开源 **CarWithin**。本项目的本机 CarPlay 接收、输出框架、工程结构与大量基础能力都来自该项目；没有原作者的工作，就没有这个修改版。
 - 感谢 [DestroyerNo18](https://github.com/DestroyerNo18) 开源 [Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)。本项目的小牛 Wi-Fi 投屏基于其为 NX 风速 Pro 5 寸仪表实现的 TCP 11119 视频传输方案，并参考了其公开的协议分析和实车测试记录。
+- 感谢 [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) 提供时间戳和字节偏移分片的实现参考。
 - 感谢 CarWithin 的所有贡献者与提交 issue / 测试反馈的机友。
-- 本修改版（小牛 NX 风速 Pro 5 寸输出）的协议分析整理、代码实现与文档由 **DeepSeek V4.1 Flash** 辅助开发；实车测试、参数取舍、签名与发布由项目维护者完成。
 
 ## 许可证
 
