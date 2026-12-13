@@ -6,7 +6,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-小牛分支为 **1.1.4（构建 10）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支为 **1.1.4（构建 10）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 
@@ -39,7 +39,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 - 480×272 仪表：编码流 480×192。
 - 1024×600 仪表：1024×600。
 
-在小牛输出页打开「小牛蓝牙连接」，可扫描附近设备、手动连接并查看 GATT 服务。蓝牙功能仅供连接检查，尚不能通过蓝牙投屏。
+在小牛输出页打开「小牛蓝牙连接」，可扫描附近设备、手动连接并查看 GATT 服务。收发特征匹配后可手动开启或停止通知，查看包数、字节数和连接状态。尚不能通过蓝牙投屏。
 
 无需连接即可打开「蓝牙参数」。扫描时长、连接超时、服务发现超时和设备显示上限在下次操作时生效。另有 12 项用于本地 JPEG 预览和传输估算，修改它们不会改变车辆的协议或实际 MTU。各项独立保存，恢复默认后需点「保存」才会生效。
 
@@ -97,7 +97,7 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 
 ## 从源码构建
 
-构建小牛版请使用 `android-v1.1.4-niu.1` 对应的 `android/` 目录、JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载依赖。
+构建小牛版请使用 `android-v1.1.4-niu.3` 对应的 `android/` 目录、JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载依赖。
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug

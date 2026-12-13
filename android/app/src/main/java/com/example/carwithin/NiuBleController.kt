@@ -6,8 +6,11 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
@@ -19,6 +22,7 @@ import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
 internal data class NiuBleUiState(
     val devices: List<NiuBleDevice> = emptyList(),
@@ -31,15 +35,24 @@ internal data class NiuBleUiState(
     val services: List<NiuBleService> = emptyList(),
     val protocolMatches: List<NiuBleServiceMatch> = emptyList(),
     val detectedProtocolVersion: Int? = null,
+    val gattRoles: NiuBleGattRoles? = null,
+    val gattRoleFailure: NiuBleGattRoleFailure? = null,
+    val observedMtu: Int? = null,
+    val notify: NiuBleNotifyState = NiuBleNotifyState(),
+    val businessSessionAvailable: Boolean = false,
 ) {
     val connected: Boolean get() = connectedAddress != null
 }
 
 /**
- * Foreground-only scanner and GATT service viewer. It never pairs, authenticates, reads,
- * writes, subscribes or talks to the network; it also never persists or logs an address.
- * All Android callbacks are posted to the main looper and checked against the current
- * generation so a cancelled scan/connect cannot overwrite newer state.
+ * Foreground-only scanner, GATT service viewer and opt-in notification listener. It never
+ * pairs, authenticates, reads, sends files or talks to the network; it also never
+ * persists or logs an address or notification contents.
+ *
+ * Notifications stay off until the user explicitly enables them after discovery. The only
+ * write path is the tightly scoped internal authorized-navigation transport, which has no
+ * provider in this build, so TX remains disabled. All Android callbacks and state changes
+ * are posted to the main looper and checked against the live connection generation.
  */
 @SuppressLint("MissingPermission")
 internal class NiuBleController(context: Context) {
@@ -53,6 +66,24 @@ internal class NiuBleController(context: Context) {
     private var scanCallback: ScanCallback? = null
     private var gatt: BluetoothGatt? = null
     private var scanDeviceLimit = NiuBleMaxDevices
+
+    private var connectionToken = 0L
+    private val notifyTracker = NiuBleNotifyTracker()
+    private var notifyCharacteristic: BluetoothGattCharacteristic? = null
+    private var cccdDescriptor: BluetoothGattDescriptor? = null
+    private var txCharacteristic: BluetoothGattCharacteristic? = null
+    private var observedMtu: Int? = null
+
+    private var notifyOp = 0L
+    private var notifyOperationActive = false
+    private var notifyOpEnable = false
+    private var mtuWaiter = 0L
+    private var pendingCccd: BluetoothGattDescriptor? = null
+    private var cccdWriteInFlight = false
+
+    private val txGate = NiuBleTxGate()
+    private var navigationSession: NiuBleAuthorizedNavigationSession? = null
+    private var txWriteInFlight = false
 
     private val scanTimeout = Runnable {
         finishScanOnMain(
@@ -72,6 +103,36 @@ internal class NiuBleController(context: Context) {
             closeGattOnMain()
             setStatus("GATT 服务发现超时，请重试", NiuBleConnectionPhase.ERROR)
         }
+    }
+    private val mtuTimeout = Runnable {
+        val op = mtuWaiter
+        if (op == 0L) return@Runnable
+        mtuWaiter = 0L
+        if (!notifyOperationActive || op != notifyOp) return@Runnable
+        // A descriptor write must never be overlapped by a late MTU timeout.
+        if (cccdWriteInFlight) return@Runnable
+        // The MTU stays unknown; the CCCD write is still serialized after this callback.
+        writeCccdOnMain(op, enable = true)
+    }
+    private val notifyTimeout = Runnable {
+        if (!notifyOperationActive) return@Runnable
+        if (notifyOpEnable) {
+            // A late descriptor callback cannot be trusted on the same handle: release it.
+            failNotifyOnMain(NiuBleNotifyPhase.TIMEOUT, "开启通知超时，连接已重置")
+            closeGattOnMain()
+            setStatus("开启通知超时，连接已重置，请重新连接", NiuBleConnectionPhase.DISCONNECTED)
+        } else {
+            failNotifyOnMain(NiuBleNotifyPhase.TIMEOUT, "停止通知超时，连接已重置")
+            closeGattOnMain()
+            setStatus("停止通知超时，连接已重置，请重新连接", NiuBleConnectionPhase.DISCONNECTED)
+        }
+    }
+    private val txTimeout = Runnable {
+        if (!txWriteInFlight) return@Runnable
+        txWriteInFlight = false
+        txGate.complete()
+        txGate.unbind()
+        setStatus("授权导航写入超时，已停止发送")
     }
 
     fun startScan() = main.post { startScanOnMain() }
@@ -107,10 +168,14 @@ internal class NiuBleController(context: Context) {
     fun release() = main.post {
         finishScanOnMain(null)
         closeGattOnMain()
+        navigationSession = null
         main.removeCallbacksAndMessages(null)
     }
 
     fun permissionDenied(kind: String) = main.post {
+        if (notifyOperationActive || notifyTracker.state.listening) {
+            abortNotifyOnMain("蓝牙权限已拒绝，通知已关闭")
+        }
         mutableState.value = mutableState.value.copy(
             scanning = false,
             status = "未授予蓝牙${kind}权限，无法继续。",
@@ -118,6 +183,95 @@ internal class NiuBleController(context: Context) {
     }
 
     fun showMessage(message: String) = main.post { setStatus(message) }
+
+    /** Explicit user opt-in; only valid after discovery resolved the primary roles. */
+    fun startNotifications() = main.post { enableNotificationsOnMain() }
+
+    /** Explicit stop, timeout and error paths always fail closed locally. */
+    fun stopNotifications() = main.post { disableNotificationsOnMain() }
+
+    /**
+     * Internal hand-off point for a future verified, vehicle-authorized navigation adapter.
+     * No provider is installed in this build and there is no UI path to call this, so the
+     * TX characteristic is never written.
+     */
+    internal fun attachAuthorizedNavigationSession(
+        session: NiuBleAuthorizedNavigationSession,
+    ) = main.post {
+        navigationSession = session
+        maybeBindTxOnMain()
+    }
+
+    internal fun detachAuthorizedNavigationSession() = main.post {
+        navigationSession = null
+        invalidateTxOnMain()
+    }
+
+    /**
+     * Single-flight acknowledged write supplied by the injected adapter. The frame is never
+     * manufactured here; it must already be encoded, and it must fit the observed MTU and
+     * the 512-byte acknowledged-write cap.
+     */
+    internal fun requestAuthorizedNavigationWrite(
+        session: NiuBleAuthorizedNavigationSession,
+    ) = main.post {
+        val link = gatt ?: return@post
+        if (navigationSession !== session) return@post
+        if (!session.isBoundTo(connectionToken)) return@post
+        if (!notifyTracker.state.listening) return@post
+        if (txWriteInFlight) return@post
+        if (!txGate.isBound) return@post
+        val roles = mutableState.value.gattRoles ?: return@post
+        if (!roles.txAcknowledgedWrite) return@post
+        val characteristic = txCharacteristic ?: return@post
+        val writeLimit = niuBleAcknowledgedWriteLimit(observedMtu)
+        if (writeLimit <= 0) return@post
+        // Never ask the adapter for a frame while it is not ready or a write is in flight.
+        val ready = try {
+            session.isReady()
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!ready) return@post
+        val frame = try {
+            session.nextEncodedFrame()
+        } catch (_: RuntimeException) {
+            null
+        } ?: return@post
+        if (frame.size > writeLimit) return@post
+        if (txGate.tryBegin(connectionToken, true, frame.size) != NiuBleTxDecision.ALLOWED) {
+            return@post
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                link.writeCharacteristic(
+                    characteristic,
+                    frame,
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                ) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                link.writeCharacteristic(characteristic)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!started) {
+            txGate.complete()
+            txGate.unbind()
+            setStatus("授权导航写入启动失败，已停止发送")
+            return@post
+        }
+        txWriteInFlight = true
+        main.removeCallbacks(txTimeout)
+        main.postDelayed(txTimeout, NiuBleTxTimeoutMs)
+    }
 
     private fun startScanOnMain() {
         finishScanOnMain(null)
@@ -217,6 +371,7 @@ internal class NiuBleController(context: Context) {
             return
         }
         val token = generation.next()
+        connectionToken = token
         val displayName = mutableState.value.devices
             .firstOrNull { it.address.equals(address, ignoreCase = true) }?.displayName
             ?: "蓝牙设备"
@@ -227,6 +382,10 @@ internal class NiuBleController(context: Context) {
             services = emptyList(),
             protocolMatches = emptyList(),
             detectedProtocolVersion = null,
+            gattRoles = null,
+            gattRoleFailure = null,
+            observedMtu = null,
+            notify = NiuBleNotifyState(),
             phase = NiuBleConnectionPhase.CONNECTING,
             status = "正在连接 $displayName…",
         )
@@ -255,6 +414,10 @@ internal class NiuBleController(context: Context) {
                             services = emptyList(),
                             protocolMatches = emptyList(),
                             detectedProtocolVersion = null,
+                            gattRoles = null,
+                            gattRoleFailure = null,
+                            observedMtu = null,
+                            notify = NiuBleNotifyState(),
                             phase = NiuBleConnectionPhase.CONNECTED,
                             status = "仅 GATT 已连接，正在发现服务…",
                         )
@@ -277,6 +440,9 @@ internal class NiuBleController(context: Context) {
                         closeGattOnMain()
                         setStatus("GATT 服务发现失败（$status）", NiuBleConnectionPhase.ERROR)
                         return@post
+                    }
+                    if (notifyOperationActive || notifyTracker.state.phase != NiuBleNotifyPhase.OFF) {
+                        abortNotifyOnMain("服务列表已更新，通知已关闭")
                     }
                     val allServices = try {
                         gatt.services.orEmpty()
@@ -332,15 +498,143 @@ internal class NiuBleController(context: Context) {
                     } else {
                         NiuBleConnectionPhase.CONNECTED
                     }
+                    val roleResult = niuBleResolveGattRoles(mapped)
+                    bindRolesOnMain(roleResult)
                     mutableState.value = mutableState.value.copy(
                         services = services,
                         protocolMatches = matches,
                         detectedProtocolVersion = detectedVersion,
+                        gattRoles = roleResult.roles,
+                        gattRoleFailure = roleResult.failure,
+                        notify = notifyTracker.state,
                         phase = phase,
                         status = niuBleConnectionPhaseText(phase, detectedVersion) +
                             " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
                     )
+                }
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                main.post {
+                    if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
+                    if (status == BluetoothGatt.GATT_SUCCESS && mtu in 23..517) {
+                        observedMtu = mtu
+                    }
+                    val waiting = mtuWaiter
+                    if (waiting != 0L) {
+                        mtuWaiter = 0L
+                        main.removeCallbacks(mtuTimeout)
+                        if (notifyOperationActive && waiting == notifyOp &&
+                            notifyOpEnable && !cccdWriteInFlight
+                        ) {
+                            writeCccdOnMain(waiting, enable = true)
+                        }
+                    }
+                    publishNotifyOnMain()
+                    if (notifyTracker.state.listening) maybeBindTxOnMain()
+                }
+            }
+
+            override fun onDescriptorWrite(
+                gatt: BluetoothGatt,
+                descriptor: BluetoothGattDescriptor,
+                status: Int,
+            ) {
+                main.post {
+                    if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
+                    if (!descriptor.uuid.toString().equals(NiuBleCccdUuid, ignoreCase = true)) return@post
+                    if (!notifyOperationActive) return@post
+                    // A late MTU answer must be serialized before, never during, the CCCD write.
+                    if (mtuWaiter != 0L) return@post
+                    if (!cccdWriteInFlight) return@post
+                    val pending = pendingCccd ?: return@post
+                    if (descriptor !== pending) return@post
+                    if (descriptor !== cccdDescriptor) return@post
+                    val notify = notifyCharacteristic ?: return@post
+                    if (descriptor.characteristic !== notify) return@post
+                    val roles = mutableState.value.gattRoles ?: return@post
+                    if (!notify.uuid.toString().equals(roles.notifyUuid, ignoreCase = true)) {
+                        return@post
+                    }
+                    val wasEnable = notifyOpEnable
+                    completeNotifyOperation()
+                    if (wasEnable) {
+                        if (status == BluetoothGatt.GATT_SUCCESS &&
+                            notifyTracker.subscribed(connectionToken)
+                        ) {
+                            publishNotifyOnMain()
+                            setStatus("通知已开启：仅接收，不代表车辆授权或业务会话")
+                            maybeBindTxOnMain()
+                        } else {
+                            failNotifyOnMain(
+                                NiuBleNotifyPhase.ERROR,
+                                "开启通知失败（$status），已关闭",
+                            )
+                        }
+                    } else {
+                        invalidateTxOnMain()
+                        if (status == BluetoothGatt.GATT_SUCCESS &&
+                            notifyTracker.stopped(connectionToken)
+                        ) {
+                            publishNotifyOnMain()
+                            setStatus("通知已停止")
+                        } else {
+                            disableLocalNotifyOnMain()
+                            notifyTracker.fail(NiuBleNotifyPhase.ERROR)
+                            publishNotifyOnMain()
+                            setStatus("停止通知失败（$status），已本地关闭")
+                        }
+                    }
+                }
+            }
+
+            override fun onServiceChanged(gatt: BluetoothGatt) {
+                if (gatt !== this@NiuBleController.gatt) return
+                main.post {
+                    if (gatt !== this@NiuBleController.gatt) return@post
+                    closeGattOnMain()
+                    setStatus(
+                        "设备服务已变化，连接已重置，请重新扫描或连接",
+                        NiuBleConnectionPhase.DISCONNECTED,
+                    )
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+            ) {
+                if (Build.VERSION.SDK_INT >= 33) return
+                val value = characteristic.value ?: return
+                handleCharacteristicChangedOnMain(gatt, characteristic, value)
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+            ) {
+                handleCharacteristicChangedOnMain(gatt, characteristic, value)
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) {
+                main.post {
+                    if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
+                    if (characteristic !== txCharacteristic) return@post
+                    if (!txWriteInFlight) return@post
+                    main.removeCallbacks(txTimeout)
+                    txWriteInFlight = false
+                    txGate.complete()
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        txGate.unbind()
+                        setStatus("授权导航写入失败（$status），已停止发送")
+                    }
                 }
             }
         }
@@ -364,6 +658,257 @@ internal class NiuBleController(context: Context) {
         main.postDelayed(connectTimeout, settings.connectTimeoutSeconds * 1000L)
     }
 
+    private fun handleCharacteristicChangedOnMain(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+    ) {
+        main.post {
+            if (gatt !== this@NiuBleController.gatt) return@post
+            if (!generation.isCurrent(connectionToken)) return@post
+            val notify = notifyCharacteristic ?: return@post
+            if (characteristic !== notify) return@post
+            val roles = mutableState.value.gattRoles ?: return@post
+            if (!characteristic.uuid.toString().equals(roles.notifyUuid, ignoreCase = true)) {
+                return@post
+            }
+            if (!notifyTracker.notification(connectionToken, value.size)) return@post
+            publishNotifyOnMain()
+            val session = navigationSession ?: return@post
+            if (!notifyTracker.state.listening) return@post
+            if (!txGate.isBound) return@post
+            if (!session.isBoundTo(connectionToken)) return@post
+            // Ephemeral copy for the bound generation only; nothing is stored or logged.
+            session.onNotification(value.copyOf())
+        }
+    }
+
+    private fun enableNotificationsOnMain() {
+        val current = mutableState.value
+        if (gatt == null || current.connectedAddress == null) return
+        if (notifyOperationActive) return
+        if (current.notify.phase == NiuBleNotifyPhase.LISTENING ||
+            current.notify.phase == NiuBleNotifyPhase.STOPPING
+        ) {
+            return
+        }
+        if (current.gattRoles == null) {
+            setStatus(
+                "主协议配套特征不完整（${current.gattRoleFailure?.text ?: "未识别"}），通知保持关闭",
+            )
+            return
+        }
+        if (!hasPermissions(context, connectPermissions())) {
+            setStatus("请允许蓝牙连接权限后重试")
+            return
+        }
+        val link = gatt ?: return
+        val characteristic = notifyCharacteristic
+        val descriptor = cccdDescriptor
+        if (characteristic == null || descriptor == null) {
+            setStatus("当前服务缺少通知描述符（CCCD），无法开启通知")
+            return
+        }
+        val op = ++notifyOp
+        if (!notifyTracker.begin(connectionToken)) return
+        notifyOperationActive = true
+        notifyOpEnable = true
+        publishNotifyOnMain()
+        setStatus("正在开启通知…")
+        if (observedMtu == null) {
+            val requested = try {
+                link.requestMtu(NiuBlePreferredMtu)
+            } catch (_: SecurityException) {
+                false
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (requested) {
+                mtuWaiter = op
+                main.removeCallbacks(mtuTimeout)
+                main.postDelayed(mtuTimeout, NiuBleMtuTimeoutMs)
+                setStatus("正在请求 MTU（可选，失败则保持未知），随后开启通知…")
+                return
+            }
+        }
+        writeCccdOnMain(op, enable = true)
+    }
+
+    private fun writeCccdOnMain(op: Long, enable: Boolean) {
+        if (!notifyOperationActive || op != notifyOp) return
+        val link = gatt ?: return
+        val characteristic = notifyCharacteristic ?: return
+        val descriptor = cccdDescriptor ?: return
+        val value = if (enable) {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
+        }
+        val localSet = try {
+            link.setCharacteristicNotification(characteristic, enable)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!localSet) {
+            failNotifyOnMain(
+                NiuBleNotifyPhase.ERROR,
+                if (enable) "无法设置本地通知状态，通知保持关闭" else "无法清除本地通知状态，已本地关闭",
+            )
+            return
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                link.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                descriptor.value = value
+                @Suppress("DEPRECATION")
+                link.writeDescriptor(descriptor)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        notifyOpEnable = enable
+        pendingCccd = descriptor
+        cccdWriteInFlight = true
+        if (!started) {
+            failNotifyOnMain(
+                NiuBleNotifyPhase.ERROR,
+                if (enable) "通知描述符写入启动失败，通知保持关闭" else "停止通知写入启动失败，已本地关闭",
+            )
+            return
+        }
+        main.removeCallbacks(notifyTimeout)
+        main.postDelayed(notifyTimeout, NiuBleNotifyTimeoutMs)
+        setStatus(if (enable) "正在开启通知（等待描述符写入）…" else "正在停止通知…")
+    }
+
+    private fun disableNotificationsOnMain() {
+        val current = mutableState.value
+        // Stopping must never race an in-flight TX write or leave its timeout armed.
+        invalidateTxOnMain()
+        if (notifyOperationActive) {
+            abortNotifyOnMain("已取消通知操作，通知保持关闭")
+            return
+        }
+        if (current.notify.phase == NiuBleNotifyPhase.LISTENING) {
+            if (!hasPermissions(context, connectPermissions())) {
+                abortNotifyOnMain("未授予蓝牙连接权限，通知已本地关闭")
+                return
+            }
+            if (!notifyTracker.beginStop(connectionToken)) {
+                abortNotifyOnMain("通知状态已失效，通知保持关闭")
+                return
+            }
+            publishNotifyOnMain()
+            val op = ++notifyOp
+            notifyOperationActive = true
+            notifyOpEnable = false
+            writeCccdOnMain(op, enable = false)
+            return
+        }
+        main.removeCallbacks(notifyTimeout)
+        main.removeCallbacks(mtuTimeout)
+        mtuWaiter = 0L
+        notifyTracker.reset()
+        invalidateTxOnMain()
+        publishNotifyOnMain()
+        setStatus("通知已关闭")
+    }
+
+    private fun failNotifyOnMain(phase: NiuBleNotifyPhase, message: String) {
+        completeNotifyOperation()
+        disableLocalNotifyOnMain()
+        invalidateTxOnMain()
+        notifyTracker.fail(phase)
+        publishNotifyOnMain()
+        setStatus(message)
+    }
+
+    private fun abortNotifyOnMain(message: String) {
+        completeNotifyOperation()
+        disableLocalNotifyOnMain()
+        invalidateTxOnMain()
+        notifyTracker.reset()
+        publishNotifyOnMain()
+        setStatus(message)
+    }
+
+    private fun invalidateTxOnMain() {
+        main.removeCallbacks(txTimeout)
+        txWriteInFlight = false
+        txGate.unbind()
+    }
+
+    private fun completeNotifyOperation() {
+        notifyOperationActive = false
+        notifyOp++
+        mtuWaiter = 0L
+        pendingCccd = null
+        cccdWriteInFlight = false
+        main.removeCallbacks(notifyTimeout)
+        main.removeCallbacks(mtuTimeout)
+    }
+
+    private fun disableLocalNotifyOnMain() {
+        val link = gatt ?: return
+        val characteristic = notifyCharacteristic ?: return
+        try {
+            link.setCharacteristicNotification(characteristic, false)
+        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    private fun publishNotifyOnMain() {
+        mutableState.value = mutableState.value.copy(
+            notify = notifyTracker.state,
+            observedMtu = observedMtu,
+        )
+    }
+
+    private fun bindRolesOnMain(result: NiuBleGattRoleResult) {
+        notifyCharacteristic = null
+        cccdDescriptor = null
+        txCharacteristic = null
+        txGate.unbind()
+        val roles = result.roles ?: return
+        val link = gatt ?: return
+        try {
+            val service = link.getService(UUID.fromString(roles.serviceUuid)) ?: return
+            val notify = service.getCharacteristic(UUID.fromString(roles.notifyUuid))
+            val tx = service.getCharacteristic(UUID.fromString(roles.txUuid))
+            notifyCharacteristic = notify
+            cccdDescriptor = notify?.getDescriptor(UUID.fromString(NiuBleCccdUuid))
+            txCharacteristic = tx
+        } catch (_: SecurityException) {
+            notifyCharacteristic = null
+            cccdDescriptor = null
+            txCharacteristic = null
+        } catch (_: IllegalArgumentException) {
+            notifyCharacteristic = null
+            cccdDescriptor = null
+            txCharacteristic = null
+        }
+    }
+
+    private fun maybeBindTxOnMain() {
+        if (txWriteInFlight) return
+        txGate.unbind()
+        val session = navigationSession ?: return
+        if (!notifyTracker.state.listening) return
+        val roles = mutableState.value.gattRoles ?: return
+        if (!roles.txAcknowledgedWrite) return
+        if (!session.isBoundTo(connectionToken)) return
+        val maxPayload = niuBleAcknowledgedWriteLimit(observedMtu)
+        if (maxPayload <= 0) return
+        txGate.bind(connectionToken, acknowledgedWrite = true, maxPayload = maxPayload)
+    }
+
     private fun finishScanOnMain(status: String?) {
         main.removeCallbacks(scanTimeout)
         val callback = scanCallback
@@ -385,7 +930,10 @@ internal class NiuBleController(context: Context) {
     }
 
     private fun closeGattOnMain() {
+        resetNotificationOnMain()
         generation.invalidate()
+        connectionToken = 0L
+        navigationSession = null
         main.removeCallbacks(connectTimeout)
         main.removeCallbacks(discoveryTimeout)
         val link = gatt
@@ -405,8 +953,30 @@ internal class NiuBleController(context: Context) {
                 services = emptyList(),
                 protocolMatches = emptyList(),
                 detectedProtocolVersion = null,
+                gattRoles = null,
+                gattRoleFailure = null,
+                observedMtu = null,
+                notify = NiuBleNotifyState(),
             )
         }
+    }
+
+    private fun resetNotificationOnMain() {
+        notifyOperationActive = false
+        notifyOp++
+        mtuWaiter = 0L
+        pendingCccd = null
+        cccdWriteInFlight = false
+        txWriteInFlight = false
+        main.removeCallbacks(notifyTimeout)
+        main.removeCallbacks(mtuTimeout)
+        main.removeCallbacks(txTimeout)
+        notifyTracker.reset()
+        observedMtu = null
+        txGate.unbind()
+        notifyCharacteristic = null
+        cccdDescriptor = null
+        txCharacteristic = null
     }
 
     private fun setStatus(

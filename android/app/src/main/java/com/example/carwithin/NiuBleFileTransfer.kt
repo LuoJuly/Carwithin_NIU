@@ -24,6 +24,126 @@ internal data class NiuBleFileAck(
     val missing: List<Int>,
 )
 
+internal const val NiuBleNavigationFileInfoPrefix = 0x01
+internal const val NiuBleNavigationFileInfoLength = 13
+
+/** Canonical 13-byte navigation file info: the 0x01 version prefix plus the 12-byte BE metadata. */
+internal fun niuBleNavigationFileInfo(width: Int, height: Int, length: Int): ByteArray =
+    byteArrayOf(NiuBleNavigationFileInfoPrefix.toByte()) +
+        niuBleMetadata(width = width, height = height, length = length)
+
+/**
+ * Validates the current 12-byte big-endian metadata and returns the 13-byte file info.
+ * Anything inconsistent (size, zero dimensions, length versus payload) fails closed.
+ */
+internal fun niuBleNavigationFileInfo(metadata: ByteArray, totalBytes: Int): ByteArray? {
+    if (metadata.size != 12 || totalBytes <= 0) return null
+    val width = niuBleBeU16(metadata, 0)
+    val height = niuBleBeU16(metadata, 2)
+    val length = niuBleBeU32(metadata, 4)
+    if (width <= 0 || height <= 0) return null
+    if (length != totalBytes.toLong()) return null
+    return byteArrayOf(NiuBleNavigationFileInfoPrefix.toByte()) + metadata.copyOf()
+}
+
+private fun niuBleBeU16(bytes: ByteArray, offset: Int): Int =
+    ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+
+internal fun niuBleBeU32(bytes: ByteArray, offset: Int): Long =
+    ((bytes[offset].toLong() and 0xFF) shl 24) or
+        ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+        ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+        (bytes[offset + 3].toLong() and 0xFF)
+
+/** Fixed six-slot selective ACK record, status 00 success or 01 up to six missing indexes. */
+internal const val NiuBleInnerAckLength = 14
+internal const val NiuBleInnerAckEchoedLength = 18
+internal const val NiuBleAckStatusSuccess = 0
+internal const val NiuBleAckStatusMissing = 1
+internal const val NiuBleAckStatusCrc = 2
+internal const val NiuBleAckStatusUnstable = 3
+internal const val NiuBleAckStatusSequence = 4
+
+internal sealed interface NiuBleInnerAckResult {
+    data class Accepted(val ack: NiuBleFileAck, val status: Int) : NiuBleInnerAckResult
+    data class Rejected(val reason: String) : NiuBleInnerAckResult
+}
+
+/**
+ * Decodes only the verified INNER ACK data field, never a raw GATT notification. The
+ * canonical group record is 14 bytes: status, count, six big-endian UInt16 indexes.
+ * An 18-byte variant prepends a big-endian UInt32 echo of the confirmed-through index;
+ * a stale or mismatched echo is rejected. All other lengths, statuses, counts and
+ * windows fail closed.
+ */
+internal fun niuBleDecodeInnerAck(
+    data: ByteArray,
+    connectionId: Long,
+    expectedThroughIndex: Long,
+    groupStart: Int,
+    groupEnd: Int,
+): NiuBleInnerAckResult {
+    if (groupStart < 0 || groupEnd < groupStart || expectedThroughIndex != groupEnd.toLong()) {
+        return NiuBleInnerAckResult.Rejected("确认窗口无效")
+    }
+    val group: ByteArray
+    when (data.size) {
+        NiuBleInnerAckLength -> group = data
+        NiuBleInnerAckEchoedLength -> {
+            val echoed = niuBleBeU32(data, 0)
+            if (echoed != expectedThroughIndex) {
+                return NiuBleInnerAckResult.Rejected("确认索引不匹配（过期或错误）")
+            }
+            group = data.copyOfRange(4, NiuBleInnerAckEchoedLength)
+        }
+        else -> return NiuBleInnerAckResult.Rejected("确认数据长度无效")
+    }
+    val status = group[0].toInt() and 0xFF
+    val count = group[1].toInt() and 0xFF
+    when (status) {
+        NiuBleAckStatusSuccess -> {
+            if (count != 0) return NiuBleInnerAckResult.Rejected("成功状态缺片计数非零")
+            return NiuBleInnerAckResult.Accepted(
+                NiuBleFileAck(connectionId, expectedThroughIndex.toInt(), emptyList()),
+                status,
+            )
+        }
+        NiuBleAckStatusMissing -> Unit
+        NiuBleAckStatusCrc -> return NiuBleInnerAckResult.Rejected("CRC 校验失败")
+        NiuBleAckStatusUnstable -> return NiuBleInnerAckResult.Rejected("接收状态不稳定")
+        NiuBleAckStatusSequence -> return NiuBleInnerAckResult.Rejected("确认序号不符")
+        else -> return NiuBleInnerAckResult.Rejected("未知确认状态")
+    }
+    if (count !in 1..NiuBleFileTransfer.MAX_MISSING) {
+        return NiuBleInnerAckResult.Rejected("缺片数量无效")
+    }
+    val missing = (0 until count).map { slot -> niuBleBeU16(group, 2 + slot * 2) }
+    if (missing.distinct().size != missing.size) {
+        return NiuBleInnerAckResult.Rejected("缺片索引重复")
+    }
+    if (missing.any { it !in groupStart..groupEnd }) {
+        return NiuBleInnerAckResult.Rejected("缺片索引越界")
+    }
+    return NiuBleInnerAckResult.Accepted(
+        NiuBleFileAck(connectionId, expectedThroughIndex.toInt(), missing),
+        status,
+    )
+}
+
+/** Canonical 14-byte inner ACK record; the receiver contract allows at most six misses. */
+internal fun niuBleEncodeInnerAck(throughIndex: Long, missing: List<Int>): ByteArray {
+    val safe = missing.take(NiuBleFileTransfer.MAX_MISSING)
+    val out = ByteArray(NiuBleInnerAckLength)
+    out[0] = (if (safe.isEmpty()) NiuBleAckStatusSuccess else NiuBleAckStatusMissing).toByte()
+    out[1] = safe.size.toByte()
+    for (slot in safe.indices) {
+        val value = safe[slot].coerceIn(0, 0xFFFF)
+        out[2 + slot * 2] = (value ushr 8).toByte()
+        out[3 + slot * 2] = value.toByte()
+    }
+    return out
+}
+
 /**
  * Optional explicitly supplied ready session. The engine only accepts semantic events;
  * this repository has no physical implementation of this interface.
@@ -239,25 +359,40 @@ internal class NiuBleLocalLoopbackSession(
     private var payloadBudget = 0
     private var groupSize = 0
     private var metadata: ByteArray? = null
+    private var fileInfo: ByteArray? = null
     private var pendingAck: NiuBleFileAck? = null
     private var dropPending = dropOneChunk
     private val chunks = linkedMapOf<Int, ByteArray>()
     var simulatedLosses: Int = 0
         private set
 
+    /** Last inner-ACK decode error, kept for tests; the local peer always fails closed. */
+    var lastAckError: String? = null
+        private set
+
     val transferMetadata: ByteArray? get() = metadata?.copyOf()
+    val transferFileInfo: ByteArray? get() = fileInfo?.copyOf()
 
     override fun send(event: NiuBleFileEvent): Boolean {
         if (!ready) return false
         when (event) {
             is NiuBleFileEvent.TransferStart -> {
+                val info = niuBleNavigationFileInfo(event.metadata, event.totalBytes)
+                if (info == null || event.chunkCount <= 0 || event.payloadBudget <= 0 ||
+                    event.groupSize <= 0
+                ) {
+                    ready = false
+                    return false
+                }
                 metadata = event.metadata.copyOf()
+                fileInfo = info
                 totalBytes = event.totalBytes
                 chunkCount = event.chunkCount
                 payloadBudget = event.payloadBudget
                 groupSize = event.groupSize
                 chunks.clear()
                 pendingAck = null
+                lastAckError = null
             }
             is NiuBleFileEvent.DataChunk -> {
                 if (dropPending) {
@@ -271,14 +406,27 @@ internal class NiuBleLocalLoopbackSession(
                 }
             }
             is NiuBleFileEvent.ConfirmRequest -> {
-                pendingAck = if (event.throughIndex in 0 until chunkCount) {
-                    NiuBleFileAck(
+                pendingAck = null
+                if (groupSize <= 0) return false
+                if (event.throughIndex in 0 until chunkCount) {
+                    val groupStart = (event.throughIndex / groupSize) * groupSize
+                    val missing = (groupStart..event.throughIndex)
+                        .filter { !chunks.containsKey(it) }
+                    if (missing.size > NiuBleFileTransfer.MAX_MISSING) {
+                        ready = false
+                        return false
+                    }
+                    val decoded = niuBleDecodeInnerAck(
+                        data = niuBleEncodeInnerAck(event.throughIndex.toLong(), missing),
                         connectionId = connectionId,
-                        throughIndex = event.throughIndex,
-                        missing = (0..event.throughIndex).filter { !chunks.containsKey(it) },
+                        expectedThroughIndex = event.throughIndex.toLong(),
+                        groupStart = groupStart,
+                        groupEnd = event.throughIndex,
                     )
-                } else {
-                    null
+                    when (decoded) {
+                        is NiuBleInnerAckResult.Accepted -> pendingAck = decoded.ack
+                        is NiuBleInnerAckResult.Rejected -> lastAckError = decoded.reason
+                    }
                 }
             }
         }

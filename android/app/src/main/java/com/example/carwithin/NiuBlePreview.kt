@@ -265,6 +265,11 @@ internal fun NiuBleImagePreviewDialog(
                     fontFamily = FontFamily.Monospace,
                 )
                 Text(
+                    "导航文件信息 13 字节（0x01 + 元数据）：${summary.fileInfoHex}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
                     "协议：$versionLabel；假设 MTU ${settings.mtu}（仅估算，不请求或修改真实射频 MTU）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

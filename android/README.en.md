@@ -6,7 +6,9 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Download and install
 
-[Download the NIU build 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.1) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
+[Download the NIU build 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
+
+From 小牛蓝牙连接, connect to your own dashboard and check the NIU characteristic pair. Tap 开启通知 to count incoming packets and bytes, then 停止通知 to stop. Bluetooth image transfer is still limited to local testing.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
 
@@ -70,7 +72,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-Open `android/` from `android-v1.1.4-niu.1` in Android Studio with JDK 21 and Android SDK 37.
+Open `android/` from `android-v1.1.4-niu.3` in Android Studio with JDK 21 and Android SDK 37.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug

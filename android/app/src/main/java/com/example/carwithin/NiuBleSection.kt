@@ -40,9 +40,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
 private const val NIU_BLE_WARNING =
-    "仅连接蓝牙并查看服务；本页不读取、写入或订阅特征，也不执行车辆授权或图片发送。Wi-Fi 投屏可独立使用。"
+    "仅连接蓝牙并查看服务；默认不订阅、不写入特征、不发送文件，也不执行车辆授权。发现服务齐全后可手动开启“接收通知”，它只显示链路计数，不代表业务会话、授权或投屏可用。Wi-Fi 投屏可独立使用。"
 
-private data class NiuBlePermissionRequest(val scan: Boolean, val address: String? = null)
+private data class NiuBlePermissionRequest(
+    val scan: Boolean,
+    val address: String? = null,
+    val enableNotify: Boolean = false,
+)
 
 /**
  * Standalone NIU BLE entry point. The caller only adds this composable; it owns its
@@ -75,10 +79,19 @@ internal fun NiuBleSection() {
             val permissions = if (request.scan) NiuBleController.scanPermissions()
             else NiuBleController.connectPermissions()
             if (NiuBleController.hasPermissions(context, permissions)) {
-                if (request.scan) controller.startScan()
-                else request.address?.let(controller::connect)
+                when {
+                    request.enableNotify -> controller.startNotifications()
+                    request.scan -> controller.startScan()
+                    else -> request.address?.let(controller::connect)
+                }
             } else {
-                controller.permissionDenied(if (request.scan) "扫描" else "连接")
+                controller.permissionDenied(
+                    when {
+                        request.enableNotify -> "通知"
+                        request.scan -> "扫描"
+                        else -> "连接"
+                    },
+                )
             }
         }
     }
@@ -98,6 +111,15 @@ internal fun NiuBleSection() {
             controller.connect(address)
         } else {
             pendingPermission = NiuBlePermissionRequest(scan = false, address = address)
+            permissionLauncher.launch(permissions)
+        }
+    }
+    val requestNotifications: () -> Unit = {
+        val permissions = NiuBleController.connectPermissions()
+        if (NiuBleController.hasPermissions(context, permissions)) {
+            controller.startNotifications()
+        } else {
+            pendingPermission = NiuBlePermissionRequest(scan = false, enableNotify = true)
             permissionLauncher.launch(permissions)
         }
     }
@@ -414,6 +436,73 @@ internal fun NiuBleSection() {
                     }
                 }
 
+                if (state.connectedAddress != null && state.services.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "实时接收（通知）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val roles = state.gattRoles
+                    if (roles == null) {
+                        Text(
+                            "主协议配套特征不完整或重复：${state.gattRoleFailure?.text ?: "未识别"}。通知保持关闭，也不会自动订阅。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            "接收特征（通知）：${roles.notifyUuid}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            "发送特征（TX）：${roles.txUuid} · ${niuBleTxSupportText(roles)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        val notify = state.notify
+                        Text(
+                            "链路状态：${notify.phase.text} · 已接收 ${notify.packets} 包 / ${notify.bytes} 字节",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            state.observedMtu?.let { "MTU：已观测 $it（GATT 回调，真实值）" }
+                                ?: "MTU：未观测（未知）；不把离线估算当作真实值。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (notify.phase == NiuBleNotifyPhase.LISTENING ||
+                                notify.phase == NiuBleNotifyPhase.ENABLING ||
+                                notify.phase == NiuBleNotifyPhase.STOPPING
+                            ) {
+                                OutlinedButton(
+                                    onClick = { controller.stopNotifications() },
+                                    enabled = notify.phase != NiuBleNotifyPhase.STOPPING,
+                                ) { Text("停止通知") }
+                            } else {
+                                OutlinedButton(onClick = requestNotifications) {
+                                    Text("开启通知")
+                                }
+                            }
+                        }
+                        Text(
+                            "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。TX 未注入授权导航会话，保持禁用；本页没有发送入口。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "业务会话：不可用（无车辆授权，也没有已验证的发送命令）。即使通知已开启，也只代表 GATT 链路可收包，不代表授权、业务就绪或投屏可用。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
                 if (state.devices.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -518,7 +607,9 @@ internal fun NiuBleSection() {
                             ""
                         }
                         Text(
-                            "仅枚举 UUID 与属性；未读取、写入或订阅任何特征。真实 MTU 未知（本页未协商、未请求）。估算使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），均为估算，不代表真实连接。",
+                            "仅枚举 UUID 与属性；默认不订阅，也不会自动探测。真实 MTU：" +
+                                (state.observedMtu?.let { "已观测 $it（回调）" } ?: "未观测（未知）") +
+                                "。离线估算仍使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），仅为估算，不代表真实连接。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

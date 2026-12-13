@@ -3,6 +3,7 @@ package com.example.carwithin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -199,6 +200,164 @@ class NiuBleFileTransferTest {
         assertTrue(
             niuBleConnectionPhaseText(NiuBleConnectionPhase.SERVICE_DETECTED, null)
                 .contains("未识别到小牛服务"),
+        )
+    }
+
+    @Test fun navigationFileInfoIsTheCanonicalThirteenByteVector() {
+        assertEquals(
+            "01 01 59 00 FF 00 00 30 39 00 01 00 00",
+            niuBleHex(niuBleNavigationFileInfo(345, 255, 12_345)),
+        )
+        assertEquals(13, niuBleNavigationFileInfo(345, 255, 12_345).size)
+        assertNull(niuBleNavigationFileInfo(ByteArray(11), 12_345))
+        assertNull(niuBleNavigationFileInfo(niuBleMetadata(width = 0, length = 100), 100))
+        assertNull(niuBleNavigationFileInfo(niuBleMetadata(length = 100), 101))
+        assertNull(niuBleNavigationFileInfo(niuBleMetadata(length = 100), 0))
+        assertEquals(
+            "01 01 59 00 FF 00 00 30 39 00 01 00 00",
+            niuBleHex(niuBleNavigationFileInfo(niuBleMetadata(length = 12_345), 12_345)!!),
+        )
+    }
+
+    @Test fun loopbackValidatesAndExposesTheThirteenByteFileInfo() {
+        val file = ByteArray(500) { it.toByte() }
+        val loopback = NiuBleLocalLoopbackSession(mtu = 100, protocolVersion = 21)
+        val result = NiuBleFileTransfer.transfer(file, settings(), loopback)
+        assertTrue(result.reason ?: "success", result.success)
+        val metadata = loopback.transferMetadata!!
+        val info = loopback.transferFileInfo!!
+        assertEquals(13, info.size)
+        assertEquals(0x01, info[0].toInt())
+        assertEquals(niuBleHex(metadata), niuBleHex(info.copyOfRange(1, 13)))
+        assertNull(loopback.lastAckError)
+    }
+
+    @Test fun loopbackRejectsInconsistentTransferStartMetadata() {
+        val loopback = NiuBleLocalLoopbackSession(mtu = 100, protocolVersion = 21)
+        val rejected = loopback.send(
+            NiuBleFileEvent.TransferStart(
+                metadata = ByteArray(11),
+                totalBytes = 100,
+                chunkCount = 2,
+                payloadBudget = 82,
+                groupSize = 30,
+            ),
+        )
+        assertFalse(rejected)
+        assertNull(loopback.transferFileInfo)
+
+        val mismatch = NiuBleLocalLoopbackSession(mtu = 100, protocolVersion = 21)
+        assertFalse(
+            mismatch.send(
+                NiuBleFileEvent.TransferStart(
+                    metadata = niuBleMetadata(length = 99),
+                    totalBytes = 100,
+                    chunkCount = 2,
+                    payloadBudget = 82,
+                    groupSize = 30,
+                ),
+            ),
+        )
+        assertNull(mismatch.transferFileInfo)
+    }
+
+    @Test fun innerAckDecodesSuccessAndMissingIndexesInWindow() {
+        val success = niuBleDecodeInnerAck(
+            data = ByteArray(14),
+            connectionId = 9,
+            expectedThroughIndex = 29,
+            groupStart = 0,
+            groupEnd = 29,
+        )
+        assertTrue(success is NiuBleInnerAckResult.Accepted)
+        val acceptedSuccess = success as NiuBleInnerAckResult.Accepted
+        assertEquals(9L, acceptedSuccess.ack.connectionId)
+        assertEquals(29, acceptedSuccess.ack.throughIndex)
+        assertTrue(acceptedSuccess.ack.missing.isEmpty())
+        assertEquals(NiuBleAckStatusSuccess, acceptedSuccess.status)
+
+        val missingData = ByteArray(14).also {
+            it[0] = 1
+            it[1] = 2
+            it[2] = 0; it[3] = 12
+            it[4] = 0; it[5] = 14
+        }
+        val missing = niuBleDecodeInnerAck(missingData, 9, 15, 10, 15)
+        assertTrue(missing is NiuBleInnerAckResult.Accepted)
+        assertEquals(listOf(12, 14), (missing as NiuBleInnerAckResult.Accepted).ack.missing)
+
+        val encoded = niuBleEncodeInnerAck(15, listOf(10, 15))
+        assertEquals(14, encoded.size)
+        assertEquals(
+            listOf(10, 15),
+            (niuBleDecodeInnerAck(encoded, 9, 15, 10, 15) as NiuBleInnerAckResult.Accepted)
+                .ack.missing,
+        )
+    }
+
+    @Test fun innerAckRejectsInvalidLengthsCountsAndWindows() {
+        assertRejected("长度", niuBleDecodeInnerAck(ByteArray(13), 9, 15, 10, 15))
+        assertRejected("窗口", niuBleDecodeInnerAck(ByteArray(14), 9, 15, 16, 15))
+        assertRejected("窗口", niuBleDecodeInnerAck(ByteArray(14), 9, 14, 10, 15))
+
+        val successWithCount = ByteArray(14).also { it[1] = 1 }
+        assertRejected("计数非零", niuBleDecodeInnerAck(successWithCount, 9, 15, 10, 15))
+
+        val missingWithZero = ByteArray(14).also { it[0] = 1 }
+        assertRejected("缺片数量无效", niuBleDecodeInnerAck(missingWithZero, 9, 15, 10, 15))
+
+        val missingWithSeven = ByteArray(14).also {
+            it[0] = 1
+            it[1] = 7
+        }
+        assertRejected("缺片数量无效", niuBleDecodeInnerAck(missingWithSeven, 9, 15, 10, 15))
+
+        val duplicate = ByteArray(14).also {
+            it[0] = 1
+            it[1] = 2
+            it[3] = 12
+            it[5] = 12
+        }
+        assertRejected("重复", niuBleDecodeInnerAck(duplicate, 9, 15, 10, 15))
+
+        val outOfWindow = ByteArray(14).also {
+            it[0] = 1
+            it[1] = 2
+            it[3] = 9
+            it[5] = 16
+        }
+        assertRejected("越界", niuBleDecodeInnerAck(outOfWindow, 9, 15, 10, 15))
+    }
+
+    @Test fun innerAckRejectsFailureStatusesAndUnknownValues() {
+        fun status(value: Int) = ByteArray(14).also { it[0] = value.toByte() }
+        assertRejected("CRC", niuBleDecodeInnerAck(status(2), 9, 15, 10, 15))
+        assertRejected("不稳定", niuBleDecodeInnerAck(status(3), 9, 15, 10, 15))
+        assertRejected("序号", niuBleDecodeInnerAck(status(4), 9, 15, 10, 15))
+        assertRejected("未知", niuBleDecodeInnerAck(status(9), 9, 15, 10, 15))
+    }
+
+    @Test fun echoedUInt32IndexMustMatchTheExpectedWindow() {
+        val group = ByteArray(14)
+        val echoed = ByteArray(18).also {
+            it[0] = 0; it[1] = 0; it[2] = 0; it[3] = 15
+            group.copyInto(it, 4)
+        }
+        val accepted = niuBleDecodeInnerAck(echoed, 9, 15, 10, 15)
+        assertTrue(accepted is NiuBleInnerAckResult.Accepted)
+        assertEquals(15, (accepted as NiuBleInnerAckResult.Accepted).ack.throughIndex)
+
+        val stale = echoed.copyOf().also {
+            it[0] = 0; it[1] = 0; it[2] = 0; it[3] = 14
+        }
+        assertRejected("索引不匹配", niuBleDecodeInnerAck(stale, 9, 15, 10, 15))
+    }
+
+    private fun assertRejected(expected: String, result: NiuBleInnerAckResult) {
+        assertTrue(result is NiuBleInnerAckResult.Rejected)
+        assertTrue(
+            (result as NiuBleInnerAckResult.Rejected).reason,
+            result.reason.contains(expected),
         )
     }
 

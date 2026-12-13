@@ -43,9 +43,9 @@ internal fun niuBleConnectionPhaseText(
     NiuBleConnectionPhase.CONNECTING -> "正在连接蓝牙（仅 GATT）…"
     NiuBleConnectionPhase.CONNECTED -> "仅 GATT 已连接，正在发现服务…"
     NiuBleConnectionPhase.SERVICE_DETECTED -> if (detectedVersion != null) {
-        "仅 GATT；已识别小牛服务（协议版本 $detectedVersion，按服务推断），等待授权车辆会话。未读取、写入或订阅，也未发送文件。"
+        "仅 GATT；已识别小牛服务（协议版本 $detectedVersion，按服务推断），等待授权车辆会话。通知默认关闭，可在服务页手动开启接收；未读取特征，未发送文件。"
     } else {
-        "仅 GATT 服务发现；未识别到小牛服务。未读取、写入或订阅。"
+        "仅 GATT 服务发现；未识别到小牛服务。通知保持关闭，也不发送文件。"
     }
     NiuBleConnectionPhase.DISCONNECTED -> "蓝牙连接已断开。"
     NiuBleConnectionPhase.ERROR -> "蓝牙连接或服务发现失败。"
@@ -78,13 +78,13 @@ internal data class NiuBleServiceMatch(
     val hasBothCharacteristics: Boolean?,
 )
 
-private data class NiuBleProtocolService(
+internal data class NiuBleProtocolService(
     val serviceUuid: String,
     val protocolVersion: Int,
     val characteristicUuids: List<String>,
 )
 
-private val niuBleProtocolServices = listOf(
+internal val niuBleProtocolServices = listOf(
     NiuBleProtocolService(
         "8ec94e30-f315-4f60-9fb8-838830daea50",
         10,
@@ -164,6 +164,7 @@ internal data class NiuBleImageSummary(
     val byteCount: Int,
     val tooSmall: Boolean,
     val metadataHex: String,
+    val fileInfoHex: String,
     val payloadBudget: Int,
     val chunkCount: Int,
     val lastChunkBytes: Int,
@@ -255,6 +256,9 @@ internal fun niuBleImageSummary(
         byteCount = jpeg.size,
         tooSmall = jpeg.size < minBytes,
         metadataHex = niuBleHex(niuBleMetadata(width = width, height = height, length = jpeg.size)),
+        fileInfoHex = niuBleHex(
+            niuBleNavigationFileInfo(width = width, height = height, length = jpeg.size),
+        ),
         payloadBudget = effectiveBudget,
         chunkCount = chunks,
         lastChunkBytes = niuBleLastChunkBytes(jpeg.size, effectiveBudget),
