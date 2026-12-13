@@ -19,7 +19,10 @@ import VideoToolbox
 ///
 /// 小牛 iOS 车型预设默认 800×260（NXT Hyper 2024 5 寸）；四个 Android 标准预设
 /// （800×336 / 800×480 / 480×192 / 1024×600）默认 60 FPS、固定 6 Mbps。
-/// 关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；预设选择只会重置帧率、码率和分片格式。
+/// 帧率还可选「动态（10–60 FPS）」：静止约 10 FPS、画面变化 30 FPS、连续变化最高 60 FPS，
+/// 并受解析后的 CarPlay 源帧率上限约束；固定档不受影响。
+/// 关键帧间隔、SPS 等级声明、分片格式和分片校验都是独立设置；
+/// 预设选择只会重置帧率（已选动态时保留）、码率和分片格式。
 ///
 /// 实车反馈长时间/拖动地图后出现马赛克，官方码流只按需发送（平均约 4 FPS，
 /// 动画时约 13 FPS）。这里做了三件事：
@@ -92,6 +95,8 @@ final class NiuOutput: @unchecked Sendable {
         private var lastMotionAt = 0.0
         private var lastMotionRefreshAt = -Double.infinity
         private var previousSample: [UInt8]?
+        /// 动态帧率调度状态；只在编码队列（`queue`）上访问，避免锁竞争和额外同步。
+        private var autoSchedule = NiuAutoFrameRateSchedule()
 
         private var socket: TailingSocket?
         private var socketGeneration = 0
@@ -109,6 +114,8 @@ final class NiuOutput: @unchecked Sendable {
         private var lastKeyframe = -Double.infinity
         private var lastCodecFailure = -Double.infinity
         private var lastReport = -Double.infinity
+        private var lastReportAt = ProcessInfo.processInfo.systemUptime
+        private var lastReportFrames = 0
         private var lastSentHash: UInt64?
         private var lastSentAt = -Double.infinity
         private var lastSentWasKeyframe = false
@@ -272,7 +279,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func pump(_ socket: TailingSocket, generation: Int) throws {
             var next = ProcessInfo.processInfo.systemUptime
-            let interval = 1.0 / Double(settings.frameRate.rawValue)
+            let automatic = settings.frameRate == .automatic
             while active {
                 if isClosed(generation) { throw TailingError.closed }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -301,14 +308,21 @@ final class NiuOutput: @unchecked Sendable {
                     Thread.sleep(forTimeInterval: min(next - now, 0.02))
                     continue
                 }
-                next += interval
-                if next < now { next = now }
+                if !automatic {
+                    // 固定档保持原有累计节拍，行为与之前完全一致。
+                    next += 1.0 / Double(settings.frameRate.rawValue)
+                    if next < now { next = now }
+                }
                 guard queue.sync(execute: { latest != nil }) else {
                     Thread.sleep(forTimeInterval: 0.02)
                     continue
                 }
-                let frame = queue.sync { () -> H264EncodedFrame? in
-                    autoreleasepool { encode(at: now) }
+                // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
+                let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
+                    autoreleasepool {
+                        let frame = encode(at: now)
+                        return (frame, scheduledFrameRate(at: now))
+                    }
                 }
                 if let frame {
                     let packetData: Data
@@ -348,18 +362,47 @@ final class NiuOutput: @unchecked Sendable {
                         maxFrameBytes = max(maxFrameBytes, frame.data.count)
                     }
                 }
+                if automatic {
+                    // 以本周期起点 now 计节拍，同时容纳编码与写 socket 的实际耗时；
+                    // 若本周期已超时则从 updated 继续，不累积过期节拍或突发。
+                    let updated = ProcessInfo.processInfo.systemUptime
+                    next = max(updated, now + 1.0 / Double(target))
+                }
                 if now - lastReport >= 5 {
                     lastReport = now
                     let resolution = settings.resolution
                     let source = resolution.sourceCanvas
                     let sourceHint = source.width == resolution.width && source.height == resolution.height
                         ? "" : " · 源 \(source.width)×\(source.height)"
-                    report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.rawValue) FPS")
+                    let elapsed = now - lastReportAt
+                    let deltaFrames = framesSent - lastReportFrames
+                    let actualFPS = elapsed > 0 ? Double(deltaFrames) / elapsed : 0
+                    let actualText = elapsed >= 1 ? String(format: "%.1f", actualFPS) : "—"
+                    lastReportAt = now
+                    lastReportFrames = framesSent
+                    if automatic {
+                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · 动态 · 目标 \(target) FPS · 实际 \(actualText) FPS · 源上限 \(settings.effectiveFrameRate) FPS")
+                    } else {
+                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.rawValue) FPS")
+                    }
                     let (skipped, requests) = lock.withLock { (skippedStatic, keyframeRequests) }
                     let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
-                    onLog("小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次")
+                    let sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
+                    if automatic {
+                        onLog("\(sentSummary)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
+                    } else {
+                        onLog(sentSummary)
+                    }
                 }
             }
+        }
+
+        /// 只在编码队列上调用：返回下一次发送间隔对应的目标帧率。
+        /// 动态档受解析后的 CarPlay 源帧率上限约束；固定档原样返回，不改变既有行为。
+        private func scheduledFrameRate(at now: Double) -> Int {
+            guard settings.frameRate == .automatic else { return settings.frameRate.rawValue }
+            let target = autoSchedule.target(at: now)
+            return NiuAutoFrameRateSchedule.capped(target, sourceFrameRate: settings.resolvedSourceFPS)
         }
 
         private var startTime = ProcessInfo.processInfo.systemUptime
@@ -372,7 +415,7 @@ final class NiuOutput: @unchecked Sendable {
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             let width = settings.resolution.width, height = settings.resolution.height
             let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
-            let macroblocksPerSecond = macroblocks * settings.frameRate.rawValue
+            let macroblocksPerSecond = macroblocks * settings.effectiveFrameRate
             guard macroblocks <= 3600, macroblocksPerSecond <= 108_000 else {
                 return kVTProfileLevel_H264_High_AutoLevel
             }
@@ -489,6 +532,13 @@ final class NiuOutput: @unchecked Sendable {
         private func encode(at now: Double) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
             let hash = Self.fingerprint(image)
+            if settings.frameRate == .automatic {
+                // 动态帧率只复用现有指纹判断画面是否变化；在编码队列上记录，避免额外拷贝和竞争。
+                // 刷新/重连后还没有基准帧（lastSentHash == nil）时不算变化，避免把每次刷新当成运动。
+                // 即使本帧因静止被跳过也要记录，目标才会随时间回落到静止帧率。
+                let changed = lastSentHash.map { hash != $0 } ?? false
+                _ = autoSchedule.record(changed: changed, at: now)
+            }
             // 同一张画面不重复编码/发送；但拖动结束刚静止时先补一个 IDR，
             // 尽快清掉上一帧残留的块效应/马赛克，之后按关键帧间隔补一个 IDR。
             if hash == lastSentHash, now - lastSentAt < keepAlive {
@@ -502,7 +552,7 @@ final class NiuOutput: @unchecked Sendable {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
                     let resolution = settings.resolution
                     encoder = try H264Encoder(width: resolution.width, height: resolution.height,
-                                              fps: settings.frameRate.rawValue, bitrate: settings.bitrate,
+                                              fps: settings.effectiveFrameRate, bitrate: settings.bitrate,
                                               profileLevel: encoderProfileLevel,
                                               keyframeInterval: settings.keyframeInterval.rawValue) { [weak self] result in
                         guard let self else { return }
@@ -738,6 +788,8 @@ final class NiuOutput: @unchecked Sendable {
 // MARK: - 可调发送参数
 
 enum NiuFrameRate: Int, CaseIterable, Sendable {
+    /// 动态（10–60 FPS）：静止约 10 FPS、变化 30 FPS、连续变化最高 60 FPS，并受源帧率上限约束。
+    case automatic = 0
     case fps10 = 10
     case fps13 = 13
     case fps15 = 15
@@ -749,13 +801,27 @@ enum NiuFrameRate: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
+        case .automatic: CWL("动态（10–60 FPS）")
         case .fps13: "13 FPS"
         case .fps15: CWL("15 FPS（小牛 Android 原始参考）")
         default: "\(rawValue) FPS"
         }
     }
+    /// 状态栏/规格摘要：动态档显示范围和名称，任何地方都不出现 0 FPS。
+    var summary: String {
+        switch self {
+        case .automatic: CWL("动态（10–60 FPS）")
+        default: "\(rawValue) FPS"
+        }
+    }
+    var isAutomatic: Bool { self == .automatic }
     /// 30 FPS 以上是实车实验档：仪表可能积压，仅用于排查。
-    var isExperimental: Bool { rawValue >= 30 }
+    var isExperimental: Bool { !isAutomatic && rawValue >= 30 }
+    /// 动态档取解析后的 CarPlay 源帧率上限（最高 60，至少 1）；固定档保持原值。
+    /// 码率、SPS 等级和编码器配置都必须使用这个有效值。
+    func effectiveFrameRate(resolvedSourceFPS: Int) -> Int {
+        isAutomatic ? max(1, min(60, resolvedSourceFPS)) : rawValue
+    }
 }
 
 enum NiuQuality: Int, CaseIterable, Sendable {
@@ -789,11 +855,19 @@ enum NiuQuality: Int, CaseIterable, Sendable {
 
 /// CarPlay 源帧率。源只有 30 FPS 时，输出设 60 FPS 也只是重复帧；改成 60
 /// 才能让每一帧的运动量减半，P 帧更小，仪表解码压力更低。
+/// 自动档在启动 CarPlay 时按输出帧率解析为 30 或 60，手动选择优先。
 enum NiuSourceFrameRate: Int, CaseIterable, Sendable {
+    case automatic = 0
     case fps30 = 30
     case fps60 = 60
 
-    var title: String { "\(rawValue) FPS" }
+    var title: String {
+        switch self {
+        case .automatic: CWL("自动")
+        default: "\(rawValue) FPS"
+        }
+    }
+    var isAutomatic: Bool { self == .automatic }
 }
 
 /// 直接指定发送码率；自动档按分辨率/帧率/画质计算。
@@ -966,7 +1040,7 @@ struct NiuVideoSettings: Equatable {
                 if settings.resolution.isLegacyNXPreset {
                     settings.spsLevel = NiuSPSLevel.legacyInitialLevel(width: settings.resolution.width,
                                                                        height: settings.resolution.height,
-                                                                       frameRate: settings.frameRate.rawValue)
+                                                                       frameRate: settings.effectiveFrameRate)
                 } else {
                     settings.spsLevel = .auto
                 }
@@ -1011,9 +1085,26 @@ struct NiuVideoSettings: Equatable {
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
     }
 
+    /// 启动 CarPlay 时解析出的源帧率；源自动档不会把 0 传给编码器、DisplayPlan 或界面。
+    var resolvedSourceFPS: Int {
+        NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: sourceFrameRate.rawValue,
+                                                      outputRaw: frameRate.rawValue)
+    }
+
+    /// 源帧率摘要：自动档显示启动时解析出的结果，手动档原样显示。
+    var sourceFrameRateSummary: String {
+        sourceFrameRate.isAutomatic
+            ? CWL("自动（{1} FPS）", [String(resolvedSourceFPS)])
+            : "\(resolvedSourceFPS) FPS"
+    }
+
+    /// 动态档的有效发送帧率：min(60, 解析后的源帧率)，至少 1；固定档保持原值。
+    /// 码率、SPS 等级和编码器配置统一使用它，动态档不会出现 0 FPS 或除零。
+    var effectiveFrameRate: Int { frameRate.effectiveFrameRate(resolvedSourceFPS: resolvedSourceFPS) }
+
     var bitrate: Int {
         if let explicit = bitrateLimit.bitsPerSecond { return explicit }
-        let bits = Double(resolution.width * resolution.height * frameRate.rawValue) * quality.bitsPerPixel
+        let bits = Double(resolution.width * resolution.height * effectiveFrameRate) * quality.bitsPerPixel
         return max(400_000, min(6_000_000, Int(bits.rounded())))
     }
 }

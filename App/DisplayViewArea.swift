@@ -122,9 +122,7 @@ struct NiuResolution: Equatable, Sendable {
     static let androidPresets: [NiuResolution] = [w336, w800, w192, w1024]
     /// 早期只保存宽度时存在的三个尺寸；仅用于旧存档迁移和旧宽度解析。
     static let legacy: [NiuResolution] = [w800, w720, w640]
-    /// 仅作为自定义尺寸提供，不标注机型的尺寸。
-    static let experimental: [NiuResolution] = [w480, w360, w320]
-    static let presets: [NiuResolution] = androidPresets + experimental + [w720, w640]
+    static let presets: [NiuResolution] = androidPresets
 
     var title: String { "\(width)×\(height)" }
     /// 早期旧 NX 的三个尺寸；仅用于旧存档迁移。
@@ -219,7 +217,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .nxtHyper260: return CWL("800×260 · 小牛 NXT Hyper 2024 5 寸（默认）")
-        case .nxtHyper336: return CWL("800×336 · NXT Hyper 2024 5 寸（旧备选）")
+        case .nxtHyper336: return CWL("800×336 · 常规仪表")
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
@@ -229,11 +227,11 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     var detail: String {
         switch self {
-        case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 60 FPS / 6 Mbps · 未实车验证")
-        case .nxtHyper336: return CWL("旧版备选尺寸 · 60 FPS / 6 Mbps · 未实车验证")
-        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 60 FPS / 6 Mbps · 未实车验证")
-        case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 未实车验证")
-        case .niuOS1024x600: return CWL("大屏仪表 · 同样套用标准预设 · 未实车验证")
+        case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .nxtHyper336: return CWL("官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
         }
     }
@@ -325,8 +323,8 @@ struct NiuPresetVideoDefaults: Equatable, Sendable {
 }
 
 extension NiuPreset {
-    /// 四个 Android 标准尺寸和新 iOS 车型预设在全新安装或显式点选时套用 60 FPS / 固定 6 Mbps；
-    /// 自定义返回 nil，不覆盖已保存的帧率/码率。
+    /// 四个 Android 标准尺寸和新 iOS 车型预设在全新安装或显式点选时默认套用 60 FPS / 固定 6 Mbps；
+    /// 已选「动态（10–60 FPS）」时保留动态。自定义返回 nil，不覆盖已保存的帧率/码率。
     var standardVideoDefaults: NiuPresetVideoDefaults? {
         switch self {
         case .nxtHyper260, .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
@@ -404,6 +402,76 @@ enum NiuAutoRefreshSchedule {
     static func isDue(rawMilliseconds: Int, elapsed: TimeInterval) -> Bool {
         guard rawMilliseconds > 0 else { return false }
         return elapsed >= Double(rawMilliseconds) / 1000
+    }
+}
+
+/// 动态（10–60 FPS）的发送节奏。纯逻辑：只根据“画面是否变化”和调用方给的单调时间
+/// 决定目标 FPS，不读系统时间、不持有画面。NiuOutput 在编码队列上用现有指纹
+/// （`hash != lastSentHash`）喂入，因此不需要额外采样、定时器或像素拷贝。
+/// 它与「自动刷新画面」「大变化后刷新画面」完全独立，不会触发刷新。
+struct NiuAutoFrameRateSchedule: Equatable, Sendable {
+    /// 静止时仍以较低频率抽样检测变化，避免 0 FPS 和除零。
+    static let idleFPS = 10
+    /// 刚检测到变化、尚未持续时的目标。
+    static let changedFPS = 30
+    /// 连续变化（如拖动地图）时的目标；实际发送还会受源帧率上限约束。
+    static let sustainedFPS = 60
+    /// 持续变化停止后保持 60 FPS 的时间，之后先回落到 30 FPS。
+    static let highHold: TimeInterval = 0.2
+    /// 最后一次变化后的宽限时间；超过后回落到静止帧率。
+    static let quietHysteresis: TimeInterval = 0.6
+    /// 两次变化间隔不超过该值才算同一段连续变化。
+    static let changeGap: TimeInterval = 0.12
+    /// 连续变化样本数达到该值才升到 60 FPS；孤立变化最高 30 FPS。
+    static let sustainedChanges = 4
+    /// 动态档允许的最高目标帧率。
+    static let maximumFPS = 60
+
+    private(set) var lastChangeAt: TimeInterval?
+    private(set) var changes = 0
+
+    init() {}
+
+    /// 记录一帧是否与上一张已编码画面不同，并返回此刻的目标帧率。
+    /// 未变化时也必须调用，目标会随时间自然回落；返回值始终为正。
+    mutating func record(changed: Bool, at now: TimeInterval) -> Int {
+        if changed {
+            let continuesBurst = lastChangeAt.map { now - $0 <= Self.changeGap } ?? false
+            if !continuesBurst { changes = 0 }
+            changes += 1
+            lastChangeAt = now
+        }
+        return target(at: now)
+    }
+
+    /// 纯查询，不改变状态；发送循环用它决定下一次发送间隔。
+    /// 只有连续、重复的变化才升到 60；变化停止后先回落到 30，再回落到 10。
+    func target(at now: TimeInterval) -> Int {
+        guard let last = lastChangeAt else { return Self.idleFPS }
+        let quiet = now - last
+        guard quiet < Self.quietHysteresis else { return Self.idleFPS }
+        if quiet < Self.highHold, changes >= Self.sustainedChanges {
+            return Self.sustainedFPS
+        }
+        return Self.changedFPS
+    }
+
+    /// 动态档的硬上限：最高 60 FPS，且不超过解析后的 CarPlay 源帧率；始终为正数。
+    static func capped(_ fps: Int, sourceFrameRate: Int) -> Int {
+        let source = max(1, min(maximumFPS, sourceFrameRate))
+        return max(1, min(fps, source))
+    }
+}
+
+/// CarPlay 源帧率自动档的纯解析：启动 CarPlay 时按当时的输出帧率选择 30 或 60。
+/// 手动 30 / 60 优先；未知存档值按自动处理，返回值始终为正。
+enum NiuSourceFrameRateResolver {
+    static func resolvedSourceFPS(sourceRaw: Int, outputRaw: Int) -> Int {
+        switch sourceRaw {
+        case 30: return 30
+        case 60: return 60
+        default: return outputRaw > 0 && outputRaw <= 30 ? 30 : 60
+        }
     }
 }
 

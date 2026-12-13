@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
 
@@ -12,14 +12,16 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 ## 下载与安装
 
-| 平台 | 构建与下载 | 选择文件 |
+| 平台 | 本分支发布包 | 选择文件 |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32（38）· Actions](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
+| iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
 | Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
 > **iPhone 车型预设**　在「设置 → 车型预设 → 小牛」按实际安装的仪表选择。2024 NXT Hyper 5 寸默认 800×260，2026 NX 风速 Pro 5 寸使用 800×480。升级保留原设置，请手动点选新车型。800×260 仍待实车验证，原 800×336 可在「仪表与分辨率」中选择。Android 默认仍为 800×336。
 
 ## GitHub Actions 构建产物
+
+本页的 iOS 下载链接指向已发布版本。构建 38 的实车调试和日志导出功能目前仅在 Actions 测试包中提供。
 
 在 GitHub 登录后打开下列工作流，选择成功的运行记录，在页面底部的 Artifacts 下载压缩包。每次构建都附有 `SHA256SUMS.txt`，产物保留 14 天。两项工作流均可在 Actions 中手动运行。
 
@@ -72,7 +74,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 | 可单独调整 | 可选值或用途 |
 | --- | --- |
-| 帧率 | 10、13、15、20、30、40、50、60 FPS |
+| 帧率 | 10、13、15、20、30、40、50、60 FPS。iOS 测试版另有「动态（10–60 FPS）」 |
 | 码率 | 固定 1–6 Mbps 或自动，画质选项只影响自动码率 |
 | 顶部留白 | 在显示区域调整上边距，默认全屏。可调范围取决于源画布大小 |
 | 关键帧间隔 | 1 秒或 2 秒。手动刷新可能提前触发关键帧 |
@@ -80,7 +82,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 | 分片格式 | 默认倒计数，也可选择时间戳＋字节偏移。分辨率不变时可单独切换 |
 | 分片校验 | 倒计数格式可选 CRC16 或 `00 00`。时间戳格式没有校验字段，切回倒计数可继续使用原来的校验选择 |
 
-**原 NX 风速 Pro 5 寸**可从 800×480、倒计数、`00 00`、顶部留白 48 px 开始。复现原适配版 60 FPS 的等级声明可选 3.0。720×432 和 640×384 仍可选。
+**原 NX 风速 Pro 5 寸**可从 800×480、倒计数、`00 00`、顶部留白 48 px 开始。复现原适配版 60 FPS 的等级声明可选 3.0。在 iOS 上如需 720×432 或 640×384，请在「仪表与分辨率」中手动输入宽高。
 
 **原 2025 NX 实验档**可用 800×480 加「时间戳＋字节偏移」复现分片方式，原试用参数为 15 FPS、1 Mbps。参考 [SakanaToT 的分片实现](https://github.com/SakanaToT/Carwithin-NX2025pro5inch/commit/bd76a3a0c0da2524beff68198b3af43d876e7449)。两种格式每片最多承载 4096 字节视频，额外开销均为 20 字节。请按仪表能识别的格式选择。
 
@@ -90,8 +92,8 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
 - H.264 High，无 B 帧，关键帧携带 SPS/PPS
 - 四个标准尺寸和 2024 NXT Hyper 的 800×260 均可一键套用
-- 支持其他常用尺寸与自定义分辨率
-- CarPlay 源帧率 30/60 FPS；480×192 自动使用 960×384 源画布
+- 支持手动输入宽高，保留已保存的自定义尺寸
+- CarPlay 源帧率可选自动、30 或 60 FPS。自动档在启动时按输出设置选择源帧率。固定输出不超过 30 FPS 时请求 30，其余情况请求 60。480×192 使用 960×384 源画布
 - 静止画面去重，按关键帧间隔补发 IDR
 - 逐片发送与 0–100 ms 分片间隔，缓解仪表解码花屏
 - 内部刷新（不重连 TCP）、深度刷新、定时自动刷新、大变化后自动刷新
@@ -149,11 +151,11 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 | 设置 | 作用 |
 |---|---|
-| 帧率 | 输出目标帧率，源只有 30 FPS 时调高输出帧率不会产生更多新画面 |
+| 帧率 | 固定档或「动态（10–60 FPS）」。动态档按画面变化调整发送频率，最高不超过 CarPlay 源帧率。下次启动 CarPlay 生效 |
 | 仪表与分辨率 | 四个标准预设、其他尺寸与自定义分辨率 |
 | 画质 | 自动码率下的 bit/px：省流 0.10 / 标准 0.16 / 清晰 0.24 / 超清 0.32 / 极清 0.40 |
 | 码率 | 自动或固定 1–6 Mbps |
-| CarPlay 源帧率 | 30 或 60 FPS |
+| CarPlay 源帧率 | 自动、30 或 60 FPS。动态输出配合自动源帧率时请求 60 FPS |
 | 逐片发送 | 每个 4096 字节分片单独 write，缓解仪表大突发写入花屏 |
 | 逐片发送间隔 | 0–100 ms；越大越稳，但帧率会下降 |
 | 自动刷新画面 | 每 N 秒重建编码器并补新 IDR，不重连 TCP |
@@ -198,7 +200,7 @@ xcodebuild -downloadPlatform iOS -buildVersion 18.2
 
 ## MFi 身份文件（必须自己提供）
 
-iOS Actions 构建 38 支持在签名安装后打开「设置 → MFi 身份」，一次选中以下三个配套文件。
+iOS 开发版支持在签名安装后打开「设置 → MFi 身份」，一次选中以下三个配套文件。
 
 ```text
 certificate.p7b
@@ -268,7 +270,7 @@ errno 49 = `EADDRNOTAVAIL`，当前 Wi-Fi 地址不可用或不是仪表热点�
 2. 开启「大变化后刷新画面」；
 3. 开启「逐片发送」，间隔从 1 → 5 → 10 → 20 ms 逐档试；
 4. 提高码率/画质，或把 CarPlay 源帧率改为 60；
-5. 仍花可试 720×432，或降低帧率、码率。
+5. 仍花可手动输入 720×432，或降低帧率、码率。
 6. 只有「重连仪表」能恢复时，说明仪表需要 TCP 层复位。
 
 ### 顶部被仪表状态栏遮挡
@@ -293,7 +295,7 @@ Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa
 SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 ```
 
-这个历史版本没有应用内身份导入菜单。需要在安装后导入身份时，请下载上方的 iOS Actions 构建 38。
+这个历史版本没有应用内身份导入菜单。需要在安装后导入身份时，请使用支持该功能的新构建。
 
 ## 致谢
 

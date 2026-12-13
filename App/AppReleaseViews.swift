@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Public release list for the maintained fork; used by display links only.
+private let appReleasePageURL = URL(string: "https://github.com/LuoJuly/Carwithin_NIU/releases")!
+
 @MainActor
 final class ReleaseDownload: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published private(set) var progress: Double?
@@ -161,7 +164,7 @@ struct ReleaseHistoryView: View {
                 Button(CWL("加载更多")) { Task { await load() } }
             }
             Section {
-                Link(CWL("在 GitHub 查看"), destination: AppRelease.repository.appendingPathComponent("releases"))
+                Link(CWL("在 GitHub 查看"), destination: appReleasePageURL)
             }
         }
         .navigationTitle(CWL("版本记录"))
@@ -241,7 +244,7 @@ struct ReleaseDetailView: View {
                         ReleaseNotesView(markdown: body).padding(.top, 12)
                     }
                 }
-                Link(CWL("在 GitHub 查看"), destination: release.pageURL)
+                Link(CWL("在 GitHub 查看"), destination: appReleasePageURL)
                     .frame(maxWidth: .infinity)
             }
             .padding(24)

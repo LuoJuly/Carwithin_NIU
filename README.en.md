@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-v1.5.32-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
 
@@ -12,12 +12,12 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 ## Download and install
 
-| Platform | Build | Which file to use |
+| Platform | Release | Which file to use |
 | --- | --- | --- |
-| iPhone | [iOS 1.5.32 (38) · Actions](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
+| iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
 | Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
-Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. Sign in to GitHub, open a successful iOS Actions run and download `CarWithin-NIU-unsigned-ipa` under Artifacts. Both builds include `SHA256SUMS.txt`.
+Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. Dashboard diagnostics and BLE log export in build 38 are currently available only in the Actions artifact. Both builds include `SHA256SUMS.txt`.
 
 On iPhone, open **Settings → 车型预设 → 小牛** and choose the display actually installed. The 2024 NXT Hyper 5-inch preset uses 800×260 and the 2026 NX 风速 Pro 5-inch uses 800×480. Upgrades preserve your saved settings, so select the new preset manually. The 800×260 setting still needs hardware testing. The previous 800×336 size remains available and is still the Android default.
 
@@ -38,9 +38,11 @@ For local CarPlay on a protected network, enter the password once even when alre
 
 The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New profiles request **H.264 at 60 FPS, 6 Mbps, with a one-second keyframe interval**. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved rates are retained. Select the standard preset again to apply its defaults before customizing.
 
+On iOS, select **Dynamic (10–60 FPS)** in the NIU Wi-Fi frame rate settings and restart CarPlay. The app skips duplicate frames when idle and sends more frames as the picture changes, up to the CarPlay source rate. The log shows the target and the measured send rate. With the CarPlay source set to **Auto**, the app requests 30 FPS at startup for fixed output up to 30 FPS and 60 FPS for higher or dynamic output.
+
 | Independent control | Options |
 | --- | --- |
-| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS |
+| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS. The iOS test build also offers Dynamic (10–60 FPS). |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
 | Top margin | Adjust independently under Display Area. New sizes start full screen. |
 | Keyframe interval | 1 or 2 seconds. A refresh can trigger a keyframe sooner. |
@@ -48,7 +50,7 @@ The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New prof
 | Packet format | Countdown (default) or timestamp and byte offset, available independently of resolution |
 | Fragment checksum | CRC16 or `00 00` for countdown packets. Timestamp packets have no checksum field. Switching back restores the saved choice. |
 
-**NX Wind Pro 5-inch** owners can start with 800×480, countdown packets, zero checksum and a 48 px top margin. Use 3.0 to reproduce the earlier 60 FPS SPS declaration. 720×432 and 640×384 are still available.
+**NX Wind Pro 5-inch** owners can start with 800×480, countdown packets, zero checksum and a 48 px top margin. Use 3.0 to reproduce the earlier 60 FPS SPS declaration. On iOS, enter 720×432 or 640×384 manually if needed.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. Both packet formats add 20 bytes to each fragment containing up to 4096 bytes of video.
 

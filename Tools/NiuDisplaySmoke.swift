@@ -1,7 +1,8 @@
 import Foundation
 
 /// Pure settings checks for NIU Wi-Fi sizing, saved display margins, preset video defaults,
-/// fragment formats and the auto-refresh millisecond-to-second schedule.
+/// fragment formats, the auto-refresh millisecond-to-second schedule, dynamic (10–60 FPS)
+/// pacing and automatic CarPlay source-frame-rate resolution.
 ///
 /// macOS run command (no app target, no third-party dependencies):
 ///   swiftc -parse-as-library -swift-version 5 Sources/TDSCarKitCore/Localization.swift \
@@ -28,9 +29,11 @@ struct NiuDisplaySmoke {
         localDashboardProfile()
         spsEditing()
         autoRefreshSchedule()
+        autoFrameRateSchedule()
+        sourceFrameRateResolver()
         packetVectors()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, both wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, both wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -684,6 +687,83 @@ struct NiuDisplaySmoke {
         precondition(NiuAutoRefreshSchedule.isDue(rawMilliseconds: 200, elapsed: 5))
         precondition(!NiuAutoRefreshSchedule.isDue(rawMilliseconds: 0, elapsed: 3600),
                      "disabled refresh must never fire")
+    }
+
+    /// Dynamic pacing: 10 idle, 30 on a recent change, 60 only after repeat changes, then
+    /// decay 60 → 30 → 10. All inputs are deterministic monotonic times; no timers.
+    private static func autoFrameRateSchedule() {
+        var schedule = NiuAutoFrameRateSchedule()
+        precondition(NiuAutoFrameRateSchedule.idleFPS == 10)
+        precondition(schedule.target(at: 0) == 10, "a fresh schedule idles at 10 FPS")
+        precondition(schedule.record(changed: false, at: 0.1) == 10,
+                     "unchanged frames must not raise the target")
+
+        // A single changed frame after idle reacts at 30 FPS and must not rise while quiet.
+        precondition(schedule.record(changed: true, at: 1) == 30)
+        precondition(schedule.target(at: 1.52) == 30, "isolated change at +0.52 s must not rise")
+        precondition(schedule.record(changed: false, at: 1.55) == 30,
+                     "unchanged samples must not promote a lone change")
+        precondition(schedule.target(at: 1.59) == 30)
+        precondition(schedule.target(at: 1.62) == 10, "quiet decays to idle")
+
+        // Repeated changes within a short gap reach 60, then decay to 30 and finally 10.
+        var burst = NiuAutoFrameRateSchedule()
+        precondition(burst.record(changed: true, at: 10) == 30)
+        precondition(burst.record(changed: true, at: 10.05) == 30)
+        precondition(burst.record(changed: true, at: 10.10) == 30)
+        precondition(burst.record(changed: true, at: 10.15) == 60, "repeat changes reach 60")
+        precondition(burst.target(at: 10.34) == 60, "high target holds briefly")
+        precondition(burst.target(at: 10.36) == 30, "first decay step is 30")
+        precondition(burst.target(at: 10.74) == 30)
+        precondition(burst.target(at: 10.76) == 10, "second decay step is idle")
+
+        // Intermittent changes with a gap longer than 0.12 s stay at 30.
+        var intermittent = NiuAutoFrameRateSchedule()
+        for at in [20.0, 20.2, 20.4, 20.6] {
+            precondition(intermittent.record(changed: true, at: at) == 30,
+                         "intermittent changes must stay at 30 FPS")
+        }
+
+        // Source cap: never above min(60, source), never 0 or negative.
+        precondition(NiuAutoFrameRateSchedule.capped(60, sourceFrameRate: 60) == 60)
+        precondition(NiuAutoFrameRateSchedule.capped(60, sourceFrameRate: 30) == 30,
+                     "30 FPS source caps the 60 FPS target")
+        precondition(NiuAutoFrameRateSchedule.capped(60, sourceFrameRate: 120) == 60)
+        precondition(NiuAutoFrameRateSchedule.capped(30, sourceFrameRate: 30) == 30)
+        precondition(NiuAutoFrameRateSchedule.capped(10, sourceFrameRate: 60) == 10)
+        precondition(NiuAutoFrameRateSchedule.capped(60, sourceFrameRate: 0) == 1)
+        precondition(NiuAutoFrameRateSchedule.capped(60, sourceFrameRate: -30) == 1)
+        precondition(NiuAutoFrameRateSchedule.capped(0, sourceFrameRate: 60) == 1)
+        for at in [0.0, 0.01, 0.29, 0.6, 10, 3600] {
+            precondition(schedule.target(at: at) > 0, "target must always be positive")
+        }
+    }
+
+    /// Automatic source selection: fixed output ≤30 requests 30, 40/50/60 or dynamic requests
+    /// 60; manual 30/60 wins and unknown stored values resolve like automatic, never 0.
+    private static func sourceFrameRateResolver() {
+        for output in [10, 13, 15, 20, 30] {
+            precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 0, outputRaw: output) == 30,
+                         "output \(output) must request a 30 FPS source")
+        }
+        for output in [0, 40, 50, 60] {
+            precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 0, outputRaw: output) == 60,
+                         "output \(output) must request a 60 FPS source")
+        }
+        precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 30, outputRaw: 60) == 30,
+                     "manual 30 FPS must win")
+        precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 60, outputRaw: 10) == 60,
+                     "manual 60 FPS must win")
+        precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 45, outputRaw: 15) == 30,
+                     "unknown stored source resolves like automatic")
+        precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: 45, outputRaw: 60) == 60)
+        for source in [0, 30, 45, 60] {
+            for output in [0, 10, 13, 15, 20, 30, 40, 50, 60] {
+                precondition(NiuSourceFrameRateResolver.resolvedSourceFPS(sourceRaw: source,
+                                                                          outputRaw: output) > 0,
+                             "resolved source must always be positive")
+            }
+        }
     }
 
     private static func packetVectors() {

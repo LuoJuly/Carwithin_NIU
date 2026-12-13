@@ -201,14 +201,17 @@ struct SettingsRow {
         SettingsRow(title: title, icon: icon, detail: { detail }, kind: .action(open), opensExternalLink: true)
     }
     static func view(_ view: UIView) -> Self { SettingsRow(title: "", kind: .view(view)) }
-    static func info(_ title: String, _ value: String) -> Self { SettingsRow(title: title, detail: { value }, kind: .info) }
+    static func info(_ title: String, _ value: String, icon: (String, UIColor)? = nil) -> Self {
+        SettingsRow(title: title, icon: icon, detail: { value }, kind: .info)
+    }
 
     static func guide(_ title: String, icon: (String, UIColor), _ description: String) -> Self {
         SettingsRow(title: title, icon: icon, kind: .info, subtitle: { description })
     }
 
     /// "Title ............ [text field]" as a full-width row.
-    static func field(_ title: String, _ field: UITextField, placeholder: String? = nil) -> Self {
+    static func field(_ title: String, _ field: UITextField, placeholder: String? = nil,
+                      icon: (String, UIColor)? = nil) -> Self {
         let label = UILabel(); label.text = title
         label.setContentHuggingPriority(.required, for: .horizontal)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -220,14 +223,35 @@ struct SettingsRow {
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if let placeholder { field.placeholder = placeholder }
         field.textColor = .secondaryLabel
-        let row = UIStackView(arrangedSubviews: [label, field]); row.spacing = 12
+        let row: UIStackView
+        if let icon {
+            row = UIStackView(arrangedSubviews: [iconView(icon), label, field])
+            row.alignment = .center
+        } else {
+            row = UIStackView(arrangedSubviews: [label, field])
+        }
+        row.spacing = 12
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
         return .view(row)
     }
     /// Secondary text shown as its own row (live status lines).
-    static func note(_ label: UILabel) -> Self {
+    static func note(_ label: UILabel, icon: (String, UIColor)? = nil) -> Self {
         label.font = .preferredFont(forTextStyle: .footnote); label.textColor = .secondaryLabel; label.numberOfLines = 0
-        return .view(label)
+        guard let icon else { return .view(label) }
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [iconView(icon), label])
+        row.spacing = 12
+        row.alignment = .center
+        return .view(row)
+    }
+
+    /// 29 pt icon tile for custom view rows; never compressed, centered against the row content.
+    private static func iconView(_ icon: (String, UIColor)) -> UIImageView {
+        let view = UIImageView(image: SettingsIcon.image(icon.0, icon.1))
+        view.contentMode = .center
+        view.setContentHuggingPriority(.required, for: .horizontal)
+        view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return view
     }
 }
 

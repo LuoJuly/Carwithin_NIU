@@ -2,7 +2,7 @@ import UIKit
 import Photos
 
 enum DeveloperSupport {
-    static let email = "hl8380@qq.com"
+    static let email = "luojuly517@qq.com"
     static let alipay = URL(string: "https://qr.alipay.com/fkx16608y1puemmltuocze0")!
 
     static func groups(in directory: SupporterDirectory?) -> [(tier: Int, people: [SupporterDirectory.Supporter])] {
@@ -65,7 +65,7 @@ enum DeveloperSupport {
     static func composeEmail(from controller: UIViewController) {
         var url = URLComponents()
         url.scheme = "mailto"; url.path = email
-        url.queryItems = [URLQueryItem(name: "subject", value: CWL("赞赏名单修改或核对"))]
+        url.queryItems = [URLQueryItem(name: "subject", value: CWL("CarWithin 小牛版反馈"))]
         guard let address = url.url else { return }
         UIApplication.shared.open(address) { opened in
             guard !opened else { return }
@@ -315,55 +315,18 @@ final class SupportInformationViewController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 100
     }
-    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 1 ? rules.count : 1 }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 1 ? CWL("昵称与展示") : section == 2 ? CWL("修改、补登与核对") : nil
+        section == 1 ? CWL("昵称与展示") : nil
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 1 { return CWL("赞赏自愿，不影响软件使用或适配安排。") }
-        if section == 2 { return CWL("名单定期整理；离线设备可能稍后同步。") }
         return nil
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
-        if indexPath.section == 2 {
-            let note = UILabel()
-            note.text = CWL("请说明当前昵称和修改内容。漏登、累计有误或需要合并时，可提供支付截图或订单号，并遮挡无关信息。")
-            note.font = .preferredFont(forTextStyle: .subheadline); note.textColor = .secondaryLabel
-            note.numberOfLines = 0; note.adjustsFontForContentSizeCategory = true
-            let address = UILabel(); address.text = DeveloperSupport.email
-            address.font = .preferredFont(forTextStyle: .headline); address.adjustsFontForContentSizeCategory = true
-            address.textColor = .label
-            var sendConfig = UIButton.Configuration.tinted()
-            sendConfig.title = CWL("发送邮件"); sendConfig.image = UIImage(systemName: "envelope")
-            sendConfig.imagePadding = 6; sendConfig.cornerStyle = .capsule
-            let send = UIButton(configuration: sendConfig, primaryAction: UIAction { [weak self] _ in
-                guard let self else { return }; DeveloperSupport.composeEmail(from: self)
-            })
-            var copyConfig = UIButton.Configuration.gray()
-            copyConfig.title = CWL("复制邮箱"); copyConfig.image = UIImage(systemName: "doc.on.doc")
-            copyConfig.imagePadding = 6; copyConfig.cornerStyle = .capsule
-            let copy = UIButton(configuration: copyConfig, primaryAction: UIAction { [weak self] _ in
-                UIPasteboard.general.string = DeveloperSupport.email
-                let alert = UIAlertController(title: CWL("已复制邮箱"), message: DeveloperSupport.email, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: CWL("好"), style: .default)); self?.present(alert, animated: true)
-            })
-            let buttons = UIStackView(arrangedSubviews: [send, copy])
-            buttons.axis = .horizontal; buttons.spacing = 10; buttons.distribution = .fillEqually
-            send.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            let stack = UIStackView(arrangedSubviews: [address, note, buttons])
-            stack.axis = .vertical; stack.spacing = 14; stack.translatesAutoresizingMaskIntoConstraints = false
-            cell.contentView.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: cell.contentView.layoutMarginsGuide.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: cell.contentView.layoutMarginsGuide.trailingAnchor),
-                stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 18),
-                stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -18)
-            ])
-            return cell
-        }
         var content = cell.defaultContentConfiguration()
         content.textProperties.font = .preferredFont(forTextStyle: .headline)
         content.textProperties.numberOfLines = 0
@@ -386,11 +349,162 @@ final class SupportInformationViewController: UITableViewController {
     }
 }
 
+/// A QR code plus its recipient, so preview, labels and saving stay in sync.
+private struct SupportQRCode {
+    let recipient: String
+    let method: String
+    let imageName: String
+    let alipayURL: URL?
+    var image: UIImage? { UIImage(named: imageName) }
+}
+
+/// Saves one QR image to the photo library after asking for add-only permission.
+private enum SupportPhotoSaver {
+    static func save(_ image: UIImage, recipient: String, from controller: UIViewController, completion: (() -> Void)? = nil) {
+        Task { @MainActor in
+            defer { completion?() }
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                let prompt = UIAlertController(title: CWL("需要保存照片的权限"),
+                    message: CWL("请在系统设置中允许 CarWithin 添加照片，然后重试。"), preferredStyle: .alert)
+                prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+                prompt.addAction(UIAlertAction(title: CWL("打开设置"), style: .default) { _ in
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                })
+                controller.present(prompt, animated: true)
+                return
+            }
+            do {
+                try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.creationRequestForAsset(from: image) }
+                let notice = UIAlertController(title: CWL("已保存到相册"),
+                    message: CWL("已保存 {1} 的收款码，可在支付应用中从相册选择。", [recipient]), preferredStyle: .alert)
+                notice.addAction(UIAlertAction(title: CWL("好"), style: .default))
+                controller.present(notice, animated: true)
+            } catch {
+                let notice = UIAlertController(title: CWL("保存失败"),
+                    message: CWL("请稍后重试，或检查相册权限及可用存储空间。"), preferredStyle: .alert)
+                notice.addAction(UIAlertAction(title: CWL("好"), style: .default))
+                controller.present(notice, animated: true)
+            }
+        }
+    }
+}
+
+/// Large preview for one QR code with the matching recipient name.
+private final class SupportQRPreviewViewController: UIViewController {
+    private let code: SupportQRCode
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+    private let imageView = UIImageView()
+    private let saveButton = UIButton(type: .system)
+    private var saving = false
+
+    init(code: SupportQRCode) {
+        self.code = code
+        super.init(nibName: nil, bundle: nil)
+        title = "\(code.method) · \(code.recipient)"
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("完成"), style: .done,
+            target: self, action: #selector(close))
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.spacing = 12
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
+        let contentWidth = contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40)
+        contentWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 20),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
+            contentStack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
+            contentWidth
+        ])
+
+        imageView.image = code.image
+        imageView.contentMode = .scaleAspectFit
+        imageView.backgroundColor = .white
+        imageView.layer.cornerRadius = 12
+        imageView.clipsToBounds = true
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.isAccessibilityElement = true
+        imageView.accessibilityLabel = "\(code.recipient) \(code.method)"
+        imageView.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor, multiplier: 1.25).isActive = true
+
+        let caption = UILabel()
+        caption.text = CWL("收款方")
+        caption.font = .preferredFont(forTextStyle: .caption1)
+        caption.textColor = .secondaryLabel
+        caption.adjustsFontForContentSizeCategory = true
+        caption.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        let name = UILabel()
+        name.text = code.recipient
+        name.font = .preferredFont(forTextStyle: .title3)
+        name.textAlignment = .center
+        name.numberOfLines = 0
+        name.adjustsFontForContentSizeCategory = true
+        name.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        var configuration = UIButton.Configuration.tinted()
+        configuration.title = CWL("保存到相册")
+        configuration.image = UIImage(systemName: "arrow.down.to.line")
+        configuration.imagePadding = 6
+        configuration.cornerStyle = .capsule
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var result = incoming; result.font = UIFont.preferredFont(forTextStyle: .subheadline); return result
+        }
+        saveButton.configuration = configuration
+        saveButton.addTarget(self, action: #selector(save), for: .touchUpInside)
+        saveButton.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        saveButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+
+        let hint = UILabel()
+        hint.text = CWL("保存后可在微信「扫一扫」中从相册选择这张收款码。")
+        hint.font = .preferredFont(forTextStyle: .footnote)
+        hint.textColor = .secondaryLabel
+        hint.textAlignment = .center
+        hint.numberOfLines = 0
+        hint.adjustsFontForContentSizeCategory = true
+        hint.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        contentStack.addArrangedSubview(imageView)
+        contentStack.addArrangedSubview(caption)
+        contentStack.addArrangedSubview(name)
+        contentStack.addArrangedSubview(saveButton)
+        contentStack.addArrangedSubview(hint)
+    }
+
+    @objc private func save() {
+        guard !saving, let image = code.image else { return }
+        saving = true
+        saveButton.isEnabled = false
+        SupportPhotoSaver.save(image, recipient: code.recipient, from: self) { [weak self] in
+            self?.saving = false
+            self?.saveButton.isEnabled = true
+        }
+    }
+
+    @objc private func close() { dismiss(animated: true) }
+}
+
 /// Offline payment cards and the same compact list used by the About page.
 final class DeveloperSupportViewController: UITableViewController {
     private var savingQRCode = false
     private let openAlipayOnEntry: Bool
-    private static let didAutoOpenAlipayKey = "DeveloperSupport.didAutoOpenAlipay"
     private let store = SupporterDirectoryStore()
     private var refreshTask: Task<Void, Never>?
 
@@ -415,22 +529,34 @@ final class DeveloperSupportViewController: UITableViewController {
             refreshTask = nil
         }
     }
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        // Only the first coffee-entry visit opens Alipay automatically, including across app launches.
-        if openAlipayOnEntry && !UserDefaults.standard.bool(forKey: Self.didAutoOpenAlipayKey) {
-            UserDefaults.standard.set(true, forKey: Self.didAutoOpenAlipayKey)
-            openAlipay()
+    @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
+    override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
+    private func sectionTitle(_ section: Int) -> String? {
+        switch section {
+        case 1: return CWL("小牛版作者 LuoJuly")
+        case 2: return CWL("CarWithin 原作者")
+        case 3: return CWL("CarWithin 原作者 赞赏名单")
+        default: return nil
         }
     }
-    @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
-    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 2 ? CWL("感谢赞赏支持") : nil
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard let title = sectionTitle(section) else { return nil }
+        let header = UITableViewHeaderFooterView(reuseIdentifier: nil)
+        var content = UIListContentConfiguration.groupedHeader()
+        content.text = title
+        header.contentConfiguration = content
+        return header
+    }
+    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        sectionTitle(section) == nil ? .leastNormalMagnitude : UITableView.automaticDimension
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 2 ? CWL("作者旗下多个项目共用这份赞赏名单，感谢大家对开发与维护的支持。") : nil
+        switch section {
+        case 2: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
+        case 3: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
+        default: return nil
+        }
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
@@ -445,21 +571,31 @@ final class DeveloperSupportViewController: UITableViewController {
             content.text = CWL("感谢你对开发与维护的支持")
             content.textProperties.font = .preferredFont(forTextStyle: .headline)
             content.textProperties.numberOfLines = 0
-            content.secondaryText = CWL("赞赏完全自愿，感谢每一份心意。")
+            content.secondaryText = CWL("赞赏完全自愿，不影响功能使用。付款前请核对收款方。")
             content.secondaryTextProperties.numberOfLines = 0
             cell.contentConfiguration = content
             return cell
         }
         let custom: UIView
-        if indexPath.section == 1 {
-            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true), paymentCard(wechat: false)])
+        switch indexPath.section {
+        case 1:
+            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true, role: .niuMaintainer),
+                                                       paymentCard(wechat: false, role: .niuMaintainer)])
             cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
             custom = cards
             cell.backgroundColor = .clear
-        } else { custom = DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory)) }
+        case 2:
+            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true, role: .upstreamAuthor),
+                                                       paymentCard(wechat: false, role: .upstreamAuthor)])
+            cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
+            custom = cards
+            cell.backgroundColor = .clear
+        default:
+            custom = DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory))
+        }
         custom.translatesAutoresizingMaskIntoConstraints = false
         cell.contentView.addSubview(custom)
-        let inset: CGFloat = indexPath.section == 1 ? 0 : 20
+        let inset: CGFloat = (indexPath.section == 1 || indexPath.section == 2) ? 0 : 20
         NSLayoutConstraint.activate([
             custom.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: inset),
             custom.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -inset),
@@ -469,49 +605,81 @@ final class DeveloperSupportViewController: UITableViewController {
         return cell
     }
 
-    private func paymentCard(wechat: Bool) -> UIView {
+    private enum SupportRole { case niuMaintainer, upstreamAuthor }
+
+    private var maintainerCodes: [SupportQRCode] {
+        [
+            SupportQRCode(recipient: "七月(**奇)", method: CWL("微信"), imageName: "luojuly-weixin", alipayURL: nil),
+            SupportQRCode(recipient: "3D打印小世界", method: CWL("支付宝"), imageName: "luojuly-alipay",
+                          alipayURL: URL(string: "https://qr.alipay.com/2m610324rhm8pk2xfrsbmee"))
+        ]
+    }
+    private var upstreamCodes: [SupportQRCode] {
+        [
+            SupportQRCode(recipient: CWL("CarWithin 原作者"), method: CWL("微信"), imageName: "support-wechat.png", alipayURL: nil),
+            SupportQRCode(recipient: CWL("CarWithin 原作者"), method: CWL("支付宝"), imageName: "support-alipay.png",
+                          alipayURL: DeveloperSupport.alipay)
+        ]
+    }
+    private var allCodes: [SupportQRCode] { maintainerCodes + upstreamCodes }
+
+    private func paymentCard(wechat: Bool, role: SupportRole) -> UIView {
+        let index = (role == .niuMaintainer ? 0 : 2) + (wechat ? 0 : 1)
+        let code = allCodes[index]
         let card = UIView()
         card.backgroundColor = .secondarySystemGroupedBackground
         card.layer.cornerRadius = 20; card.layer.cornerCurve = .continuous
         let color: UIColor = wechat ? .systemGreen : .systemBlue
         let title = UILabel()
-        title.text = wechat ? CWL("微信赞赏") : CWL("支付宝")
+        title.text = code.method
         title.font = .preferredFont(forTextStyle: .headline); title.adjustsFontForContentSizeCategory = true
         title.textAlignment = .center; title.numberOfLines = 0
-        let image = UIImageView(image: UIImage(named: wechat ? "support-wechat.png" : "support-alipay.png"))
+        let image = UIImageView(image: code.image)
         image.contentMode = .scaleAspectFit; image.backgroundColor = .white
         image.layer.cornerRadius = 12; image.clipsToBounds = true
         image.translatesAutoresizingMaskIntoConstraints = false
         image.heightAnchor.constraint(equalTo: image.widthAnchor).isActive = true
         image.isAccessibilityElement = true
-        image.accessibilityLabel = wechat ? CWL("微信赞赏码") : CWL("支付宝收款码")
-        image.isUserInteractionEnabled = true
-        image.tag = wechat ? 1 : 0
+        image.accessibilityLabel = "\(code.recipient) \(code.method)"
         image.accessibilityTraits.insert(.button)
-        image.accessibilityHint = wechat ? CWL("轻点保存，长按确认保存") : CWL("轻点打开支付宝")
+        image.accessibilityHint = CWL("轻点查看大图，长按保存到相册")
+        image.isUserInteractionEnabled = true
+        image.tag = index
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(heldQRCode(_:)))
         let tap = UITapGestureRecognizer(target: self, action: #selector(tappedQRCode(_:)))
-        if wechat {
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(heldQRCode(_:)))
-            tap.require(toFail: hold)
-            image.addGestureRecognizer(hold)
-        }
+        tap.require(toFail: hold)
+        image.addGestureRecognizer(hold)
         image.addGestureRecognizer(tap)
+        let recipient = UILabel()
+        recipient.text = code.recipient
+        recipient.font = .preferredFont(forTextStyle: .subheadline)
+        recipient.textColor = .secondaryLabel
+        recipient.adjustsFontForContentSizeCategory = true
+        recipient.textAlignment = .center; recipient.numberOfLines = 0
         var configuration = UIButton.Configuration.tinted()
-        configuration.title = wechat ? CWL("保存赞赏码") : CWL("打开支付宝")
-        configuration.image = UIImage(systemName: wechat ? "arrow.down.to.line" : "arrow.up.right")
+        configuration.title = wechat ? CWL("打开微信") : CWL("打开支付宝")
+        configuration.image = UIImage(systemName: wechat ? "message.fill" : "arrow.up.right")
         configuration.imagePadding = 5
         configuration.baseForegroundColor = color
         configuration.baseBackgroundColor = color
         configuration.cornerStyle = .capsule
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var result = incoming; result.font = UIFont.preferredFont(forTextStyle: .subheadline); return result
         }
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-            if wechat { self?.saveQRCode() } else { self?.openAlipay() }
+            guard let self else { return }
+            if wechat {
+                self.openWeChat()
+            } else if let url = code.alipayURL {
+                self.openAlipay(url, recipient: code.recipient)
+            }
         })
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.7
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        let stack = UIStackView(arrangedSubviews: [title, image, button])
-        stack.axis = .vertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = false
+        let stack = UIStackView(arrangedSubviews: [title, image, recipient, button])
+        stack.axis = .vertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
@@ -523,50 +691,42 @@ final class DeveloperSupportViewController: UITableViewController {
     }
 
     @objc private func tappedQRCode(_ gesture: UITapGestureRecognizer) {
-        if gesture.view?.tag == 1 { saveQRCode() } else { openAlipay() }
+        guard let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
+        let preview = SupportQRPreviewViewController(code: allCodes[tag])
+        let navigation = UINavigationController(rootViewController: preview)
+        navigation.modalPresentationStyle = .pageSheet
+        present(navigation, animated: true)
     }
 
     @objc private func heldQRCode(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        guard gesture.view?.tag == 1 else { return }
-        let prompt = UIAlertController(title: CWL("保存二维码图片？"),
-            message: CWL("保存到系统相册，方便稍后在支付应用中扫码。"), preferredStyle: .alert)
+        guard gesture.state == .began, let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
+        let code = allCodes[tag]
+        let prompt = UIAlertController(title: CWL("保存收款码图片？"),
+            message: CWL("保存 {1} 的{2}收款码到系统相册。", [code.recipient, code.method]), preferredStyle: .alert)
         prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        prompt.addAction(UIAlertAction(title: CWL("保存到相册"), style: .default) { [weak self] _ in self?.saveQRCode() })
+        prompt.addAction(UIAlertAction(title: CWL("保存到相册"), style: .default) { [weak self] _ in
+            guard let self, !self.savingQRCode, let image = code.image else { return }
+            self.savingQRCode = true
+            SupportPhotoSaver.save(image, recipient: code.recipient, from: self) { [weak self] in self?.savingQRCode = false }
+        })
         present(prompt, animated: true)
     }
 
-    private func openAlipay() {
-        UIApplication.shared.open(DeveloperSupport.alipay) { [weak self] opened in
+    private func openWeChat() {
+        guard let url = URL(string: "weixin://") else { return }
+        UIApplication.shared.open(url) { [weak self] opened in
             guard !opened else { return }
             DispatchQueue.main.async {
-                self?.showNotice(CWL("未能打开支付宝"), CWL("请稍后重试，也可以使用支付宝扫描上方收款码。"))
+                self?.showNotice(CWL("未能打开微信"), CWL("请稍后重试，也可以轻点收款码查看并从相册中选择。"))
             }
         }
     }
 
-    private func saveQRCode() {
-        guard !savingQRCode, let image = UIImage(named: "support-wechat.png") else { return }
-        savingQRCode = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { savingQRCode = false }
-            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-            guard status == .authorized || status == .limited else {
-                let prompt = UIAlertController(title: CWL("需要保存照片的权限"),
-                    message: CWL("请在系统设置中允许 CarWithin 添加照片，然后重试。"), preferredStyle: .alert)
-                prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-                prompt.addAction(UIAlertAction(title: CWL("打开设置"), style: .default) { _ in
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                })
-                present(prompt, animated: true)
-                return
-            }
-            do {
-                try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.creationRequestForAsset(from: image) }
-                showNotice(CWL("已保存到相册"), CWL("可在微信「扫一扫」中从相册选择这张赞赏码。"))
-            } catch {
-                showNotice(CWL("保存失败"), CWL("请稍后重试，或检查相册权限及可用存储空间。"))
+    private func openAlipay(_ url: URL, recipient: String) {
+        UIApplication.shared.open(url) { [weak self] opened in
+            guard !opened else { return }
+            DispatchQueue.main.async {
+                self?.showNotice(CWL("未能打开支付宝"), CWL("请稍后重试，也可以轻点 {1} 的收款码查看并从相册中选择。", [recipient]))
             }
         }
     }
