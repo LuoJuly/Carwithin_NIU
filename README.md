@@ -18,8 +18,8 @@
 
 | 工作流 | 内容与用途 |
 | --- | --- |
-| [iPhone IPA](https://github.com/LuoJuly/Carwithin-NIU/actions/workflows/build-ipa.yml) | `CarWithin-NIU-unsigned-ipa` 包含未签名的 Release IPA。需要自行签名安装。本机 CarPlay 认证还需要合法授权的 MFi 身份，CI 不包含身份材料。 |
-| [Android Release](https://github.com/LuoJuly/Carwithin-NIU/actions/workflows/build-apk.yml) | `CarWithin-NIU-release-apk` 包含供自行签名的 `release-unsigned.apk` 和可直接试装的 `release-test-signed.apk`。两者均由同一次 Release 构建生成。 |
+| [iPhone IPA](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | `CarWithin-NIU-unsigned-ipa` 包含未签名的 Release IPA。需要自行签名安装。本机 CarPlay 认证还需要合法授权的 MFi 身份，CI 不包含身份材料。 |
+| [Android Release](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-apk.yml) | `CarWithin-NIU-release-apk` 包含供自行签名的 `release-unsigned.apk` 和可直接试装的 `release-test-signed.apk`。两者均由同一次 Release 构建生成。 |
 
 Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用其他密钥签名的同包名应用。需要长期覆盖升级时，请对未签名包使用自己保管的固定密钥。
 
