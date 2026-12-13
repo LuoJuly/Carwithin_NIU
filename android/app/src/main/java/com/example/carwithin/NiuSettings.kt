@@ -73,7 +73,6 @@ internal object NiuResolutionRules {
             return "宽度和高度需在 240–1920 之间（480×192 除外）。"
         }
         if (width.toLong() * height > NIU_MAX_AREA) return "画面面积不能超过 1920×1080。"
-        if (maxOf(width, height) > minOf(width, height) * 3) return "长宽比不能超过 3:1。"
         return null
     }
 

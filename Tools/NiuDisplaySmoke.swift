@@ -90,9 +90,12 @@ struct NiuDisplaySmoke {
             precondition(!NiuResolution.valid(width: width, height: height), "\(width)×\(height) should be rejected")
             precondition(NiuResolution.validationMessage(width: width, height: height) != nil)
         }
-        // Exactly 3:1 is allowed; 3:1 plus one even pixel on the long side is not.
+        // Wide and tall dashboards are allowed; pixel, even-size and area bounds still apply.
         precondition(NiuResolution.valid(width: 240, height: 720))
-        precondition(!NiuResolution.valid(width: 240, height: 722))
+        precondition(NiuResolution.valid(width: 240, height: 722))
+        precondition(NiuResolution.valid(width: 722, height: 240))
+        precondition(NiuResolution.valid(width: 1920, height: 240))
+        precondition(NiuResolution.valid(width: 240, height: 1920))
         // Area boundary: 1920×1080 passes, one more row does not.
         precondition(NiuResolution.valid(width: 1920, height: 1080))
         precondition(!NiuResolution.valid(width: 1920, height: 1082))

@@ -4275,7 +4275,7 @@ extension ReceiverViewController {
                 SettingsSection(CWL("标准预设（一键套用）"), footer: CWL("顺序按 Android 5.20.8 的选择逻辑：2024 NXT Hyper 5 寸先试 800×336，无效再试 800×480。点选会套用 60 FPS、固定 6 Mbps，并把分片格式重置为默认倒计数；关键帧、SPS 声明和校验是独立设置，不会被预设改动。四个尺寸默认全屏。这些机型均未实车验证，也不代表仪表会自动识别尺寸。修改后下次启动 CarPlay 生效。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(CWL("更多尺寸"), footer: CWL("720×432 / 640×384 按自定义尺寸处理：独立边距和编码设置，默认全屏。仅协议可发送，未验证具体仪表。"), sizeRows),
                 SettingsSection(CWL("其他自定义尺寸"), footer: CWL("以下只说明 TCP 11119 / H.264 协议能发送这些尺寸，没有验证过具体仪表；仪表可能不缩放、裁切或拒收。480×272 仪表对应的视频尺寸是上方的 480×192。"), experimentalRows),
-                SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080，长宽比不超过 3:1。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。"), [custom])
+                SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。"), [custom])
             ]
         }
     }
@@ -4284,7 +4284,7 @@ extension ReceiverViewController {
         guard !running else { return }
         let current = NiuVideoSettings.load().resolution
         let alert = UIAlertController(title: CWL("自定义分辨率"),
-            message: CWL("输入仪表画面宽度和高度：偶数、240–1920（官方 480×192 例外）、面积不超过 1920×1080、长宽比不超过 3:1。「保存」会在输入有效后可用。未验证尺寸只保证协议能发送。"),
+            message: CWL("输入仪表画面宽度和高度：偶数、240–1920（官方 480×192 例外）、面积不超过 1920×1080。「保存」会在输入有效后可用。未验证尺寸只保证协议能发送。"),
             preferredStyle: .alert)
         let confirm = UIAlertAction(title: CWL("保存"), style: .default) { [weak self, weak alert] _ in
             guard let self, !self.running else { return }

@@ -169,7 +169,7 @@ internal fun NiuSettingsDialog(
                         onClick = { useSize(width, height) },
                     )
                 }
-                Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080，长宽比 ≤ 3:1；480×192 例外）",
+                Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080；480×192 例外）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

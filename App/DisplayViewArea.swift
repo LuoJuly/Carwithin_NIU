@@ -140,7 +140,6 @@ struct NiuResolution: Equatable, Sendable {
             return CWL("宽度和高度需在 240–1920 之间（480×192 除外）。")
         }
         guard width * height <= maximumArea else { return CWL("画面面积不能超过 1920×1080。") }
-        guard max(width, height) <= min(width, height) * 3 else { return CWL("长宽比不能超过 3:1。") }
         return nil
     }
 
