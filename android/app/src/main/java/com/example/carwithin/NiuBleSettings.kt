@@ -54,11 +54,12 @@ internal data class NiuBleSettings(
         jpeg: ByteArray,
         quality: Int,
         detectedVersion: Int?,
+        localProfileVersion: Int? = null,
     ): NiuBleImageSummary = niuBleImageSummary(
         jpeg = jpeg,
         quality = quality,
         mtu = mtu,
-        protocolVersion = effectiveProtocolVersion(detectedVersion),
+        protocolVersion = niuBlePreviewVersion(this, detectedVersion, localProfileVersion).version,
         width = imageWidth,
         height = imageHeight,
         minBytes = minImageBytes,

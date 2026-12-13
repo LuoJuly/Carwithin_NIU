@@ -142,6 +142,7 @@ internal fun niuBleSampleRouteJpeg(
 internal fun NiuBleImagePreviewDialog(
     settings: NiuBleSettings,
     detectedProtocolVersion: Int?,
+    localProfileVersion: Int?,
     onDismiss: () -> Unit,
 ) {
     val firstJpeg = remember(settings.imageWidth, settings.imageHeight, settings.firstQuality) {
@@ -157,14 +158,20 @@ internal fun NiuBleImagePreviewDialog(
     var firstFrame by remember { mutableStateOf(true) }
     val jpeg = if (firstFrame) firstJpeg else subsequentJpeg
     val quality = if (firstFrame) settings.firstQuality else settings.subsequentQuality
-    val summary = remember(firstFrame, settings, detectedProtocolVersion) {
-        settings.imageSummary(jpeg, quality, detectedProtocolVersion)
+    val summary = remember(firstFrame, settings, detectedProtocolVersion, localProfileVersion) {
+        settings.imageSummary(jpeg, quality, detectedProtocolVersion, localProfileVersion)
     }
-    val effectiveVersion = settings.effectiveProtocolVersion(detectedProtocolVersion)
-    val versionLabel = when {
-        settings.protocolVersion != 0 -> "手动覆盖 v${settings.protocolVersion}（仅估算）"
-        detectedProtocolVersion != null -> "BLE 检测 v$detectedProtocolVersion（按服务推断）"
-        else -> "自动：未检测到小牛服务，示例假设 v$effectiveVersion"
+    val effectivePreview = niuBlePreviewVersion(
+        settings,
+        detectedProtocolVersion,
+        localProfileVersion,
+    )
+    val effectiveVersion = effectivePreview.version
+    val versionLabel = when (effectivePreview.source) {
+        NiuBleVersionSource.MANUAL -> "手动覆盖 v$effectiveVersion（仅估算）"
+        NiuBleVersionSource.LIVE -> "BLE 检测 v$effectiveVersion（按服务推断）"
+        NiuBleVersionSource.LOCAL_PROFILE -> "本地档案 v$effectiveVersion（未授权，按保存记录）"
+        NiuBleVersionSource.EXAMPLE -> "未检测且无本地档案，示例假设 v$effectiveVersion"
     }
     val calculatedBudget = niuBlePayloadBudget(settings.mtu, effectiveVersion)
     val payloadLabel = if (settings.payloadLimit > 0) {
@@ -283,7 +290,7 @@ internal fun NiuBleImagePreviewDialog(
                         if (transferBusy) return@OutlinedButton
                         transferBusy = true
                         transferStatus = "文件传输 · 仅本地回环：正在传输 ${jpeg.size} 字节…"
-                        val transferVersion = settings.effectiveProtocolVersion(detectedProtocolVersion)
+                        val transferVersion = effectiveVersion
                         scope.launch {
                             val outcome = withContext(Dispatchers.Default) {
                                 val loopback = NiuBleLocalLoopbackSession(

@@ -128,7 +128,7 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "自动优先使用已检测的小牛服务版本；未检测时预览按示例 21。手动版本与手动载荷上限只影响估算，不会修改 GATT 检测、真实 MTU 或车辆协议。分片有效载荷上限为 0 时自动取协议预算；手动值不会因切换版本被覆盖，实际取手动值与协议预算的较小值。",
+                    "估算版本优先级：手动版本 > 实时检测 > 离线本地档案 > 示例 21。本地档案只会在没有已连接或正在连接的设备时用于离线预览/回环；实时连接期间不读取缓存版本。手动版本与手动载荷上限只影响估算，不会修改 GATT 检测、真实 MTU 或车辆协议。分片有效载荷上限为 0 时自动取协议预算；手动值不会因切换版本被覆盖，实际取手动值与协议预算的较小值。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

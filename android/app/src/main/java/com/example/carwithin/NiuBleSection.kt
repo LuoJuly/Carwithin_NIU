@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +58,10 @@ internal fun NiuBleSection() {
     var previewOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
+    var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
+    var capabilityDraft by remember(localProfile) {
+        mutableStateOf(localProfile?.capability ?: NiuBleLocalCapability.UNKNOWN)
+    }
     var pendingPermission by remember { mutableStateOf<NiuBlePermissionRequest?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -111,6 +116,21 @@ internal fun NiuBleSection() {
         }
     }
 
+    val connectedDigest = state.connectedAddress?.let(::niuBleDeviceDigest)
+    val connectingDigest = state.connectingAddress?.let(::niuBleDeviceDigest)
+    val connectionInProgress = state.connectedAddress != null || state.connectingAddress != null
+    val localVersionForPreview = niuBleCachedVersionForOfflinePreview(
+        localProfile,
+        connectionInProgress,
+    )
+    val candidateMatch = niuBlePrimaryCompleteMatch(
+        state.protocolMatches,
+        state.detectedProtocolVersion,
+    )
+    val rememberDigest = state.connectedAddress
+        ?.takeIf { candidateMatch != null }
+        ?.let(::niuBleDeviceDigest)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -138,7 +158,11 @@ internal fun NiuBleSection() {
     }
 
     if (previewOpen) {
-        NiuBleImagePreviewDialog(settings, state.detectedProtocolVersion) { previewOpen = false }
+        NiuBleImagePreviewDialog(
+            settings,
+            state.detectedProtocolVersion,
+            localVersionForPreview,
+        ) { previewOpen = false }
     }
 
     if (settingsOpen) {
@@ -169,6 +193,162 @@ internal fun NiuBleSection() {
             ) {
                 Text(
                     NIU_BLE_WARNING,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "本地仪表",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "只在本机保存 GATT 连接摘要和协议推断；不保存授权或就绪状态，也不代表业务会话或投屏可用。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (localProfile == null) {
+                    Text(
+                        "未保存本地仪表。连接并识别小牛服务、配套特征齐全后可显式记住当前设备。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val profile = localProfile!!
+                    Text(
+                        "已记住 GATT 设备（未授权） · 摘要 ${profile.maskedDigest}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "协议 v${profile.protocolVersion}（按服务推断） · 能力：${profile.capability.title}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val warning = when {
+                        state.connectedAddress == null -> null
+                        connectedDigest != profile.digest ->
+                            "当前连接的设备不是本地档案；本次不会复用档案版本或能力。"
+                        state.services.isEmpty() -> "正在重新校验当前设备的服务与特征…"
+                        else -> {
+                            val savedMatch = state.protocolMatches.firstOrNull {
+                                it.protocolVersion == profile.protocolVersion
+                            }
+                            when {
+                                state.detectedProtocolVersion != null &&
+                                    state.detectedProtocolVersion != profile.protocolVersion ->
+                                    "当前优先协议版本 v${state.detectedProtocolVersion} 与档案 v${profile.protocolVersion} 不一致；请重新保存或忘记。"
+                                savedMatch == null ->
+                                    "当前设备未发现档案中的协议版本 ${profile.protocolVersion}；档案已过期，请重新保存或忘记。"
+                                savedMatch.hasBothCharacteristics != true ->
+                                    "当前设备的配套特征不完整；本地档案不视为可用，请重新保存或忘记。"
+                                else ->
+                                    "当前设备与本地档案匹配；仍需每次重新发现服务，且不代表授权、业务就绪或投屏可用。"
+                            }
+                        }
+                    }
+                    warning?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    val canEditSavedProfile = niuBleCanEditLocalCapability(
+                        profile,
+                        connectedDigest,
+                        connectingDigest,
+                    )
+                    if (canEditSavedProfile) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = capabilityDraft == NiuBleLocalCapability.UNKNOWN,
+                                onClick = { capabilityDraft = NiuBleLocalCapability.UNKNOWN },
+                                label = { Text(NiuBleLocalCapability.UNKNOWN.title) },
+                            )
+                            FilterChip(
+                                selected = capabilityDraft == NiuBleLocalCapability.WIFI_MIRROR,
+                                onClick = { capabilityDraft = NiuBleLocalCapability.WIFI_MIRROR },
+                                label = { Text(NiuBleLocalCapability.WIFI_MIRROR.title) },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = capabilityDraft == NiuBleLocalCapability.BLE_IMAGE,
+                                onClick = { capabilityDraft = NiuBleLocalCapability.BLE_IMAGE },
+                                label = { Text(NiuBleLocalCapability.BLE_IMAGE.title) },
+                            )
+                            FilterChip(
+                                selected = capabilityDraft == NiuBleLocalCapability.BLE_DIRECTION,
+                                onClick = { capabilityDraft = NiuBleLocalCapability.BLE_DIRECTION },
+                                label = { Text(NiuBleLocalCapability.BLE_DIRECTION.title) },
+                            )
+                        }
+                        Text(
+                            capabilityDraft.guidance,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            enabled = capabilityDraft != profile.capability,
+                            onClick = {
+                                val updated = profile.copy(capability = capabilityDraft)
+                                NiuBleLocalProfileStore.save(context, updated)
+                                localProfile = NiuBleLocalProfileStore.load(context)
+                            },
+                        ) {
+                            Text("保存本地能力")
+                        }
+                    } else {
+                        Text(
+                            "当前连接或正在连接的是另一台设备；先记住或替换当前仪表后才能修改本地能力。仍可忘记已保存档案。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                if (state.connectedAddress != null) {
+                    val completeMatch = candidateMatch
+                    val candidateDigest = rememberDigest
+                    if (completeMatch != null && candidateDigest != null) {
+                        val matchVersion = completeMatch.protocolVersion
+                        val rememberLabel = when {
+                            localProfile == null -> "记住当前仪表"
+                            localProfile?.digest == candidateDigest -> "更新当前仪表"
+                            else -> "替换并记住当前仪表"
+                        }
+                        OutlinedButton(onClick = {
+                            val capability = localProfile
+                                ?.takeIf { it.digest == candidateDigest }
+                                ?.capability ?: NiuBleLocalCapability.UNKNOWN
+                            NiuBleLocalProfileStore.save(
+                                context,
+                                NiuBleLocalProfile(candidateDigest, matchVersion, capability),
+                            )
+                            localProfile = NiuBleLocalProfileStore.load(context)
+                        }) {
+                            Text(rememberLabel)
+                        }
+                    } else {
+                        Text(
+                            "当前连接尚未完成主协议的小牛服务与配套特征校验，暂不能记住。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (localProfile != null) {
+                    TextButton(onClick = {
+                        NiuBleLocalProfileStore.clear(context)
+                        localProfile = null
+                        capabilityDraft = NiuBleLocalCapability.UNKNOWN
+                    }) {
+                        Text("忘记仪表")
+                    }
+                }
+                Text(
+                    "重新扫描后点按标有“已记住 · 点按重连”的同一设备；同名设备不会匹配，也不会自动连接。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -241,9 +421,14 @@ internal fun NiuBleSection() {
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    state.devices.forEach { device ->
+                    state.devices
+                        .sortedBy { device ->
+                            if (localProfile?.digest == niuBleDeviceDigest(device.address)) 0 else 1
+                        }
+                        .forEach { device ->
                         val connected = state.connectedAddress.equals(device.address, ignoreCase = true)
                         val connecting = state.connectingAddress.equals(device.address, ignoreCase = true)
+                        val remembered = localProfile?.digest == niuBleDeviceDigest(device.address)
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -266,6 +451,13 @@ internal fun NiuBleSection() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontFamily = FontFamily.Monospace,
                                 )
+                                if (remembered) {
+                                    Text(
+                                        "已记住 · 点按重连",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                             TextButton(
                                 onClick = { requestConnect(device.address) },

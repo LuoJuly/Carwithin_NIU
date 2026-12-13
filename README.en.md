@@ -60,7 +60,9 @@ Open Bluetooth settings (蓝牙参数) without scanning. All 16 fields are indep
 | Image | Width, height, first and subsequent JPEG quality, minimum file size, low and high speed intervals, busy timeout | Local preview and timing estimates |
 | Transfer | Protocol version, MTU, payload limit, fragments per acknowledgement | Fragment and acknowledgement estimates |
 
-The preview defaults to a 345×255 JPEG. Automatic mode uses version 21 as an example if no version was detected. Preview overrides leave the actual MTU and device protocol unchanged. The app has no authorized vehicle session for sending Bluetooth images. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [APK findings](docs/小牛GO投屏与仪表适配.md) in Chinese.
+**Local dashboard profile (source builds)**. Once the app detects a NIU service and both matching characteristics, tap 记住当前仪表 to remember it. On the next scan, tap the marked device to reconnect. The phone stores one profile with a hashed local device identifier, the inferred version and a navigation preference. The preference only changes guidance. Replace the profile when switching dashboards or tap 忘记仪表 to clear it.
+
+The preview defaults to a 345×255 JPEG. A manual version overrides automatic selection. Auto uses live detection and can use the saved version while disconnected. Version 21 is the fallback example. Preview overrides leave the actual MTU and device protocol unchanged. The app has no authorized vehicle session for sending Bluetooth images. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [APK findings](docs/小牛GO投屏与仪表适配.md) in Chinese.
 
 In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only. The vehicle screen shows GATT discovery status separately.
 
