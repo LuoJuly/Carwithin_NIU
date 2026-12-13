@@ -174,6 +174,15 @@ final class NiuConnection implements AutoCloseable {
         handleReply(reply);
     }
 
+    /** Test-only strict ACK injection with an explicit absolute deadline. */
+    void handleStrictAckForTest(NiuProtocol.Reply reply, long deadlineNanos) {
+        lastStartSentNanos = System.nanoTime();
+        startSent = true;
+        awaitingAck = true;
+        ackDeadlineNanos = deadlineNanos;
+        handleReply(reply);
+    }
+
     /**
      * Periodic liveness check used by the sender loop even when no video frames flow.
      * An expired heartbeat timeout closes the socket, which also aborts a blocking read.
@@ -303,6 +312,12 @@ final class NiuConnection implements AutoCloseable {
                 logReply(reply, "重复确认，已忽略", lastStartSentNanos);
                 return;
             }
+            // Only a reply inside the strict START window may complete it. A late packet must
+            // never latch success or refresh liveness; the await loop owns the timeout.
+            if (strict && (!awaitingAck || now - ackDeadlineNanos >= 0)) {
+                logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
+                return;
+            }
             if (reply.payload.length != 1) {
                 logReply(reply, "确认载荷无效", lastStartSentNanos);
                 if (awaitingAck) rejectStrict("小牛仪表导航确认载荷无效");
@@ -334,11 +349,12 @@ final class NiuConnection implements AutoCloseable {
             return;
         }
         if (reply.isHeartbeat()) {
-            if (reply.tailValid && (reply.checksumValid || reply.isVendorHeartbeatException())) {
+            if (reply.totalLength == 14 && reply.tailValid &&
+                (reply.checksumValid || reply.isVendorHeartbeatException())) {
                 lastValidActivityNanos = now;
                 logReply(reply, "心跳" + (reply.checksumValid ? "" : "（厂商校验例外）"), lastHeartbeatSentNanos);
             } else {
-                logReply(reply, "心跳 CRC/尾部异常，已忽略", lastHeartbeatSentNanos);
+                logReply(reply, "心跳 CRC/尾部/长度异常，已忽略", lastHeartbeatSentNanos);
             }
             return;
         }

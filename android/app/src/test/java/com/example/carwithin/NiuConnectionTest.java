@@ -31,6 +31,25 @@ public class NiuConnectionTest {
         assertFalse("pre-start ACK must not complete the strict start", connection.ackReceivedForTest());
     }
 
+    @Test public void ackAfterStrictDeadlineCannotGrantOrRefresh() {
+        NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);
+        NiuProtocol.Reply ack = new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0x00}, true, true, 11);
+        connection.handleStrictAckForTest(ack, System.nanoTime() - 1);
+        assertFalse("ACK beyond the deadline must not latch", connection.ackReceivedForTest());
+    }
+
+    @Test public void initialStrictAckStaysLatchedAgainstLateRefusal() {
+        NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);
+        NiuProtocol.Reply ack = new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0x00}, true, true, 11);
+        connection.handleStrictAckForTest(ack, System.nanoTime() + 1_000_000_000L);
+        assertTrue(connection.ackReceivedForTest());
+        connection.handleReplyForTest(new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0x02}, true, true, 11));
+        assertTrue("late refusal must not clear the accepted ACK", connection.ackReceivedForTest());
+    }
+
     @Test public void strictStartSendsOnlyStartAndAcceptsStatusZeroAck() throws Exception {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);

@@ -94,9 +94,9 @@ internal object AndroidUpdates {
     // Android releases use monotonically increasing version tags. Never hide a failed
     // latest manifest behind a successful check of an older release.
     internal fun inspectWith(fetch: (String, Int) -> String): Check? {
-        val newest = candidates(fetch = fetch).maxWithOrNull(
+        val newest = candidates(fetch).maxWithOrNull(
             compareBy<Candidate> { part(it, 0) }.thenBy { part(it, 1) }.thenBy { part(it, 2) }
-                .thenBy { it.release.tag }
+                .thenBy { niuSuffix(it) }.thenBy { it.published }
         ) ?: return null
         // A present manifest must validate; only a genuinely absent manifest falls back to GitHub.
         return Check(newest.release, if (newest.release.hasManifest) metadata(newest, fetch) else null)
@@ -105,14 +105,17 @@ internal object AndroidUpdates {
     private fun part(candidate: Candidate, index: Int): Int =
         androidVersion(candidate.release.tag)?.split('.')?.getOrNull(index)?.toIntOrNull() ?: 0
 
-    private fun candidates(includeLegacy: Boolean = false, fetch: (String, Int) -> String = ::read): List<Candidate> {
+    /** Fork builds share a numeric base, so compare {@code -niu.N} numerically instead of lexically. */
+    private fun niuSuffix(candidate: Candidate): Int =
+        candidate.release.tag.substringAfter("-niu.", "0").toIntOrNull() ?: 0
+
+    private fun candidates(fetch: (String, Int) -> String = ::read): List<Candidate> {
         val result = mutableListOf<Candidate>()
         for (page in 1..5) {
             val values = JSONArray(fetch("$API?per_page=30&page=$page", 4 * 1024 * 1024))
             for (index in 0 until values.length()) {
                 candidate(values.getJSONObject(index))?.let(result::add)
             }
-            if (includeLegacy && result.isNotEmpty()) break
             if (values.length() < 30) break
         }
         return result.sortedByDescending { it.published }
