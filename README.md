@@ -302,6 +302,7 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 - 感谢 **xmz**（GitHub: [xmz28](https://github.com/xmz28)）开源 **CarWithin**。本项目的本机 CarPlay 接收、输出框架、工程结构与大量基础能力都来自该项目；没有原作者的工作，就没有这个修改版。
 - 感谢 [DestroyerNo18](https://github.com/DestroyerNo18) 开源 [Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)。本项目的小牛 Wi-Fi 投屏基于其为 NX 风速 Pro 5 寸仪表实现的 TCP 11119 视频传输方案，并参考了其公开的协议分析和实车测试记录。
 - 感谢 [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) 提供时间戳和字节偏移分片的实现参考。
+- 感谢 [riczs2022](https://github.com/riczs2022) 分享 [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) 的适配源码和测试记录，为分析小牛仪表的导航启动应答、心跳兼容性和视频分片格式提供了参考。
 - 感谢 CarWithin 的所有贡献者与提交 issue / 测试反馈的机友。
 
 ## 许可证
