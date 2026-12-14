@@ -63,7 +63,7 @@ jobs:
           set -euo pipefail
           cd android
           set +e
-          bash ./gradlew --no-configuration-cache --console=plain --max-workers=2 \
+          bash ./gradlew --no-configuration-cache --console=plain --max-workers=2 --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
           gradle_status="${PIPESTATUS[0]}"
@@ -75,6 +75,9 @@ jobs:
               first_error="see the Gradle log above"
             fi
             echo "::error::Gradle build failed: $first_error"
+            echo "----- Gradle log tail -----"
+            tail -n 150 "$RUNNER_TEMP/gradle.log" || true
+            echo "----- End Gradle log tail -----"
             exit "$gradle_status"
           fi
 
