@@ -42,6 +42,12 @@ final class NinebotOutput {
         return false
     }
 
+    typealias DecoderFactory = (Data, @escaping (CVPixelBuffer) -> Void, @escaping (Error) -> Void) throws -> TailingH264Decoder
+    private let makeDecoder: DecoderFactory
+    init(makeDecoder: @escaping DecoderFactory = TailingH264Decoder.init(configuration:output:failure:)) {
+        self.makeDecoder = makeDecoder
+    }
+
     private let queue = DispatchQueue(label: "CarWithin.ninebot", qos: .userInitiated)
     private var session: Session?
 
@@ -60,7 +66,7 @@ final class NinebotOutput {
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void,
                currentWiFiAddress: (() -> String?)? = nil, waitsForNavigationAfterLoss: Bool = false, requestNavigation: (() -> Void)? = nil, onTransportRecovered: ((String) -> Void)? = nil) {
         stop()
-        let next = Session(queue: queue, mode: mode, targetAddress: targetAddress, onState: onState, onLog: onLog,
+        let next = Session(queue: queue, makeDecoder: makeDecoder, mode: mode, targetAddress: targetAddress, onState: onState, onLog: onLog,
                            requestKeyframe: requestKeyframe, currentWiFiAddress: currentWiFiAddress,
                            waitsForNavigationAfterLoss: waitsForNavigationAfterLoss, requestNavigation: requestNavigation,
                            onTransportRecovered: onTransportRecovered)
@@ -91,6 +97,7 @@ final class NinebotOutput {
 
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
+        let makeDecoder: DecoderFactory
         let mode: Mode
         var sevenInch: Bool { mode == .sevenInch }
         var usesJPEG: Bool { mode == .fourThreeInch }
@@ -137,6 +144,8 @@ final class NinebotOutput {
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
+        private var decoderRetry: DispatchWorkItem?
+        private var pendingIDR: (data: Data, inputTime: TimeInterval?, missedPicture: Bool)?
         private var latest: CVPixelBuffer?
         private let canvas = InstrumentVideoCanvas()
         private var fresh = false
@@ -159,11 +168,12 @@ final class NinebotOutput {
             scheduleFreshJPEG()
         }
 
-        init(queue: DispatchQueue, mode: Mode, targetAddress: String,
+        init(queue: DispatchQueue, makeDecoder: @escaping DecoderFactory, mode: Mode, targetAddress: String,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, currentWiFiAddress: (() -> String?)?,
              waitsForNavigationAfterLoss: Bool, requestNavigation: (() -> Void)?, onTransportRecovered: ((String) -> Void)?) {
             self.queue = queue
+            self.makeDecoder = makeDecoder
             self.mode = mode
             self.targetAddress = targetAddress
             self.currentWiFiAddress = currentWiFiAddress
@@ -324,22 +334,27 @@ final class NinebotOutput {
                 var picture: [Data] = []
                 for unit in try AnnexB.units(in: data) {
                     if VideoCodec.h264.parameterSet(unit) != nil {
-                        if parameters.absorb(unit) { waitingForIDR = true }
+                        if parameters.absorb(unit) {
+                            waitingForIDR = true
+                            pendingIDR = nil
+                        }
                     } else { picture.append(unit) }
                 }
-                if waitingForIDR {
-                    // Throttle rebuilds while VideoToolbox is unavailable during a lock transition.
-                    guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
-                    guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
-                        requestKeyframe()
-                        return
+                if decoderRetry != nil {
+                    if keyframe, parameters.isComplete, picture.contains(where: VideoCodec.h264.isRandomAccess) {
+                        pendingIDR = (data, inputTime, false)
+                    } else if picture.contains(where: { (1...5).contains(VideoCodec.h264.nalType($0) ?? 0) }) {
+                        pendingIDR?.missedPicture = true
                     }
+                    return
+                }
+                if waitingForIDR {
+                    guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
                     decoder?.invalidate()
-                    decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
-                        output: { [weak self] image in
+                    decoder = try makeDecoder(parameters.decoderConfigurationRecord(), { [weak self] image in
                             guard let self else { return }
                             self.lock.withLock { self.decoded = image }
-                        }, failure: { [weak self] error in
+                        }, { [weak self] error in
                             guard let self else { return }
                             self.lock.withLock { self.decodeError = error }
                         })
@@ -366,8 +381,33 @@ final class NinebotOutput {
                 lock.withLock { decoded = nil; decodeError = nil }
                 waitingForIDR = true
                 logCodecFailure(CWL("解码"), error)
-                requestKeyframe()
+                scheduleDecoderRetry()
             }
+        }
+
+        // Keep one starting picture while VideoToolbox settles after an interruption.
+        // A stationary map may supply a single IDR and then no more video.
+        private func scheduleDecoderRetry() {
+            guard decoderRetry == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.decoderRetry = nil
+                let pending = self.pendingIDR
+                self.pendingIDR = nil
+                guard self.lock.withLock({ !self.cancelled && self.acceptingFrames }) else { return }
+                if let pending {
+                    self.decode(pending.data, keyframe: true, inputTime: pending.inputTime)
+                }
+                // Displaying the saved IDR is safe. Subsequent deltas need an unbroken chain.
+                let needsAnotherKeyframe = self.waitingForIDR || (pending?.missedPicture ?? true)
+                if needsAnotherKeyframe, self.decoderRetry == nil {
+                    self.waitingForIDR = true
+                    self.requestKeyframe()
+                }
+            }
+            decoderRetry = work
+            queue.asyncAfter(deadline: .now() + 0.5, execute: work)
+            requestKeyframe()
         }
 
         private func tick() {
@@ -687,6 +727,9 @@ final class NinebotOutput {
                 acceptingFrames = false
                 return wasOpen
             }) else { return }
+            decoderRetry?.cancel()
+            decoderRetry = nil
+            pendingIDR = nil
             timer?.cancel()
             timer = nil
             if usesJPEG {

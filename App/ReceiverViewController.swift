@@ -456,10 +456,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case niu = 63
         case cfmoto450MT = 64, cfmoto450NK = 65, cfmoto675NK = 66, cfmoto800NKAdvanced = 67
         case nwt150Pro2025 = 68
+        case storr500 = 69, vogeDS625X = 70
+        case wuyangNWF150 = 71
         case carLinkDirect = 201
         case declaredProtocol = 202
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .niu, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .niu, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150, .storr500, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS625X, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -523,6 +525,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .cfmoto700MT: return .cfmoto700MT
             case .cfmoto800MT: return .cfmoto800MT
             case .cfmoto800MTX: return .cfmoto800MTX
+            case .wuyangNWF150: return .wuyangNWF150
+            case .storr500: return .storr500
+            case .vogeDS625X: return .vogeDS625X
             case .cfmoto450MT: return .cfmoto450MT
             case .cfmoto450NK: return .cfmoto450NK
             case .cfmoto675NK: return .cfmoto675NK
@@ -1221,6 +1226,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
+        receiver.onStartupMilestone = { [weak self] in self?.sameDevice.noteStartupMilestone($0) }
         receiver.onControlVerified = { [weak self] in self?.sameDevice.didVerifyControl() }
         receiver.onFirstBrowserVideo = { [weak self] in
             guard let self, self.running, self.outputMode == .browser, self.browserBackgroundRecovery != .ready else { return }
@@ -1485,11 +1491,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(airPlayAudioRouteChanged),
             name: AVAudioSession.routeChangeNotification, object: nil)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.logInstrumentFootprint()
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
     }
     deinit {
+        updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
@@ -2517,6 +2525,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 instrumentSourceRecovery = nil
             }
             configureDisplay(&config)
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if #unavailable(iOS 17.0) { config.tracksLocalOpeningPicture = true }
+            #endif
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
                 stopVehicleProjection()
                 log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
@@ -3275,10 +3286,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stop()
         }
     }
+    private func logInstrumentFootprint() {
+        guard running, isZeehoAutoStartOutput, let mib = ProjectionMemory.footprintMiB() else { return }
+        log("\(outputMode.title) · 进程物理内存 \(mib) MiB · 前台=\(UIApplication.shared.applicationState == .active)")
+    }
+
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         guard running else { return }
         let state = UIApplication.shared.applicationState
+        logInstrumentFootprint()
+        if isZeehoAutoStartOutput { receiver.discardZeehoRenderCaches() }
         log("iOS 内存警告 · 投屏运行中 · 前台=\(state == .active)")
     }
 
@@ -3310,11 +3328,12 @@ extension ReceiverViewController {
             (CWL("极核"), [.zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3]),
             (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .cfmoto500SR]),
             (CWL("首驱"), [.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]),
-            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025]),
+            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150]),
+            (CWL("高金"), [.storr500]),
             (CWL("赛科龙"), [.zongshenRT150E]),
             (CWL("豪爵"), [.ufr150vvl]),
             (CWL("张雪"), [.zxmoto820r, .zxmoto25, .zxmoto26]),
-            (CWL("贝纳利"), [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK]), (CWL("无极"), [.vogeDS800X, .vogeSR150C, .voge250RR]),
+            (CWL("贝纳利"), [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK]), (CWL("无极"), [.vogeDS625X, .vogeDS800X, .vogeSR150C, .voge250RR]),
             (CWL("升仕"), [.zontes150D, .zontes368E, .zontes368G, .zontes703RR]),
             (CWL("钱江"), [.qjSRT550, .qjSaisai450, .qjSaisai600RS]),
             (CWL("凯越"), [.kove625X, .kove650, .kove450Rally, .kove450R, .kove450RR, .kove450RRManIsland2, .kove450RRHighPerf, .kove800X, .kove800XEasyConn, .kove800XTravel24, .kove800XHard]),
@@ -3966,6 +3985,47 @@ extension ReceiverViewController {
         controller.title = CWL("九号蓝牙日志")
         controller.navigationItem.largeTitleDisplayMode = .never
         return controller
+    }
+
+    private func scanZeehoDashes() {
+        guard !running, !waitingForNetwork, let presenter = settingsNavigation?.topViewController else { return }
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            alert(CWL("未连接 Wi-Fi"), CWL("请先连接仪表 Wi-Fi。"))
+            return
+        }
+        let mode = outputMode
+        updateZeehoStatus(CWL("正在通过 Bonjour 扫描仪表…"))
+        ZeehoDiscovery.shared.start(timeout: 4) { [weak self, weak presenter] results in
+            guard let self, let presenter, self.settingsNavigation?.topViewController === presenter,
+                  presenter.presentedViewController == nil, presenter.viewIfLoaded?.window != nil,
+                  !self.running, !self.waitingForNetwork, self.outputMode == mode else { return }
+            guard ReceiverConfiguration.wifiIPv4Address() == local else {
+                self.updateZeehoStatus(CWL("网络已变化，请重新扫描。"))
+                return
+            }
+            let dashes = TailingDiscovery.localDashes(results, localIP: local, port: TailingPorts.ios.announcement)
+            self.updateZeehoStatus(dashes.isEmpty ? CWL("未发现仪表，请确认已连接仪表 Wi-Fi。") : CWL("扫描完成"))
+            guard !dashes.isEmpty else { return }
+            let sheet = UIAlertController(title: CWL("选择仪表"), message: CWL("选择后将使用固定地址。"), preferredStyle: .actionSheet)
+            for dash in dashes {
+                sheet.addAction(UIAlertAction(title: "\(dash.serviceName)  \(dash.summary)", style: .default) { [weak self] _ in
+                    guard let self, !self.running, !self.waitingForNetwork, self.outputMode == mode,
+                          ReceiverConfiguration.wifiIPv4Address() == local else { return }
+                    self.activeZeehoAddressField.text = dash.host
+                    self.saveHeadUnitOutput()
+                    let toggle = mode == .zeehoSEPlus ? self.zeehoSEPlusAutomaticSwitch : self.zeeho62AutomaticSwitch
+                    toggle.setOn(false, animated: true)
+                    self.updateZeehoStatus(CWL("已选择仪表 ") + dash.host)
+                    self.zeehoAutomaticAddressChanged()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+            }
+            presenter.present(sheet, animated: true)
+        }
     }
 
     private func alert(_ title: String, _ message: String) {
@@ -5888,6 +5948,16 @@ extension ReceiverViewController {
                 rows.append(.control("视频发送方式", icon: ("film", .systemIndigo), zeehoSEPlusVideoModeControl))
                 rows.append(.info("当前发送方式", selectedZeehoVideoMode.title))
                 rows.append(.info(CWL("使用说明"), "全宽适合本机 1600×770 仪表。直传兼容性待实测，黑屏时改回兼容转码。25 FPS 或启用 BMS 卡片时自动使用转码。锁屏时暂停手机预览，后台保持需开启。"))
+            }
+            if outputMode != .qjSaisai450 {
+                if outputMode != .zeehoAE5i && !running && !waitingForNetwork {
+                    rows.append(.action(CWL("扫描仪表（Bonjour）"), icon: ("dot.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                        self.scanZeehoDashes()
+                    })
+                }
+                if let caps = UserDefaults.standard.string(forKey: ZeehoCapabilities.defaultsKey), !caps.isEmpty {
+                    rows.append(.info(CWL("上次极核仪表能力"), caps))
+                }
             }
             if usesAutomaticZeehoAddress {
                 rows.append(.info("仪表 IP", "连接时自动匹配，结果见日志"))

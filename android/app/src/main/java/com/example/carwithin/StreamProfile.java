@@ -8,7 +8,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public enum Scale { FIT, CROP, STRETCH }
     /** DIRECT sends the private RTP straight to UDP 5012 (five-inch / 4.3-inch). KCP wraps it in
      *  the ikcp conv=3 reliable layer the seven-inch meter requires on the same port. */
-    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP, THINKERRIDE_TCP, EASYCONN_BLE_TCP, CFMOTO_800MTX_TCP, ZONTES_150D_TCP, NWT150_PRO_2025_TCP, ZXMOTO_820R_TCP, UFR150VVL_TCP, QJ600RS_TCP, KOVE800X_TRAVEL23_TCP, NIU_TCP, NIU_NX2025_TCP, NIU_TIMESTAMP_COUNTDOWN_TCP, RC401_TCP }
+    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP, THINKERRIDE_TCP, EASYCONN_BLE_TCP, CFMOTO_800MTX_TCP, ZONTES_150D_TCP, NWT150_PRO_2025_TCP, ZXMOTO_820R_TCP, UFR150VVL_TCP, QJ600RS_TCP, KOVE800X_TRAVEL23_TCP, NIU_TCP, NIU_NX2025_TCP, NIU_TIMESTAMP_COUNTDOWN_TCP, RC401_TCP, VOGE_SR250GT_TCP, ZXMOTO_500RR_TCP }
     public StreamProfile(int width,int height,int fps,int bitrate,int rotation,Scale scale) {
         this(width,height,fps,bitrate,rotation,scale,Codec.H264,80,Transport.DIRECT,false);
     }
@@ -69,6 +69,8 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     boolean hondaWake(){return transport==Transport.NS150LA_TCP || transport==Transport.NS150GX_TCP;}
     boolean hondaTft(){return transport==Transport.NS125LA_TCP || transport==Transport.RT150E_TCP;}
     boolean nwt150Pro2025(){return transport==Transport.NWT150_PRO_2025_TCP;}
+    boolean vogeSr250Gt(){return transport==Transport.VOGE_SR250GT_TCP;}
+    boolean usesMtxHandshake(){return cfmoto800Mtx() || vogeSr250Gt();}
     boolean cfmoto800Mtx(){return transport==Transport.CFMOTO_800MTX_TCP;}
     boolean easyConnBle(){return transport==Transport.EASYCONN_BLE_TCP;}
     boolean zontes150D(){return transport==Transport.ZONTES_150D_TCP;}
@@ -78,7 +80,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     boolean ufr150Vvl(){return transport==Transport.UFR150VVL_TCP;}
     boolean qj600Rs(){return transport==Transport.QJ600RS_TCP;}
     boolean travel23(){return transport==Transport.KOVE800X_TRAVEL23_TCP;}
-    boolean easyConn(){return transport==Transport.EASYCONN_TCP || hondaWake() || hondaTft() || easyConnBle() || cfmoto800Mtx() || zontes150D() || nwt150Pro2025()
+    boolean easyConn(){return transport==Transport.EASYCONN_TCP || hondaWake() || hondaTft() || easyConnBle() || usesMtxHandshake() || zontes150D() || nwt150Pro2025()
         || ufr150Vvl() || qj600Rs() || travel23() || rc401();}
     String pxcPackage(String fallback) {
         if (rc401()) return "net.easyconn.carman.neutral";
@@ -107,6 +109,10 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     }
     public static StreamProfile thinkerRide(int width, int height){
         return new StreamProfile(width, height, 30, width * height * 3, 0, Scale.FIT, Codec.H264, 80, Transport.THINKERRIDE_TCP);
+    }
+    boolean zxmoto500rr(){return transport==Transport.ZXMOTO_500RR_TCP;}
+    public static StreamProfile zxmoto500rrProfile() {
+        return new StreamProfile(800,400,30,4000000,0,Scale.FIT,Codec.H264,80,Transport.ZXMOTO_500RR_TCP);
     }
     public static StreamProfile zxmoto820r() {
         return new StreamProfile(1600,736,30,4000000,0,Scale.FIT,Codec.H264,80,Transport.ZXMOTO_820R_TCP);

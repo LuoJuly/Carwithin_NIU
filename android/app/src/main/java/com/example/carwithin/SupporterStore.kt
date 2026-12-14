@@ -58,6 +58,8 @@ internal val appContributors = listOf(
     SupportContributor("gengetsurin-hub", "Android 凯越 625X 实车测试与 20 FPS 档位调整", "gengetsurin-hub"),
     SupportContributor("wxj612", "赛科龙 RT250 适配、Android 转码与 OPPO 音频路由参考", "wxj612"),
     SupportContributor("大肥鱼", "赛科龙 RC401 双控制通道与保活适配参考", "148569suanni"),
+    SupportContributor("Tudou-Burger", "Android 无极 SR250GT 二代 Pro 实车验证、协议与断线恢复参考", "Tudou-Burger"),
+    SupportContributor("majinyi913-hub", "Android 张雪 500RR 双年款适配参考与 26 款实车反馈", "majinyi913-hub"),
     SupportContributor("rou1-rou", "Android 钱江赛 550ES 实验档适配与实车测试", "rou1-rou"),
 )
 

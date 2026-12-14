@@ -308,7 +308,7 @@ class ProjectionService : Service() {
     private var browserSizingViewer: String? = null
     private var foreground = false
     private var autoOutput = false
-    private val recovery = NinebotRecovery()
+    private val recovery = TransportRecovery()
     private var needsVehicleNavigation = false
     private var vehicleNavigationReady = false
     private var canReconnectVehicleWifi = false
@@ -588,14 +588,19 @@ class ProjectionService : Service() {
         if (autoOutput) startOutput(false)
     }
 
-    internal fun connectInstrumentAp() {
+    internal fun instrumentGateway(): String {
+        val model = state.value.model
+        return settings.getString("gateway_" + model.name, model.apGateway).orEmpty()
+    }
+
+    internal fun connectInstrumentAp(gatewayOverride: String? = null) {
         val model = state.value.model
         if (!model.supportsAp || route != null || state.value.connecting) return
         if (model.usesNiu) {
             connectNiuAp()
             return
         }
-        val address = model.apGateway
+        val address = if (model.is500rr) gatewayOverride ?: instrumentGateway() else model.apGateway
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val candidates = connectivity.allNetworks.mapNotNull { network ->
             if (connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return@mapNotNull null
@@ -627,6 +632,7 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(connection = hint) }
             return
         }
+        if (model.is500rr) settings.edit().putString("gateway_" + model.name, address).apply()
         apRoute = true
         route = target
         mutableState.update { it.copy(connected = true, connection = "已连接仪表热点 · AP") }
@@ -1307,15 +1313,19 @@ class ProjectionService : Service() {
         val usesPortraitDefault = state.value.model == InstrumentModel.CFMOTO_800MTX
         val (preferredWidth, preferredHeight) = if (fullAmap || usesPortraitDefault || state.value.model.usesNiu) {
             resolvedCanvasFor(state.value.resolutionMode)
+        } else if (state.value.model == InstrumentModel.VOGE_SR250GT || state.value.model.is500rr) {
+            val profile = checkNotNull(state.value.model.profile)
+            profile.width() to profile.height()
         } else if (state.value.model == InstrumentModel.ZONGSHEN_RT250) {
             1280 to 720
         } else {
             InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
         }
         val niu = if (state.value.model.usesNiu) niuSettings(state.value.model) else null
-        val sourceFps = niu?.resolvedSourceFps() ?: if (state.value.model == InstrumentModel.CFMOTO_800MTX) {
+        val effectiveFps = if (state.value.model.profile?.usesMtxHandshake() == true || state.value.model.is500rr) {
             state.value.model.profile?.let { minOf(state.value.fps, it.fps()) } ?: state.value.fps
         } else state.value.fps
+        val sourceFps = niu?.resolvedSourceFps() ?: effectiveFps
         if (niu != null) {
             record("小牛源帧率：${niu.sourceFrameRateLabel}；发送 ${niu.fpsLabel}（启动实际 ${niu.effectiveFps()} FPS）")
         }
@@ -1469,8 +1479,9 @@ class ProjectionService : Service() {
             if (network != null) {
                 val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(network)
                 if (link == null ||
-                    (state.value.model.usesThinkerRide || state.value.model.usesNiu) &&
-                    link.linkAddresses.none { it.address == target.local() }) {
+                    (state.value.model.usesThinkerRide || state.value.model.usesNiu || state.value.model.is500rr) &&
+                    link.linkAddresses.none { it.address == target.local() } ||
+                    state.value.model.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
                     disconnect()
                     return
                 }
@@ -1567,16 +1578,18 @@ class ProjectionService : Service() {
                         }
                         return@post
                     }
+                    val sameRouteRetry = model == InstrumentModel.VOGE_SR250GT || model.is500rr
                     val recover = !testPattern && autoOutput && activeSource != null &&
-                        (model == InstrumentModel.NINEBOT_FIVE || model == InstrumentModel.NINEBOT_SEVEN) &&
+                        (sameRouteRetry || model == InstrumentModel.NINEBOT_FIVE || model == InstrumentModel.NINEBOT_SEVEN) &&
                         route == target
                     stopOutput(reason)
                     if (recover) {
-                        val delayMs = recovery.nextDelay() ?: run {
-                            record("九号连续恢复失败，请检查连接后重新启动投屏")
+                        val name = if (sameRouteRetry) model.title else "九号"
+                        val delayMs = recovery.nextDelay(sameRouteRetry) ?: run {
+                            record("$name 连续恢复失败，请检查连接后重新启动投屏")
                             return@post
                         }
-                        record("九号传输中断，${delayMs / 1000} 秒后重试")
+                        record("$name 传输中断，$delayMs 毫秒后重试")
                         main.postDelayed({
                             if (source === activeSource && autoOutput && route == target &&
                                 state.value.model == model && output == null) {

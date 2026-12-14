@@ -447,9 +447,20 @@ struct Ninebot43Smoke {
         try testSevenInchReconnect(localAddress: localAddress, frame: frame)
         let video = try InstrumentPort(port: NinebotH264Packetizer.videoPort)
         let control = try InstrumentPort(port: NinebotH264Packetizer.controlPort)
-        let output = NinebotOutput()
+        var interruptDecoder = false
+        let recoveryRequest = DispatchSemaphore(value: 0)
+        let output = NinebotOutput { config, onImage, onFailure in
+            try TailingH264Decoder(configuration: config, output: { image in
+                let interrupted = lock.withLock {
+                    defer { interruptDecoder = false }
+                    return interruptDecoder
+                }
+                if interrupted { onFailure(TailingH264DecoderError.decode(kVTInvalidSessionErr)) }
+                else { onImage(image) }
+            }, failure: onFailure)
+        }
         output.start(localAddress: localAddress, targetAddress: "127.0.0.1", mode: .fourThreeInch,
-                     onState: { _ in }, onLog: { _ in }, requestKeyframe: {})
+                     onState: { _ in }, onLog: { _ in }, requestKeyframe: { recoveryRequest.signal() })
         defer { output.stop() }
         output.append(frame.data, codec: .h264, keyframe: true)
         let heartbeat = try control.receive(timeoutMilliseconds: 5_000)
@@ -461,6 +472,20 @@ struct Ninebot43Smoke {
 
         try control.reply(acknowledgement(for: heartbeat))
         try verifyColorBars(in: receiveJPEG(from: video))
+        lock.withLock { interruptDecoder = true }
+        output.append(frame.data, codec: .h264, keyframe: true)
+        try require(recoveryRequest.wait(timeout: .now() + 1) == .success, "Missing decoder restart request")
+        // The phone answers once, then the map remains static.
+        output.append(mirrored.data, codec: .h264, keyframe: true)
+        let recoveryDeadline = ProcessInfo.processInfo.systemUptime + 2
+        var recovered = false
+        while !recovered, ProcessInfo.processInfo.systemUptime < recoveryDeadline {
+            let jpeg = try receiveJPEG(from: video)
+            recovered = (try? verifyColorBars(in: jpeg, mirrored: true)) != nil
+        }
+        try require(recovered, "Dashboard kept the old map after a valid recovery IDR")
+        print("PASS: 4.3-inch JPEG shows the new map after an interrupted decode and a single immediate IDR")
+
         // Sparse map updates arrive out of phase with the heartbeat timer. Time
         // a complete local JPEG after the previous frame's 100 ms budget expires.
         var deliveryTimes: [Double] = []

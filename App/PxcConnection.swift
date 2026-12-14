@@ -9,15 +9,15 @@ import Foundation
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
     enum Variant: Equatable {
-        case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025
+        case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025
 
         var packageName: String? { self == .ns125la || usesWakeProbe ? "com.sundirohonda.app" : nil }
         var reverseMediaPorts: (media: UInt16, video: UInt16) { self == .zontes150D ? (10711, 10710) : (10921, 10920) }
-        var skipsEasyConnDiscovery: Bool { self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .cfmoto800MTX }
+        var skipsEasyConnDiscovery: Bool { self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .cfmoto800MTX || self == .storr500 }
         var usesWakeProbe: Bool { self == .ns150la || self == .ns150gx25 }
-        var respondsToEveryPull: Bool { self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR }
+        var respondsToEveryPull: Bool { self == .ufr150vvl || self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR }
         /// 800MT-X 需要主动保活。赛 600RS 多轮在开流后约 7 秒断线，复用相同的保活流程。
-        var sendsControlHeartbeat: Bool { self == .cfmoto800MTX || self == .qj600RS }
+        var sendsControlHeartbeat: Bool { self == .cfmoto800MTX || self == .qj600RS || self == .standardHeartbeat }
     }
 
     struct MediaSize: Equatable {
@@ -86,6 +86,7 @@ final class PxcConnection: @unchecked Sendable {
     private var resources: [TailingSocket] = []
     private var heartbeatTimers: [ObjectIdentifier: DispatchSourceTimer] = [:]
     private var closed = false
+    private var releasingSockets = false
     private var failure: Error?
     private var identity: TailingIdentity?
     private var huid: String?
@@ -122,6 +123,7 @@ final class PxcConnection: @unchecked Sendable {
          acknowledgesChannelAuth: Bool = false,
          acknowledgesInstrumentLog: Bool = false,
          packageOverride: String? = nil,
+         legacyCaptureSize: (width: Int, height: Int)? = nil,
          heartbeatInterval: TimeInterval = 2.0,
          usesAdvancedEasyConnProfile: Bool = false,
          log: @escaping (String) -> Void) {
@@ -141,7 +143,7 @@ final class PxcConnection: @unchecked Sendable {
         if variant == .easyConnLegacy {
             let destination = targetIP.isEmpty ? (Self.gateway(for: localIP) ?? "") : targetIP
             legacy = EasyConnLegacyBridge(localIP: localIP, targetIP: destination, port: Port.probe,
-                                          phone: phone, profile: usesAdvancedEasyConnProfile ? .nkAdvanced : .legacy, log: log)
+                                          phone: phone, profile: usesAdvancedEasyConnProfile ? .nkAdvanced : .legacy, captureSize: legacyCaptureSize, log: log)
         }
         #endif
     }
@@ -216,19 +218,19 @@ final class PxcConnection: @unchecked Sendable {
         let requestedExtension = body.count >= 30 ? body[body.startIndex + 29] : 0
         let extensionFlag: UInt8?
         switch variant {
-        case .easyConnLegacy, .standard, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX, .voge250RR: extensionFlag = requestedExtension
+        case .easyConnLegacy, .standard, .standardHeartbeat, .storr500, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX, .voge250RR: extensionFlag = requestedExtension
         case .yilianTravel, .zontes150D: extensionFlag = nil
         case .ns150la: extensionFlag = nil
         case .ns125la: extensionFlag = requestedExtension == 0 ? nil : requestedExtension
         }
         let yilian = variant == .yilianTravel
         let evenHeight = variant == .voge250RR ? height & ~1 : height + height % 2
-        let size = (yilian || variant == .cfmoto800MTX)
+        let size = (yilian || variant == .cfmoto800MTX || variant == .storr500)
             ? MediaSize(width: width & ~15, height: height & ~15, fps: fps)
             : MediaSize(width: width & ~1, height: evenHeight, fps: fps)
         let replyEncoder: UInt32
         switch variant {
-        case .easyConnLegacy, .standard, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX: replyEncoder = encoder == 0 ? 2 : encoder
+        case .easyConnLegacy, .standard, .standardHeartbeat, .storr500, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX: replyEncoder = encoder == 0 ? 2 : encoder
         case .ns150la, .ns125la: replyEncoder = 3
         case .zontes150D: replyEncoder = 2
         case .yilianTravel: replyEncoder = 0
@@ -852,9 +854,9 @@ final class PxcConnection: @unchecked Sendable {
                 return
             }
             // These instruments expect a reply for every pull.
-            if variant == .voge250RR && pendingFrameRequests >= 64 {
+            if (variant == .voge250RR || variant == .ufr150vvl) && pendingFrameRequests >= 64 {
                 condition.unlock()
-                throw TailingError.protocolFailure("无极 250RR 拉帧请求积压")
+                throw TailingError.protocolFailure("\(dashboard) 拉帧请求积压")
             }
             pendingFrameRequests = variant.respondsToEveryPull ? pendingFrameRequests + 1 : 1
             lastFrameRequestAt = ProcessInfo.processInfo.systemUptime
@@ -1055,8 +1057,12 @@ final class PxcConnection: @unchecked Sendable {
         if let legacy { legacy.close(); return }
         #endif
         condition.lock()
+        // A read failure can start teardown just before the caller switches profiles.
+        // Every close must wait for the listener descriptors to be released.
+        while releasingSockets { condition.wait() }
         if closed { condition.unlock(); return }
         closed = true
+        releasingSockets = true
         p2cChannel = nil
         vogeControlSocket = nil
         vogeMediaSocket = nil
@@ -1072,5 +1078,9 @@ final class PxcConnection: @unchecked Sendable {
         condition.unlock()
         timers.forEach { $0.cancel() }
         sockets.forEach { $0.close() }
+        condition.lock()
+        releasingSockets = false
+        condition.broadcast()
+        condition.unlock()
     }
 }

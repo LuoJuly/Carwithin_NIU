@@ -62,7 +62,7 @@ public final class MirrorSession {
     private volatile DatagramSocket video,control;
     private volatile TailingConnection tailing;
     private volatile YunmoConnection yunmo;
-    private volatile Zxmoto820rConnection zxmoto;
+    private volatile ZxmotoConnection zxmoto;
     private volatile Kove450RRConnection kove450RR;
     private volatile ThinkerRideConnection thinkerRide;
     private volatile ShouquConnection shouqu;
@@ -107,8 +107,8 @@ public final class MirrorSession {
         if(niuSession!=null)niuSession.cancel();
         Kove450RRConnection koveSession = kove450RR;
         if (koveSession != null) koveSession.close();
-        Zxmoto820rConnection zxSession=zxmoto;
-        if(zxSession!=null)zxSession.close();
+        ZxmotoConnection zxSession=zxmoto;
+        if(zxSession!=null)zxSession.cancel();
         ThinkerRideConnection thinkerSession = thinkerRide;
         if (thinkerSession != null) thinkerSession.close();
         YunmoConnection yunmoSession = yunmo;
@@ -151,8 +151,8 @@ public final class MirrorSession {
             ? new NiuConnection(route, niuFormat, niuOptions) : null;
         if (niuLink != null) niuLink.setReplyLogger(listener::log);
         shouqu=sq;
-        Zxmoto820rConnection zx = profile.transport()==StreamProfile.Transport.ZXMOTO_820R_TCP && route!=null
-            ? new Zxmoto820rConnection(profile) : null;
+        ZxmotoConnection zx = (profile.transport()==StreamProfile.Transport.ZXMOTO_820R_TCP || profile.zxmoto500rr()) && route!=null
+            ? new ZxmotoConnection(profile, listener) : null;
         zxmoto=zx;
         boolean tcp = zeeho || kove != null || thinker != null || sq != null || zx != null || niuLink != null;
         kove450RR = kove;
@@ -181,10 +181,11 @@ public final class MirrorSession {
                 kove.start(route);
                 listener.stats("凯越仪表已协商 "+width+"×"+height+"，等待画面");
             } else if(zx!=null) {
-                listener.stats("正在协商张雪 820R EYLink…");
-                Zxmoto820rConnection.Geometry geometry=zx.start(route);
+                String model = profile.zxmoto500rr() ? "张雪 500RR" : "张雪 820R";
+                listener.stats("正在协商"+model+"…");
+                ZxmotoConnection.Geometry geometry=zx.start(route);
                 width=geometry.width();height=geometry.height();fps=geometry.fps();bitrate=geometry.bitrate();
-                listener.stats("张雪 820R 已协商 "+width+"×"+height+"，等待画面");
+                listener.stats(model+" 已协商 "+width+"×"+height+"，等待画面");
             } else if(niuLink!=null) {
                 listener.stats("正在连接小牛仪表 11119…");
                 niuLink.start();
@@ -527,13 +528,17 @@ public final class MirrorSession {
                 }
                 if (route != null && !tcp && isUdpTransportLoss(e)) {
                     transportFailure = "九号仪表传输中断：" + e.getMessage();
+                } else if (route != null && pxc != null && pxc.shouldReopen(e)) {
+                    transportFailure = "无极 SR250GT 传输中断";
+                } else if (zx != null && zx.shouldReopen(e)) {
+                    transportFailure = "张雪 500RR 传输中断";
                 }
             }
         }
         finally {
             if(sq!=null){sq.close();shouqu=null;}
             if(kove!=null){kove.close();kove450RR=null;}
-            if(zx!=null){zx.close();zxmoto=null;}
+            if(zx!=null){if(stopped)zx.finish();else zx.close();zxmoto=null;}
             if (thinker != null) {
                 thinker.close();
                 thinkerRide = null;
