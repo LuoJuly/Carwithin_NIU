@@ -97,6 +97,11 @@ internal class NiuBleController(context: Context) {
         finishKqiAuth(NiuKqiAuthResult.Failed("车辆认证超时"))
     }
 
+    private var instructionPending: ((NiuInstructionResult) -> Unit)? = null
+    private val instructionTimeout = Runnable {
+        finishInstruction(NiuInstructionResult.Failed("指令响应超时"))
+    }
+
     private val scanTimeout = Runnable {
         finishScanOnMain(
             if (mutableState.value.devices.isEmpty()) "未发现蓝牙设备，可重试扫描"
@@ -807,10 +812,14 @@ internal class NiuBleController(context: Context) {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (characteristic !== txCharacteristic) return@post
                     if (kqiWriteInFlight) {
-                        main.removeCallbacks(kqiTimeout)
                         kqiWriteInFlight = false
+                        main.removeCallbacks(kqiTimeout)
                         if (status != BluetoothGatt.GATT_SUCCESS) {
-                            finishKqiAuth(NiuKqiAuthResult.Failed("认证写入失败（$status）"))
+                            if (instructionPending != null) {
+                                finishInstruction(NiuInstructionResult.Failed("指令写入失败（$status）"))
+                            } else {
+                                finishKqiAuth(NiuKqiAuthResult.Failed("认证写入失败（$status）"))
+                            }
                         }
                         return@post
                     }
@@ -861,6 +870,16 @@ internal class NiuBleController(context: Context) {
             }
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
+            if (instructionPending != null) {
+                if (NiuInstructionFrame.isAck(value)) {
+                    finishInstruction(NiuInstructionResult.Acknowledged)
+                    return@post
+                }
+                if (NiuInstructionFrame.isError(value)) {
+                    finishInstruction(NiuInstructionResult.Rejected)
+                    return@post
+                }
+            }
             val auth = kqiAuth
             if (auth != null) {
                 when (val step = auth.accept(value.copyOf())) {
@@ -1102,6 +1121,92 @@ internal class NiuBleController(context: Context) {
         callback?.invoke(result)
     }
 
+    /**
+     * Sends one recovered [NiuInstruction] frame on the live link.
+     *
+     * The frame header (`0122`) and the 16-byte payload come from static
+     * analysis, not from a live capture. Callers must treat a rejected or
+     * timed-out reply as failure; there is no automatic retry.
+     */
+    internal fun sendInstruction(
+        instruction: NiuInstruction,
+        callback: (NiuInstructionResult) -> Unit,
+    ) = main.post {
+        val current = mutableState.value
+        if (instructionPending != null) {
+            callback(NiuInstructionResult.Failed("已有进行中的指令"))
+            return@post
+        }
+        if (kqiAuth != null) {
+            callback(NiuInstructionResult.Failed("车辆认证进行中"))
+            return@post
+        }
+        if (gatt == null || current.connectedAddress == null) {
+            callback(NiuInstructionResult.Failed("未连接车辆蓝牙"))
+            return@post
+        }
+        if (!notifyTracker.state.listening) {
+            callback(NiuInstructionResult.Failed("车辆通知未开启"))
+            return@post
+        }
+        if (txCharacteristic == null) {
+            callback(NiuInstructionResult.Failed("写特征未绑定"))
+            return@post
+        }
+        if (txWriteInFlight || txGate.isBound) {
+            callback(NiuInstructionResult.Failed("导航写入占用中"))
+            return@post
+        }
+        instructionPending = callback
+        writeInstructionFrame(NiuInstructionFrame.create(instruction.id).encoded())
+    }
+
+    private fun writeInstructionFrame(frame: ByteArray) {
+        val link = gatt ?: return finishInstruction(NiuInstructionResult.Failed("连接已断开"))
+        val characteristic = txCharacteristic
+            ?: return finishInstruction(NiuInstructionResult.Failed("写特征未绑定"))
+        if (instructionPending == null) return
+        if (kqiWriteInFlight) return finishInstruction(NiuInstructionResult.Failed("写入忙"))
+        val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
+        if (frame.size > limit) {
+            return finishInstruction(NiuInstructionResult.Failed("MTU 不足，无法写入指令"))
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                link.writeCharacteristic(
+                    characteristic,
+                    frame,
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                ) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                link.writeCharacteristic(characteristic)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!started) {
+            return finishInstruction(NiuInstructionResult.Failed("指令写入启动失败"))
+        }
+        kqiWriteInFlight = true
+        main.removeCallbacks(instructionTimeout)
+        main.postDelayed(instructionTimeout, NiuInstructionTimeoutMillis)
+    }
+
+    private fun finishInstruction(result: NiuInstructionResult) {
+        main.removeCallbacks(instructionTimeout)
+        kqiWriteInFlight = false
+        val callback = instructionPending
+        instructionPending = null
+        callback?.invoke(result)
+    }
+
     private fun completeNotifyOperation() {
         notifyOperationActive = false
         notifyOp++
@@ -1223,6 +1328,9 @@ internal class NiuBleController(context: Context) {
     }
 
     private fun resetNotificationOnMain() {
+        if (instructionPending != null) {
+            finishInstruction(NiuInstructionResult.Failed("连接已断开"))
+        }
         if (kqiAuth != null) {
             val callback = kqiAuthCallback
             kqiAuth = null
@@ -1264,6 +1372,7 @@ internal class NiuBleController(context: Context) {
 
     companion object {
         private const val NiuKqiAuthTimeoutMillis = 5_000L
+        private const val NiuInstructionTimeoutMillis = 5_000L
 
         fun scanPermissions(): Array<String> = when {
             Build.VERSION.SDK_INT >= 31 -> arrayOf(

@@ -69,3 +69,13 @@ internal enum class NiuInstructionCategory(val title: String) {
     ANCS("ANCS"),
     KEY("钥匙"),
 }
+
+internal sealed interface NiuInstructionResult {
+    /** Vehicle acknowledged with 01A2 / 0182. */
+    data object Acknowledged : NiuInstructionResult
+
+    /** Vehicle rejected with 01E2 / 01C2. */
+    data object Rejected : NiuInstructionResult
+
+    data class Failed(val reason: String) : NiuInstructionResult
+}

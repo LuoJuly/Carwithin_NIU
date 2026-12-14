@@ -272,6 +272,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var kqiAuth: NiuKqiAuthSession?
     private var kqiAuthCompletion: ((NiuKqiAuthResult) -> Void)?
     private var kqiAuthTimeout: Timer?
+    private var instructionPending: ((NiuInstructionResult) -> Void)?
+    private var instructionTimer: Timer?
     private var navigationGeneration: UInt32 = 0
 
     /// RX observation window for 仪表通知配置测试. It never writes.
@@ -1053,6 +1055,66 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .done(let result):
             finishKqiAuth(result)
         }
+    }
+
+    /// Sends one recovered [NiuInstruction] frame. The header/payload layout comes
+    /// from static analysis, not a live capture; a rejected or timed-out reply is
+    /// reported as failure with no automatic retry.
+    func sendInstruction(_ instruction: NiuInstruction,
+                         completion: @escaping (NiuInstructionResult) -> Void) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed,
+              let peripheral = connectedPeripheral,
+              let characteristic = transmitCharacteristic,
+              notificationPhase == .listening,
+              connectionEpoch == notificationEpoch,
+              characteristic.properties.contains(.write),
+              peripheral.maximumWriteValueLength(for: .withResponse) > 0 else {
+            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            return
+        }
+        guard instructionPending == nil, kqiAuth == nil else {
+            completion(.failed("通道忙，请稍后重试"))
+            return
+        }
+        instructionPending = completion
+        writeInstructionFrame(NiuInstructionFrame.create(id: instruction.rawValue).encoded())
+    }
+
+    private func writeInstructionFrame(_ frame: Data) {
+        precondition(Thread.isMainThread)
+        guard instructionPending != nil else { return }
+        guard let peripheral = connectedPeripheral,
+              let characteristic = transmitCharacteristic,
+              notificationPhase == .listening,
+              connectionEpoch == notificationEpoch else {
+            finishInstruction(.failed("连接已断开"))
+            return
+        }
+        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
+        guard frame.count <= limit, characteristic.properties.contains(.write) else {
+            finishInstruction(.failed("指令帧超出单次写入长度"))
+            return
+        }
+        instructionTimer?.invalidate()
+        instructionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            self?.finishInstruction(.failed("指令响应超时"))
+        }
+        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+    }
+
+    private func finishInstruction(_ result: NiuInstructionResult) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.finishInstruction(result)
+            }
+            return
+        }
+        instructionTimer?.invalidate()
+        instructionTimer = nil
+        let completion = instructionPending
+        instructionPending = nil
+        completion?(result)
     }
 
     private func writeKqiFrame(_ frameHex: String) {
@@ -2092,6 +2154,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetNotificationState(disable: Bool) {
+        if instructionPending != nil {
+            finishInstruction(.failed("连接已断开或通知已重置"))
+        }
+        if kqiAuth != nil {
+            finishKqiAuth(.failed("连接已断开或通知已重置"))
+        }
         if notificationTestPhase != .idle {
             finishNotificationTest(.cancelled,
                                    packets: notificationTestObservedPackets,
@@ -4049,6 +4117,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
+        if instructionPending != nil, let value = characteristic.value {
+            if NiuInstructionFrame.isAck(value) {
+                finishInstruction(.acknowledged)
+                return
+            }
+            if NiuInstructionFrame.isError(value) {
+                finishInstruction(.rejected)
+                return
+            }
+        }
         if let value = characteristic.value, let auth = kqiAuth {
             if let step = auth.accept(value) {
                 switch step {
@@ -4070,6 +4148,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         precondition(Thread.isMainThread)
+        if instructionPending != nil, characteristic === transmitCharacteristic {
+            if let error {
+                finishInstruction(.failed(error.localizedDescription))
+            }
+            return
+        }
         if kqiAuth != nil, characteristic === transmitCharacteristic {
             if let error {
                 finishKqiAuth(.failed(error.localizedDescription))

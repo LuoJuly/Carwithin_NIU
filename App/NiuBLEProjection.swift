@@ -5440,3 +5440,60 @@ enum NiuInstruction: UInt32, CaseIterable {
 
     var hexID: String { String(format: "0x%08X", rawValue) }
 }
+
+// MARK: - InstructionsRequestPayload wire layout
+
+/// Layout recovered from `NiuBLELib` 5.19.0:
+/// `payloadConfig.order` at __DATA 0xBFA90 is `[0, 1, 2, 3]`; `generateParts`
+/// maps key 0..3 to offsets 0x08, 0x0C, 0x10, 0x14 and byte-reverses each
+/// UInt32. Frame family is header(2) index(1) payload(16) checksum(1).
+struct NiuInstructionFrame: Equatable {
+    let id: UInt32
+    let random: UInt32
+    let nowSeconds: UInt32
+
+    var payload: Data {
+        var data = Data()
+        Self.appendBE(&data, random)
+        Self.appendBE(&data, nowSeconds)
+        Self.appendBE(&data, nowSeconds >= 5 ? nowSeconds - 5 : 0)
+        Self.appendBE(&data, id)
+        return data
+    }
+
+    func encoded() -> Data {
+        var body = Data([0x01, 0x22, 0x00])
+        body.append(payload)
+        var sum: UInt8 = 0
+        for byte in body { sum = sum &+ byte }
+        body.append(sum)
+        return body
+    }
+
+    static func create(id: UInt32, now: UInt32 = UInt32(Date().timeIntervalSince1970)) -> NiuInstructionFrame {
+        NiuInstructionFrame(id: id, random: UInt32.random(in: 0...UInt32.max), nowSeconds: now)
+    }
+
+    static func isAck(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        return data[0] == 0x01 && (data[1] == 0xA2 || data[1] == 0x82)
+    }
+
+    static func isError(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        return data[0] == 0x01 && (data[1] == 0xE2 || data[1] == 0xC2)
+    }
+
+    private static func appendBE(_ data: inout Data, _ value: UInt32) {
+        data.append(UInt8((value >> 24) & 0xFF))
+        data.append(UInt8((value >> 16) & 0xFF))
+        data.append(UInt8((value >> 8) & 0xFF))
+        data.append(UInt8(value & 0xFF))
+    }
+}
+
+enum NiuInstructionResult: Equatable {
+    case acknowledged
+    case rejected
+    case failed(String)
+}
