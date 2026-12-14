@@ -5330,3 +5330,93 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return "已载入 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
     }
 }
+
+// MARK: - NIU live authorization adapter (KQi/Link handshake)
+
+/// Trusted in-process factory. Returns nil until the caller has loaded their own
+/// vehicle credentials, so the host keeps its "no factory" behaviour otherwise.
+final class NiuKqiLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
+    private weak var controller: NiuBluetoothViewController?
+
+    init(controller: NiuBluetoothViewController) {
+        self.controller = controller
+    }
+
+    func makeLiveSession(for context: NiuLiveVehicleConnectionContext)
+        -> NiuLiveVehicleAdapterSession? {
+        guard let controller,
+              let credentials = NiuKqiCredentialVault.shared.current(),
+              context.connectionGeneration > 0,
+              [10, 20, 21].contains(context.protocolVersion) else { return nil }
+        return NiuKqiLiveAdapterSession(context: context,
+                                        credentials: credentials,
+                                        controller: controller)
+    }
+}
+
+final class NiuKqiLiveAdapterSession: NiuLiveVehicleAdapterSession {
+    let authorizationProvider: NiuVehicleAuthorizationProvider
+    /// Authentication only. Projection, image and navigation remain absent until a
+    /// real business protocol provides them; declaring more here would be a lie.
+    let capabilities: NiuLiveAdapterCapabilitySet = []
+    let boundContext: NiuLiveVehicleConnectionContext
+    var projectionStatusSource: AnyObject? { nil }
+    var bluetoothNavigationSource: AnyObject? { nil }
+
+    init(context: NiuLiveVehicleConnectionContext,
+         credentials: NiuKqiCredentials,
+         controller: NiuBluetoothViewController) {
+        boundContext = context
+        authorizationProvider = NiuKqiAuthorizationProvider(
+            credentials: credentials,
+            controller: controller,
+            generation: context.connectionGeneration
+        )
+    }
+}
+
+final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
+    let isLiveAuthorizedAdapter = true
+    private(set) var authorizedConnectionGeneration: UInt64?
+
+    private let credentials: NiuKqiCredentials
+    private weak var controller: NiuBluetoothViewController?
+    private let generation: UInt64
+    private var cancelled = false
+
+    init(credentials: NiuKqiCredentials,
+         controller: NiuBluetoothViewController,
+         generation: UInt64) {
+        self.credentials = credentials
+        self.controller = controller
+        self.generation = generation
+    }
+
+    func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
+                            respond: @escaping (NiuVehicleAuthorizationResponse) -> Void) {
+        guard !cancelled,
+              request.identity.connectionGeneration == generation,
+              let controller else { return }
+        controller.authenticateKqi(credentials) { [weak self] result in
+            guard let self, !self.cancelled else { return }
+            let reply: NiuVehicleAuthorizationReply
+            switch result {
+            case .authorized:
+                self.authorizedConnectionGeneration = self.generation
+                reply = .granted
+            case .rejected:
+                self.authorizedConnectionGeneration = nil
+                reply = .denied
+            case .failed:
+                self.authorizedConnectionGeneration = nil
+                reply = .transientFailure
+            }
+            respond(NiuVehicleAuthorizationResponse(identity: request.identity, reply: reply))
+        }
+    }
+
+    func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {
+        cancelled = true
+        authorizedConnectionGeneration = nil
+    }
+}

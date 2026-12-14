@@ -269,6 +269,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var navigationProviderEpoch: Int?
     private var navigationChannel: NiuBLECoreBluetoothNavigationChannel?
     private var navigationTransport: NiuBLEProjectionNavigationTransport?
+    private var kqiAuth: NiuKqiAuthSession?
+    private var kqiAuthCompletion: ((NiuKqiAuthResult) -> Void)?
+    private var kqiAuthTimeout: Timer?
     private var navigationGeneration: UInt32 = 0
 
     /// RX observation window for 仪表通知配置测试. It never writes.
@@ -441,6 +444,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         setStatus(CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
         reloadAuthorizedIntegrationSettings()
         refreshDiagnosticLogUI()
+        installLiveVehicleAdapterFactory(NiuKqiLiveAdapterFactory(controller: self))
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -1021,6 +1025,84 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         applyLiveSessionState()
     }
 
+    /// Runs the NIU two-step verify handshake on the live GATT link.
+    /// The completion runs on the main thread exactly once.
+    func authenticateKqi(_ credentials: NiuKqiCredentials,
+                         completion: @escaping (NiuKqiAuthResult) -> Void) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed,
+              let peripheral = connectedPeripheral,
+              let characteristic = transmitCharacteristic,
+              notificationPhase == .listening,
+              connectionEpoch == notificationEpoch,
+              characteristic.properties.contains(.write),
+              peripheral.maximumWriteValueLength(for: .withResponse) > 0 else {
+            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            return
+        }
+        guard kqiAuth == nil else {
+            completion(.failed("已有进行中的车辆认证"))
+            return
+        }
+        let session = NiuKqiAuthSession(credentials: credentials)
+        kqiAuth = session
+        kqiAuthCompletion = completion
+        switch session.start() {
+        case .write(let frameHex):
+            writeKqiFrame(frameHex)
+        case .done(let result):
+            finishKqiAuth(result)
+        }
+    }
+
+    private func writeKqiFrame(_ frameHex: String) {
+        precondition(Thread.isMainThread)
+        guard kqiAuth != nil else { return }
+        guard let peripheral = connectedPeripheral,
+              let characteristic = transmitCharacteristic,
+              connectedPeripheral === peripheral,
+              notificationPhase == .listening,
+              connectionEpoch == notificationEpoch else {
+            finishKqiAuth(.failed("连接已断开"))
+            return
+        }
+        let frame = Data(NiuKqiCrypto.hexToBytes(frameHex))
+        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
+        guard !frame.isEmpty, frame.count <= limit,
+              characteristic.properties.contains(.write) else {
+            finishKqiAuth(.failed("认证帧超出单次写入长度"))
+            return
+        }
+        kqiAuthTimeout?.invalidate()
+        kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            self?.finishKqiAuth(.failed("车辆认证超时"))
+        }
+        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+    }
+
+    private func finishKqiAuth(_ result: NiuKqiAuthResult) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.finishKqiAuth(result)
+            }
+            return
+        }
+        kqiAuthTimeout?.invalidate()
+        kqiAuthTimeout = nil
+        let completion = kqiAuthCompletion
+        kqiAuth = nil
+        kqiAuthCompletion = nil
+        switch result {
+        case .authorized:
+            setStatus(CWL("车辆认证完成。"))
+        case .rejected(_, let detail):
+            setStatus(CWL("车辆拒绝认证：\(detail)"))
+        case .failed(let reason):
+            setStatus(CWL("车辆认证失败：\(reason)"))
+        }
+        completion?(result)
+    }
+
     private func liveVehicleSessionSection() -> UIStackView {
         let notice = makePlaceholder(CWL("真实车辆授权会话：只有你手动点击开始，且设备已连接、已精确匹配小牛服务并开启通知时，才会请求已安装的 SDK 适配器。默认未安装 SDK；没有离线或手动回退。离开本页会断开 GATT 并结束会话。"))
         notice.textColor = .secondaryLabel
@@ -1063,10 +1145,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         note.textColor = .secondaryLabel
 
         // A missing SDK is a distinct, visible state before any start.
+        let credentialButton = UIButton(type: .system)
+        styleLiveSessionButton(
+            credentialButton,
+            title: CWL("车辆凭据：\(NiuKqiCredentialVault.shared.describe())")
+        )
+        credentialButton.addAction(UIAction { [weak self] _ in
+            self?.presentKqiCredentialImport()
+        }, for: .touchUpInside)
+
         liveSessionController.updateFactory(liveSessionFactory)
         updateLiveSessionUI()
         return makeSection(title: CWL("车辆授权会话（SDK 适配器）"),
                            views: [notice, liveSessionStatusLabel,
+                                   credentialButton,
                                    liveSessionStartButton, liveSessionStopButton,
                                    liveSessionRouteLabel, liveSessionModeControl,
                                    liveSessionReadAddressButton, liveSessionAddressLabel,
@@ -1083,6 +1175,41 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         button.backgroundColor = .secondarySystemBackground
         button.layer.cornerRadius = 8
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    }
+
+    private func presentKqiCredentialImport() {
+        let alert = UIAlertController(
+            title: CWL("车辆凭据"),
+            message: CWL("仅用于你本人账号绑定的车辆。凭据只保存在本次运行内存，不写入日志。"),
+            preferredStyle: .alert
+        )
+        alert.addTextField { $0.placeholder = CWL("小牛账号") }
+        alert.addTextField {
+            $0.placeholder = CWL("密码")
+            $0.isSecureTextEntry = true
+        }
+        alert.addTextField { $0.placeholder = CWL("车辆 SN") }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("获取并载入"), style: .default) { [weak self, weak alert] _ in
+            guard let self, let fields = alert?.textFields, fields.count == 3 else { return }
+            let account = fields[0].text ?? ""
+            let password = fields[1].text ?? ""
+            let serial = fields[2].text ?? ""
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let session = try await NiuKqiCloud.login(
+                        account: account, password: password, region: .domestic
+                    )
+                    let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: serial)
+                    NiuKqiCredentialVault.shared.store(credentials)
+                    self.setStatus(CWL("车辆凭据已载入：\(credentials.maskedMac)"))
+                } catch {
+                    self.setStatus(CWL("车辆凭据获取失败：\(error.localizedDescription)"))
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 
     private func liveSessionGate() -> NiuLiveVehicleStartGate {
@@ -3922,6 +4049,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
+        if let value = characteristic.value, let auth = kqiAuth {
+            if let step = auth.accept(value) {
+                switch step {
+                case .write(let frameHex):
+                    writeKqiFrame(frameHex)
+                    return
+                case .done(let result):
+                    finishKqiAuth(result)
+                    return
+                }
+            }
+        }
         if let value = characteristic.value, let transport = navigationTransport {
             transport.deliverNotification(value, generation: navigationGeneration)
         }
@@ -3931,6 +4070,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         precondition(Thread.isMainThread)
+        if kqiAuth != nil, characteristic === transmitCharacteristic {
+            if let error {
+                finishKqiAuth(.failed(error.localizedDescription))
+            }
+            return
+        }
         guard !isDisposed,
               connectedPeripheral === peripheral,
               notificationPhase == .listening,
