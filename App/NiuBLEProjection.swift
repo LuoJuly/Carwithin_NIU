@@ -5330,3 +5330,113 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return "已载入 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
     }
 }
+
+// MARK: - NIU business instructions (recovered from InstructionsCode)
+
+enum NiuInstructionCategory: String, CaseIterable {
+    case lease = "租赁"
+    case v35s = "V35S"
+    case v35lte = "V35LTE"
+    case control = "中控"
+    case hid = "HID"
+    case multimedia = "多媒体"
+    case ancs = "ANCS"
+    case key = "钥匙"
+}
+
+/// Identifiers recovered from `NiuBLELib`'s `InstructionsCode.debugDescription`.
+/// The wire payload (random, two timestamps, code) is not implemented here.
+enum NiuInstruction: UInt32, CaseIterable {
+    case leaseOn = 0x00000001
+    case leaseOff = 0x00000002
+    case leaseSeat = 0x00000003
+
+    case v35sStart = 0x00000004
+    case v35sOff = 0x00000005
+    case v35sArm = 0x00000006
+    case v35sDisarm = 0x00000007
+    case v35sAlarm = 0x00000008
+    case v35sFind = 0x00000009
+
+    case v35lteUnlock = 0x0000000A
+    case v35lteLock = 0x0000000B
+
+    case powerToggle = 0x0000000C
+    case remoteDoubleClick = 0x0000000D
+    case hidPair = 0x0000000E
+    case hidBindTrigger = 0x00000E01
+    case hidStatus = 0x0000000F
+    case hidUnbind = 0x00000010
+    case hidBindResult = 0x00000011
+    case hidMultiBindResult = 0x00000012
+    case hidBindList = 0x00000017
+    case hidCalibrationStart = 0x0000001C
+    case hidCalibrationResult = 0x0000001D
+
+    case multimediaPair = 0x00000013
+    case multimediaBindResult = 0x00000014
+    case multimediaUnbind = 0x00000015
+    case multimediaStatus = 0x00000016
+    case multimediaBindList = 0x00000018
+
+    case ancsAppIDDownload = 0x0000001F
+    case ancsAppIDList = 0x00000022
+
+    case pairKey1 = 0x00000D01
+    case pairKey2 = 0x00000D02
+
+    var title: String {
+        switch self {
+        case .leaseOn: return "租赁开机"
+        case .leaseOff: return "租赁关机"
+        case .leaseSeat: return "租赁开坐垫"
+        case .v35sStart: return "V35S 一键启动"
+        case .v35sOff: return "V35S 关机"
+        case .v35sArm: return "V35S 设防"
+        case .v35sDisarm: return "V35S 解除"
+        case .v35sAlarm: return "V35S 报警"
+        case .v35sFind: return "V35S 寻车"
+        case .v35lteUnlock: return "V35LTE 感应开锁"
+        case .v35lteLock: return "V35LTE 关锁"
+        case .powerToggle: return "开关电门、遥控器单击启动键"
+        case .remoteDoubleClick: return "遥控器双击"
+        case .hidPair: return "开启 HID 配对 / 遥控器长按 2S"
+        case .hidBindTrigger: return "触发 HID 绑定"
+        case .hidStatus: return "获取当前 HID 状态"
+        case .hidUnbind: return "取消 HID 绑定"
+        case .hidBindResult: return "HID 绑定结果通知"
+        case .hidMultiBindResult: return "多设备 HID 绑定结果通知"
+        case .hidBindList: return "查询所有 HID 绑定信息"
+        case .hidCalibrationStart: return "开始 HID 距离校准"
+        case .hidCalibrationResult: return "HID 距离校准结果查询"
+        case .multimediaPair: return "多媒体配对"
+        case .multimediaBindResult: return "多媒体绑定结果通知"
+        case .multimediaUnbind: return "取消指定设备多媒体绑定"
+        case .multimediaStatus: return "获取当前多媒体状态"
+        case .multimediaBindList: return "查询所有多媒体绑定信息"
+        case .ancsAppIDDownload: return "下发 ANCS AppID 列表（多帧）"
+        case .ancsAppIDList: return "获取 ANCS AppID 列表"
+        case .pairKey1: return "配对钥匙 1"
+        case .pairKey2: return "配对钥匙 2"
+        }
+    }
+
+    var category: NiuInstructionCategory {
+        switch self {
+        case .leaseOn, .leaseOff, .leaseSeat: return .lease
+        case .v35sStart, .v35sOff, .v35sArm, .v35sDisarm, .v35sAlarm, .v35sFind: return .v35s
+        case .v35lteUnlock, .v35lteLock: return .v35lte
+        case .powerToggle, .remoteDoubleClick: return .control
+        case .hidPair, .hidBindTrigger, .hidStatus, .hidUnbind, .hidBindResult,
+             .hidMultiBindResult, .hidBindList, .hidCalibrationStart, .hidCalibrationResult:
+            return .hid
+        case .multimediaPair, .multimediaBindResult, .multimediaUnbind,
+             .multimediaStatus, .multimediaBindList:
+            return .multimedia
+        case .ancsAppIDDownload, .ancsAppIDList: return .ancs
+        case .pairKey1, .pairKey2: return .key
+        }
+    }
+
+    var hexID: String { String(format: "0x%08X", rawValue) }
+}
