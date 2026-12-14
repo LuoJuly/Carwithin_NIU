@@ -27,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +39,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 
 private const val NIU_BLE_WARNING =
-    "仅连接蓝牙并查看服务；默认不订阅、不写入特征、不发送文件，也不执行车辆授权。发现服务齐全后可手动开启“接收通知”，它只显示链路计数，不代表业务会话、授权或投屏可用。Wi-Fi 投屏可独立使用。"
+    "仅连接蓝牙并查看服务。默认不订阅、不写入特征、不发送文件，也不执行车辆授权；只有在“车辆授权会话”中显式启动且已安装厂家 SDK 适配器时，才会使用真实能力。发现服务齐全后可手动开启“接收通知”，它只显示链路计数，不代表业务会话、授权或投屏可用。Wi-Fi 投屏可独立使用。"
 
 private data class NiuBlePermissionRequest(
     val scan: Boolean,
@@ -61,11 +65,31 @@ internal fun NiuBleSection(
     val lifecycleOwner = LocalLifecycleOwner.current
     val controller = remember { NiuBleController(context.applicationContext) }
     val state by controller.state.collectAsState()
+    val liveMain = remember { Handler(Looper.getMainLooper()) }
+    val liveHost = remember {
+        NiuLiveAuthorizationHost(dispatch = { block -> liveMain.post(block) })
+    }
+    val kqiFactory = remember(controller) {
+        NiuKqiAuthorizedSdkFactory(object : NiuKqiAuthHost {
+            override fun authenticate(
+                credentials: NiuKqiCredentials,
+                generation: Long,
+                callback: (NiuKqiAuthResult) -> Unit,
+            ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
+        })
+    }
+    DisposableEffect(kqiFactory) {
+        // A foreign factory, if one was installed first, keeps ownership.
+        NiuAuthorizedSdkRegistry.install(kqiFactory)
+        onDispose { NiuAuthorizedSdkRegistry.uninstall(kqiFactory) }
+    }
+    var liveAuthState by remember { mutableStateOf(liveHost.state) }
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
     var streamOpen by remember { mutableStateOf(false) }
     var navTestOpen by remember { mutableStateOf(false) }
     var authTestOpen by remember { mutableStateOf(false) }
+    var liveAuthOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
@@ -134,6 +158,7 @@ internal fun NiuBleSection(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 pendingPermission = null
+                liveHost.stop()
                 controller.onBackground()
             }
         }
@@ -142,6 +167,52 @@ internal fun NiuBleSection(
             lifecycleOwner.lifecycle.removeObserver(observer)
             controller.release()
         }
+    }
+
+    val latestOnLog by rememberUpdatedState(onLog)
+    DisposableEffect(liveHost, controller) {
+        liveHost.onStateChanged = { next ->
+            val previous = liveAuthState
+            liveAuthState = next
+            if (next.status != previous.status) {
+                latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}")
+            }
+            val bindingContext = next.context
+            if (next.authorized && bindingContext != null) {
+                controller.publishLiveAuthorizationBinding(
+                    NiuBleLiveAuthorizationBinding(
+                        generation = bindingContext.generation,
+                        projection = next.projection == NiuLiveCapabilityState.BOUND,
+                        image = next.image == NiuLiveCapabilityState.BOUND,
+                        navigation = next.navigation == NiuLiveCapabilityState.BOUND,
+                    ),
+                )
+            } else {
+                controller.clearLiveAuthorizationBinding()
+            }
+        }
+        onDispose {
+            liveHost.onStateChanged = null
+            liveHost.dispose()
+            controller.clearLiveAuthorizationBinding()
+        }
+    }
+
+    DisposableEffect(liveAuthState.active) {
+        if (!liveAuthState.active) return@DisposableEffect onDispose {}
+        val ticker = object : Runnable {
+            private var last = SystemClock.elapsedRealtime()
+
+            override fun run() {
+                val now = SystemClock.elapsedRealtime()
+                liveHost.onObservedConnection(controller.liveConnectionContext())
+                liveHost.tick((now - last).coerceIn(0L, 1_000L))
+                last = now
+                liveMain.postDelayed(this, 250L)
+            }
+        }
+        liveMain.postDelayed(ticker, 250L)
+        onDispose { liveMain.removeCallbacks(ticker) }
     }
 
     val connectedDigest = state.connectedAddress?.let(::niuBleDeviceDigest)
@@ -196,6 +267,12 @@ internal fun NiuBleSection(
             Text("车辆认证（离线测试）")
         }
         OutlinedButton(
+            onClick = { liveAuthOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("车辆授权会话")
+        }
+        OutlinedButton(
             onClick = { settingsOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -203,54 +280,12 @@ internal fun NiuBleSection(
         }
     }
 
-    if (navTestOpen) {
-        NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = onLog)
-    }
-
-    if (authTestOpen) {
-        NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = onLog)
-    }
-
-    if (previewOpen) {
-        NiuBleImagePreviewDialog(
-            settings,
-            state.detectedProtocolVersion,
-            localVersionForPreview,
-            onLog = onLog,
-        ) { previewOpen = false }
-    }
-
-    if (streamOpen) {
-        NiuBleStreamDialog(
-            settings = settings,
-            detectedProtocolVersion = state.detectedProtocolVersion,
-            localProfileVersion = localVersionForPreview,
-            localCapability = localProfile
-                ?.takeIf { niuBleCanEditLocalCapability(it, connectedDigest, connectingDigest) }
-                ?.capability,
-            currentPreviewFrame = currentPreviewFrame,
-            onLog = onLog,
-            onDismiss = { streamOpen = false },
-        )
-    }
-
-    if (settingsOpen) {
-        NiuBleSettingsDialog(
-            initial = settings,
-            onDismiss = { settingsOpen = false },
-            onSave = { saved ->
-                NiuBleSettingsStore.save(context, saved)
-                settings = NiuBleSettingsStore.load(context)
-                settingsOpen = false
-            },
-        )
-    }
-
     if (open) {
         AlertDialog(
             onDismissRequest = {
                 open = false
                 pendingPermission = null
+                liveHost.stop()
                 controller.onScreenExit()
             },
             title = { Text("小牛蓝牙连接") },
@@ -431,12 +466,23 @@ internal fun NiuBleSection(
                         Text(if (state.scanning) "停止扫描" else "扫描附近蓝牙")
                     }
                     if (state.connected || state.connectingAddress != null) {
-                        TextButton(onClick = controller::disconnect) {
+                        TextButton(onClick = {
+                            liveHost.stop()
+                            controller.disconnect()
+                        }) {
                             Text("断开连接")
                         }
                     }
                     TextButton(onClick = { previewOpen = true }) {
                         Text("图片预览")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { navTestOpen = true }) {
+                        Text("导航测试")
+                    }
+                    TextButton(onClick = { liveAuthOpen = true }) {
+                        Text("车辆授权会话")
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -528,7 +574,10 @@ internal fun NiuBleSection(
                                 notify.phase == NiuBleNotifyPhase.STOPPING
                             ) {
                                 OutlinedButton(
-                                    onClick = { controller.stopNotifications() },
+                                    onClick = {
+                                        liveHost.stop()
+                                        controller.stopNotifications()
+                                    },
                                     enabled = notify.phase != NiuBleNotifyPhase.STOPPING,
                                 ) { Text("停止通知") }
                             } else {
@@ -538,16 +587,33 @@ internal fun NiuBleSection(
                             }
                         }
                         Text(
-                            "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。TX 未注入授权导航会话，保持禁用；本页没有发送入口。",
+                            if (state.liveAuthorization?.navigation == true) {
+                                "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。车辆授权会话已绑定导航字段能力；写入仍只由现有授权测试显式触发。"
+                            } else {
+                                "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。TX 未注入授权导航会话，保持禁用；本页没有发送入口。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        "业务会话：不可用（无车辆授权，也没有已验证的发送命令）。即使通知已开启，也只代表 GATT 链路可收包，不代表授权、业务就绪或投屏可用。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    val liveBinding = state.liveAuthorization
+                    if (liveBinding != null) {
+                        Text(
+                            "车辆授权会话：已建立（连接代次 ${liveBinding.generation}）· " +
+                                "投影 ${if (liveBinding.projection) "已绑定" else "未提供"} · " +
+                                "图片 ${if (liveBinding.image) "已绑定" else "未提供"} · " +
+                                "导航 ${if (liveBinding.navigation) "已绑定" else "未提供"}。" +
+                                "仍不代表仪表已显示、投屏成功或图片已发送。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Text(
+                            "业务会话：不可用（无车辆授权，也没有已验证的发送命令）。即使通知已开启，也只代表 GATT 链路可收包，不代表授权、业务就绪或投屏可用。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
 
                 if (state.devices.isNotEmpty()) {
@@ -705,12 +771,65 @@ internal fun NiuBleSection(
                 onClick = {
                     open = false
                     pendingPermission = null
+                    liveHost.stop()
                     controller.onScreenExit()
                 },
             ) {
                 Text("关闭")
             }
         },
+        )
+    }
+
+    if (liveAuthOpen) {
+        NiuLiveAuthorizationDialog(
+            controller = controller,
+            host = liveHost,
+            state = liveAuthState,
+            onDismiss = { liveAuthOpen = false },
+        )
+    }
+
+    if (navTestOpen) {
+        NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = onLog)
+    }
+
+    if (authTestOpen) {
+        NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = onLog)
+    }
+
+    if (previewOpen) {
+        NiuBleImagePreviewDialog(
+            settings,
+            state.detectedProtocolVersion,
+            localVersionForPreview,
+            onLog = onLog,
+        ) { previewOpen = false }
+    }
+
+    if (streamOpen) {
+        NiuBleStreamDialog(
+            settings = settings,
+            detectedProtocolVersion = state.detectedProtocolVersion,
+            localProfileVersion = localVersionForPreview,
+            localCapability = localProfile
+                ?.takeIf { niuBleCanEditLocalCapability(it, connectedDigest, connectingDigest) }
+                ?.capability,
+            currentPreviewFrame = currentPreviewFrame,
+            onLog = onLog,
+            onDismiss = { streamOpen = false },
+        )
+    }
+
+    if (settingsOpen) {
+        NiuBleSettingsDialog(
+            initial = settings,
+            onDismiss = { settingsOpen = false },
+            onSave = { saved ->
+                NiuBleSettingsStore.save(context, saved)
+                settings = NiuBleSettingsStore.load(context)
+                settingsOpen = false
+            },
         )
     }
 }

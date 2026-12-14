@@ -377,6 +377,36 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let vehicleAuthorizationStatusLabel = UILabel()
     private let vehicleAuthorizationTraceTextView = UITextView()
     private var selectedVehicleAuthorizationScenario: NiuVehicleAuthorizationSimulationScenario = .success
+    private let offlineRouteStatusLabel = UILabel()
+
+    // MARK: - Live vehicle authorization session (opt-in SDK adapter)
+    // There is no bundled adapter. Trusted code may install a factory explicitly;
+    // without one the section reports a missing SDK and never falls back to the
+    // offline simulator or manual data.
+
+    private lazy var liveSessionController: NiuLiveVehicleSessionController = {
+        let controller = NiuLiveVehicleSessionController()
+        controller.connectionValidator = { [weak self] in
+            self?.liveSessionBindingValid() ?? false
+        }
+        return controller
+    }()
+    private var liveSessionFactory: NiuLiveVehicleAdapterFactory?
+    private var liveSessionTickWorkItem: DispatchWorkItem?
+    private var lastAppliedLiveSessionState: NiuLiveVehicleSessionState = .idle
+    private var liveAttachedNavigationSource: AnyObject?
+    private var liveNavigationAttachSkipped = false
+    private var liveOwnedProjectionSource: NiuWiFiProjectionInfoSource?
+    private var liveValidatedAddress: String?
+    private var lastLoggedLiveTraceSequence = 0
+
+    private let liveSessionStatusLabel = UILabel()
+    private let liveSessionRouteLabel = UILabel()
+    private let liveSessionStartButton = UIButton(type: .system)
+    private let liveSessionStopButton = UIButton(type: .system)
+    private let liveSessionReadAddressButton = UIButton(type: .system)
+    private let liveSessionModeControl = UISegmentedControl(items: [CWL("手机热点"), CWL("已配置网络")])
+    private let liveSessionAddressLabel = UILabel()
 
     /// Bounded, in-memory only. It deliberately survives disconnects and is never
     /// written to disk, uploaded or shared without an explicit user action.
@@ -445,6 +475,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
         }
+        liveSessionTickWorkItem?.cancel()
     }
 
     // MARK: - Layout
@@ -667,6 +698,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let vehicleAuthorizationSection = vehicleAuthorizationTestSection()
+        let liveSessionSection = liveVehicleSessionSection()
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
         stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
             localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
@@ -688,6 +720,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(imageSection)
         stack.addArrangedSubview(magicWheelSection)
         stack.addArrangedSubview(navigationSection)
+        stack.addArrangedSubview(liveSessionSection)
         stack.addArrangedSubview(vehicleAuthorizationSection)
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(previewSection)
@@ -923,18 +956,472 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         runButton.addAction(UIAction { [weak self] _ in
             self?.runOfflineVehicleAuthorizationScenario()
         }, for: .touchUpInside)
+        let routeCheckButton = makeRowButton(CWL("离线四路检查（与正式路由同一逻辑）"))
+        routeCheckButton.addAction(UIAction { [weak self] _ in
+            self?.runOfflineRouteCheck()
+        }, for: .touchUpInside)
         let resetButton = makeRowButton(CWL("重置离线模拟（仅清空本区域）"))
         resetButton.addAction(UIAction { [weak self] _ in
             self?.resetOfflineVehicleAuthorizationSimulation()
         }, for: .touchUpInside)
+
+        offlineRouteStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        offlineRouteStatusLabel.textColor = .secondaryLabel
+        offlineRouteStatusLabel.numberOfLines = 0
+        offlineRouteStatusLabel.text = CWL("离线四路检查尚未运行；不会修改任何生产注册表。")
 
         let note = makePlaceholder(CWL("场景使用虚拟时间一次性播放，最多 3 次尝试。成功仅代表本地状态机完成，不代表车辆接受、授权或绑定；断开会让旧结果作废，重连只续跑仍在进行的流程。日志仅写入离线前缀、状态、尝试次数和原因码。"))
 
         vehicleAuthorizationScenarioChanged()
         return makeSection(title: CWL("车辆认证（离线测试）"),
                            views: [notice, vehicleAuthorizationScenarioButton,
-                                   vehicleAuthorizationStatusLabel, runButton, resetButton,
+                                   vehicleAuthorizationStatusLabel, runButton,
+                                   routeCheckButton, offlineRouteStatusLabel,
+                                   resetButton,
                                    vehicleAuthorizationTraceTextView, note])
+    }
+
+    /// Offline route check: runs the same pure planner as the live section, but
+    /// feeds it offline results and hypothetical capability sets. It never
+    /// touches the live controller or any production registry.
+    private func runOfflineRouteCheck() {
+        let result = NiuVehicleAuthorizationSimulation.run(selectedVehicleAuthorizationScenario)
+        var lines: [String] = [
+            CWL("离线结论：") + vehicleAuthorizationResultText(result),
+            CWL("离线模拟下的真实路由：")
+        ]
+        for status in NiuLiveRoutePlanner.plan(session: .offlineSimulation,
+                                               platform: .appleMobile) {
+            lines.append("· " + status.summary)
+        }
+        let previews: [(String, NiuLiveAdapterCapabilitySet)] = [
+            (CWL("仅 Wi-Fi 投影能力"), .projectionStatus),
+            (CWL("投影 + 蓝牙图片能力"), .all)
+        ]
+        for (name, capabilities) in previews {
+            lines.append(CWL("假设已授权（\(name)）："))
+            for status in NiuLiveRoutePlanner.plan(session: .authorized(capabilities: capabilities),
+                                                   platform: .appleMobile) {
+                lines.append("· " + status.summary)
+            }
+        }
+        lines.append(CWL("以上仅为离线推演：不会安装离线数据，也不会把模拟成功当作真实授权。"))
+        offlineRouteStatusLabel.text = lines.joined(separator: "\n")
+    }
+
+    // MARK: - Live vehicle authorization session
+
+    /// Trusted in-process injection point for an authorized SDK adapter. The app
+    /// ships no factory; a build that links one calls this before presenting the
+    /// page. Nothing else installs a live provider.
+    func installLiveVehicleAdapterFactory(_ factory: NiuLiveVehicleAdapterFactory?) {
+        precondition(Thread.isMainThread)
+        liveSessionFactory = factory
+        liveSessionController.updateFactory(factory)
+        applyLiveSessionState()
+    }
+
+    private func liveVehicleSessionSection() -> UIStackView {
+        let notice = makePlaceholder(CWL("真实车辆授权会话：只有你手动点击开始，且设备已连接、已精确匹配小牛服务并开启通知时，才会请求已安装的 SDK 适配器。默认未安装 SDK；没有离线或手动回退。离开本页会断开 GATT 并结束会话。"))
+        notice.textColor = .secondaryLabel
+
+        liveSessionStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        liveSessionStatusLabel.textColor = .secondaryLabel
+        liveSessionStatusLabel.numberOfLines = 0
+
+        liveSessionRouteLabel.font = .preferredFont(forTextStyle: .footnote)
+        liveSessionRouteLabel.textColor = .secondaryLabel
+        liveSessionRouteLabel.numberOfLines = 0
+
+        styleLiveSessionButton(liveSessionStartButton,
+                               title: CWL("开始车辆授权会话（需已连接、匹配且通知已开启）"))
+        liveSessionStartButton.addAction(UIAction { [weak self] _ in
+            self?.startLiveVehicleSession()
+        }, for: .touchUpInside)
+        styleLiveSessionButton(liveSessionStopButton,
+                               title: CWL("停止会话（解除本页挂接的能力）"))
+        liveSessionStopButton.addAction(UIAction { [weak self] _ in
+            self?.stopLiveVehicleSession()
+        }, for: .touchUpInside)
+        styleLiveSessionButton(liveSessionReadAddressButton,
+                               title: CWL("读取已验证车辆地址（仅本屏显示，不记录）"))
+        liveSessionReadAddressButton.addAction(UIAction { [weak self] _ in
+            self?.readLiveSessionProjectionAddress()
+        }, for: .touchUpInside)
+
+        liveSessionModeControl.selectedSegmentIndex = 0
+        liveSessionModeControl.addAction(UIAction { [weak self] _ in
+            self?.liveSessionAddressLabel.text = CWL("切换方式后需重新读取；不会沿用旧地址。")
+        }, for: .valueChanged)
+
+        liveSessionAddressLabel.font = .preferredFont(forTextStyle: .footnote)
+        liveSessionAddressLabel.textColor = .secondaryLabel
+        liveSessionAddressLabel.numberOfLines = 0
+        liveSessionAddressLabel.text = CWL("尚未读取车辆地址。读取需已授权会话且适配器提供 Wi-Fi 投影状态；地址不会写入日志或保存。")
+
+        let note = makePlaceholder(CWL("手机热点与已配置网络可读取车辆上报地址，但仍要通过 NiuWiFiProjectionGate 的本机网段校验。Wi-Fi 直连在 iOS 只可使用已手动加入的网络，授权不等于 P2P 或自动配对。仪表 Wi-Fi 与其他手动方式保持不变。蓝牙图片需手动发送，且授权不代表仪表已显示成功。"))
+        note.textColor = .secondaryLabel
+
+        // A missing SDK is a distinct, visible state before any start.
+        liveSessionController.updateFactory(liveSessionFactory)
+        updateLiveSessionUI()
+        return makeSection(title: CWL("车辆授权会话（SDK 适配器）"),
+                           views: [notice, liveSessionStatusLabel,
+                                   liveSessionStartButton, liveSessionStopButton,
+                                   liveSessionRouteLabel, liveSessionModeControl,
+                                   liveSessionReadAddressButton, liveSessionAddressLabel,
+                                   note])
+    }
+
+    private func styleLiveSessionButton(_ button: UIButton, title: String) {
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.numberOfLines = 0
+        button.titleLabel?.lineBreakMode = .byWordWrapping
+        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        button.contentHorizontalAlignment = .leading
+        button.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        button.backgroundColor = .secondarySystemBackground
+        button.layer.cornerRadius = 8
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    }
+
+    private func liveSessionGate() -> NiuLiveVehicleStartGate {
+        guard !isDisposed, let peripheral = connectedPeripheral,
+              peripheral.state == .connected else { return .notConnected }
+        guard notificationPhase == .listening else { return .notificationsInactive }
+        // A matched service plus active notifications is enough for the semantic
+        // provider; a Wi-Fi-only session must not require BLE write capability.
+        guard niuMatch != nil else { return .notMatched }
+        return .ready
+    }
+
+    private func liveSessionContext() -> NiuLiveVehicleConnectionContext? {
+        guard liveSessionGate() == .ready,
+              let peripheral = connectedPeripheral,
+              let match = niuMatch else { return nil }
+        return NiuLiveVehicleConnectionContext(
+            peerIdentifier: peripheral.identifier,
+            connectionGeneration: UInt64(connectionEpoch),
+            protocolVersion: match.protocolVersion
+        )
+    }
+
+    private func liveSessionBindingValid() -> Bool {
+        guard !isDisposed,
+              let context = liveSessionContext(),
+              let bound = liveSessionController.context else { return false }
+        return context == bound
+    }
+
+    private func startLiveVehicleSession() {
+        guard !isDisposed else { return }
+        guard let context = liveSessionContext() else {
+            updateLiveSessionUI()
+            liveSessionStatusLabel.text = liveSessionGate().guidance
+            return
+        }
+        lastLoggedLiveTraceSequence = 0
+        let rejection = liveSessionController.start(context: context, gate: .ready)
+        // Apply the new state first so the rejection message below is not
+        // overwritten by the generic status text for the same state.
+        applyLiveSessionState()
+        if let rejection {
+            liveSessionStatusLabel.text = rejection.message
+            return
+        }
+        scheduleLiveSessionTick()
+    }
+
+    private func stopLiveVehicleSession() {
+        liveSessionTickWorkItem?.cancel()
+        liveSessionTickWorkItem = nil
+        liveSessionController.cancel()
+        applyLiveSessionState()
+    }
+
+    /// Bounded-lifetime tick: only while a live request or session exists.
+    private func scheduleLiveSessionTick() {
+        liveSessionTickWorkItem?.cancel()
+        liveSessionTickWorkItem = nil
+        let state = liveSessionController.state
+        guard state.isActive else { return }
+        let interval: TimeInterval = state.isPending ? 0.5 : 2
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isDisposed else { return }
+            self.liveSessionTickWorkItem = nil
+            guard self.liveSessionController.state.isActive else { return }
+            // Notification loss or a closed GATT binding ends the session here as
+            // well, even if a reset callback has not arrived yet.
+            guard self.notificationPhase == .listening,
+                  self.connectedPeripheral?.state == .connected else {
+                self.liveSessionController.connectionLost()
+                self.applyLiveSessionState()
+                return
+            }
+            self.liveSessionController.tick(now: ProcessInfo.processInfo.systemUptime)
+            self.applyLiveSessionState()
+            self.scheduleLiveSessionTick()
+        }
+        liveSessionTickWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: work)
+    }
+
+    private func applyLiveSessionState() {
+        guard isViewLoaded, !isDisposed else { return }
+        let state = liveSessionController.state
+        if state != lastAppliedLiveSessionState {
+            let previous = lastAppliedLiveSessionState
+            lastAppliedLiveSessionState = state
+            if state.isAuthorized && !previous.isAuthorized {
+                installLiveSessionCapabilities()
+            } else if previous.isAuthorized && !state.isAuthorized {
+                detachLiveSessionCapabilities()
+            }
+            if niuMatch != nil { updateNIUSummary() }
+        }
+        if !state.isActive {
+            liveSessionTickWorkItem?.cancel()
+            liveSessionTickWorkItem = nil
+        }
+        if !state.isAuthorized {
+            clearLiveValidatedAddress()
+        }
+        logLiveSessionTrace()
+        updateLiveSessionUI()
+    }
+
+    /// Re-checks the exact bound context before any capability is exposed to the
+    /// UI. A stale session or a changed host connection never enables access.
+    private func liveSessionBindingMatches() -> Bool {
+        guard !isDisposed,
+              liveSessionController.isCurrent,
+              let context = liveSessionController.context,
+              let session = liveSessionController.session,
+              let current = liveSessionContext() else { return false }
+        return context == current && session.boundContext == context
+    }
+
+    private func installLiveSessionCapabilities() {
+        guard liveSessionBindingMatches(),
+              let session = liveSessionController.session else { return }
+        let capabilities = liveSessionController.capabilities
+        if capabilities.contains(.bluetoothNavigation),
+           let navigation = session.bluetoothNavigationSource as? NiuBLEAuthorizedNavigationProvider {
+            let existing: AnyObject? = navigationProvider.map { $0 as AnyObject }
+            if existing == nil || existing === liveAttachedNavigationSource {
+                liveAttachedNavigationSource = navigation as AnyObject
+                liveNavigationAttachSkipped = false
+                attachAuthorizedNavigationProvider(navigation)
+            } else {
+                // Never override an independently injected navigation binding.
+                liveNavigationAttachSkipped = true
+            }
+        }
+        if capabilities.contains(.projectionStatus),
+           let projection = session.projectionStatusSource as? NiuWiFiProjectionInfoSource {
+            installLiveProjectionSource(projection)
+        }
+    }
+
+    private func installLiveProjectionSource(_ source: NiuWiFiProjectionInfoSource) {
+        guard liveSessionBindingMatches(),
+              let context = liveSessionController.context,
+              source.projectionConnectionGeneration > 0,
+              UInt64(source.projectionConnectionGeneration) == context.connectionGeneration else {
+            return
+        }
+        let registry = NiuAuthorizedVehicleAdapterRegistry.shared
+        // An independently installed coordinator or source always wins.
+        guard registry.installedProjectionCoordinator == nil else { return }
+        let current = registry.projectionInfoSource
+        guard current == nil || current === source || current === liveOwnedProjectionSource else {
+            return
+        }
+        pageProjectionSource = source
+        liveOwnedProjectionSource = source
+        registry.projectionInfoSource = source
+    }
+
+    private func detachLiveSessionCapabilities() {
+        if let source = liveAttachedNavigationSource,
+           let current = navigationProvider,
+           (current as AnyObject) === source {
+            attachAuthorizedNavigationProvider(nil)
+        }
+        liveAttachedNavigationSource = nil
+        liveNavigationAttachSkipped = false
+        let registry = NiuAuthorizedVehicleAdapterRegistry.shared
+        if let owned = liveOwnedProjectionSource {
+            if registry.projectionInfoSource === owned {
+                registry.projectionInfoSource = nil
+            }
+            if pageProjectionSource === owned {
+                pageProjectionSource = nil
+            }
+        }
+        liveOwnedProjectionSource = nil
+        clearLiveValidatedAddress()
+    }
+
+    private func clearLiveValidatedAddress(
+        message: String = CWL("会话已结束：本页显示的地址已清除，不会保留或记录。")
+    ) {
+        guard liveValidatedAddress != nil else { return }
+        liveValidatedAddress = nil
+        liveSessionAddressLabel.text = message
+    }
+
+    /// A projection source is usable only when the session is still current, the
+    /// source is the one this page registered, the registry still owns it, and
+    /// its generation equals the bound connection generation. The source
+    /// generation is never copied into the bound context.
+    private func liveProjectionSource() -> NiuWiFiProjectionInfoSource? {
+        guard liveSessionBindingMatches(),
+              liveSessionController.capabilities.contains(.projectionStatus),
+              let context = liveSessionController.context,
+              let session = liveSessionController.session,
+              let source = session.projectionStatusSource as? NiuWiFiProjectionInfoSource,
+              let owned = liveOwnedProjectionSource,
+              source === owned,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === owned,
+              source.projectionConnectionGeneration > 0,
+              UInt64(source.projectionConnectionGeneration) == context.connectionGeneration,
+              source.projectionInfoReady else { return nil }
+        return source
+    }
+
+    private func logLiveSessionTrace() {
+        for event in liveSessionController.trace
+        where event.sequence > lastLoggedLiveTraceSequence {
+            lastLoggedLiveTraceSequence = event.sequence
+            appendDiagnosticLog(.vehicleAuthorization(offline: false,
+                                                      state: event.state,
+                                                      attempt: event.attempt,
+                                                      reason: event.reason))
+        }
+    }
+
+    private func updateLiveSessionUI() {
+        guard isViewLoaded else { return }
+        let state = liveSessionController.state
+        liveSessionStatusLabel.text = liveSessionStatusText(state)
+        let plan = NiuLiveRoutePlanner.plan(session: NiuLiveRouteSession.live(state),
+                                            platform: .appleMobile)
+        var routeLines = plan.map { "· " + $0.summary }
+        if let bleNote = liveSessionBLECapabilityText(state) {
+            routeLines.append(bleNote)
+        }
+        liveSessionRouteLabel.text = routeLines.joined(separator: "\n")
+        liveSessionStartButton.isEnabled = !isDisposed && !state.isActive
+        liveSessionStopButton.isEnabled = !isDisposed && state.isActive
+        if state.isAuthorized {
+            if liveProjectionSource() == nil {
+                clearLiveValidatedAddress(
+                    message: CWL("车辆投影来源已变化或未就绪，本页地址已失效；请重新读取。"))
+            }
+        } else {
+            clearLiveValidatedAddress()
+        }
+        let canRead = !isDisposed && liveProjectionSource() != nil
+        liveSessionModeControl.isEnabled = canRead
+        liveSessionReadAddressButton.isEnabled = canRead
+    }
+
+    /// Real BLE-image availability, not just the declared capability: the bound
+    /// navigation object must be the attached provider, it must be live, and it
+    /// must offer its own verified ACK decoding before image tests can run.
+    private func liveSessionBLECapabilityText(_ state: NiuLiveVehicleSessionState) -> String? {
+        guard state.isAuthorized,
+              liveSessionController.capabilities.contains(.bluetoothNavigation) else { return nil }
+        if liveNavigationAttachSkipped {
+            return CWL("蓝牙图片：已有独立导航绑定，本页未覆盖；不会自动发送。")
+        }
+        guard let bound = liveSessionController.session?.bluetoothNavigationSource,
+              let provider = navigationProvider,
+              (provider as AnyObject) === bound,
+              isNavigationProviderLive(provider) else {
+            return CWL("蓝牙图片：已授权但写通道未就绪（连接、通知或绑定变化），不会发送。")
+        }
+        if !(provider is NiuBLEAuthorizedNavigationAckSource) {
+            return CWL("蓝牙图片：通道已就绪，但适配器未提供 ACK 解析能力；图片测试不可用。")
+        }
+        return CWL("蓝牙图片：通道与 ACK 已就绪；仍需手动发送。")
+    }
+
+    private func liveSessionStatusText(_ state: NiuLiveVehicleSessionState) -> String {
+        switch state {
+        case .idle:
+            return CWL("尚未开始。未安装 SDK 适配器时开始会明确报告「缺少 SDK」；不会回退到离线模拟或手动数据。")
+        case .sdkMissing:
+            return CWL("缺少 SDK 适配器：本构建未安装已授权的车辆 SDK，无法进行真实授权。这不代表车辆拒绝，也不会使用离线结果。")
+        case .notReady:
+            return CWL("当前不满足开始条件：") + liveSessionGate().guidance
+        case .unavailable:
+            return liveSessionController.lastRejection?.message
+                ?? CWL("适配器不可用：SDK 拒绝当前连接或结果不匹配。")
+        case .requesting(let attempt):
+            return CWL("已通过实时适配器提交第 \(attempt) 次语义授权请求，等待回复；超时会按上限重试。")
+        case .waitingToRetry(let nextAttempt):
+            return CWL("等待第 \(nextAttempt) 次重试（有界退避）；断开或停止会立即作废。")
+        case .authorized(let attempts, let capabilities):
+            return CWL("已授权（第 \(attempts) 次尝试）。能力：\(capabilities.title)。地址与图片仍需各自校验，授权不代表仪表已显示成功。")
+        case .denied(let attempt):
+            return CWL("车辆拒绝（第 \(attempt) 次尝试后终止）。不会重试，也不会发布任何能力。")
+        case .exhausted(let attempts):
+            return CWL("尝试用尽（共 \(attempts) 次），未获得授权。")
+        case .cancelled:
+            return CWL("已取消：本页发起的授权结果已作废，挂接的能力已解除。")
+        case .expired:
+            return CWL("会话已过期：设备、代次或适配器存活状态变化，旧结果已作废。")
+        case .disconnected:
+            return CWL("已断开或通知已停止：会话结束，旧结果已作废。")
+        }
+    }
+
+    /// Manual, in-page read of a validated vehicle address. The value is only
+    /// written to a label: never logged, persisted or exported. Liveness and the
+    /// source generation are re-checked before and after the gate validation.
+    private func readLiveSessionProjectionAddress() {
+        guard let source = liveProjectionSource(),
+              let boundContext = liveSessionController.context else {
+            clearLiveValidatedAddress(
+                message: CWL("车辆投影来源不可用或代次已变化，本页地址已失效。"))
+            liveSessionAddressLabel.text = CWL("尚无已授权且代次一致的车辆投影状态来源，未读取地址。")
+            return
+        }
+        let selectedModeIndex = liveSessionModeControl.selectedSegmentIndex
+        let mode: NiuWifiLinkMode = selectedModeIndex == 1 ? .joinedNetwork : .phoneHotspot
+        let generation = source.projectionConnectionGeneration
+        let locals = ReceiverConfiguration.localIPv4Interfaces().map { $0.address }
+        let result = NiuWiFiProjectionGate.validate(
+            info: source.currentWiFiProjectionInfo(),
+            providerReady: source.projectionInfoReady,
+            generation: source.projectionConnectionGeneration,
+            expectedGeneration: generation,
+            mode: mode,
+            localAddresses: locals
+        )
+        switch result {
+        case .usable(let server):
+            guard let rechecked = liveProjectionSource(),
+                  let recheckedContext = liveSessionController.context,
+                  ObjectIdentifier(rechecked as AnyObject)
+                    == ObjectIdentifier(source as AnyObject),
+                  recheckedContext == boundContext,
+                  UInt64(rechecked.projectionConnectionGeneration)
+                    == recheckedContext.connectionGeneration,
+                  rechecked.projectionInfoReady,
+                  liveSessionModeControl.selectedSegmentIndex == selectedModeIndex else {
+                clearLiveValidatedAddress(
+                    message: CWL("读取期间会话、方式或投影代次已变化，本次地址已丢弃。"))
+                return
+            }
+            liveValidatedAddress = server
+            liveSessionAddressLabel.text = CWL("已验证车辆地址（\(mode.title)）：\(server)\n仅本屏显示；不写入日志、不保存、不导出。")
+        case .rejected(let rejection):
+            liveValidatedAddress = nil
+            liveSessionAddressLabel.text = rejection.message
+        }
     }
 
     private func updateVehicleAuthorizationScenarioButton() {
@@ -1323,8 +1810,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             roleText = CWL("通知特征 ✓ · TX 特征 ✓（\(transmit)）")
         }
-        let controller = NiuBLEControllerStateMapping.state(for: controllerPhase, authorizedSessionReady: false)
-        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n\(roleText)\n控制器：\(controller.title) · 业务会话未接入（未授权）；通知开启不代表业务就绪")
+        let controller = NiuBLEControllerStateMapping.state(
+            for: controllerPhase,
+            authorizedSessionReady: liveSessionController.state.isAuthorized)
+        let sessionText = liveSessionController.state.isAuthorized
+            ? CWL("业务会话：已由本页 SDK 适配器授权")
+            : CWL("业务会话未接入（未授权）")
+        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n\(roleText)\n控制器：\(controller.title) · \(sessionText)；通知开启不代表业务就绪")
     }
 
     private func clearNIUDetection() {
@@ -1496,6 +1988,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         notificationByteCount = 0
         notifyCharacteristic = nil
         transmitCharacteristic = nil
+        // A live authorized session depends on this notification binding; it ends
+        // here and its capabilities are detached exactly once.
+        liveSessionController.connectionLost()
+        liveSessionTickWorkItem?.cancel()
+        liveSessionTickWorkItem = nil
+        applyLiveSessionState()
         updateNotificationUI()
     }
 
@@ -1533,28 +2031,37 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateDiagnosticToolControls()
     }
 
+    /// Never claim "未接入" while a real live authorization session exists.
+    private var authorizedBusinessSessionText: String {
+        liveSessionController.state.isAuthorized
+            ? CWL("业务会话：已由本页 SDK 适配器授权。")
+            : CWL("业务会话未接入（未授权）。")
+    }
+
     private func notificationStatusText() -> String {
         switch notificationPhase {
         case .off:
             if roleResolution.roles != nil {
-                return CWL("通知未开启（默认关闭）。可手动开启接收；不写入。业务会话未接入（未授权）。")
+                return CWL("通知未开启（默认关闭）。可手动开启接收；不写入。")
+                    + authorizedBusinessSessionText
             }
             if case .unavailable(let failure) = roleResolution {
                 return CWL("通知不可用：\(failure.guidance) 仅显示，不写入。")
             }
             return CWL("尚未发现可订阅的小牛通知特征。默认关闭；仅精确匹配服务与特征后才可开启。")
         case .subscribing:
-            return CWL("正在请求开启通知…（仅接收，不写入；业务会话仍未接入）")
+            return CWL("正在请求开启通知…（仅接收，不写入）") + authorizedBusinessSessionText
         case .listening:
-            return CWL("通知已开启 · 已接收 \(notificationPacketCount) 包 / \(notificationByteCount) 字节 · 仅计数，不显示内容或设备标识。业务会话未接入（未授权）。")
+            return CWL("通知已开启 · 已接收 \(notificationPacketCount) 包 / \(notificationByteCount) 字节 · 仅计数，不显示内容或设备标识。")
+                + authorizedBusinessSessionText
         case .stopping:
             return CWL("正在停止通知…（停止期间的旧回调不再计数）")
         case .stopped:
-            return CWL("通知已停止。可重新开启；业务会话仍未接入（未授权）。")
+            return CWL("通知已停止。可重新开启。") + authorizedBusinessSessionText
         case .timedOut:
-            return CWL("通知操作超时，已复位。业务会话仍未接入（未授权）。")
+            return CWL("通知操作超时，已复位。") + authorizedBusinessSessionText
         case .error(let detail):
-            return CWL("通知错误：\(detail)。已复位；业务会话仍未接入（未授权）。")
+            return CWL("通知错误：\(detail)。已复位；") + authorizedBusinessSessionText
         }
     }
 
@@ -2015,21 +2522,39 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func refreshAuthorizedSessionBinding() {
+        let registry = NiuAuthorizedVehicleAdapterRegistry.shared
+        let registrySource = registry.projectionInfoSource
+        let liveProjectionOwned = liveSessionController.isCurrent
+            && liveOwnedProjectionSource != nil
+            && registrySource === liveOwnedProjectionSource
         guard !isDisposed, notificationPhase == .listening,
               let provider = navigationProvider, isNavigationProviderLive(provider) else {
             authorizedIntegration.setBusinessSessionBound(false)
+            // A Wi-Fi-only live session owns its projection source; repeated
+            // notification/refresh calls must not clear it.
+            if liveProjectionOwned { return }
             clearPageProjectionSourceIfOwned()
             return
         }
         authorizedIntegration.setBusinessSessionBound(true)
+        if liveProjectionOwned {
+            // Keep the live session's own source instead of replacing it with a
+            // navigation-provider cast.
+            return
+        }
         if let source = provider as? NiuWiFiProjectionInfoSource {
             // An installed production coordinator owns the projection source;
             // the debug page must not replace it while it is open or on close.
-            guard NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil else {
+            guard registry.installedProjectionCoordinator == nil else {
+                return
+            }
+            let current = registry.projectionInfoSource
+            // Never replace a source owned by another integration.
+            guard current == nil || current === source || current === pageProjectionSource else {
                 return
             }
             pageProjectionSource = source
-            NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource = source
+            registry.projectionInfoSource = source
         } else {
             clearPageProjectionSourceIfOwned()
         }
@@ -3485,6 +4010,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if isScanning { central?.stopScan() }
         isScanning = false
         resetNotificationState(disable: true)
+        liveSessionTickWorkItem?.cancel()
+        liveSessionTickWorkItem = nil
+        liveSessionController.dispose()
+        liveAttachedNavigationSource = nil
+        liveOwnedProjectionSource = nil
+        liveValidatedAddress = nil
+        lastAppliedLiveSessionState = .cancelled
         navigationProvider = nil
         authorizedIntegration.setBusinessSessionBound(false)
         clearPageProjectionSourceIfOwned()

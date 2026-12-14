@@ -17,11 +17,15 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.UUID
 
 internal data class NiuBleUiState(
@@ -40,6 +44,7 @@ internal data class NiuBleUiState(
     val observedMtu: Int? = null,
     val notify: NiuBleNotifyState = NiuBleNotifyState(),
     val businessSessionAvailable: Boolean = false,
+    val liveAuthorization: NiuBleLiveAuthorizationBinding? = null,
 ) {
     val connected: Boolean get() = connectedAddress != null
 }
@@ -84,6 +89,13 @@ internal class NiuBleController(context: Context) {
     private val txGate = NiuBleTxGate()
     private var navigationSession: NiuBleAuthorizedNavigationSession? = null
     private var txWriteInFlight = false
+
+    private var kqiAuth: NiuKqiAuthSession? = null
+    private var kqiAuthCallback: ((NiuKqiAuthResult) -> Unit)? = null
+    private var kqiWriteInFlight = false
+    private val kqiTimeout = Runnable {
+        finishKqiAuth(NiuKqiAuthResult.Failed("车辆认证超时"))
+    }
 
     private val scanTimeout = Runnable {
         finishScanOnMain(
@@ -165,6 +177,123 @@ internal class NiuBleController(context: Context) {
         if (active) setStatus("应用进入后台，已停止蓝牙扫描并断开连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
+    /**
+     * The exact context a live SDK adapter may bind to. It stays null until GATT is connected,
+     * the primary NIU service pair is complete and the user has explicitly enabled notifications.
+     */
+    internal fun liveConnectionContext(): NiuLiveConnectionContext? {
+        val token = connectionToken
+        if (token <= 0L || !generation.isCurrent(token)) return null
+        val current = mutableState.value
+        val address = current.connectedAddress ?: return null
+        if (current.gattRoles == null || !current.notify.listening) return null
+        val match = niuBlePrimaryCompleteMatch(
+            current.protocolMatches,
+            current.detectedProtocolVersion,
+        ) ?: return null
+        return NiuLiveConnectionContext(
+            peer = address,
+            generation = token,
+            protocolVersion = match.protocolVersion,
+        )
+    }
+
+    /** Publishes a live binding only while its generation and notification state still match. */
+    internal fun publishLiveAuthorizationBinding(binding: NiuBleLiveAuthorizationBinding) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { publishLiveAuthorizationBinding(binding) }
+            return
+        }
+        val current = mutableState.value
+        val token = connectionToken
+        if (token <= 0L || token != binding.generation || !generation.isCurrent(token)) return
+        if (current.connectedAddress == null || !current.notify.listening) return
+        if (niuBlePrimaryCompleteMatch(current.protocolMatches, current.detectedProtocolVersion) == null) {
+            return
+        }
+        mutableState.value = current.copy(liveAuthorization = binding)
+    }
+
+    internal fun clearLiveAuthorizationBinding(generation: Long? = null) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { clearLiveAuthorizationBinding(generation) }
+            return
+        }
+        val current = mutableState.value
+        val binding = current.liveAuthorization ?: return
+        if (generation != null && binding.generation != generation) return
+        mutableState.value = current.copy(liveAuthorization = null)
+    }
+
+    /** Verified local IPv4 candidates for the live route status; no scan, pairing or write. */
+    internal fun liveNetworkSnapshot(): NiuLiveNetworkSnapshot {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val configured = mutableListOf<NiuSubnetInterface>()
+        val interfaceNetworks = mutableMapOf<String, android.net.Network>()
+        if (connectivity != null) {
+            for (network in connectivity.allNetworks) {
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
+                val wifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                val ethernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                if (!wifi && !ethernet) continue
+                val properties = connectivity.getLinkProperties(network) ?: continue
+                val name = properties.interfaceName.orEmpty()
+                if (wifi) interfaceNetworks[name] = network
+                for (link in properties.linkAddresses) {
+                    val address = link.address as? Inet4Address ?: continue
+                    configured += NiuSubnetInterface(
+                        name = name,
+                        local = NiuIpv4.of(address),
+                        prefixLength = link.prefixLength,
+                    )
+                }
+            }
+        }
+        val blockedName = Regex("(?i)^(?:tun|tap|ppp|rmnet|ccmni|clat|v4-|dummy|lo)[0-9]*")
+        val all = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .filter { !blockedName.containsMatchIn(it.name) }
+                .flatMap { nic ->
+                    val network = interfaceNetworks[nic.name]
+                    val capabilities = if (connectivity != null && network != null) {
+                        connectivity.getNetworkCapabilities(network)
+                    } else {
+                        null
+                    }
+                    if (capabilities != null &&
+                        (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+                    ) {
+                        emptyList()
+                    } else {
+                        nic.interfaceAddresses.mapNotNull { link ->
+                            val address = link.address as? Inet4Address ?: return@mapNotNull null
+                            NiuSubnetInterface(
+                                name = nic.name,
+                                local = NiuIpv4.of(address),
+                                prefixLength = link.networkPrefixLength.toInt()
+                                    .takeIf { it in 1..32 } ?: 24,
+                            )
+                        }
+                    }
+                }
+        }.getOrDefault(emptyList())
+        val apLike = all.filter {
+            it.name.matches(Regex("(?i)(?:ap|swlan|softap|wlan|wifi|rndis|usb|eth)[0-9]*"))
+        }
+        return NiuLiveNetworkSnapshot(
+            hotspotInterfaces = (if (apLike.isNotEmpty()) apLike else all)
+                .distinctBy { "${it.name}/${it.local}/${it.prefixLength}" },
+            configuredInterfaces = configured
+                .distinctBy { "${it.name}/${it.local}/${it.prefixLength}" },
+            wifiDirectSupported = context.packageManager.hasSystemFeature(
+                PackageManager.FEATURE_WIFI_DIRECT,
+            ),
+            wifiDirectRouteAvailable = false,
+        )
+    }
+
     fun release() = main.post {
         finishScanOnMain(null)
         closeGattOnMain()
@@ -205,6 +334,53 @@ internal class NiuBleController(context: Context) {
     internal fun detachAuthorizedNavigationSession() = main.post {
         navigationSession = null
         invalidateTxOnMain()
+    }
+
+    /**
+     * Runs the NIU two-step verify handshake on the live GATT link.
+     *
+     * Requires an active connection, active notifications and a bound TX
+     * characteristic. The navigation TX gate must be idle: the handshake and the
+     * navigation sender never interleave a write on the same characteristic.
+     * The callback runs on the main thread and is invoked exactly once.
+     */
+    internal fun authenticateWithKqi(
+        credentials: NiuKqiCredentials,
+        generation: Long,
+        callback: (NiuKqiAuthResult) -> Unit,
+    ) = main.post {
+        val current = mutableState.value
+        if (generation != connectionToken || generation <= 0L) {
+            callback(NiuKqiAuthResult.Failed("连接代次已变化，请重试"))
+            return@post
+        }
+        if (kqiAuth != null) {
+            callback(NiuKqiAuthResult.Failed("已有进行中的车辆认证"))
+            return@post
+        }
+        if (gatt == null || current.connectedAddress == null) {
+            callback(NiuKqiAuthResult.Failed("未连接车辆蓝牙"))
+            return@post
+        }
+        if (!notifyTracker.state.listening) {
+            callback(NiuKqiAuthResult.Failed("车辆通知未开启"))
+            return@post
+        }
+        if (txCharacteristic == null) {
+            callback(NiuKqiAuthResult.Failed("写特征未绑定"))
+            return@post
+        }
+        if (txWriteInFlight || txGate.isBound) {
+            callback(NiuKqiAuthResult.Failed("导航写入占用中，请稍后重试"))
+            return@post
+        }
+        val session = NiuKqiAuthSession(credentials)
+        kqiAuth = session
+        kqiAuthCallback = callback
+        when (val step = session.start()) {
+            is NiuKqiAuthStep.Write -> writeKqiFrameOnMain(step.frameHex)
+            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result)
+        }
     }
 
     /**
@@ -388,6 +564,7 @@ internal class NiuBleController(context: Context) {
             notify = NiuBleNotifyState(),
             phase = NiuBleConnectionPhase.CONNECTING,
             status = "正在连接 $displayName…",
+            liveAuthorization = null,
         )
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -420,6 +597,7 @@ internal class NiuBleController(context: Context) {
                             notify = NiuBleNotifyState(),
                             phase = NiuBleConnectionPhase.CONNECTED,
                             status = "仅 GATT 已连接，正在发现服务…",
+                            liveAuthorization = null,
                         )
                         val started = try { gatt.discoverServices() } catch (_: SecurityException) { false }
                         if (!started) {
@@ -511,6 +689,7 @@ internal class NiuBleController(context: Context) {
                         status = niuBleConnectionPhaseText(phase, detectedVersion) +
                             " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
+                        liveAuthorization = null,
                     )
                 }
             }
@@ -627,6 +806,14 @@ internal class NiuBleController(context: Context) {
                 main.post {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (characteristic !== txCharacteristic) return@post
+                    if (kqiWriteInFlight) {
+                        main.removeCallbacks(kqiTimeout)
+                        kqiWriteInFlight = false
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finishKqiAuth(NiuKqiAuthResult.Failed("认证写入失败（$status）"))
+                        }
+                        return@post
+                    }
                     if (!txWriteInFlight) return@post
                     main.removeCallbacks(txTimeout)
                     txWriteInFlight = false
@@ -674,6 +861,20 @@ internal class NiuBleController(context: Context) {
             }
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
+            val auth = kqiAuth
+            if (auth != null) {
+                when (val step = auth.accept(value.copyOf())) {
+                    is NiuKqiAuthStep.Write -> {
+                        writeKqiFrameOnMain(step.frameHex)
+                        return@post
+                    }
+                    is NiuKqiAuthStep.Done -> {
+                        finishKqiAuth(step.result)
+                        return@post
+                    }
+                    null -> Unit
+                }
+            }
             val session = navigationSession ?: return@post
             if (!notifyTracker.state.listening) return@post
             if (!txGate.isBound) return@post
@@ -844,6 +1045,63 @@ internal class NiuBleController(context: Context) {
         txGate.unbind()
     }
 
+    private fun writeKqiFrameOnMain(frameHex: String) {
+        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
+        val characteristic = txCharacteristic
+            ?: return finishKqiAuth(NiuKqiAuthResult.Failed("写特征未绑定"))
+        if (kqiAuth == null) return
+        if (kqiWriteInFlight) {
+            return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入忙"))
+        }
+        val frame = runCatching { NiuKqiCrypto.hexToBytes(frameHex) }.getOrNull()
+            ?: return finishKqiAuth(NiuKqiAuthResult.Failed("认证帧编码失败"))
+        val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
+        if (frame.size > limit) {
+            return finishKqiAuth(NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"))
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                link.writeCharacteristic(
+                    characteristic,
+                    frame,
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                ) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                link.writeCharacteristic(characteristic)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!started) {
+            return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入启动失败"))
+        }
+        kqiWriteInFlight = true
+        main.removeCallbacks(kqiTimeout)
+        main.postDelayed(kqiTimeout, NiuKqiAuthTimeoutMillis)
+    }
+
+    private fun finishKqiAuth(result: NiuKqiAuthResult) {
+        main.removeCallbacks(kqiTimeout)
+        val callback = kqiAuthCallback
+        kqiAuth = null
+        kqiAuthCallback = null
+        kqiWriteInFlight = false
+        val message = when (result) {
+            is NiuKqiAuthResult.Authorized -> "车辆认证完成"
+            is NiuKqiAuthResult.Rejected -> "车辆拒绝认证：${result.detail}"
+            is NiuKqiAuthResult.Failed -> "车辆认证失败：${result.reason}"
+        }
+        setStatus(message)
+        callback?.invoke(result)
+    }
+
     private fun completeNotifyOperation() {
         notifyOperationActive = false
         notifyOp++
@@ -865,9 +1123,11 @@ internal class NiuBleController(context: Context) {
     }
 
     private fun publishNotifyOnMain() {
-        mutableState.value = mutableState.value.copy(
+        val current = mutableState.value
+        mutableState.value = current.copy(
             notify = notifyTracker.state,
             observedMtu = observedMtu,
+            liveAuthorization = if (notifyTracker.state.listening) current.liveAuthorization else null,
         )
     }
 
@@ -957,11 +1217,20 @@ internal class NiuBleController(context: Context) {
                 gattRoleFailure = null,
                 observedMtu = null,
                 notify = NiuBleNotifyState(),
+                liveAuthorization = null,
             )
         }
     }
 
     private fun resetNotificationOnMain() {
+        if (kqiAuth != null) {
+            val callback = kqiAuthCallback
+            kqiAuth = null
+            kqiAuthCallback = null
+            kqiWriteInFlight = false
+            main.removeCallbacks(kqiTimeout)
+            callback?.invoke(NiuKqiAuthResult.Failed("连接已断开"))
+        }
         notifyOperationActive = false
         notifyOp++
         mtuWaiter = 0L
@@ -994,6 +1263,8 @@ internal class NiuBleController(context: Context) {
         context.getSystemService(BluetoothManager::class.java)?.adapter
 
     companion object {
+        private const val NiuKqiAuthTimeoutMillis = 5_000L
+
         fun scanPermissions(): Array<String> = when {
             Build.VERSION.SDK_INT >= 31 -> arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,

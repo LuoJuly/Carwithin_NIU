@@ -1,5 +1,8 @@
 import Foundation
 import Dispatch
+import CryptoKit
+import CommonCrypto
+import Security
 
 #if canImport(UIKit)
 import UIKit
@@ -3369,6 +3372,638 @@ private final class NiuVehicleAuthorizationSimulationProvider: NiuVehicleAuthori
     }
 }
 
+// MARK: - Live vehicle adapter host integration (typed, opt-in)
+//
+// The app does not bundle an authorized vendor SDK. A host that links one must
+// install a factory explicitly; with no factory the controller reports
+// `sdkMissing` and stops. The factory receives the exact live connection
+// context and must return a session bound to that peer, generation and matched
+// protocol version. The controller reuses `NiuVehicleAuthorizationEngine` in
+// live mode, rechecks the binding on every callback and tick, and publishes a
+// capability only after a live grant. Nothing here reads a credential, builds a
+// packet or installs offline data into an app registry.
+
+/// One live BLE connection as seen by the host: peer, host generation and the
+/// matched NIU protocol version. All three must still agree when a result is
+/// published; a mismatch invalidates the session instead of reconnecting.
+public struct NiuLiveVehicleConnectionContext: Equatable, Sendable {
+    public let peerIdentifier: UUID
+    public let connectionGeneration: UInt64
+    public let protocolVersion: Int
+
+    public init(peerIdentifier: UUID,
+                connectionGeneration: UInt64,
+                protocolVersion: Int) {
+        self.peerIdentifier = peerIdentifier
+        self.connectionGeneration = connectionGeneration
+        self.protocolVersion = protocolVersion
+    }
+}
+
+/// Optional capabilities a live adapter session may expose. A Wi-Fi-only
+/// session is valid: it can serve the projection routes without offering any
+/// BLE navigation object.
+public struct NiuLiveAdapterCapabilitySet: OptionSet, Equatable, Sendable {
+    public let rawValue: Int
+
+    public init(rawValue: Int) {
+        self.rawValue = rawValue
+    }
+
+    /// Read-only vehicle-reported Wi-Fi projection status (hotspot / joined).
+    public static let projectionStatus = NiuLiveAdapterCapabilitySet(rawValue: 1 << 0)
+    /// Authorized BLE navigation images and semantic fields.
+    public static let bluetoothNavigation = NiuLiveAdapterCapabilitySet(rawValue: 1 << 1)
+    public static let all: NiuLiveAdapterCapabilitySet = [.projectionStatus, .bluetoothNavigation]
+
+    public var title: String {
+        var parts: [String] = []
+        if contains(.projectionStatus) { parts.append("Wi-Fi 投影状态") }
+        if contains(.bluetoothNavigation) { parts.append("蓝牙导航图片/字段") }
+        return parts.isEmpty ? "无" : parts.joined(separator: "、")
+    }
+}
+
+/// One explicitly injected authorized session. The host layer owns the typed
+/// objects; this boundary only states what the adapter can provide.
+public protocol NiuLiveVehicleAdapterSession: AnyObject {
+    var authorizationProvider: NiuVehicleAuthorizationProvider { get }
+    var capabilities: NiuLiveAdapterCapabilitySet { get }
+    /// The exact connection this session is bound to. It must equal the context
+    /// the factory received; a mismatch is refused before any request is sent.
+    var boundContext: NiuLiveVehicleConnectionContext { get }
+    /// Already-authorized read-only projection source. Required when
+    /// `capabilities` contains `.projectionStatus`.
+    var projectionStatusSource: AnyObject? { get }
+    /// Already-authorized BLE navigation object. Required when `capabilities`
+    /// contains `.bluetoothNavigation`.
+    var bluetoothNavigationSource: AnyObject? { get }
+}
+
+/// Optional session-owned cleanup. Called at most once when the controller ends,
+/// replaces or disposes a bound session. Implementations must stop their own
+/// work and must not start a new authorization.
+public protocol NiuLiveVehicleAdapterSessionCleanup: AnyObject {
+    func endLiveSession()
+}
+
+/// Trusted in-process factory. There is no default implementation.
+public protocol NiuLiveVehicleAdapterFactory: AnyObject {
+    /// Returns a session bound to exactly this context, or nil when the adapter
+    /// cannot serve the current peer, generation or protocol version.
+    func makeLiveSession(for context: NiuLiveVehicleConnectionContext)
+        -> NiuLiveVehicleAdapterSession?
+}
+
+/// Host-side prerequisites for a user-triggered start. A live request is never
+/// sent for a system connection alone.
+public enum NiuLiveVehicleStartGate: Equatable, Sendable {
+    case ready
+    case notConnected
+    case notificationsInactive
+    case notMatched
+
+    public var guidance: String {
+        switch self {
+        case .ready:
+            return "已连接、已精确匹配小牛服务且通知已开启。"
+        case .notConnected:
+            return "未连接设备：不会请求车辆 SDK 适配器。"
+        case .notificationsInactive:
+            return "通知未开启或正在切换：不会请求车辆 SDK 适配器。"
+        case .notMatched:
+            return "未精确匹配小牛服务与配套特征：不会请求车辆 SDK 适配器。"
+        }
+    }
+}
+
+public enum NiuLiveVehicleStartRejection: Equatable, Sendable {
+    case disposed
+    case busy
+    case gate(NiuLiveVehicleStartGate)
+    case noFactory
+    case unsupportedContext
+    case factoryDeclined
+    case providerMismatch
+    case capabilityIncomplete
+
+    public var message: String {
+        switch self {
+        case .disposed:
+            return "页面已释放，未开始车辆授权会话。"
+        case .busy:
+            return "已有进行中或已授权的车辆会话；请先停止。"
+        case .gate(let gate):
+            return gate.guidance
+        case .noFactory:
+            return "未安装车辆 SDK 适配器：无法进行真实授权，也没有离线或手动回退。"
+        case .unsupportedContext:
+            return "当前连接代次或协议版本不受支持：不会请求车辆 SDK 适配器，也不会沿用旧结果。"
+        case .factoryDeclined:
+            return "已安装的 SDK 适配器拒绝当前连接（设备、代次或协议不匹配），未获得授权。"
+        case .providerMismatch:
+            return "SDK 适配器不是已授权的实时适配器，或未绑定当前连接代次；结果已作废。"
+        case .capabilityIncomplete:
+            return "SDK 适配器声明的能力缺少对应对象；为保证真实可用性，本次授权未开始。"
+        }
+    }
+}
+
+/// Distinct live phases. `sdkMissing`, `denied`, `expired` and `disconnected`
+/// are deliberately separate so the UI never conflates a missing SDK with a
+/// vehicle denial or a lost session.
+public enum NiuLiveVehicleSessionState: Equatable, Sendable {
+    case idle
+    case sdkMissing
+    case notReady
+    case unavailable
+    case requesting(attempt: Int)
+    case waitingToRetry(nextAttempt: Int)
+    case authorized(attempts: Int, capabilities: NiuLiveAdapterCapabilitySet)
+    case denied(attempt: Int)
+    case exhausted(attempts: Int)
+    case cancelled
+    case expired
+    case disconnected
+
+    public var isPending: Bool {
+        switch self {
+        case .requesting, .waitingToRetry: return true
+        default: return false
+        }
+    }
+
+    public var isAuthorized: Bool {
+        if case .authorized = self { return true }
+        return false
+    }
+
+    public var isActive: Bool { isPending || isAuthorized }
+}
+
+/// Route classification shared by the live UI and the offline route check.
+public enum NiuLiveRouteSession: Equatable, Sendable {
+    case idle
+    case pending
+    case authorized(capabilities: NiuLiveAdapterCapabilitySet)
+    case unavailable
+    case denied
+    case ended
+    case offlineSimulation
+
+    /// Production mapping from the live controller state.
+    public static func live(_ state: NiuLiveVehicleSessionState) -> NiuLiveRouteSession {
+        switch state {
+        case .idle: return .idle
+        case .sdkMissing, .notReady, .unavailable: return .unavailable
+        case .requesting, .waitingToRetry: return .pending
+        case .authorized(_, let capabilities): return .authorized(capabilities: capabilities)
+        case .denied, .exhausted: return .denied
+        case .cancelled, .expired, .disconnected: return .ended
+        }
+    }
+}
+
+public enum NiuLiveRoutePlatform: String, CaseIterable, Equatable, Sendable {
+    /// iOS has no public Wi-Fi Direct/P2P group API; only a manual network works.
+    case appleMobile
+    /// Android can use its existing system Wi-Fi Direct route. It is never
+    /// inferred from vehicle authorization.
+    case android
+
+    public var title: String {
+        switch self {
+        case .appleMobile: return "iOS"
+        case .android: return "Android"
+        }
+    }
+}
+
+public enum NiuLiveRouteKind: Int, CaseIterable, Equatable, Sendable {
+    case phoneHotspot = 0
+    case joinedNetwork = 1
+    case wifiDirect = 2
+    case bleImage = 3
+
+    public var title: String {
+        switch self {
+        case .phoneHotspot: return "手机热点"
+        case .joinedNetwork: return "已配置网络"
+        case .wifiDirect: return "Wi-Fi 直连"
+        case .bleImage: return "蓝牙图片"
+        }
+    }
+
+    /// Required adapter capability. Wi-Fi Direct is a manual/system route and is
+    /// never derived from vehicle authorization, so it has no capability.
+    public var requiredCapability: NiuLiveAdapterCapabilitySet? {
+        switch self {
+        case .phoneHotspot, .joinedNetwork: return .projectionStatus
+        case .wifiDirect: return nil
+        case .bleImage: return .bluetoothNavigation
+        }
+    }
+}
+
+public enum NiuLiveRouteOutcome: Equatable, Sendable {
+    /// Authorized and capability present. A Wi-Fi address still has to pass the
+    /// existing `NiuWiFiProjectionGate` read-time validation.
+    case authorized
+    case awaitingAuthorization
+    case missingCapability
+    case denied
+    case ended
+    /// iOS: only an already-joined manual network, never automatic pairing.
+    case manualNetworkOnly
+    /// Android: the existing system route, independent of vehicle authorization.
+    case systemRoute
+    /// Offline simulation can never drive a real route.
+    case offlinePreviewOnly
+
+    public var title: String {
+        switch self {
+        case .authorized: return "已授权可尝试（地址仍需校验）"
+        case .awaitingAuthorization: return "等待已授权会话"
+        case .missingCapability: return "适配器未提供该能力"
+        case .denied: return "车辆已拒绝"
+        case .ended: return "会话已结束或不可用"
+        case .manualNetworkOnly: return "仅手动已加入网络（不使用 P2P/自动配对）"
+        case .systemRoute: return "系统 Wi-Fi Direct 路由（与授权无关）"
+        case .offlinePreviewOnly: return "离线模拟：不驱动真实路由"
+        }
+    }
+}
+
+public struct NiuLiveRouteStatus: Equatable, Sendable {
+    public let route: NiuLiveRouteKind
+    public let outcome: NiuLiveRouteOutcome
+
+    public init(route: NiuLiveRouteKind, outcome: NiuLiveRouteOutcome) {
+        self.route = route
+        self.outcome = outcome
+    }
+
+    public var summary: String { "\(route.title)：\(outcome.title)" }
+}
+
+/// Pure routing used by both the live section and the offline check. It never
+/// mutates a registry and never treats authorization as pairing.
+public enum NiuLiveRoutePlanner {
+    public static let routes = NiuLiveRouteKind.allCases
+
+    public static func plan(session: NiuLiveRouteSession,
+                            platform: NiuLiveRoutePlatform = .appleMobile)
+        -> [NiuLiveRouteStatus] {
+        routes.map { route in
+            NiuLiveRouteStatus(route: route,
+                               outcome: outcome(for: route, session: session, platform: platform))
+        }
+    }
+
+    private static func outcome(for route: NiuLiveRouteKind,
+                                session: NiuLiveRouteSession,
+                                platform: NiuLiveRoutePlatform) -> NiuLiveRouteOutcome {
+        if route == .wifiDirect {
+            return platform == .android ? .systemRoute : .manualNetworkOnly
+        }
+        switch session {
+        case .offlineSimulation:
+            return .offlinePreviewOnly
+        case .idle, .pending:
+            return .awaitingAuthorization
+        case .denied:
+            return .denied
+        case .unavailable, .ended:
+            return .ended
+        case .authorized(let capabilities):
+            guard let needed = route.requiredCapability else { return .ended }
+            return capabilities.contains(needed) ? .authorized : .missingCapability
+        }
+    }
+}
+
+/// Host controller for one live authorized session. Callers must stay on one
+/// serial queue (the app uses the main queue); provider replies are hopped to
+/// the main queue before they reach the engine. Time is driven by `tick(now:)`
+/// so no background work survives cancellation, disconnect or disposal.
+public final class NiuLiveVehicleSessionController {
+    public private(set) var state: NiuLiveVehicleSessionState = .idle
+    public private(set) var context: NiuLiveVehicleConnectionContext?
+    public private(set) var capabilities: NiuLiveAdapterCapabilitySet = []
+    public private(set) var session: NiuLiveVehicleAdapterSession?
+    public private(set) var trace: [NiuVehicleAuthorizationTraceEvent] = []
+    public private(set) var lastRejection: NiuLiveVehicleStartRejection?
+
+    /// Installed by trusted code only. Changing it never interrupts an active
+    /// session; the new factory applies to the next start.
+    public var factory: NiuLiveVehicleAdapterFactory?
+
+    /// Rechecks the host binding (still connected, same peer, same generation,
+    /// notifications active). Called before publishing a grant and on each tick.
+    public var connectionValidator: (() -> Bool)?
+
+    private let policy: NiuVehicleAuthorizationPolicy
+    private let timeSource: () -> TimeInterval
+    private var engine: NiuVehicleAuthorizationEngine?
+    private var sessionCapabilities: NiuLiveAdapterCapabilitySet = []
+    private var boundProviderIdentity: ObjectIdentifier?
+    private var tornDownSessionIdentities: Set<ObjectIdentifier> = []
+    private var disposed = false
+
+    public init(factory: NiuLiveVehicleAdapterFactory? = nil,
+                policy: NiuVehicleAuthorizationPolicy = .standard,
+                timeSource: @escaping () -> TimeInterval = {
+                    ProcessInfo.processInfo.systemUptime
+                }) {
+        self.factory = factory
+        self.policy = policy
+        self.timeSource = timeSource
+    }
+
+    /// Replacing or uninstalling the factory stops any active/authorized session
+    /// so an old binding can never survive. The new factory applies to the next
+    /// start.
+    public func updateFactory(_ factory: NiuLiveVehicleAdapterFactory?) {
+        guard !disposed else { return }
+        if state.isActive { cancel() }
+        self.factory = factory
+        if state == .sdkMissing || state == .idle || state == .cancelled {
+            state = factory == nil ? .sdkMissing : .idle
+        }
+    }
+
+    /// Read-time liveness for hosts that must not wait for the next tick: the
+    /// exact context, session binding, provider identity and provider liveness
+    /// must still hold. This never mutates the session.
+    public var isCurrent: Bool {
+        guard state.isAuthorized else { return false }
+        return validateBinding()
+    }
+
+    /// User-triggered start. Returns nil only when a live request was dispatched.
+    @discardableResult
+    public func start(context: NiuLiveVehicleConnectionContext,
+                      gate: NiuLiveVehicleStartGate) -> NiuLiveVehicleStartRejection? {
+        lastRejection = nil
+        if disposed { return reject(.disposed) }
+        if state.isActive { return reject(.busy) }
+        guard gate == .ready else {
+            state = .notReady
+            return reject(.gate(gate))
+        }
+        guard let factory else {
+            state = .sdkMissing
+            return reject(.noFactory)
+        }
+        guard context.connectionGeneration > 0,
+              NiuAdaptiveNavigationImageProfile.supportedProtocolVersions
+                .contains(context.protocolVersion) else {
+            invalidate()
+            state = .unavailable
+            return reject(.unsupportedContext)
+        }
+        guard let session = factory.makeLiveSession(for: context) else {
+            invalidate()
+            state = .unavailable
+            return reject(.factoryDeclined)
+        }
+        let provider = session.authorizationProvider
+        guard session.boundContext == context,
+              provider.isLiveAuthorizedAdapter,
+              provider.authorizedConnectionGeneration == context.connectionGeneration else {
+            discardSession(session)
+            invalidate()
+            state = .unavailable
+            return reject(.providerMismatch)
+        }
+        let declared = session.capabilities
+        guard (!declared.contains(.projectionStatus) || session.projectionStatusSource != nil),
+              (!declared.contains(.bluetoothNavigation) || session.bluetoothNavigationSource != nil) else {
+            discardSession(session)
+            invalidate()
+            state = .unavailable
+            return reject(.capabilityIncomplete)
+        }
+
+        self.context = context
+        self.session = session
+        self.sessionCapabilities = declared
+        self.capabilities = []
+        self.trace = []
+        self.boundProviderIdentity = ObjectIdentifier(provider as AnyObject)
+        let bridge = NiuLiveAuthorizationProviderBridge(inner: provider,
+                                                        onResolved: { [weak self] in
+            self?.syncFromEngine()
+        })
+        let engine = NiuVehicleAuthorizationEngine(mode: .liveAuthorizedAdapter,
+                                                   provider: bridge,
+                                                   policy: policy,
+                                                   timeSource: timeSource)
+        self.engine = engine
+        let now = timeSource()
+        guard engine.begin(generation: context.connectionGeneration, now: now) else {
+            invalidate()
+            state = .unavailable
+            return reject(.factoryDeclined)
+        }
+        syncFromEngine()
+        return nil
+    }
+
+    /// Drives deadlines, retries and revocation checks. Safe to call at any time.
+    public func tick(now: TimeInterval) {
+        guard !disposed, let engine else { return }
+        if state.isAuthorized {
+            // Revocation check only: a granted session that loses the host
+            // binding or provider liveness expires instead of staying usable.
+            if !validateBinding() { end(.expired) }
+            return
+        }
+        guard connectionValidator?() != false else {
+            loseConnection(at: now)
+            return
+        }
+        engine.tick(now: now)
+        syncFromEngine()
+    }
+
+    /// Ends an active or authorized session. Idempotent.
+    public func cancel() {
+        guard !disposed else { return }
+        guard state.isActive else { return }
+        engine?.cancel(now: timeSource())
+        syncFromEngine()
+        if state.isActive { end(.cancelled) }
+    }
+
+    /// Notification loss, BLE disconnect, peer change or service invalidation.
+    /// Terminal non-authorized phases are preserved; stale results are dropped.
+    public func connectionLost() {
+        guard !disposed else { return }
+        guard state.isActive else { return }
+        engine?.disconnect(now: timeSource())
+        syncFromEngine()
+        if state.isActive { end(.disconnected) }
+    }
+
+    /// Releases the engine and every capability reference exactly once.
+    public func dispose() {
+        guard !disposed else { return }
+        disposed = true
+        engine?.cancel(now: timeSource())
+        trace = engine?.trace ?? trace
+        engine = nil
+        teardownSession()
+        capabilities = []
+        sessionCapabilities = []
+        context = nil
+        boundProviderIdentity = nil
+        if state.isActive { state = .cancelled }
+    }
+
+    // MARK: Private
+
+    private func reject(_ rejection: NiuLiveVehicleStartRejection)
+        -> NiuLiveVehicleStartRejection {
+        lastRejection = rejection
+        return rejection
+    }
+
+    private func loseConnection(at now: TimeInterval) {
+        guard let engine else { return }
+        engine.disconnect(now: now)
+        syncFromEngine()
+        if state.isActive { end(.disconnected) }
+    }
+
+    private func syncFromEngine() {
+        guard !disposed, let engine else { return }
+        trace = engine.trace
+        switch engine.phase {
+        case .idle:
+            if session == nil { state = .idle }
+        case .unavailable:
+            end(.unavailable)
+        case .requesting(let attempt):
+            state = .requesting(attempt: attempt)
+        case .waitingToRetry(let nextAttempt):
+            state = .waitingToRetry(nextAttempt: nextAttempt)
+        case .denied(let attempt):
+            end(.denied(attempt: attempt))
+        case .exhausted(let attempts):
+            end(.exhausted(attempts: attempts))
+        case .cancelled:
+            end(.cancelled)
+        case .disconnected:
+            end(.disconnected)
+        case .completed(let outcome):
+            switch outcome {
+            case .offlineSimulationSucceeded:
+                // Impossible in live mode; fail closed rather than publish it.
+                end(.expired)
+            case .liveAdapterAccepted(let attempts):
+                guard validateBinding() else {
+                    end(.expired)
+                    return
+                }
+                capabilities = sessionCapabilities
+                state = .authorized(attempts: attempts, capabilities: sessionCapabilities)
+            }
+        }
+    }
+
+    /// Peer/generation/protocol, stable provider identity and host binding. A nil
+    /// validator (tests only) still requires a live provider bound to the exact
+    /// generation and a supported protocol version.
+    private func validateBinding() -> Bool {
+        guard !disposed, let context, let session, let boundProviderIdentity,
+              context.connectionGeneration > 0,
+              NiuAdaptiveNavigationImageProfile.supportedProtocolVersions
+                .contains(context.protocolVersion),
+              session.boundContext == context else { return false }
+        if let connectionValidator, !connectionValidator() { return false }
+        let provider = session.authorizationProvider
+        return ObjectIdentifier(provider as AnyObject) == boundProviderIdentity
+            && provider.isLiveAuthorizedAdapter
+            && provider.authorizedConnectionGeneration == context.connectionGeneration
+    }
+
+    private func end(_ newState: NiuLiveVehicleSessionState) {
+        state = newState
+        engine = nil
+        teardownSession()
+        capabilities = []
+        sessionCapabilities = []
+        context = nil
+        boundProviderIdentity = nil
+    }
+
+    private func invalidate() {
+        engine = nil
+        teardownSession()
+        capabilities = []
+        sessionCapabilities = []
+        context = nil
+        boundProviderIdentity = nil
+    }
+
+    /// Calls the optional session cleanup at most once per session object.
+    private func teardownSession() {
+        guard let session else { return }
+        self.session = nil
+        discardSession(session)
+    }
+
+    /// Identity-based guard so a rejected or ended session is never cleaned up
+    /// twice, even if a factory reuses the same object.
+    private func discardSession(_ session: NiuLiveVehicleAdapterSession) {
+        let identity = ObjectIdentifier(session as AnyObject)
+        guard !tornDownSessionIdentities.contains(identity) else { return }
+        if tornDownSessionIdentities.count >= 16,
+           let oldest = tornDownSessionIdentities.first {
+            tornDownSessionIdentities.remove(oldest)
+        }
+        tornDownSessionIdentities.insert(identity)
+        (session as? NiuLiveVehicleAdapterSessionCleanup)?.endLiveSession()
+    }
+}
+
+/// Forwards one adapter provider while hopping any off-main reply onto the main
+/// queue and re-syncing the controller afterwards. The engine still validates
+/// the reply identity, deadline and generation.
+private final class NiuLiveAuthorizationProviderBridge: NiuVehicleAuthorizationProvider {
+    private let inner: NiuVehicleAuthorizationProvider
+    private let onResolved: () -> Void
+
+    init(inner: NiuVehicleAuthorizationProvider,
+         onResolved: @escaping () -> Void) {
+        self.inner = inner
+        self.onResolved = onResolved
+    }
+
+    var isLiveAuthorizedAdapter: Bool { inner.isLiveAuthorizedAdapter }
+    var authorizedConnectionGeneration: UInt64? { inner.authorizedConnectionGeneration }
+
+    func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
+                            respond: @escaping (NiuVehicleAuthorizationResponse) -> Void) {
+        inner.beginAuthorization(request) { [weak self] response in
+            let deliver = {
+                respond(response)
+                self?.onResolved()
+            }
+            if Thread.isMainThread {
+                deliver()
+            } else {
+                DispatchQueue.main.async(execute: deliver)
+            }
+        }
+    }
+
+    func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {
+        inner.cancelAuthorization(identity)
+    }
+}
+
 /// Bounded, in-memory BLE diagnostic log.
 ///
 /// It stores only controlled event codes with numeric metadata and timestamps.
@@ -4164,5 +4799,534 @@ public struct NiuNavigationStreamLog: Equatable, Sendable {
         self.phase = phase
         self.completedFrames = completedFrames
         self.failureCode = failureCode
+    }
+}
+
+// MARK: - NIU KQi / Link credential + BLE handshake
+//
+// Ported from the MIT-licensed `BaesTheorem/niu-kqi` project (`niu_proto.py`,
+// `NIUHandshake.swift`). Pure data transformation: no I/O, no credential logging.
+
+struct NiuKqiCredentials: Equatable, Sendable {
+    let bleMac: String
+    let blePassword: String
+    let bleAes: String?
+    let bleSign: String?
+    let bleName: String?
+    let protocolVersion: Int
+
+    var normalizedMac: String {
+        bleMac.replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+    }
+
+    var maskedMac: String {
+        let mac = normalizedMac
+        guard mac.count >= 12 else { return "****" }
+        return "**:**:**:**:" + mac.suffix(4).prefix(2) + ":" + mac.suffix(2)
+    }
+}
+
+enum NiuKqiCrypto {
+    private static let crcPoly: UInt16 = 0xA1E8
+
+    static func checksum(_ hex: String) -> String {
+        let sum = hexToBytes(hex).reduce(0) { ($0 + Int($1)) & 0xFF }
+        return String(format: "%02x", sum)
+    }
+
+    static func checksumOK(_ frame: String) -> Bool {
+        let bytes = hexToBytes(frame)
+        guard let last = bytes.last, frame.count >= 2 else { return false }
+        return last == UInt8(checksum(String(frame.dropLast(2))), radix: 16) ?? 255
+    }
+
+    static func crc16(_ hex: String) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in hexToBytes(hex) {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ crcPoly : crc >> 1
+            }
+        }
+        return crc
+    }
+
+    static func crc16Hex(_ hex: String) -> String { String(format: "%04x", crc16(hex)) }
+
+    static func keyData(_ key: String) throws -> Data {
+        switch key.count {
+        case 16: return Data(key.utf8)
+        case 32: return Data(hexToBytes(key))
+        default: throw NiuKqiError.message("AES key must be 16 chars or 32 hex chars")
+        }
+    }
+
+    static func aes(_ hex: String, key: String, decrypt: Bool) throws -> String {
+        let input = Data(hexToBytes(hex))
+        guard input.count == 16 else { throw NiuKqiError.message("AES block must be 16 bytes") }
+        let keyData = try keyData(key)
+        var output = Data(count: 16)
+        var moved = 0
+        let status = output.withUnsafeMutableBytes { outBuf in
+            input.withUnsafeBytes { inBuf in
+                keyData.withUnsafeBytes { keyBuf in
+                    CCCrypt(CCOperation(decrypt ? kCCDecrypt : kCCEncrypt),
+                            CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(kCCOptionECBMode),
+                            keyBuf.baseAddress, kCCKeySizeAES128, nil,
+                            inBuf.baseAddress, input.count,
+                            outBuf.baseAddress, 16, &moved)
+                }
+            }
+        }
+        guard status == kCCSuccess, moved == 16 else {
+            throw NiuKqiError.message("AES operation failed")
+        }
+        return bytesToHex([UInt8](output))
+    }
+
+    static func md5Hex(_ hex: String) -> String {
+        Insecure.MD5.hash(data: Data(hexToBytes(hex)))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    static func firstKey(password: String, mac: String?, now: Int, random: String) throws -> String {
+        let shifted = UInt32(truncatingIfNeeded: now + 604_800)
+        let bare = (mac ?? "").replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "").lowercased()
+        let macPart = bare.count == 12 ? bare : "000000000000"
+        let body = random + String(format: "%08x", shifted) + macPart
+        return try aes(body + crc16Hex(body), key: password, decrypt: false)
+    }
+
+    static func hexToBytes(_ hex: String) -> [UInt8] {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out: [UInt8] = []
+        out.reserveCapacity(clean.count / 2)
+        var index = clean.startIndex
+        while index < clean.endIndex {
+            guard let next = clean.index(index, offsetBy: 2, limitedBy: clean.endIndex) else { break }
+            if let value = UInt8(clean[index..<next], radix: 16) { out.append(value) }
+            index = next
+        }
+        return out
+    }
+
+    static func bytesToHex(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func asciiToHex(_ text: String) -> String { bytesToHex([UInt8](text.utf8)) }
+
+    static func randomHex(_ count: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: count)
+        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        return bytesToHex(bytes)
+    }
+}
+
+enum NiuKqiError: Error, LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        }
+    }
+}
+
+enum NiuKqiHandshakeOutcome: Equatable {
+    case send(String)
+    case authorized(String)
+    case rejected(Int, String)
+    case protocolError(String)
+}
+
+final class NiuKqiHandshake {
+    private let password: String
+    private let mac: String?
+    private let protocolVersion: Int
+    private let now: Int
+    private let randomSource: (Int) -> String
+
+    private var step = 0
+    private var randomV1: String?
+    private var randomV2: String?
+    private var firstKey: String?
+
+    init(password: String,
+         mac: String?,
+         protocolVersion: Int,
+         now: Int = Int(Date().timeIntervalSince1970),
+         randomSource: @escaping (Int) -> String = NiuKqiCrypto.randomHex) {
+        self.password = password
+        self.mac = mac
+        self.protocolVersion = protocolVersion
+        self.now = now
+        self.randomSource = randomSource
+    }
+
+    var isV2: Bool { protocolVersion >= 20 }
+
+    func start() -> NiuKqiHandshakeOutcome {
+        isV2 ? startV2() : startV1()
+    }
+
+    func accept(_ frameHex: String) -> NiuKqiHandshakeOutcome {
+        let frame = frameHex.lowercased().replacingOccurrences(of: " ", with: "")
+        guard frame.count >= 8 else {
+            return .protocolError("reply too short")
+        }
+        return isV2 ? acceptV2(frame) : acceptV1(frame)
+    }
+
+    private func startV1() -> NiuKqiHandshakeOutcome {
+        let rnd = randomSource(16)
+        randomV1 = rnd
+        step = 1
+        guard let encrypted = try? NiuKqiCrypto.aes(rnd, key: password, decrypt: false) else {
+            return .protocolError("AES failed")
+        }
+        let body = "012301" + encrypted
+        return .send(body + NiuKqiCrypto.checksum(body))
+    }
+
+    private func acceptV1(_ frame: String) -> NiuKqiHandshakeOutcome {
+        let header = String(frame.prefix(4))
+        if header == "01c3" {
+            return .rejected(step, "password rejected at step \(step)")
+        }
+        guard NiuKqiCrypto.checksumOK(frame) else {
+            return .protocolError("bad checksum at step \(step)")
+        }
+        let payload = String(frame.dropFirst(6).dropLast(2))
+        switch step {
+        case 1:
+            guard header == "01a3" else { return .protocolError("unexpected header \(header) at step 1") }
+            guard let reply = try? NiuKqiCrypto.aes(payload, key: password, decrypt: true),
+                  let rnd = randomV1 else { return .protocolError("missing random") }
+            let digest = NiuKqiCrypto.md5Hex(rnd + reply + NiuKqiCrypto.asciiToHex(password))
+            guard let encrypted = try? NiuKqiCrypto.aes(digest, key: password, decrypt: false) else {
+                return .protocolError("AES failed")
+            }
+            step = 2
+            let body = "010300" + encrypted
+            return .send(body + NiuKqiCrypto.checksum(body))
+        case 2:
+            guard header == "0183" else { return .protocolError("unexpected header \(header) at step 2") }
+            guard let plain = try? NiuKqiCrypto.aes(payload, key: password, decrypt: true) else {
+                return .protocolError("AES failed")
+            }
+            guard plain.hasPrefix("00") else {
+                return .rejected(2, "password verify failed (flag \(plain.prefix(2)))")
+            }
+            return .authorized(password)
+        default:
+            return .protocolError("unexpected step \(step)")
+        }
+    }
+
+    private func startV2() -> NiuKqiHandshakeOutcome {
+        let rnd = randomSource(4)
+        randomV2 = rnd
+        guard let key = try? NiuKqiCrypto.firstKey(password: password, mac: mac, now: now, random: rnd) else {
+            return .protocolError("AES failed")
+        }
+        firstKey = key
+        step = 1
+        let body = "013401" + key
+        return .send(body + NiuKqiCrypto.checksum(body))
+    }
+
+    private func acceptV2(_ frame: String) -> NiuKqiHandshakeOutcome {
+        let header = String(frame.prefix(4))
+        if header == "01d4" || header == "01f4" {
+            return .rejected(step, "first key rejected")
+        }
+        guard NiuKqiCrypto.checksumOK(frame) else {
+            return .protocolError("bad checksum at step \(step)")
+        }
+        let payload = String(frame.dropFirst(6).dropLast(2))
+        switch step {
+        case 1:
+            guard header == "01b4" else { return .protocolError("unexpected header \(header) at step 1") }
+            guard let key = firstKey,
+                  let reply = try? NiuKqiCrypto.aes(payload, key: key, decrypt: true),
+                  let rnd = randomV2,
+                  reply.count >= 16 else { return .protocolError("missing first key reply") }
+            step = 2
+            let start = reply.index(reply.startIndex, offsetBy: 8)
+            let end = reply.index(reply.startIndex, offsetBy: 16)
+            let body = String(reply[start..<end]) + rnd + "000000000000"
+            let sealed = body + NiuKqiCrypto.crc16Hex(body)
+            guard let encrypted = try? NiuKqiCrypto.aes(sealed, key: reply, decrypt: false) else {
+                return .protocolError("AES failed")
+            }
+            let next = "011400" + encrypted
+            return .send(next + NiuKqiCrypto.checksum(next))
+        case 2:
+            guard header == "0194" else { return .protocolError("unexpected header \(header) at step 2") }
+            guard let sessionKey = try? NiuKqiCrypto.aes(payload, key: firstKey ?? password, decrypt: true) else {
+                return .protocolError("AES failed")
+            }
+            return .authorized(sessionKey)
+        default:
+            return .protocolError("unexpected step \(step)")
+        }
+    }
+}
+
+final class NiuKqiAuthSession {
+    private let handshake: NiuKqiHandshake
+    private(set) var result: NiuKqiAuthResult?
+
+    init(credentials: NiuKqiCredentials,
+         now: Int = Int(Date().timeIntervalSince1970),
+         randomSource: @escaping (Int) -> String = NiuKqiCrypto.randomHex) {
+        handshake = NiuKqiHandshake(password: credentials.blePassword,
+                                    mac: credentials.bleMac,
+                                    protocolVersion: credentials.protocolVersion,
+                                    now: now,
+                                    randomSource: randomSource)
+    }
+
+    var isFinished: Bool { result != nil }
+
+    func start() -> NiuKqiAuthStep {
+        map(handshake.start())
+    }
+
+    func accept(_ data: Data) -> NiuKqiAuthStep? {
+        if isFinished { return nil }
+        let hex = NiuKqiCrypto.bytesToHex([UInt8](data))
+        guard isHandshakeReply(hex) else { return nil }
+        return map(handshake.accept(hex))
+    }
+
+    func fail(_ reason: String) -> NiuKqiAuthStep {
+        let failure = NiuKqiAuthResult.failed(reason)
+        result = failure
+        return .done(failure)
+    }
+
+    private func map(_ outcome: NiuKqiHandshakeOutcome) -> NiuKqiAuthStep {
+        switch outcome {
+        case .send(let frame):
+            return .write(frame)
+        case .authorized(let key):
+            let done = NiuKqiAuthResult.authorized(key)
+            result = done
+            return .done(done)
+        case .rejected(let step, let detail):
+            let done = NiuKqiAuthResult.rejected(step, detail)
+            result = done
+            return .done(done)
+        case .protocolError(let detail):
+            let done = NiuKqiAuthResult.failed(detail)
+            result = done
+            return .done(done)
+        }
+    }
+
+    private func isHandshakeReply(_ hex: String) -> Bool {
+        guard hex.count == 38 || hex.count == 40 else { return false }
+        return ["01a3", "01c3", "0183", "01b4", "01d4", "01f4", "0194"].contains(String(hex.prefix(4)))
+    }
+}
+
+enum NiuKqiAuthStep {
+    case write(String)
+    case done(NiuKqiAuthResult)
+}
+
+enum NiuKqiAuthResult {
+    case authorized(String)
+    case rejected(Int, String)
+    case failed(String)
+}
+
+enum NiuKqiRegion: Sendable {
+    case domestic
+    case overseas
+
+    var accountHost: String {
+        switch self {
+        case .domestic: return "https://account.niu.com/"
+        case .overseas: return "https://account-fk.niu.com/"
+        }
+    }
+
+    var apiHost: String {
+        switch self {
+        case .domestic: return "https://app-api.niu.com/"
+        case .overseas: return "https://app-api-fk.niu.com/"
+        }
+    }
+}
+
+struct NiuKqiCloudSession: Sendable {
+    let token: String
+    let region: NiuKqiRegion
+    let appId: String
+}
+
+/// Read-only cloud calls needed to obtain the caller's own vehicle credentials.
+/// The plaintext password is hashed with MD5 once and never stored.
+enum NiuKqiCloud {
+    private static let appIds = ["niu_8xt1afu6", "niu_ktdrr960"]
+    private static let userAgent =
+        "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
+
+    static func login(account: String,
+                      password: String,
+                      region: NiuKqiRegion,
+                      appId: String? = nil) async throws -> NiuKqiCloudSession {
+        guard !account.isEmpty, !password.isEmpty else {
+            throw NiuKqiError.message("账号或密码为空")
+        }
+        let hash = Insecure.MD5.hash(data: Data(password.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        var lastError: Error?
+        for candidate in (appId.map { [$0] } ?? appIds) {
+            do {
+                let form = [
+                    "account": account,
+                    "password": hash,
+                    "grant_type": "password",
+                    "scope": "base",
+                    "app_id": candidate,
+                ]
+                let data = try await request(
+                    method: "POST",
+                    url: region.accountHost + "v3/api/oauth2/token",
+                    form: form
+                )
+                let token = (data["token"] as? [String: Any])?["access_token"] as? String ?? ""
+                if !token.isEmpty {
+                    return NiuKqiCloudSession(token: token, region: region, appId: candidate)
+                }
+                lastError = NiuKqiError.message("登录响应缺少 token")
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NiuKqiError.message("登录失败")
+    }
+
+    static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
+        guard !sn.isEmpty else { throw NiuKqiError.message("车辆 SN 为空") }
+        let data = try await request(
+            method: "GET",
+            url: session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn),
+            token: session.token
+        )
+        return try parse(data, fallbackMac: nil)
+    }
+
+    static func fetchByMac(_ session: NiuKqiCloudSession, mac: String) async throws -> NiuKqiCredentials {
+        guard !mac.isEmpty else { throw NiuKqiError.message("车辆 MAC 为空") }
+        let data = try await request(
+            method: "GET",
+            url: session.region.apiHost + "v5/device/bluetooth_secret?mac=" + encode(mac),
+            token: session.token
+        )
+        return try parse(data, fallbackMac: mac)
+    }
+
+    private static func parse(_ data: [String: Any], fallbackMac: String?) throws -> NiuKqiCredentials {
+        let mac = (data["bleMac"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackMac ?? ""
+        let password = data["blePassword"] as? String ?? ""
+        guard !mac.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE MAC") }
+        guard !password.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE 密码") }
+        let rawVersion = data["bus_protocol_type"] as? Int ?? data["protocolVersion"] as? Int ?? 0
+        let version: Int
+        switch rawVersion {
+        case 10, 20, 21: version = rawVersion
+        case 1: version = 10
+        case 2: version = 20
+        default: version = 20
+        }
+        return NiuKqiCredentials(
+            bleMac: mac,
+            blePassword: password,
+            bleAes: (data["bleAes"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            bleSign: (data["bleSign"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            bleName: (data["bleName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            protocolVersion: version
+        )
+    }
+
+    private static func request(method: String,
+                                url: String,
+                                token: String? = nil,
+                                form: [String: String]? = nil) async throws -> [String: Any] {
+        guard let target = URL(string: url) else {
+            throw NiuKqiError.message("无效的云端地址")
+        }
+        var request = URLRequest(url: target)
+        request.httpMethod = method
+        request.timeoutInterval = 15
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("1", forHTTPHeaderField: "X-No-Encrypt")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { request.setValue(token, forHTTPHeaderField: "token") }
+        if let form {
+            request.setValue("application/x-www-form-urlencoded; charset=UTF-8",
+                             forHTTPHeaderField: "Content-Type")
+            request.httpBody = form.map { encode($0.key) + "=" + encode($0.value) }
+                .joined(separator: "&")
+                .data(using: .utf8)
+        }
+        let (body, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NiuKqiError.message("云端未返回 HTTP 响应")
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            throw NiuKqiError.message("服务器返回了非 JSON 内容（HTTP \(http.statusCode)）")
+        }
+        let status = json["status"] as? Int ?? 0
+        if status != 0 {
+            let desc = json["desc"] as? String ?? "错误"
+            throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+        }
+        return json["data"] as? [String: Any] ?? [:]
+    }
+
+    private static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+    }
+}
+
+/// Process-memory holder. Secrets are not persisted in this build.
+final class NiuKqiCredentialVault: @unchecked Sendable {
+    static let shared = NiuKqiCredentialVault()
+    private let lock = NSLock()
+    private var credentials: NiuKqiCredentials?
+
+    private init() {}
+
+    func store(_ value: NiuKqiCredentials) {
+        lock.lock(); defer { lock.unlock() }
+        credentials = value
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        credentials = nil
+    }
+
+    func current() -> NiuKqiCredentials? {
+        lock.lock(); defer { lock.unlock() }
+        return credentials
+    }
+
+    func describe() -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard let credentials else { return "未载入车辆凭据" }
+        return "已载入 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
     }
 }

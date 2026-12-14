@@ -202,6 +202,51 @@ private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
     }
 }
 
+private final class MockLiveAdapterSession: NiuLiveVehicleAdapterSession,
+                                           NiuLiveVehicleAdapterSessionCleanup {
+    var authorizationProvider: NiuVehicleAuthorizationProvider
+    var capabilities: NiuLiveAdapterCapabilitySet
+    var boundContext = NiuLiveVehicleConnectionContext(
+        peerIdentifier: UUID(),
+        connectionGeneration: 0,
+        protocolVersion: 0)
+    var projectionStatusSource: AnyObject?
+    var bluetoothNavigationSource: AnyObject?
+    private(set) var cleanupCount = 0
+
+    init(authorizationProvider: NiuVehicleAuthorizationProvider,
+         capabilities: NiuLiveAdapterCapabilitySet,
+         projectionStatusSource: AnyObject? = nil,
+         bluetoothNavigationSource: AnyObject? = nil) {
+        self.authorizationProvider = authorizationProvider
+        self.capabilities = capabilities
+        self.projectionStatusSource = projectionStatusSource
+        self.bluetoothNavigationSource = bluetoothNavigationSource
+    }
+
+    func endLiveSession() {
+        cleanupCount += 1
+    }
+}
+
+private final class MockCapabilityMarker {}
+
+private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
+    var session: MockLiveAdapterSession?
+    /// When false the factory returns a session still bound to another context.
+    var rebindToContext = true
+    private(set) var contexts: [NiuLiveVehicleConnectionContext] = []
+
+    func makeLiveSession(for context: NiuLiveVehicleConnectionContext)
+        -> NiuLiveVehicleAdapterSession? {
+        contexts.append(context)
+        if rebindToContext {
+            session?.boundContext = context
+        }
+        return session
+    }
+}
+
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
@@ -2280,6 +2325,553 @@ struct NiuBLEProjectionSmoke {
               "continuous stream summary is recorded")
         check(streamLog.rxBytes == 0 && streamLog.txWrites == 0,
               "continuous stream summary produces no RX or TX totals")
+
+        // MARK: Live vehicle adapter host integration (injected doubles only)
+
+        var liveNow: TimeInterval = 0
+        let livePolicy = NiuVehicleAuthorizationPolicy(maximumAttempts: 3,
+                                                       responseTimeout: 5,
+                                                       initialBackoff: 1,
+                                                       maximumBackoff: 4)
+        let livePeer = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        let liveContext = NiuLiveVehicleConnectionContext(peerIdentifier: livePeer,
+                                                          connectionGeneration: 7,
+                                                          protocolVersion: 21)
+        let projectionMarker = MockCapabilityMarker()
+        let navigationMarker = MockCapabilityMarker()
+
+        // No factory installed: a distinct missing-SDK state, never a denial and
+        // never a fallback to offline data.
+        let missingFactoryController = NiuLiveVehicleSessionController(policy: livePolicy,
+                                                                       timeSource: { liveNow })
+        check(missingFactoryController.start(context: liveContext, gate: .ready) == .noFactory,
+              "live session reports a missing SDK factory")
+        check(missingFactoryController.state == .sdkMissing,
+              "missing SDK is a distinct state")
+        check(missingFactoryController.session == nil,
+              "missing SDK publishes no session")
+        check(NiuLiveRouteSession.live(missingFactoryController.state) == .unavailable,
+              "missing SDK routes as unavailable")
+
+        // Gate checks: no connected/matched/notification-ready start.
+        let emptyFactory = MockLiveAdapterFactory()
+        let gateController = NiuLiveVehicleSessionController(factory: emptyFactory,
+                                                             policy: livePolicy,
+                                                             timeSource: { liveNow })
+        check(gateController.start(context: liveContext, gate: .notConnected)
+                == .gate(.notConnected),
+              "live session refuses start without a connection")
+        check(gateController.start(context: liveContext, gate: .notificationsInactive)
+                == .gate(.notificationsInactive),
+              "live session refuses start without active notifications")
+        check(gateController.start(context: liveContext, gate: .notMatched)
+                == .gate(.notMatched),
+              "live session refuses start without a matched service")
+        check(gateController.state == .notReady, "gate refusal is a distinct state")
+        check(emptyFactory.contexts.isEmpty, "gate refusal never asks the factory")
+
+        check(gateController.start(context: liveContext, gate: .ready) == .factoryDeclined,
+              "installed factory may decline the context")
+        check(gateController.state == .unavailable, "declined factory is unavailable")
+
+        // A provider that is not live, or bound to another generation, is never
+        // submitted to.
+        let liveMismatchedProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: true,
+                                                               authorizedConnectionGeneration: 8)
+        let mismatchedFactory = MockLiveAdapterFactory()
+        mismatchedFactory.session = MockLiveAdapterSession(
+            authorizationProvider: liveMismatchedProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let mismatchedController = NiuLiveVehicleSessionController(factory: mismatchedFactory,
+                                                                   policy: livePolicy,
+                                                                   timeSource: { liveNow })
+        check(mismatchedController.start(context: liveContext, gate: .ready)
+                == .providerMismatch,
+              "live session rejects a provider bound to another generation")
+        check(liveMismatchedProvider.requests.isEmpty,
+              "mismatched provider receives no authorization request")
+        check(mismatchedController.capabilities.isEmpty,
+              "mismatched provider publishes no capability")
+
+        let wrongBindingProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let wrongBindingFactory = MockLiveAdapterFactory()
+        wrongBindingFactory.rebindToContext = false
+        wrongBindingFactory.session = MockLiveAdapterSession(
+            authorizationProvider: wrongBindingProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let wrongBindingController = NiuLiveVehicleSessionController(factory: wrongBindingFactory,
+                                                                    policy: livePolicy,
+                                                                    timeSource: { liveNow })
+        check(wrongBindingController.start(context: liveContext, gate: .ready)
+                == .providerMismatch,
+              "live session rejects a session bound to another connection")
+        check(wrongBindingProvider.requests.isEmpty,
+              "session bound to another connection receives no request")
+
+        // Unsupported context: zero generation and unknown protocol never reach
+        // the factory.
+        let zeroGenerationFactory = MockLiveAdapterFactory()
+        zeroGenerationFactory.session = MockLiveAdapterSession(
+            authorizationProvider: MockAuthorizationProvider(authorizedConnectionGeneration: 0),
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let zeroGenerationController = NiuLiveVehicleSessionController(
+            factory: zeroGenerationFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        let zeroGenerationContext = NiuLiveVehicleConnectionContext(peerIdentifier: livePeer,
+                                                                    connectionGeneration: 0,
+                                                                    protocolVersion: 21)
+        check(zeroGenerationController.start(context: zeroGenerationContext, gate: .ready)
+                == .unsupportedContext,
+              "live session rejects a zero connection generation")
+        check(zeroGenerationFactory.contexts.isEmpty,
+              "zero generation never asks the factory")
+
+        let unknownProtocolFactory = MockLiveAdapterFactory()
+        unknownProtocolFactory.session = MockLiveAdapterSession(
+            authorizationProvider: MockAuthorizationProvider(authorizedConnectionGeneration: 7),
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let unknownProtocolController = NiuLiveVehicleSessionController(
+            factory: unknownProtocolFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        let unknownProtocolContext = NiuLiveVehicleConnectionContext(peerIdentifier: livePeer,
+                                                                     connectionGeneration: 7,
+                                                                     protocolVersion: 30)
+        check(unknownProtocolController.start(context: unknownProtocolContext, gate: .ready)
+                == .unsupportedContext,
+              "live session rejects an unknown protocol version")
+        check(unknownProtocolFactory.contexts.isEmpty,
+              "unknown protocol never asks the factory")
+
+        // Session cleanup runs at most once on disconnect.
+        liveNow = 0
+        let cleanupProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let cleanupSession = MockLiveAdapterSession(
+            authorizationProvider: cleanupProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let cleanupFactory = MockLiveAdapterFactory()
+        cleanupFactory.session = cleanupSession
+        let cleanupController = NiuLiveVehicleSessionController(factory: cleanupFactory,
+                                                                policy: livePolicy,
+                                                                timeSource: { liveNow })
+        cleanupController.connectionValidator = { true }
+        _ = cleanupController.start(context: liveContext, gate: .ready)
+        cleanupProvider.respondToLast(.granted)
+        check(cleanupController.state.isAuthorized, "cleanup fixture is authorized")
+        cleanupController.connectionLost()
+        check(cleanupSession.cleanupCount == 1,
+              "session cleanup runs once on disconnect")
+        cleanupController.connectionLost()
+        check(cleanupSession.cleanupCount == 1,
+              "repeated disconnect does not clean up twice")
+
+        // The provider instance must stay identical; a swapped provider revokes.
+        liveNow = 0
+        let liveIdentityProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let swappedProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let identitySession = MockLiveAdapterSession(
+            authorizationProvider: liveIdentityProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let identityFactory = MockLiveAdapterFactory()
+        identityFactory.session = identitySession
+        let identityController = NiuLiveVehicleSessionController(factory: identityFactory,
+                                                                 policy: livePolicy,
+                                                                 timeSource: { liveNow })
+        identityController.connectionValidator = { true }
+        _ = identityController.start(context: liveContext, gate: .ready)
+        liveIdentityProvider.respondToLast(.granted)
+        check(identityController.state.isAuthorized, "identity fixture is authorized")
+        identitySession.authorizationProvider = swappedProvider
+        identityController.tick(now: liveNow)
+        check(identityController.state == .expired,
+              "a swapped provider instance revokes the session")
+        check(identitySession.cleanupCount == 1,
+              "revocation cleans up the bound session once")
+
+        // Replacing or uninstalling the factory stops the old binding and a fresh
+        // factory can bind again.
+        liveNow = 0
+        let replacedProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let replacedSession = MockLiveAdapterSession(
+            authorizationProvider: replacedProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let replacedFactory = MockLiveAdapterFactory()
+        replacedFactory.session = replacedSession
+        let replacementController = NiuLiveVehicleSessionController(factory: replacedFactory,
+                                                                    policy: livePolicy,
+                                                                    timeSource: { liveNow })
+        replacementController.connectionValidator = { true }
+        _ = replacementController.start(context: liveContext, gate: .ready)
+        replacedProvider.respondToLast(.granted)
+        check(replacementController.state.isAuthorized,
+              "factory replacement fixture is authorized")
+        let freshProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let freshSession = MockLiveAdapterSession(
+            authorizationProvider: freshProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let freshFactory = MockLiveAdapterFactory()
+        freshFactory.session = freshSession
+        replacementController.updateFactory(freshFactory)
+        check(replacementController.state == .idle,
+              "factory replacement returns to an idle start state")
+        check(replacementController.session == nil,
+              "factory replacement detaches the old session")
+        check(replacedSession.cleanupCount == 1,
+              "factory replacement cleans up the old session once")
+        check(replacementController.start(context: liveContext, gate: .ready) == nil,
+              "a fresh factory can start a new binding")
+        freshProvider.respondToLast(.granted)
+        check(replacementController.state == .authorized(attempts: 1,
+                                                         capabilities: .projectionStatus),
+              "fresh binding reaches an authorized result")
+        check(freshSession.cleanupCount == 0,
+              "fresh binding is not cleaned up prematurely")
+        replacementController.updateFactory(nil)
+        check(replacementController.state == .sdkMissing,
+              "factory uninstall stops the binding and reports the missing SDK")
+        check(freshSession.cleanupCount == 1,
+              "factory uninstall cleans up the live session once")
+
+        // A declared capability without its object is refused instead of
+        // publishing a half-available session.
+        let incompleteProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let incompleteFactory = MockLiveAdapterFactory()
+        incompleteFactory.session = MockLiveAdapterSession(
+            authorizationProvider: incompleteProvider,
+            capabilities: [.projectionStatus, .bluetoothNavigation],
+            projectionStatusSource: projectionMarker)
+        let incompleteController = NiuLiveVehicleSessionController(factory: incompleteFactory,
+                                                                   policy: livePolicy,
+                                                                   timeSource: { liveNow })
+        check(incompleteController.start(context: liveContext, gate: .ready)
+                == .capabilityIncomplete,
+              "live session refuses an incomplete capability set")
+        check(incompleteController.state == .unavailable,
+              "incomplete capability session is unavailable")
+        check(incompleteProvider.requests.isEmpty,
+              "incomplete capability never starts authorization")
+
+        // Wi-Fi-only success: projection routes work without any BLE image object.
+        let wifiProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let wifiSession = MockLiveAdapterSession(authorizationProvider: wifiProvider,
+                                                 capabilities: .projectionStatus,
+                                                 projectionStatusSource: projectionMarker)
+        let wifiFactory = MockLiveAdapterFactory()
+        wifiFactory.session = wifiSession
+        let wifiController = NiuLiveVehicleSessionController(factory: wifiFactory,
+                                                             policy: livePolicy,
+                                                             timeSource: { liveNow })
+        wifiController.connectionValidator = { true }
+        check(wifiController.start(context: liveContext, gate: .ready) == nil,
+              "Wi-Fi-only live session starts")
+        check(wifiController.state == .requesting(attempt: 1),
+              "live session waits for the first live reply")
+        check(wifiController.capabilities.isEmpty,
+              "pending live session publishes no capability")
+        check(wifiProvider.lastRequest?.identity.connectionGeneration == 7,
+              "live request is bound to the connection generation")
+        check(wifiProvider.lastRequest?.origin == .liveAuthorizedAdapter,
+              "live request is typed as a live adapter request")
+        wifiProvider.respondToLast(.granted)
+        check(wifiController.state == .authorized(attempts: 1,
+                                                  capabilities: .projectionStatus),
+              "live grant publishes the projection-only capability")
+        check(wifiController.capabilities == .projectionStatus,
+              "authorized live session exposes the granted capability")
+        check(wifiController.session === wifiSession,
+              "authorized session keeps the injected session")
+        let wifiPlan = NiuLiveRoutePlanner.plan(session: .live(wifiController.state))
+        check(wifiPlan.count == 4, "route plan always covers four routes")
+        check(wifiPlan.first { $0.route == .phoneHotspot }?.outcome == .authorized,
+              "hotspot route is available with a projection capability")
+        check(wifiPlan.first { $0.route == .joinedNetwork }?.outcome == .authorized,
+              "joined network route is available with a projection capability")
+        check(wifiPlan.first { $0.route == .bleImage }?.outcome == .missingCapability,
+              "Wi-Fi-only session reports the missing BLE image capability")
+        check(wifiPlan.first { $0.route == .wifiDirect }?.outcome == .manualNetworkOnly,
+              "iOS Wi-Fi Direct stays manual only")
+        let androidWifiPlan = NiuLiveRoutePlanner.plan(session: .live(wifiController.state),
+                                                       platform: .android)
+        check(androidWifiPlan.first { $0.route == .wifiDirect }?.outcome == .systemRoute,
+              "Android Wi-Fi Direct uses the system route, not authorization")
+
+        // Full capability routing including the BLE image route.
+        let fullProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let fullSession = MockLiveAdapterSession(authorizationProvider: fullProvider,
+                                                 capabilities: .all,
+                                                 projectionStatusSource: projectionMarker,
+                                                 bluetoothNavigationSource: navigationMarker)
+        let fullFactory = MockLiveAdapterFactory()
+        fullFactory.session = fullSession
+        let fullController = NiuLiveVehicleSessionController(factory: fullFactory,
+                                                             policy: livePolicy,
+                                                             timeSource: { liveNow })
+        fullController.connectionValidator = { true }
+        _ = fullController.start(context: liveContext, gate: .ready)
+        fullProvider.respondToLast(.granted)
+        check(fullController.state == .authorized(attempts: 1, capabilities: .all),
+              "live grant publishes all declared capabilities")
+        let fullPlan = NiuLiveRoutePlanner.plan(session: .live(fullController.state))
+        check(fullPlan.first { $0.route == .bleImage }?.outcome == .authorized,
+              "BLE image route is available with a navigation capability")
+
+        // A grant that arrives after the host binding is gone must not publish.
+        let staleGrantProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let staleGrantFactory = MockLiveAdapterFactory()
+        staleGrantFactory.session = MockLiveAdapterSession(
+            authorizationProvider: staleGrantProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let staleGrantController = NiuLiveVehicleSessionController(factory: staleGrantFactory,
+                                                                   policy: livePolicy,
+                                                                   timeSource: { liveNow })
+        var staleBindingLive = true
+        staleGrantController.connectionValidator = { staleBindingLive }
+        _ = staleGrantController.start(context: liveContext, gate: .ready)
+        staleBindingLive = false
+        staleGrantProvider.respondToLast(.granted)
+        check(staleGrantController.state == .expired,
+              "a grant after connection loss expires instead of publishing")
+        check(staleGrantController.capabilities.isEmpty,
+              "expired grant publishes no capability")
+        check(staleGrantController.session == nil,
+              "expired grant detaches the session")
+
+        // The provider losing liveness after a grant revokes it on the next tick.
+        let revokeProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let revokeFactory = MockLiveAdapterFactory()
+        revokeFactory.session = MockLiveAdapterSession(
+            authorizationProvider: revokeProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let revokeController = NiuLiveVehicleSessionController(factory: revokeFactory,
+                                                               policy: livePolicy,
+                                                               timeSource: { liveNow })
+        revokeController.connectionValidator = { true }
+        _ = revokeController.start(context: liveContext, gate: .ready)
+        revokeProvider.respondToLast(.granted)
+        check(revokeController.state.isAuthorized, "revocation fixture is authorized")
+        revokeProvider.authorizedConnectionGeneration = 8
+        revokeController.tick(now: liveNow)
+        check(revokeController.state == .expired,
+              "provider generation drift expires an authorized session")
+        check(revokeController.session == nil,
+              "generation drift detaches the session")
+
+        // Bindings are rechecked on the tick even without a provider change.
+        let contextDriftProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let contextDriftFactory = MockLiveAdapterFactory()
+        contextDriftFactory.session = MockLiveAdapterSession(
+            authorizationProvider: contextDriftProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let contextDriftController = NiuLiveVehicleSessionController(factory: contextDriftFactory,
+                                                                     policy: livePolicy,
+                                                                     timeSource: { liveNow })
+        var contextDriftLive = true
+        contextDriftController.connectionValidator = { contextDriftLive }
+        _ = contextDriftController.start(context: liveContext, gate: .ready)
+        contextDriftProvider.respondToLast(.granted)
+        contextDriftLive = false
+        contextDriftController.tick(now: liveNow)
+        check(contextDriftController.state == .expired,
+              "host binding drift expires an authorized session")
+
+        // Denial is terminal and never retries or publishes.
+        let denialProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let denialFactory = MockLiveAdapterFactory()
+        denialFactory.session = MockLiveAdapterSession(
+            authorizationProvider: denialProvider,
+            capabilities: .bluetoothNavigation,
+            bluetoothNavigationSource: navigationMarker)
+        let denialController = NiuLiveVehicleSessionController(factory: denialFactory,
+                                                               policy: livePolicy,
+                                                               timeSource: { liveNow })
+        denialController.connectionValidator = { true }
+        _ = denialController.start(context: liveContext, gate: .ready)
+        denialProvider.respondToLast(.denied)
+        check(denialController.state == .denied(attempt: 1),
+              "vehicle denial is terminal")
+        check(denialController.capabilities.isEmpty,
+              "vehicle denial publishes no capability")
+        let deniedRoute = NiuLiveRoutePlanner.plan(session: .live(denialController.state))
+        check(deniedRoute.first { $0.route == .bleImage }?.outcome == .denied,
+              "denied session routes as denied")
+        denialController.tick(now: liveNow + 100)
+        check(denialController.state == .denied(attempt: 1),
+              "denial never retries on tick")
+
+        // Transient failure retries through the engine's bounded backoff.
+        liveNow = 0
+        let retryLiveProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let retryLiveFactory = MockLiveAdapterFactory()
+        retryLiveFactory.session = MockLiveAdapterSession(
+            authorizationProvider: retryLiveProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let retryLiveController = NiuLiveVehicleSessionController(factory: retryLiveFactory,
+                                                                  policy: livePolicy,
+                                                                  timeSource: { liveNow })
+        retryLiveController.connectionValidator = { true }
+        _ = retryLiveController.start(context: liveContext, gate: .ready)
+        retryLiveProvider.respondToLast(.transientFailure)
+        check(retryLiveController.state == .waitingToRetry(nextAttempt: 2),
+              "transient live failure schedules a retry")
+        liveNow = 1
+        retryLiveController.tick(now: liveNow)
+        check(retryLiveController.state == .requesting(attempt: 2),
+              "live retry dispatches after the backoff")
+        retryLiveProvider.respondToLast(.granted)
+        check(retryLiveController.state == .authorized(attempts: 2,
+                                                       capabilities: .projectionStatus),
+              "live retry can still reach an authorized result")
+
+        // Timeouts exhaust the bounded attempts and never publish.
+        liveNow = 0
+        let timeoutLivePolicy = NiuVehicleAuthorizationPolicy(maximumAttempts: 3,
+                                                              responseTimeout: 1,
+                                                              initialBackoff: 0.5,
+                                                              maximumBackoff: 0.5)
+        let timeoutLiveProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let timeoutLiveFactory = MockLiveAdapterFactory()
+        timeoutLiveFactory.session = MockLiveAdapterSession(
+            authorizationProvider: timeoutLiveProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let timeoutLiveController = NiuLiveVehicleSessionController(factory: timeoutLiveFactory,
+                                                                    policy: timeoutLivePolicy,
+                                                                    timeSource: { liveNow })
+        timeoutLiveController.connectionValidator = { true }
+        _ = timeoutLiveController.start(context: liveContext, gate: .ready)
+        for instant in [1.0, 1.5, 2.5, 3.0, 4.0] {
+            liveNow = instant
+            timeoutLiveController.tick(now: liveNow)
+        }
+        check(timeoutLiveController.state == .exhausted(attempts: 3),
+              "live timeouts exhaust three attempts")
+        check(timeoutLiveController.session == nil,
+              "exhausted live session detaches the session")
+
+        // Disconnect detaches exactly once and releases the session.
+        liveNow = 0
+        let disconnectProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let disconnectFactory = MockLiveAdapterFactory()
+        var disconnectSession: MockLiveAdapterSession? = MockLiveAdapterSession(
+            authorizationProvider: disconnectProvider,
+            capabilities: .all,
+            projectionStatusSource: projectionMarker,
+            bluetoothNavigationSource: navigationMarker)
+        weak var weakDisconnectSession = disconnectSession
+        disconnectFactory.session = disconnectSession
+        let disconnectController = NiuLiveVehicleSessionController(factory: disconnectFactory,
+                                                                   policy: livePolicy,
+                                                                   timeSource: { liveNow })
+        disconnectController.connectionValidator = { true }
+        _ = disconnectController.start(context: liveContext, gate: .ready)
+        disconnectProvider.respondToLast(.granted)
+        check(disconnectController.state.isAuthorized, "disconnect fixture is authorized")
+        disconnectFactory.session = nil
+        disconnectSession = nil
+        check(weakDisconnectSession != nil, "session stays retained by the controller")
+        disconnectController.connectionLost()
+        check(disconnectController.state == .disconnected,
+              "connection loss is a distinct disconnected state")
+        check(disconnectController.session == nil,
+              "connection loss detaches the session")
+        check(disconnectController.capabilities.isEmpty,
+              "connection loss clears published capabilities")
+        check(weakDisconnectSession == nil,
+              "connection loss releases the injected session exactly once")
+        disconnectController.connectionLost()
+        check(disconnectController.state == .disconnected,
+              "repeated connection loss is idempotent")
+        let disconnectedRoute = NiuLiveRoutePlanner.plan(
+            session: .live(disconnectController.state))
+        check(disconnectedRoute.first { $0.route == .phoneHotspot }?.outcome == .ended,
+              "disconnected session routes as ended")
+
+        // Cancellation and disposal both clear the session and are idempotent.
+        liveNow = 0
+        let cancelProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let cancelFactory = MockLiveAdapterFactory()
+        cancelFactory.session = MockLiveAdapterSession(
+            authorizationProvider: cancelProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let cancelController = NiuLiveVehicleSessionController(factory: cancelFactory,
+                                                               policy: livePolicy,
+                                                               timeSource: { liveNow })
+        _ = cancelController.start(context: liveContext, gate: .ready)
+        cancelController.cancel()
+        check(cancelController.state == .cancelled, "live cancel is a distinct state")
+        check(cancelController.session == nil, "live cancel detaches the session")
+        cancelController.cancel()
+        check(cancelController.state == .cancelled, "repeated cancel is idempotent")
+
+        let disposeProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+        let disposeFactory = MockLiveAdapterFactory()
+        disposeFactory.session = MockLiveAdapterSession(
+            authorizationProvider: disposeProvider,
+            capabilities: .projectionStatus,
+            projectionStatusSource: projectionMarker)
+        let disposeController = NiuLiveVehicleSessionController(factory: disposeFactory,
+                                                               policy: livePolicy,
+                                                               timeSource: { liveNow })
+        disposeController.connectionValidator = { true }
+        _ = disposeController.start(context: liveContext, gate: .ready)
+        disposeProvider.respondToLast(.granted)
+        disposeController.dispose()
+        check(disposeController.state == .cancelled,
+              "disposal ends an authorized session")
+        check(disposeController.session == nil && disposeController.capabilities.isEmpty,
+              "disposal clears the session and capabilities")
+        check(disposeController.start(context: liveContext, gate: .ready) == .disposed,
+              "a disposed controller refuses to start")
+        disposeController.dispose()
+
+        // Offline isolation: the simulator's success never maps to a live route,
+        // and live mapping never produces the offline route session.
+        let offlineRouteSimulation = NiuVehicleAuthorizationSimulation.run(.success)
+        check(offlineRouteSimulation.succeededOffline,
+              "offline route fixture is an offline success")
+        let offlinePlan = NiuLiveRoutePlanner.plan(session: .offlineSimulation)
+        check(offlinePlan.filter { $0.route != .wifiDirect }
+                .allSatisfy { $0.outcome == .offlinePreviewOnly },
+              "offline simulation never drives a real projection or BLE route")
+        check(offlinePlan.first { $0.route == .wifiDirect }?.outcome == .manualNetworkOnly,
+              "offline simulation leaves Wi-Fi Direct manual only")
+        for state in [NiuLiveVehicleSessionState.idle,
+                      .sdkMissing,
+                      .notReady,
+                      .unavailable,
+                      .requesting(attempt: 1),
+                      .waitingToRetry(nextAttempt: 2),
+                      .authorized(attempts: 1, capabilities: .all),
+                      .denied(attempt: 1),
+                      .exhausted(attempts: 3),
+                      .cancelled,
+                      .expired,
+                      .disconnected] {
+            check(NiuLiveRouteSession.live(state) != .offlineSimulation,
+                  "live state \(state) never maps to the offline route session")
+        }
+        let hypotheticalPlans = [NiuLiveAdapterCapabilitySet.projectionStatus, .all].map {
+            NiuLiveRoutePlanner.plan(session: .authorized(capabilities: $0))
+        }
+        check(hypotheticalPlans[0].first { $0.route == .bleImage }?.outcome
+                == .missingCapability,
+              "offline capability preview shows the projection-only image gap")
+        check(hypotheticalPlans[1].first { $0.route == .bleImage }?.outcome == .authorized,
+              "offline capability preview shows the full image capability")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

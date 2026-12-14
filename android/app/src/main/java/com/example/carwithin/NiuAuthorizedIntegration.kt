@@ -221,6 +221,20 @@ internal object NiuAuthorizedIntegration {
         }
     }
 
+    /** Ownership probe used by the live host so it never silently replaces a foreign binding. */
+    internal fun hasImageTransport(): Boolean = synchronized(lock) { imageTransport != null }
+
+    /** Atomic attach-if-empty so a live host cannot replace another session's transport. */
+    internal fun attachImageTransportIfEmpty(transport: NiuAuthorizedImageTransport): Boolean =
+        synchronized(lock) {
+            if (imageTransport != null) return@synchronized false
+            imageTransport = transport
+            true
+        }
+
+    internal fun boundImageTransport(): NiuAuthorizedImageTransport? =
+        synchronized(lock) { imageTransport }
+
     /** Clear unavailable reasons instead of letting the UI claim a transfer is possible. */
     fun imageAvailability(): NiuImageTransportAvailability {
         val transport = synchronized(lock) { imageTransport }
@@ -278,6 +292,20 @@ internal object NiuAuthorizedIntegration {
             if (navigationAdapter === adapter) navigationAdapter = null
         }
     }
+
+    /** Ownership probe used by the live host so it never silently replaces a foreign binding. */
+    internal fun hasNavigationAdapter(): Boolean = synchronized(lock) { navigationAdapter != null }
+
+    /** Atomic attach-if-empty so a live host cannot replace another session's adapter. */
+    internal fun attachNavigationAdapterIfEmpty(adapter: NiuAuthorizedNavigationAdapter): Boolean =
+        synchronized(lock) {
+            if (navigationAdapter != null) return@synchronized false
+            navigationAdapter = adapter
+            true
+        }
+
+    internal fun boundNavigationAdapter(): NiuAuthorizedNavigationAdapter? =
+        synchronized(lock) { navigationAdapter }
 
     fun navigationAvailability(): NiuNavigationAdapterAvailability {
         val adapter = synchronized(lock) { navigationAdapter }
@@ -380,6 +408,24 @@ internal object NiuAuthorizedIntegration {
         }
     }
 
+    /** Atomic register-if-empty for the live host; a foreign provider is never replaced. */
+    internal fun registerAuthorizedProjectionSourceIfEmpty(
+        provider: NiuAuthorizedProjectionEventSource,
+    ): Boolean = synchronized(lock) {
+        if (hasProjectionSource()) return@synchronized false
+        val authorized = runCatching { provider.isAuthorized() }.getOrDefault(false)
+        val generation = runCatching { provider.activeGeneration() }.getOrDefault(-1L)
+        if (!authorized || generation <= 0L) return@synchronized false
+        val coordinator = NiuProjectionSessionCoordinator(provider, generation)
+        projectionProvider = provider
+        projectionCoordinator = coordinator
+        projectionSession = coordinator
+        true
+    }
+
+    internal fun boundProjectionSource(): NiuAuthorizedProjectionEventSource? =
+        synchronized(lock) { projectionProvider }
+
     /** Clear read-only state for UI/tests without exposing provider data. */
     fun projectionSourceState(): NiuProjectionSessionState {
         val coordinator = synchronized(lock) { projectionCoordinator }
@@ -389,6 +435,11 @@ internal object NiuAuthorizedIntegration {
         } else {
             NiuProjectionSessionState.DISCONNECTED
         }
+    }
+
+    /** Ownership probe used by the live host so it never silently replaces a foreign session. */
+    internal fun hasProjectionSource(): Boolean = synchronized(lock) {
+        projectionSession != null || projectionProvider != null || projectionCoordinator != null
     }
 
     fun projectionAvailability(): NiuProjectionSessionAvailability {
