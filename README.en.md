@@ -129,4 +129,6 @@ Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerN
 
 Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) source and test notes. They helped us compare how NIU dashboards acknowledge navigation requests, handle heartbeats and reassemble video frames.
 
+Thanks to [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) (MIT) for the NIU KQi/Link BLE credential retrieval and two-step AES-128-ECB + MD5 handshake that this fork ports. Only the protocol and read-only credential retrieval are reused; no vehicle control commands are included.
+
 This unofficial community fork is distributed under [AGPL-3.0](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.txt) and [disclaimer](DISCLAIMER.md). Test while parked. Incompatible settings may cause corruption, a blank screen, overheating or a dashboard restart. Use only devices and software you are authorized to use.

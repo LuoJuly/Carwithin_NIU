@@ -169,3 +169,12 @@ CLIENT_INFO fields) were cross-checked against zanderp/open-cfmoto
 (https://github.com/zanderp/open-cfmoto, AGPL-3.0-or-later). Implemented
 independently on CarWithin's existing PxcConnection / CfmotoOutput (iOS) and
 TailingConnection (Android) stacks; subject to real-vehicle verification.
+
+NIU KQi/Link BLE credential and handshake protocol
+https://github.com/BaesTheorem/niu-kqi
+MIT license; original notice preserved in LICENSES/niu-kqi-MIT.txt.
+Adapted in App/NiuBLEProjection.swift (NiuKqi* section),
+android/app/src/main/java/com/example/carwithin/NiuKqiProtocol.kt,
+NiuKqiCloud.kt, NiuKqiAuthSession.kt, NiuKqiAuthorizedSdk.kt and
+NiuKqiCredentialDialog.kt. Only the protocol and read-only credential
+retrieval were ported; no vehicle control commands are included.
