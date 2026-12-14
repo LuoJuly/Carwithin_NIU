@@ -2028,7 +2028,8 @@ struct NiuBLEProjectionSmoke {
 
         // MARK: Continuous navigation image: capability, sync and stream state
 
-        let rateNotReady = NiuNavigationAuthorizationEvidence(generation: 3)
+        let rateNotReady = NiuNavigationAuthorizationEvidence(generation: 3,
+                                                              navigationSupported: true)
         check(rateNotReady.state(expectedGeneration: 3) == .rateNotReady,
               "continuous gating reports rate not ready")
         check(NiuNavigationAuthorizationEvidence(generation: 3, hasSession: false)
@@ -2037,16 +2038,22 @@ struct NiuBLEProjectionSmoke {
         check(NiuNavigationAuthorizationEvidence(generation: 2)
                 .state(expectedGeneration: 3) == .staleGeneration(current: 2, expected: 3),
               "continuous gating rejects stale generation")
-        check(NiuNavigationAuthorizationEvidence(generation: 3, busy: true)
+        check(NiuNavigationAuthorizationEvidence(generation: 3,
+                                                 navigationSupported: true,
+                                                 busy: true)
                 .state(expectedGeneration: 3) == .busy,
               "continuous gating reports busy")
-        check(NiuNavigationAuthorizationEvidence(generation: 3, navigationAvailable: false)
+        check(NiuNavigationAuthorizationEvidence(generation: 3,
+                                                 navigationSupported: true,
+                                                 navigationAvailable: false)
                 .state(expectedGeneration: 3) == .navigationUnavailable,
               "continuous gating reports navigation unavailable")
         check(NiuNavigationAuthorizationEvidence(generation: 3, connected: false)
                 .state(expectedGeneration: 3) == .disconnected,
               "continuous gating reports disconnect")
-        check(NiuNavigationAuthorizationEvidence(generation: 3, transportReady: false)
+        check(NiuNavigationAuthorizationEvidence(generation: 3,
+                                                 navigationSupported: true,
+                                                 transportReady: false)
                 .state(expectedGeneration: 3) == .transportNotReady,
               "continuous gating reports transport not ready")
         check(NiuNavigationAuthorizationEvidence(generation: 3)
@@ -2068,13 +2075,15 @@ struct NiuBLEProjectionSmoke {
               "sync refuses stale generation")
         let deniedSync = NiuNavigationSyncCoordinator()
         _ = deniedSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5,
+                                                                           navigationSupported: true,
                                                                            busy: true),
                               expectedGeneration: 5)
         check(deniedSync.start(now: 0) == .unavailable(.busy),
               "sync refuses a busy session")
 
         let sync = NiuNavigationSyncCoordinator()
-        _ = sync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5),
+        _ = sync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5,
+                                                                     navigationSupported: true),
                         expectedGeneration: 5)
         check(sync.start(now: 10) == .pending(generation: 5, attempt: 1, elapsedMilliseconds: 0),
               "sync starts pending on the current generation")
@@ -2096,8 +2105,10 @@ struct NiuBLEProjectionSmoke {
               "duplicate confirmation is rejected")
 
         let deniedReplySync = NiuNavigationSyncCoordinator()
-        _ = deniedReplySync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5),
-                                   expectedGeneration: 5)
+        _ = deniedReplySync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 5,
+            navigationSupported: true
+        ), expectedGeneration: 5)
         _ = deniedReplySync.start(now: 0)
         check(deniedReplySync.receive(.failed(.denied), attempt: 1, generation: 5, now: 1),
               "denial reply is accepted on the current attempt")
@@ -2105,8 +2116,10 @@ struct NiuBLEProjectionSmoke {
               "denial is recorded as a failed sync")
 
         let disconnectSync = NiuNavigationSyncCoordinator()
-        _ = disconnectSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 7),
-                                  expectedGeneration: 7)
+        _ = disconnectSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 7,
+            navigationSupported: true
+        ), expectedGeneration: 7)
         _ = disconnectSync.start(now: 0)
         disconnectSync.invalidate(.disconnected)
         check(disconnectSync.phase == .failed(generation: 7, attempt: 1, reason: .disconnected),
@@ -2115,19 +2128,25 @@ struct NiuBLEProjectionSmoke {
               "late reply after disconnect is ignored")
 
         let generationSync = NiuNavigationSyncCoordinator()
-        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 7),
-                                  expectedGeneration: 7)
+        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 7,
+            navigationSupported: true
+        ), expectedGeneration: 7)
         _ = generationSync.start(now: 0)
-        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 8),
-                                  expectedGeneration: 8)
+        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 8,
+            navigationSupported: true
+        ), expectedGeneration: 8)
         check(generationSync.phase == .failed(generation: 7, attempt: 1, reason: .generationChanged),
               "generation change invalidates sync")
         check(!generationSync.receive(.confirmed, attempt: 1, generation: 7, now: 1),
               "old generation reply is ignored")
 
         let revokeSync = NiuNavigationSyncCoordinator()
-        _ = revokeSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 9),
-                              expectedGeneration: 9)
+        _ = revokeSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 9,
+            navigationSupported: true
+        ), expectedGeneration: 9)
         _ = revokeSync.start(now: 0)
         _ = revokeSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 9,
                                                                            hasSession: false),
@@ -2266,6 +2285,7 @@ struct NiuBLEProjectionSmoke {
             print("NiuBLEProjectionSmoke: PASS")
         } else {
             print("NiuBLEProjectionSmoke: FAIL (\(failures) checks)")
+            fflush(stdout)
             fatalError("NiuBLEProjectionSmoke failed")
         }
     }
