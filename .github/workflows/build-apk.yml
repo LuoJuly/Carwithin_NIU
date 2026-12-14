@@ -1,4 +1,5 @@
 name: Build release APK
+# 2026-12-14: rerun after a transient Gradle failure on 8d8f8fb (local clean build passed)
 
 on:
   push:
