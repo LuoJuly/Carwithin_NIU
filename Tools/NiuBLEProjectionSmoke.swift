@@ -801,8 +801,9 @@ struct NiuBLEProjectionSmoke {
                                          now: 0)
         }
 
-        let hugeConfiguration = NiuBLEProjectionConfiguration(maximumFileBytes: 100000)
-        let hugePeer = MockPeer(mtu: 9, protocolVersion: 20)
+        let hugeConfiguration = NiuBLEProjectionConfiguration(maximumFileBytes: 100000,
+                                                              maxPayloadBudget: 1)
+        let hugePeer = MockPeer(mtu: 23, protocolVersion: 20)
         let hugeSender = try! NiuBLEProjectionSender(transport: hugePeer,
                                                      configuration: hugeConfiguration)
         expectError("chunk count exceeds UInt16", .tooManyChunks(65536)) {
@@ -3099,8 +3100,8 @@ struct NiuBLEProjectionSmoke {
                               height: 255,
                               speedKmh: nil,
                               now: 0)
-        check(tailTransport.pendingWriteCount == 4,
-              "queued tail frame does not block enqueue")
+        check(tailTransport.pendingWriteCount == 3 && tailChannel.completions.count == 1,
+              "three frames remain queued while transfer start is the one active write")
         _ = tailSender.tick(now: 0.5)
         check(tailSender.state == .awaitingAcknowledgement(expectedIndex: 1, attempt: 0),
               "no ACK timeout while the tail write is still queued")
