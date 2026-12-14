@@ -565,9 +565,13 @@ struct NiuBluetoothSettings: Equatable, Sendable {
 
     func protocolMTUBudget(protocolVersion: Int) -> Int {
         guard mtu > 0, protocolVersion > 0 else { return 0 }
-        let versionOverhead = protocolVersion >= 21 ? 15 : 8
-        let notificationOverhead = mtu > 23 ? 3 : 0
-        return max(0, mtu - versionOverhead - notificationOverhead)
+        if protocolVersion >= 21 {
+            // v2.1 keeps the existing framing/notification deduction.
+            let notificationOverhead = mtu > 23 ? 3 : 0
+            return max(0, mtu - 15 - notificationOverhead)
+        }
+        // Legacy v10/v20: min(501, MTU - 11); the three ATT bytes always apply.
+        return min(501, max(0, mtu - 8 - 3))
     }
 
     func effectivePayloadLimit(detectedVersion: Int?) -> Int {

@@ -369,12 +369,23 @@ public enum NiuBLEProjectionChecksum: Equatable {
 }
 
 public enum NiuBLEProjectionFraming {
+    /// Legacy v10/v20 JPEG data is capped at 501 bytes regardless of a larger
+    /// negotiated ATT MTU. A 512 or 517 ATT MTU therefore still sends 501-byte
+    /// payloads instead of oversized legacy frames.
+    public static let legacyJPEGPayloadCap = 501
+
     // Payload budget = MTU minus framing overhead minus notification overhead.
     public static func payloadBudget(mtu: Int, protocolVersion: Int) -> Int {
         guard mtu > 0, protocolVersion > 0 else { return 0 }
-        let versionOverhead = protocolVersion >= 21 ? 15 : 8
-        let notificationOverhead = mtu > 23 ? 3 : 0
-        return max(0, mtu - versionOverhead - notificationOverhead)
+        if protocolVersion >= 21 {
+            // v2.1 keeps its existing framing and notification deduction.
+            let notificationOverhead = mtu > 23 ? 3 : 0
+            return max(0, mtu - 15 - notificationOverhead)
+        }
+        // Legacy v10/v20 always reserves the three ATT bytes, including MTU 23,
+        // so 23 becomes 23 - 8 - 3 = 12.
+        let budget = max(0, mtu - 8 - 3)
+        return min(budget, legacyJPEGPayloadCap)
     }
 
     public static func chunkCount(byteLength: Int, payloadBudget: Int) -> Int {
@@ -530,6 +541,14 @@ public final class NiuBLEProjectionAuthorizedSessionTransport: NiuBLEProjectionT
     }
 }
 
+/// How one encoded navigation frame is handed to the radio. Control frames and
+/// the final data chunk use acknowledged writes; legacy JPEG interior chunks may
+/// use unacknowledged writes when the peer and characteristic support them.
+enum NiuBLEProjectionWriteMode: Equatable {
+    case acknowledged
+    case unacknowledged
+}
+
 /// An explicitly injected, already-authorized navigation-only channel. There is
 /// no default provider, no generic byte-send API, and no packet builder here.
 /// Implementations must own real device/connection identity and a verified
@@ -543,11 +562,40 @@ protocol NiuBLEProjectionNavigationChannel: AnyObject {
     var mtu: Int { get }
     /// `maximumWriteValueLength(for: .withResponse)` observed at bind time.
     var maximumWriteLength: Int { get }
+    /// Whether `.withoutResponse` writes are supported for this characteristic.
+    var supportsWriteWithoutResponse: Bool { get }
+    /// `maximumWriteValueLength(for: .withoutResponse)`; zero disables mixed writes.
+    var maximumWriteLengthWithoutResponse: Int { get }
     /// Encode one semantic navigation message with the injected authorized codec.
     func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data
     /// Start exactly one acknowledged characteristic write. The completion must
     /// be called exactly once, from any queue.
     func writeNavigationFrame(_ frame: Data, completion: @escaping (Result<Void, Error>) -> Void)
+    /// Start exactly one write in the requested mode. Conformers that only
+    /// implement the acknowledged overload inherit a safe fallback below.
+    func writeNavigationFrame(_ frame: Data,
+                              mode: NiuBLEProjectionWriteMode,
+                              completion: @escaping (Result<Void, Error>) -> Void)
+    /// Best-effort cancellation of a queued or stalled write after failure.
+    func cancelPendingNavigationWrite()
+}
+
+extension NiuBLEProjectionNavigationChannel {
+    /// Mixed legacy writes are opt-in and require the characteristic to advertise
+    /// `.writeWithoutResponse`. A channel that does not override this keeps the
+    /// fully acknowledged path.
+    var supportsWriteWithoutResponse: Bool { false }
+    /// `maximumWriteValueLength(for: .withoutResponse)`; zero disables mixed writes.
+    var maximumWriteLengthWithoutResponse: Int { 0 }
+    /// Default keeps older channels on the acknowledged path.
+    func writeNavigationFrame(_ frame: Data,
+                              mode: NiuBLEProjectionWriteMode,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        writeNavigationFrame(frame, completion: completion)
+    }
+    /// Best-effort cancellation of a queued or stalled write after the caller
+    /// already failed closed. Default channels have no persistent pending state.
+    func cancelPendingNavigationWrite() {}
 }
 
 enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringConvertible {
@@ -574,12 +622,48 @@ enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringCon
     }
 }
 
+/// Optional transport capability used by the sender to learn when the group tail
+/// frame has actually completed on the radio. A transport that does not support
+/// this keeps the legacy "timeout starts at enqueue" behavior.
+protocol NiuBLEProjectionWriteReportingTransport: AnyObject {
+    func addWriteCompletionObserver(_ observer: AnyObject,
+                                    handler: @escaping (NiuBLEProjectionMessage, TimeInterval) -> Void)
+    func removeWriteCompletionObserver(_ observer: AnyObject)
+}
+
+/// Optional group-aware legacy transport. The sender marks every group tail as
+/// an acknowledged data chunk, so no synthetic `.confirmRequest` frame is sent on
+/// the mixed v10/v20 wire. Retransmissions are always acknowledged. The callback
+/// fires once, when the acknowledged tail write completes; a transport that does
+/// not conform keeps the semantic-confirm behavior.
+protocol NiuBLEProjectionGroupTailTransport: AnyObject {
+    /// True only when this transport is a legacy v10/v20 transport that writes
+    /// acknowledged group tails instead of a separate confirm frame.
+    var usesAcknowledgedGroupTails: Bool { get }
+    /// Observed with-response write capacity; frames carry 8 protocol bytes.
+    var observedMaximumWriteLength: Int { get }
+    /// True only while the acknowledged tail for this exact group is the write
+    /// currently handed to the channel (not merely queued behind other frames).
+    func isAcknowledgedTailInFlight(expectedIndex: UInt16) -> Bool
+    /// Submits one data chunk. `tailCompletion` fires once when the acknowledged
+    /// group tail write completes, on the same serial queue that called this
+    /// method; the sender must not be mutated from any other queue.
+    func sendDataChunk(_ message: NiuBLEProjectionMessage,
+                       isGroupEnd: Bool,
+                       retransmit: Bool,
+                       tailCompletion: ((TimeInterval) -> Void)?) throws
+}
+
 /// Small internal transport for a future authorized navigation-only adapter.
-/// It serializes acknowledged writes, binds to the live connection generation,
-/// checks the observed write limit, fails closed on timeout or disconnect, and
-/// only forwards ephemeral notifications for the active generation. It is never
-/// constructed by the app UI and has no default channel or encoder.
-final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
+/// It serializes writes, binds to the live connection generation, checks the
+/// observed write limit, fails closed on timeout or disconnect, and only
+/// forwards ephemeral notifications for the active generation. Legacy v10/v20
+/// JPEG interior chunks use unacknowledged writes when the channel supports
+/// them; control frames, the final chunk and retransmissions stay acknowledged.
+/// It is never constructed by the app UI and has no default channel or encoder.
+final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
+                                                 NiuBLEProjectionWriteReportingTransport,
+                                                 NiuBLEProjectionGroupTailTransport {
     enum State: Equatable {
         case idle
         case writing
@@ -587,35 +671,62 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         case closed
     }
 
+    private struct PendingFrame {
+        let message: NiuBLEProjectionMessage
+        let frame: Data
+        let mode: NiuBLEProjectionWriteMode
+        let tailCompletion: ((TimeInterval) -> Void)?
+    }
+
     private let channel: NiuBLEProjectionNavigationChannel
     private let boundGeneration: UInt32
     private let boundMaximumWriteLength: Int
+    private let boundMaximumWriteLengthWithoutResponse: Int
     private let timeout: TimeInterval
     private let maximumQueuedFrames: Int
+    private let clock: () -> TimeInterval
     private let lock = NSLock()
     private let timeoutQueue = DispatchQueue(label: "carkit.niu.navigation.timeout")
-    private var pendingFrames: [Data] = []
+    private var pendingFrames: [PendingFrame] = []
     private var writeInFlight = false
     private var writeToken: UInt64 = 0
+    private var inFlightMessage: NiuBLEProjectionMessage?
+    private var inFlightTailCompletion: ((TimeInterval) -> Void)?
     private var currentState: State = .idle
     private var notificationObserver: ((Data) -> Void)?
+    private var writeObservers: [ObjectIdentifier: (NiuBLEProjectionMessage, TimeInterval) -> Void] = [:]
+    private var expectedChunkCount = 0
+    private var sentChunkIndices: Set<UInt16> = []
 
     init(channel: NiuBLEProjectionNavigationChannel,
          timeout: TimeInterval = 5,
-         maximumQueuedFrames: Int = 256) {
+         maximumQueuedFrames: Int = 256,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         precondition(timeout > 0 && timeout.isFinite)
         precondition(maximumQueuedFrames > 0)
         self.channel = channel
         self.boundGeneration = channel.connectionGeneration
         self.boundMaximumWriteLength = channel.maximumWriteLength
+        self.boundMaximumWriteLengthWithoutResponse = channel.maximumWriteLengthWithoutResponse
         self.timeout = timeout
         self.maximumQueuedFrames = maximumQueuedFrames
+        self.clock = now
     }
 
     var sessionToken: UInt32 { boundGeneration }
     var mtu: Int { channel.mtu }
     var protocolVersion: Int { channel.protocolVersion }
     var observedMaximumWriteLength: Int { boundMaximumWriteLength }
+    var usesAcknowledgedGroupTails: Bool { protocolVersion < 21 }
+
+    func isAcknowledgedTailInFlight(expectedIndex: UInt16) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard writeInFlight, inFlightTailCompletion != nil,
+              let message = inFlightMessage,
+              case .dataChunk(let index, _) = message else { return false }
+        return index == expectedIndex
+    }
 
     var isConnected: Bool {
         lock.lock()
@@ -641,6 +752,19 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         lock.unlock()
     }
 
+    func addWriteCompletionObserver(_ observer: AnyObject,
+                                    handler: @escaping (NiuBLEProjectionMessage, TimeInterval) -> Void) {
+        lock.lock()
+        writeObservers[ObjectIdentifier(observer)] = handler
+        lock.unlock()
+    }
+
+    func removeWriteCompletionObserver(_ observer: AnyObject) {
+        lock.lock()
+        writeObservers.removeValue(forKey: ObjectIdentifier(observer))
+        lock.unlock()
+    }
+
     func send(_ message: NiuBLEProjectionMessage) throws {
         let frame = try channel.encodeNavigationFrame(message)
         guard !frame.isEmpty else {
@@ -663,24 +787,102 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
             let error = NiuBLEProjectionNavigationTransportError.staleConnection
             failLocked(error)
             lock.unlock()
+            cancelPendingChannelWrite()
             throw error
         }
-        let writeLimit = min(boundMaximumWriteLength, channel.maximumWriteLength)
+        let mode = writeModeLocked(for: message, frameCount: frame.count)
+        let writeLimit = writeLimitLocked(for: mode)
         guard writeLimit > 0, frame.count <= writeLimit else {
             let error = NiuBLEProjectionNavigationTransportError.writeLimitExceeded(
                 limit: max(0, writeLimit)
             )
             failLocked(error)
             lock.unlock()
+            cancelPendingChannelWrite()
             throw error
         }
         guard pendingFrames.count < maximumQueuedFrames else {
             let error = NiuBLEProjectionNavigationTransportError.queueFull
             failLocked(error)
             lock.unlock()
+            cancelPendingChannelWrite()
             throw error
         }
-        pendingFrames.append(frame)
+        pendingFrames.append(PendingFrame(message: message, frame: frame, mode: mode,
+                                          tailCompletion: nil))
+        startWrite = !writeInFlight
+        lock.unlock()
+
+        if startWrite {
+            startNextWrite()
+        }
+    }
+
+    /// Group-aware legacy chunk submission from the sender. The sender owns the
+    /// group boundary and retransmit intent, so every group tail and every
+    /// retransmission is acknowledged; only ordinary interior chunks may skip the
+    /// response. No separate confirm frame is encoded here.
+    func sendDataChunk(_ message: NiuBLEProjectionMessage,
+                       isGroupEnd: Bool,
+                       retransmit: Bool,
+                       tailCompletion: ((TimeInterval) -> Void)?) throws {
+        guard case .dataChunk = message else {
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+        let frame = try channel.encodeNavigationFrame(message)
+        guard !frame.isEmpty else {
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+
+        var startWrite = false
+        lock.lock()
+        switch currentState {
+        case .closed:
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.closed
+        case .failed(let error):
+            lock.unlock()
+            throw error
+        case .idle, .writing:
+            break
+        }
+        guard channel.isReady, channel.connectionGeneration == boundGeneration else {
+            let error = NiuBLEProjectionNavigationTransportError.staleConnection
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        let mode: NiuBLEProjectionWriteMode
+        if isGroupEnd || retransmit || protocolVersion >= 21
+            || !channel.supportsWriteWithoutResponse {
+            mode = .acknowledged
+        } else {
+            let limit = min(boundMaximumWriteLengthWithoutResponse,
+                            channel.maximumWriteLengthWithoutResponse)
+            mode = (limit > 0 && frame.count <= limit) ? .unacknowledged : .acknowledged
+        }
+        let writeLimit = writeLimitLocked(for: mode)
+        guard writeLimit > 0, frame.count <= writeLimit else {
+            let error = NiuBLEProjectionNavigationTransportError.writeLimitExceeded(
+                limit: max(0, writeLimit)
+            )
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        guard pendingFrames.count < maximumQueuedFrames else {
+            let error = NiuBLEProjectionNavigationTransportError.queueFull
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        pendingFrames.append(PendingFrame(message: message,
+                                          frame: frame,
+                                          mode: mode,
+                                          tailCompletion: isGroupEnd ? tailCompletion : nil))
         startWrite = !writeInFlight
         lock.unlock()
 
@@ -708,8 +910,52 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         currentState = .closed
         writeInFlight = false
         pendingFrames.removeAll()
+        inFlightMessage = nil
+        inFlightTailCompletion = nil
         notificationObserver = nil
+        writeObservers.removeAll()
         lock.unlock()
+        cancelPendingChannelWrite()
+    }
+
+    /// Control frames always request a response. Legacy JPEG interior chunks are
+    /// unacknowledged only when the channel advertises support, the frame fits the
+    /// observed without-response limit, it is not the final chunk, and it is not a
+    /// retransmission. Everything else stays conservatively acknowledged.
+    private func writeModeLocked(for message: NiuBLEProjectionMessage,
+                                 frameCount: Int) -> NiuBLEProjectionWriteMode {
+        switch message {
+        case .transferStart(let descriptor):
+            expectedChunkCount = Int(descriptor.chunkCount)
+            sentChunkIndices.removeAll()
+            return .acknowledged
+        case .metadata, .confirmRequest:
+            return .acknowledged
+        case .dataChunk(let index, _):
+            let isFinalChunk = expectedChunkCount > 0 && Int(index) == expectedChunkCount - 1
+            let isRetransmission = sentChunkIndices.contains(index)
+            sentChunkIndices.insert(index)
+            guard protocolVersion < 21,
+                  !isFinalChunk,
+                  !isRetransmission,
+                  channel.supportsWriteWithoutResponse else {
+                return .acknowledged
+            }
+            let limit = min(boundMaximumWriteLengthWithoutResponse,
+                            channel.maximumWriteLengthWithoutResponse)
+            guard limit > 0, frameCount <= limit else { return .acknowledged }
+            return .unacknowledged
+        }
+    }
+
+    private func writeLimitLocked(for mode: NiuBLEProjectionWriteMode) -> Int {
+        switch mode {
+        case .acknowledged:
+            return min(boundMaximumWriteLength, channel.maximumWriteLength)
+        case .unacknowledged:
+            return min(boundMaximumWriteLengthWithoutResponse,
+                       channel.maximumWriteLengthWithoutResponse)
+        }
     }
 
     private func isHealthyLocked() -> Bool {
@@ -724,11 +970,17 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
     private func failLocked(_ error: NiuBLEProjectionNavigationTransportError) {
         currentState = .failed(error)
         writeInFlight = false
+        inFlightMessage = nil
+        inFlightTailCompletion = nil
         pendingFrames.removeAll()
     }
 
+    private func cancelPendingChannelWrite() {
+        channel.cancelPendingNavigationWrite()
+    }
+
     private func startNextWrite() {
-        var frame: Data?
+        var pending: PendingFrame?
         var token: UInt64 = 0
         lock.lock()
         guard !writeInFlight, !pendingFrames.isEmpty else {
@@ -745,32 +997,40 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         guard channel.isReady, channel.connectionGeneration == boundGeneration else {
             failLocked(.staleConnection)
             lock.unlock()
+            cancelPendingChannelWrite()
             return
         }
-        let writeLimit = min(boundMaximumWriteLength, channel.maximumWriteLength)
-        guard writeLimit > 0, pendingFrames[0].count <= writeLimit else {
+        let next = pendingFrames[0]
+        let writeLimit = writeLimitLocked(for: next.mode)
+        guard writeLimit > 0, next.frame.count <= writeLimit else {
             failLocked(.writeLimitExceeded(limit: max(0, writeLimit)))
             lock.unlock()
+            cancelPendingChannelWrite()
             return
         }
-        frame = pendingFrames.removeFirst()
+        pending = pendingFrames.removeFirst()
         writeInFlight = true
         writeToken &+= 1
         token = writeToken
+        inFlightMessage = pending?.message
+        inFlightTailCompletion = pending?.tailCompletion
         currentState = .writing
         lock.unlock()
 
-        guard let frame else { return }
+        guard let pending else { return }
         timeoutQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.timedOut(token: token)
         }
-        channel.writeNavigationFrame(frame) { [weak self] result in
+        channel.writeNavigationFrame(pending.frame, mode: pending.mode) { [weak self] result in
             self?.complete(token: token, result: result)
         }
     }
 
     private func complete(token: UInt64, result: Result<Void, Error>) {
         var continueWriting = false
+        var completed: (message: NiuBLEProjectionMessage, at: TimeInterval)?
+        var observers: [(NiuBLEProjectionMessage, TimeInterval) -> Void] = []
+        var tailCompletion: ((TimeInterval) -> Void)?
         lock.lock()
         guard writeInFlight, writeToken == token else {
             lock.unlock()
@@ -781,10 +1041,23 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         case .success:
             currentState = .idle
             continueWriting = !pendingFrames.isEmpty
+            if let message = inFlightMessage {
+                completed = (message, clock())
+                observers = Array(writeObservers.values)
+            }
+            tailCompletion = inFlightTailCompletion
+            inFlightMessage = nil
+            inFlightTailCompletion = nil
         case .failure:
             failLocked(.writeFailed)
         }
         lock.unlock()
+        if let completed = completed {
+            for observer in observers {
+                observer(completed.message, completed.at)
+            }
+            tailCompletion?(completed.at)
+        }
         if continueWriting {
             startNextWrite()
         }
@@ -798,6 +1071,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport {
         }
         failLocked(.timedOut)
         lock.unlock()
+        cancelPendingChannelWrite()
     }
 }
 
@@ -850,6 +1124,8 @@ public final class NiuBLEProjectionSender {
     public private(set) var lastTransferDescriptor: NiuBLEProjectionTransferDescriptor?
 
     private let transport: NiuBLEProjectionTransport
+    private let reportsWriteCompletion: Bool
+    private let groupTailTransport: NiuBLEProjectionGroupTailTransport?
     private var boundSessionToken: UInt32?
     private var fileData = Data()
     private var payloadBudget = 0
@@ -857,6 +1133,10 @@ public final class NiuBLEProjectionSender {
     private var groupStart = 0
     private var expectedIndex: UInt16 = 0
     private var groupSentAt: TimeInterval = 0
+    private var groupSubmittedAt: TimeInterval = 0
+    private var groupToken: UInt64 = 0
+    private var tailWriteCompleted = true
+    private var bufferedAcknowledgement: NiuBLEProjectionAcknowledgement?
     private var lastCompletedAt: TimeInterval?
     private var lastNow: TimeInterval?
 
@@ -875,6 +1155,24 @@ public final class NiuBLEProjectionSender {
         }
         self.transport = transport
         self.configuration = configuration
+        self.reportsWriteCompletion = transport is NiuBLEProjectionWriteReportingTransport
+        if let groupAware = transport as? NiuBLEProjectionGroupTailTransport,
+           groupAware.usesAcknowledgedGroupTails {
+            self.groupTailTransport = groupAware
+        } else {
+            self.groupTailTransport = nil
+        }
+        if let reporting = transport as? NiuBLEProjectionWriteReportingTransport {
+            reporting.addWriteCompletionObserver(self) { [weak self] message, at in
+                self?.handleWriteCompletion(message, at: at)
+            }
+        }
+    }
+
+    deinit {
+        if let reporting = transport as? NiuBLEProjectionWriteReportingTransport {
+            reporting.removeWriteCompletionObserver(self)
+        }
     }
 
     public var isActive: Bool {
@@ -918,17 +1216,32 @@ public final class NiuBLEProjectionSender {
         if let explicit = configuration.explicitPayloadBudget {
             // The caller already subtracted the authorized task-MTU overhead once.
             guard explicit > 0 else { throw NiuBLEProjectionError.invalidTransport }
-            budget = explicit
+            if transport.protocolVersion < 21 {
+                // Explicit budgets still obey the legacy physical and frame caps.
+                let physical = max(0, transport.mtu - 11)
+                budget = min(explicit,
+                             NiuBLEProjectionFraming.legacyJPEGPayloadCap,
+                             physical)
+            } else {
+                budget = explicit
+            }
         } else {
             let transportBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
                                                                         protocolVersion: transport.protocolVersion)
             budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
         }
-        guard budget > 0 else {
+        var effectiveBudget = budget
+        if let groupTailTransport, groupTailTransport.observedMaximumWriteLength > 8 {
+            // The real mixed transport clamps to the observed with-response
+            // capacity minus the 8-byte legacy protocol header.
+            effectiveBudget = min(effectiveBudget,
+                                  groupTailTransport.observedMaximumWriteLength - 8)
+        }
+        guard effectiveBudget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
         }
         let count = NiuBLEProjectionFraming.chunkCount(byteLength: byteCount,
-                                                       payloadBudget: budget)
+                                                       payloadBudget: effectiveBudget)
         guard count > 0, count <= Int(UInt16.max) else {
             throw NiuBLEProjectionError.tooManyChunks(count)
         }
@@ -946,14 +1259,14 @@ public final class NiuBLEProjectionSender {
         let descriptor = NiuBLEProjectionTransferDescriptor(
             metadata: metadata,
             chunkCount: UInt16(count),
-            payloadBudget: budget,
+            payloadBudget: effectiveBudget,
             checksumType: checksum.type,
             checksumValue: checksum.value(for: normalizedData)
         )
 
         self.boundSessionToken = transport.sessionToken
         self.fileData = normalizedData
-        self.payloadBudget = budget
+        self.payloadBudget = effectiveBudget
         self.chunkCount = count
         self.groupStart = 0
         self.expectedIndex = 0
@@ -982,6 +1295,15 @@ public final class NiuBLEProjectionSender {
             return state
         }
         guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
+            return state
+        }
+        // The acknowledgement window opens only after the group tail write has
+        // completed on the radio. Missing tail completion is bounded by the same
+        // acknowledgement timeout instead of waiting forever.
+        if !tailWriteCompleted, reportsWriteCompletion || groupTailTransport != nil {
+            if now - groupSubmittedAt >= configuration.acknowledgementTimeout {
+                fail(.acknowledgementTimeout(attempts: currentAttempt + 1))
+            }
             return state
         }
         guard now - groupSentAt >= configuration.acknowledgementTimeout else {
@@ -1050,9 +1372,38 @@ public final class NiuBLEProjectionSender {
             throw error
         }
 
+        // Mixed legacy: an ACK that arrives while the group tail is still merely
+        // queued behind metadata/interior writes is too early and is discarded
+        // before it can touch the sender clock or the buffered slot.
+        if let groupTailTransport, !tailWriteCompleted,
+           !groupTailTransport.isAcknowledgedTailInFlight(expectedIndex: expected) {
+            return
+        }
+
         // Only a current, in-order ACK may advance the monotonic clock.
         try record(now: now)
 
+        // Mixed legacy: a valid ACK that arrives while the acknowledged group
+        // tail is in flight but not yet completed is buffered, never applied early.
+        if groupTailTransport != nil, !tailWriteCompleted {
+            if bufferedAcknowledgement == nil {
+                bufferedAcknowledgement = acknowledgement
+            }
+            return
+        }
+        try applyAcknowledgement(acknowledgement, now: now)
+    }
+
+    private func applyAcknowledgement(_ acknowledgement: NiuBLEProjectionAcknowledgement,
+                                      now: TimeInterval) throws {
+        guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
+            let error = NiuBLEProjectionError.unexpectedAcknowledgement(
+                expected: expectedIndex,
+                received: acknowledgement.confirmedThroughIndex
+            )
+            fail(error)
+            throw error
+        }
         if !acknowledgement.missingIndices.isEmpty {
             let missing = acknowledgement.missingIndices
             let unique = Set(missing)
@@ -1104,6 +1455,10 @@ public final class NiuBLEProjectionSender {
         groupStart = 0
         expectedIndex = 0
         groupSentAt = 0
+        groupSubmittedAt = 0
+        groupToken = 0
+        tailWriteCompleted = true
+        bufferedAcknowledgement = nil
         lastCompletedAt = nil
         lastNow = nil
     }
@@ -1135,6 +1490,23 @@ public final class NiuBLEProjectionSender {
             fail(error)
             throw error
         }
+        if let groupTailTransport {
+            // Mixed legacy: no synthetic confirm frame. The acknowledged group
+            // tail data chunk is the wire-level group end.
+            beginAwaiting(start: start,
+                          expectedIndex: expectedIndex,
+                          attempt: attempt,
+                          now: now)
+            let token = groupToken
+            for index in start...end {
+                try emitGroupChunk(index: index,
+                                   isGroupEnd: index == end,
+                                   retransmit: attempt > 0,
+                                   token: token,
+                                   transport: groupTailTransport)
+            }
+            return
+        }
         for index in start...end {
             let lower = index * payloadBudget
             let upper = min(lower + payloadBudget, fileData.count)
@@ -1149,13 +1521,68 @@ public final class NiuBLEProjectionSender {
 
         // Enter the waiting state before emitting the confirm. A local peer may
         // deliver its ACK synchronously from inside send(), and that ACK must
-        // be accepted without being overwritten when send() returns.
+        // be accepted without being overwritten when send() returns. The
+        // enqueue time is only a fallback; a reporting transport updates the
+        // window when the tail write actually completes.
         self.groupStart = start
         self.expectedIndex = expectedIndex
         self.groupSentAt = now
+        self.groupSubmittedAt = now
+        self.tailWriteCompleted = !reportsWriteCompletion
+        self.bufferedAcknowledgement = nil
         self.state = .awaitingAcknowledgement(expectedIndex: expectedIndex,
                                               attempt: attempt)
         try emit(.confirmRequest(throughIndex: expectedIndex))
+    }
+
+    private func beginAwaiting(start: Int,
+                               expectedIndex: UInt16,
+                               attempt: Int,
+                               now: TimeInterval) {
+        groupStart = start
+        self.expectedIndex = expectedIndex
+        groupSentAt = now
+        groupSubmittedAt = now
+        groupToken &+= 1
+        tailWriteCompleted = false
+        bufferedAcknowledgement = nil
+        state = .awaitingAcknowledgement(expectedIndex: expectedIndex, attempt: attempt)
+    }
+
+    private func emitGroupChunk(index: Int,
+                                isGroupEnd: Bool,
+                                retransmit: Bool,
+                                token: UInt64,
+                                transport: NiuBLEProjectionGroupTailTransport) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        let lower = index * payloadBudget
+        let upper = min(lower + payloadBudget, fileData.count)
+        guard lower < upper else {
+            let error = NiuBLEProjectionError.invalidMetadata
+            fail(error)
+            throw error
+        }
+        let message = NiuBLEProjectionMessage.dataChunk(
+            index: UInt16(index),
+            payload: fileData.subdata(in: lower..<upper)
+        )
+        do {
+            try transport.sendDataChunk(
+                message,
+                isGroupEnd: isGroupEnd,
+                retransmit: retransmit,
+                tailCompletion: isGroupEnd ? { [weak self] time in
+                    self?.handleGroupTailCompletion(token: token, at: time)
+                } : nil
+            )
+        } catch {
+            let failure = NiuBLEProjectionError.transportFailure
+            fail(failure)
+            throw failure
+        }
     }
 
     private func sendMissingChunks(_ indices: [UInt16],
@@ -1166,7 +1593,15 @@ public final class NiuBLEProjectionSender {
             fail(error)
             throw error
         }
-        for index in indices {
+        let groupAware = groupTailTransport != nil && !indices.isEmpty
+        if groupAware {
+            beginAwaiting(start: groupStart,
+                          expectedIndex: expectedIndex,
+                          attempt: attempt,
+                          now: now)
+        }
+        let token = groupToken
+        for (offset, index) in indices.enumerated() {
             let position = Int(index)
             guard position >= groupStart, position < chunkCount else {
                 let error = NiuBLEProjectionError.invalidMissingIndices
@@ -1180,10 +1615,24 @@ public final class NiuBLEProjectionSender {
                 fail(error)
                 throw error
             }
-            try emit(.dataChunk(index: index, payload: fileData.subdata(in: lower..<upper)))
+            if let groupTailTransport, groupAware {
+                try emitGroupChunk(index: position,
+                                   isGroupEnd: offset == indices.count - 1,
+                                   retransmit: true,
+                                   token: token,
+                                   transport: groupTailTransport)
+            } else {
+                try emit(.dataChunk(index: index, payload: fileData.subdata(in: lower..<upper)))
+            }
+        }
+        if groupAware {
+            return
         }
         self.groupSentAt = now
+        self.groupSubmittedAt = now
         self.expectedIndex = expectedIndex
+        self.tailWriteCompleted = !reportsWriteCompletion
+        self.bufferedAcknowledgement = nil
         self.state = .awaitingAcknowledgement(expectedIndex: expectedIndex, attempt: attempt)
         try emit(.confirmRequest(throughIndex: expectedIndex))
     }
@@ -1196,6 +1645,52 @@ public final class NiuBLEProjectionSender {
             return .sessionMismatch(expected: boundSessionToken, received: current)
         }
         return nil
+    }
+
+    /// Called by a transport that reports actual write completion. Only the
+    /// current group's tail confirm opens the acknowledgement window; data
+    /// chunk completions are deliberately ignored and never treated as an ACK.
+    private func handleWriteCompletion(_ message: NiuBLEProjectionMessage, at time: TimeInterval) {
+        guard reportsWriteCompletion, time.isFinite else { return }
+        guard case .awaitingAcknowledgement(let expected, _) = state else { return }
+        guard message == .confirmRequest(throughIndex: expected) else { return }
+        tailWriteCompleted = true
+        // Keep the enqueue fallback if a virtual clock reports an earlier time.
+        if time > groupSentAt {
+            groupSentAt = time
+        }
+    }
+
+    /// The acknowledged legacy group tail actually completed on the radio. This
+    /// is the only event that opens the mixed ACK window; a stale token from an
+    /// older group is ignored and can never arm the current one.
+    private func handleGroupTailCompletion(token: UInt64, at time: TimeInterval) {
+        guard groupTailTransport != nil, token == groupToken, !tailWriteCompleted else { return }
+        guard time.isFinite else { return }
+        guard case .awaitingAcknowledgement(let expected, _) = state else { return }
+        tailWriteCompleted = true
+        if time > groupSentAt {
+            groupSentAt = time
+        }
+        guard let buffered = bufferedAcknowledgement else { return }
+        bufferedAcknowledgement = nil
+        guard let bound = boundSessionToken, buffered.sessionToken == bound else {
+            if let bound = boundSessionToken {
+                fail(.sessionMismatch(expected: bound, received: buffered.sessionToken))
+            }
+            return
+        }
+        guard buffered.confirmedThroughIndex == expected else {
+            fail(.staleAcknowledgement(expected: expected,
+                                       received: buffered.confirmedThroughIndex))
+            return
+        }
+        let applyNow = max(lastNow ?? time, time)
+        do {
+            try applyAcknowledgement(buffered, now: applyNow)
+        } catch {
+            // applyAcknowledgement already fails closed.
+        }
     }
 
     private func emit(_ message: NiuBLEProjectionMessage) throws {
@@ -1644,7 +2139,9 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
     /// Task-MTU overhead for the v2.1 JPEG chunk envelope.
     public static let v21Overhead = 20
     /// Frame-size caps so a user limit can never build an oversized frame.
-    public static let legacyMaximumPayload = 504
+    /// Legacy JPEG data is capped at 501 bytes even on a 512/517 ATT MTU; the
+    /// adaptive task budget keeps its existing more conservative deduction.
+    public static let legacyMaximumPayload = NiuBLEProjectionFraming.legacyJPEGPayloadCap
     public static let v21MaximumPayload = 497
     public static let minimumSide = 32
     public static let maximumSide = 1024

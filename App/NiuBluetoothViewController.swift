@@ -63,16 +63,28 @@ private enum NiuBLECoreBluetoothNavigationChannelError: Error, Equatable {
 
 /// One bound CoreBluetooth write channel. It is created only for an explicitly
 /// injected provider, validates the live peer/epoch/role on every call, and
-/// completes exactly one outstanding `.withResponse` write.
+/// completes exactly one outstanding write. Legacy JPEG interior chunks may use
+/// `.withoutResponse` when the characteristic supports it; control frames, the
+/// final chunk and retransmissions stay acknowledged. A stalled unacknowledged
+/// write waits for `peripheralIsReady(toSendWriteWithoutResponse:)`.
 private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNavigationChannel {
     let peripheral: CBPeripheral
     let characteristic: CBCharacteristic
     let provider: NiuBLEAuthorizedNavigationProvider
     let epoch: Int
 
+    private struct PendingWrite {
+        let token: UInt64
+        let frame: Data
+        let mode: NiuBLEProjectionWriteMode
+        let completion: (Result<Void, Error>) -> Void
+    }
+
     private let generation: UInt32
     private let validation: () -> Bool
-    private var pendingCompletion: ((Result<Void, Error>) -> Void)?
+    private var pendingWrite: PendingWrite?
+    private var nextWriteToken: UInt64 = 0
+    private var waitingForReady = false
     private var pendingByteCount = 0
     private var writeStartedAt: Date?
     private var closed = false
@@ -105,6 +117,17 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
         return peripheral.maximumWriteValueLength(for: .withResponse)
     }
 
+    var supportsWriteWithoutResponse: Bool {
+        guard isReady else { return false }
+        return characteristic.properties.contains(.writeWithoutResponse)
+            && peripheral.maximumWriteValueLength(for: .withoutResponse) > 0
+    }
+
+    var maximumWriteLengthWithoutResponse: Int {
+        guard isReady else { return 0 }
+        return peripheral.maximumWriteValueLength(for: .withoutResponse)
+    }
+
     func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
         guard isReady else {
             throw NiuBLECoreBluetoothNavigationChannelError.notReady
@@ -114,54 +137,135 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
 
     func writeNavigationFrame(_ frame: Data,
                               completion: @escaping (Result<Void, Error>) -> Void) {
+        writeNavigationFrame(frame, mode: .acknowledged, completion: completion)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              mode: NiuBLEProjectionWriteMode,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard isReady else {
             completion(.failure(NiuBLECoreBluetoothNavigationChannelError.notReady))
             return
         }
-        guard pendingCompletion == nil else {
+        guard pendingWrite == nil else {
             completion(.failure(NiuBLECoreBluetoothNavigationChannelError.busy))
             return
         }
-        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
-        guard limit > 0, !frame.isEmpty, frame.count <= limit,
-              characteristic.properties.contains(.write) else {
+        let limit: Int
+        let supported: Bool
+        switch mode {
+        case .acknowledged:
+            limit = peripheral.maximumWriteValueLength(for: .withResponse)
+            supported = characteristic.properties.contains(.write)
+        case .unacknowledged:
+            limit = peripheral.maximumWriteValueLength(for: .withoutResponse)
+            supported = characteristic.properties.contains(.writeWithoutResponse)
+        }
+        guard limit > 0, !frame.isEmpty, frame.count <= limit, supported else {
             completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidFrame))
             return
         }
-        pendingCompletion = completion
+        nextWriteToken &+= 1
+        let write = PendingWrite(token: nextWriteToken,
+                                 frame: frame,
+                                 mode: mode,
+                                 completion: completion)
+        pendingWrite = write
         pendingByteCount = frame.count
         writeStartedAt = Date()
         onWriteStarted?(frame.count)
-        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+        if mode == .unacknowledged && !peripheral.canSendWriteWithoutResponse {
+            waitingForReady = true
+            return
+        }
+        perform(write)
+    }
+
+    private func perform(_ write: PendingWrite) {
+        guard pendingWrite?.token == write.token, !closed, isReady else {
+            finish(write.token, error: NiuBLECoreBluetoothNavigationChannelError.invalidated)
+            return
+        }
+        switch write.mode {
+        case .acknowledged:
+            waitingForReady = false
+            peripheral.writeValue(write.frame, for: characteristic, type: .withResponse)
+        case .unacknowledged:
+            guard peripheral.canSendWriteWithoutResponse else {
+                waitingForReady = true
+                return
+            }
+            waitingForReady = false
+            peripheral.writeValue(write.frame, for: characteristic, type: .withoutResponse)
+            // A without-response write has no didWriteValue callback; acceptance
+            // by CoreBluetooth is the transport-level completion, not an image ACK.
+            finish(write.token, error: nil)
+        }
     }
 
     func didWriteValue(for characteristic: CBCharacteristic, error: Error?) {
         precondition(Thread.isMainThread)
         guard characteristic === self.characteristic,
-              let completion = pendingCompletion else { return }
-        pendingCompletion = nil
-        let elapsed = writeStartedAt.map { Int(max(0, Date().timeIntervalSince($0)) * 1000) } ?? 0
-        writeStartedAt = nil
-        onWriteFinished?(pendingByteCount, elapsed, (error as NSError?)?.code)
-        if let error {
-            completion(.failure(error))
-            return
+              let write = pendingWrite,
+              write.mode == .acknowledged else { return }
+        finish(write.token, error: error)
+    }
+
+    func peripheralIsReady() {
+        precondition(Thread.isMainThread)
+        guard !closed,
+              let write = pendingWrite,
+              write.mode == .unacknowledged,
+              waitingForReady else { return }
+        perform(write)
+    }
+
+    func cancelPendingNavigationWrite() {
+        if Thread.isMainThread {
+            cancelPendingOnMain()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.cancelPendingOnMain()
+            }
         }
-        guard isReady else {
-            completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
-            return
-        }
-        completion(.success(()))
     }
 
     func invalidate() {
         precondition(Thread.isMainThread)
         closed = true
+        waitingForReady = false
+        guard let write = pendingWrite else { return }
+        finish(write.token,
+               error: NiuBLECoreBluetoothNavigationChannelError.invalidated,
+               report: false)
+    }
+
+    private func cancelPendingOnMain() {
+        guard let write = pendingWrite else { return }
+        finish(write.token,
+               error: NiuBLECoreBluetoothNavigationChannelError.invalidated,
+               report: false)
+    }
+
+    private func finish(_ token: UInt64, error: Error?, report: Bool = true) {
+        guard let write = pendingWrite, write.token == token else { return }
+        pendingWrite = nil
+        waitingForReady = false
+        let elapsed = writeStartedAt.map { Int(max(0, Date().timeIntervalSince($0)) * 1000) } ?? 0
         writeStartedAt = nil
-        guard let completion = pendingCompletion else { return }
-        pendingCompletion = nil
-        completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
+        if report {
+            onWriteFinished?(pendingByteCount, elapsed, (error as NSError?)?.code)
+        }
+        if let error {
+            write.completion(.failure(error))
+            return
+        }
+        guard isReady else {
+            write.completion(.failure(NiuBLECoreBluetoothNavigationChannelError.invalidated))
+            return
+        }
+        write.completion(.success(()))
     }
 }
 
@@ -4339,6 +4443,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               channel.epoch == connectionEpoch,
               channel.characteristic === characteristic else { return }
         channel.didWriteValue(for: characteristic, error: error)
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed,
+              connectedPeripheral === peripheral,
+              connectionEpoch == notificationEpoch,
+              notificationPhase == .listening,
+              let channel = navigationChannel,
+              channel.epoch == connectionEpoch else { return }
+        channel.peripheralIsReady()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {

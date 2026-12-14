@@ -153,6 +153,55 @@ private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
     }
 }
 
+private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
+    var connectionGeneration: UInt32 = 0x200
+    var isReady = true
+    var protocolVersion = 20
+    var mtu = 512
+    var maximumWriteLength = 509
+    var supportsWriteWithoutResponse = true
+    var maximumWriteLengthWithoutResponse = 509
+    var autoComplete = true
+    var completeWithFailure = false
+    var encode: (NiuBLEProjectionMessage) -> Data = { message in
+        switch message {
+        case .dataChunk(_, let payload):
+            return Data(repeating: 0x5A, count: payload.count + 8)
+        default:
+            return Data(repeating: 0xA5, count: 8)
+        }
+    }
+
+    private(set) var writes: [(bytes: Int, mode: NiuBLEProjectionWriteMode)] = []
+    private(set) var encodedMessages: [NiuBLEProjectionMessage] = []
+    private(set) var completions: [(Result<Void, Error>) -> Void] = []
+
+    func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
+        encodedMessages.append(message)
+        return encode(message)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        writeNavigationFrame(frame, mode: .acknowledged, completion: completion)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              mode: NiuBLEProjectionWriteMode,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        writes.append((bytes: frame.count, mode: mode))
+        if autoComplete {
+            completion(completeWithFailure ? .failure(MockPeerFailure()) : .success(()))
+        } else {
+            completions.append(completion)
+        }
+    }
+
+    func finishNext(_ result: Result<Void, Error>) {
+        completions.removeFirst()(result)
+    }
+}
+
 private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
     var isLiveAuthorizedAdapter: Bool
     var authorizedConnectionGeneration: UInt64?
@@ -474,8 +523,8 @@ struct NiuBLEProjectionSmoke {
                                                          status: .checksum)
         }
 
-        check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 20) == 15,
-              "payload budget MTU 23 / v20")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 20) == 12,
+              "payload budget MTU 23 / v20 always reserves three ATT bytes")
         check(NiuBLEProjectionFraming.payloadBudget(mtu: 23, protocolVersion: 21) == 8,
               "payload budget MTU 23 / v21")
         check(NiuBLEProjectionFraming.payloadBudget(mtu: 100, protocolVersion: 20) == 89,
@@ -2872,6 +2921,418 @@ struct NiuBLEProjectionSmoke {
               "offline capability preview shows the projection-only image gap")
         check(hypotheticalPlans[1].first { $0.route == .bleImage }?.outcome == .authorized,
               "offline capability preview shows the full image capability")
+
+        // MARK: Legacy mixed JPEG writes, 501 cap and tail-ACK timing
+
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 512, protocolVersion: 20) == 501,
+              "legacy framing caps 512 ATT MTU at 501 payload bytes")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 517, protocolVersion: 20) == 501,
+              "legacy framing caps 517 ATT MTU at 501 payload bytes")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 185, protocolVersion: 20) == 174,
+              "legacy framing keeps the smaller 185 ATT MTU budget")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 512, protocolVersion: 21) == 494,
+              "v21 framing is unchanged by the legacy cap")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 512,
+                                                           protocolVersion: 20) == 496,
+              "adaptive legacy profile keeps its conservative 16-byte deduction")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 517,
+                                                           protocolVersion: 20) == 501,
+              "adaptive legacy profile reaches the 501 cap at 517")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 185,
+                                                           protocolVersion: 20) == 169,
+              "adaptive legacy profile stays below 174 at 185")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 512,
+                                                           protocolVersion: 20,
+                                                           userLimit: 100) == 100,
+              "a positive user payload cap still wins")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 512,
+                                                           protocolVersion: 30) == nil,
+              "unsupported protocol still fails closed")
+
+        let mixedChannel = MockMixedChannel()
+        let mixedNow: TimeInterval = 0
+        let mixedTransport = NiuBLEProjectionNavigationTransport(channel: mixedChannel,
+                                                                 timeout: 2,
+                                                                 now: { mixedNow })
+        let mixedSender = try! NiuBLEProjectionSender(
+            transport: mixedTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        let mixedPayload = syntheticPayload(count: 6468)
+        try! mixedSender.begin(fileData: mixedPayload,
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        check(mixedSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 0),
+              "6468 bytes / 501 builds 13 chunks and waits for index 12")
+        check(mixedSender.lastTransferDescriptor?.payloadBudget == 501,
+              "mixed transfer reports the 501 payload budget")
+        let dataWrites = Array(mixedChannel.writes.dropFirst(2))
+        check(dataWrites.map { $0.bytes }
+                == Array(repeating: 509, count: 12) + [464],
+              "write value lengths are 509 x12 then 464")
+        check(dataWrites.map { $0.mode }
+                == Array(repeating: NiuBLEProjectionWriteMode.unacknowledged, count: 12)
+                    + [NiuBLEProjectionWriteMode.acknowledged],
+              "12 interior chunks are unacknowledged and the final chunk is acknowledged")
+        check(mixedChannel.writes.prefix(2).allSatisfy { $0.mode == .acknowledged },
+              "transfer start and metadata stay acknowledged")
+        check(!mixedChannel.encodedMessages.contains { message in
+            if case .confirmRequest = message { return true }
+            return false
+        }, "mixed legacy sends no synthetic confirm frame")
+        try! mixedSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: mixedTransport.sessionToken,
+                                            confirmedThroughIndex: 12),
+            now: 0.097
+        )
+        check(mixedSender.state == .completed,
+              "a separate business ACK at +97 ms completes the transfer")
+        check(mixedSender.confirmedThroughIndex == 12,
+              "only the separate ACK advances the confirmed index")
+
+        // Every group tail, not only the last chunk of the whole file, is
+        // acknowledged. Two groups of three chunks: 2 no-response + 1 ack each.
+        let groupChannel = MockMixedChannel()
+        let groupTransport = NiuBLEProjectionNavigationTransport(channel: groupChannel, timeout: 2)
+        let groupSender = try! NiuBLEProjectionSender(
+            transport: groupTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 3,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! groupSender.begin(fileData: syntheticPayload(count: 3000),
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        check(groupSender.state == .awaitingAcknowledgement(expectedIndex: 2, attempt: 0),
+              "first group of three waits at its own tail")
+        let firstGroupModes = groupChannel.writes.dropFirst(2).map { $0.mode }
+        check(firstGroupModes == [.unacknowledged, .unacknowledged, .acknowledged],
+              "group tail is acknowledged while interior chunks skip the response")
+        try! groupSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: groupTransport.sessionToken,
+                                            confirmedThroughIndex: 2),
+            now: 0.01
+        )
+        check(groupSender.state == .awaitingAcknowledgement(expectedIndex: 5, attempt: 0),
+              "second group waits at its own tail")
+        let allGroupModes = groupChannel.writes.dropFirst(2).map { $0.mode }
+        check(Array(allGroupModes.suffix(3)) == [.unacknowledged,
+                                                 .unacknowledged,
+                                                 .acknowledged],
+              "second group also acknowledges only its tail plus retransmissions")
+        try! groupSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: groupTransport.sessionToken,
+                                            confirmedThroughIndex: 5),
+            now: 0.02
+        )
+        check(groupSender.state == .completed, "multi-group mixed transfer completes")
+        check(!groupChannel.encodedMessages.contains { message in
+            if case .confirmRequest = message { return true }
+            return false
+        }, "multi-group mixed transfer has no synthetic confirm frames")
+
+        // Mode dispatch must go through the protocol witness table, not an
+        // extension default that would silently fall back to acknowledged.
+        let protocolChannel = MockMixedChannel()
+        let protocolTyped: NiuBLEProjectionNavigationChannel = protocolChannel
+        var protocolWriteResult: Result<Void, Error>?
+        protocolTyped.writeNavigationFrame(Data([0x01]),
+                                           mode: .unacknowledged) { result in
+            protocolWriteResult = result
+        }
+        check(protocolChannel.writes.last?.mode == .unacknowledged
+                && protocolWriteResult != nil,
+              "protocol-typed channel applies the requested write mode")
+
+        // A retried group is conservatively re-sent with acknowledged writes.
+        let retransmitChannel = MockMixedChannel()
+        let retransmitTransport = NiuBLEProjectionNavigationTransport(channel: retransmitChannel,
+                                                                      timeout: 2,
+                                                                      now: { 0 })
+        let retransmitSender = try! NiuBLEProjectionSender(
+            transport: retransmitTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! retransmitSender.begin(fileData: syntheticPayload(count: 1500),
+                                    width: 345,
+                                    height: 255,
+                                    speedKmh: nil,
+                                    now: 0)
+        _ = retransmitSender.tick(now: 0.3)
+        let retransmittedWrites = Array(retransmitChannel.writes.dropFirst(5))
+        check(retransmittedWrites.count == 3
+                && retransmittedWrites.allSatisfy { $0.mode == .acknowledged },
+              "retransmitted interior chunks use acknowledged writes")
+        check(!retransmitChannel.encodedMessages.contains { message in
+            if case .confirmRequest = message { return true }
+            return false
+        }, "mixed retry sends no synthetic confirm frame")
+
+        // The acknowledgement window opens after the tail write completes, not
+        // when the tail frame is enqueued behind the group.
+        let tailChannel = MockMixedChannel()
+        tailChannel.autoComplete = false
+        var tailNow: TimeInterval = 0
+        let tailTransport = NiuBLEProjectionNavigationTransport(channel: tailChannel,
+                                                                timeout: 2,
+                                                                now: { tailNow })
+        let tailSender = try! NiuBLEProjectionSender(
+            transport: tailTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 1.0)
+        )
+        try! tailSender.begin(fileData: syntheticPayload(count: 1002),
+                              width: 345,
+                              height: 255,
+                              speedKmh: nil,
+                              now: 0)
+        check(tailTransport.pendingWriteCount == 4,
+              "queued tail frame does not block enqueue")
+        _ = tailSender.tick(now: 0.5)
+        check(tailSender.state == .awaitingAcknowledgement(expectedIndex: 1, attempt: 0),
+              "no ACK timeout while the tail write is still queued")
+        tailNow = 0.6
+        while !tailChannel.completions.isEmpty {
+            tailChannel.finishNext(.success(()))
+        }
+        _ = tailSender.tick(now: 0.65)
+        check(tailSender.state == .awaitingAcknowledgement(expectedIndex: 1, attempt: 0),
+              "timeout window starts at tail-write completion")
+        _ = tailSender.tick(now: 1.7)
+        if case .awaitingAcknowledgement(_, let attempt) = tailSender.state {
+            check(attempt == 1, "timeout retries only after the completed tail window")
+        } else {
+            check(false, "tail-timed sender remains awaiting a retried group")
+        }
+
+        // An early valid ACK is accepted; late write completions cannot complete
+        // or corrupt the already-finished transfer.
+        let earlyChannel = MockMixedChannel()
+        earlyChannel.autoComplete = false
+        let earlyTransport = NiuBLEProjectionNavigationTransport(channel: earlyChannel, timeout: 2)
+        let earlySender = try! NiuBLEProjectionSender(
+            transport: earlyTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! earlySender.begin(fileData: syntheticPayload(count: 6468),
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        // Too early: the metadata/interior writes are still ahead of the tail.
+        try! earlySender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: earlyTransport.sessionToken,
+                                            confirmedThroughIndex: 12),
+            now: 0.05
+        )
+        check(earlySender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 0),
+              "too-early ACK is ignored before the tail is in flight")
+        while !earlyTransport.isAcknowledgedTailInFlight(expectedIndex: 12) {
+            earlyChannel.finishNext(.success(()))
+        }
+        check(earlyChannel.completions.count == 1,
+              "only the acknowledged tail remains in flight")
+        try! earlySender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: earlyTransport.sessionToken,
+                                            confirmedThroughIndex: 12),
+            now: 0.1
+        )
+        check(earlySender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 0),
+              "in-flight tail ACK is buffered without completing early")
+        earlyChannel.finishNext(.success(()))
+        check(earlySender.state == .completed,
+              "buffered ACK applies only after the tail callback")
+
+        // A tail write completion that never arrives is bounded.
+        let missingTailChannel = MockMixedChannel()
+        missingTailChannel.autoComplete = false
+        let missingTailTransport = NiuBLEProjectionNavigationTransport(channel: missingTailChannel,
+                                                                       timeout: 2)
+        let missingTailSender = try! NiuBLEProjectionSender(
+            transport: missingTailTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.1)
+        )
+        try! missingTailSender.begin(fileData: syntheticPayload(count: 1002),
+                                     width: 345,
+                                     height: 255,
+                                     speedKmh: nil,
+                                     now: 0)
+        _ = missingTailSender.tick(now: 0.2)
+        if case .failed(.acknowledgementTimeout(let attempts)) = missingTailSender.state {
+            check(attempts == 1, "missing tail completion fails within the bound")
+        } else {
+            check(false, "missing tail completion must not hang")
+        }
+
+        // A channel without write-without-response keeps all data acknowledged.
+        let fallbackChannel = MockMixedChannel()
+        fallbackChannel.supportsWriteWithoutResponse = false
+        fallbackChannel.maximumWriteLengthWithoutResponse = 0
+        let fallbackTransport = NiuBLEProjectionNavigationTransport(channel: fallbackChannel,
+                                                                    timeout: 2)
+        let fallbackSender = try! NiuBLEProjectionSender(
+            transport: fallbackTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! fallbackSender.begin(fileData: syntheticPayload(count: 1002),
+                                  width: 345,
+                                  height: 255,
+                                  speedKmh: nil,
+                                  now: 0)
+        check(fallbackChannel.writes.dropFirst(2).allSatisfy { $0.mode == .acknowledged },
+              "unsupported mixed writes fall back to acknowledged data chunks")
+
+        // A frame larger than the without-response write limit also falls back.
+        let sizeFallbackChannel = MockMixedChannel()
+        sizeFallbackChannel.maximumWriteLengthWithoutResponse = 100
+        let sizeFallbackTransport = NiuBLEProjectionNavigationTransport(channel: sizeFallbackChannel,
+                                                                        timeout: 2)
+        let sizeFallbackSender = try! NiuBLEProjectionSender(
+            transport: sizeFallbackTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! sizeFallbackSender.begin(fileData: syntheticPayload(count: 1002),
+                                      width: 345,
+                                      height: 255,
+                                      speedKmh: nil,
+                                      now: 0)
+        check(sizeFallbackChannel.writes.dropFirst(2).allSatisfy { $0.mode == .acknowledged },
+              "oversized unacknowledged frames fall back to acknowledged writes")
+
+        // Protocol 2.1 keeps the fully acknowledged legacy behavior.
+        let v21Channel = MockMixedChannel()
+        v21Channel.protocolVersion = 21
+        let v21Transport = NiuBLEProjectionNavigationTransport(channel: v21Channel, timeout: 2)
+        let v21Sender = try! NiuBLEProjectionSender(
+            transport: v21Transport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! v21Sender.begin(fileData: syntheticPayload(count: 1002),
+                             width: 345,
+                             height: 255,
+                             speedKmh: nil,
+                             now: 0)
+        check(v21Channel.writes.dropFirst(2).allSatisfy { $0.mode == .acknowledged },
+              "protocol 2.1 keeps all data writes acknowledged")
+
+        // A single final chunk requests a response.
+        let singleChannel = MockMixedChannel()
+        let singleTransport = NiuBLEProjectionNavigationTransport(channel: singleChannel, timeout: 2)
+        let singleSender = try! NiuBLEProjectionSender(
+            transport: singleTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! singleSender.begin(fileData: syntheticPayload(count: 400),
+                                width: 345,
+                                height: 255,
+                                speedKmh: nil,
+                                now: 0)
+        check(singleSender.state == .awaitingAcknowledgement(expectedIndex: 0, attempt: 0),
+              "a single partial chunk forms one group")
+        let singleDataWrites = Array(singleChannel.writes.dropFirst(2))
+        check(singleDataWrites.count == 1
+                && singleDataWrites[0].bytes == 408
+                && singleDataWrites[0].mode == .acknowledged,
+              "the single final data chunk requests a response")
+
+        // Cancellation and invalidation fail closed without a completion.
+        let cancelChannel = MockMixedChannel()
+        cancelChannel.autoComplete = false
+        let cancelTransport = NiuBLEProjectionNavigationTransport(channel: cancelChannel, timeout: 2)
+        let cancelSender = try! NiuBLEProjectionSender(
+            transport: cancelTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! cancelSender.begin(fileData: syntheticPayload(count: 1002),
+                                width: 345,
+                                height: 255,
+                                speedKmh: nil,
+                                now: 0)
+        cancelTransport.invalidate()
+        _ = cancelSender.tick(now: 0.1)
+        check(cancelSender.state == .failed(.disconnected),
+              "cancellation cannot leave the sender awaiting an ACK")
+        check(cancelTransport.state == .closed,
+              "cancelled navigation transport closes")
+
+        // A wrong index and a stale session still fail closed on the mixed path.
+        let mixedStaleChannel = MockMixedChannel()
+        let mixedStaleTransport = NiuBLEProjectionNavigationTransport(channel: mixedStaleChannel,
+                                                                      timeout: 2)
+        let mixedStaleSender = try! NiuBLEProjectionSender(
+            transport: mixedStaleTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! mixedStaleSender.begin(fileData: syntheticPayload(count: 6468),
+                                    width: 345,
+                                    height: 255,
+                                    speedKmh: nil,
+                                    now: 0)
+        do {
+            try mixedStaleSender.receive(
+                NiuBLEProjectionAcknowledgement(sessionToken: mixedStaleTransport.sessionToken &+ 1,
+                                                confirmedThroughIndex: 12),
+                now: 0.05
+            )
+            check(false, "mixed stale session ACK rejected")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .sessionMismatch(expected: mixedStaleTransport.sessionToken,
+                                            received: mixedStaleTransport.sessionToken &+ 1),
+                  "mixed stale session ACK rejected")
+        } catch {
+            check(false, "mixed stale session ACK unexpected error")
+        }
+        check(mixedStaleSender.state != .completed,
+              "a stale session ACK cannot complete the transfer")
+
+        // Replay the 29 observed legacy JPEG sizes at the 501 payload budget.
+        let replaySizes = Array(repeating: 6468, count: 7)
+            + [6463, 6474, 6463, 6472]
+            + Array(repeating: 6492, count: 3)
+            + Array(repeating: 6502, count: 15)
+        let replayBudget = NiuBLEProjectionFraming.payloadBudget(mtu: 512, protocolVersion: 20)
+        let replayChunks = replaySizes.reduce(0) {
+            $0 + NiuBLEProjectionFraming.chunkCount(byteLength: $1, payloadBudget: replayBudget)
+        }
+        check(replaySizes.count == 29 && replayBudget == 501 && replayChunks == 377,
+              "29-size legacy JPEG replay yields 377 chunks at 501")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")
