@@ -1063,6 +1063,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// reported as failure with no automatic retry.
     func sendInstruction(_ instruction: NiuInstruction,
                          completion: @escaping (NiuInstructionResult) -> Void) {
+        sendInstructionFrame(id: instruction.rawValue, completion: completion)
+    }
+
+    /// Sends one `dbcmd2` field read. The code is chosen by the negotiated
+    /// protocol version (`0x56` on V2, `0x2F` on V1), recovered from the
+    /// 5.20.10 manager field tables. Same caveat as [sendInstruction]: the
+    /// frame layout is static analysis, so a rejected or timed-out reply is
+    /// reported as failure with no automatic retry.
+    func sendFieldRead(_ field: NiuDbField,
+                       protocolVersion: Int,
+                       completion: @escaping (NiuInstructionResult) -> Void) {
+        sendInstructionFrame(id: field.code(protocolVersion: protocolVersion),
+                             completion: completion)
+    }
+
+    private func sendInstructionFrame(id: UInt32,
+                                      completion: @escaping (NiuInstructionResult) -> Void) {
         precondition(Thread.isMainThread)
         guard !isDisposed,
               let peripheral = connectedPeripheral,
@@ -1079,7 +1096,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         instructionPending = completion
-        writeInstructionFrame(NiuInstructionFrame.create(id: instruction.rawValue).encoded())
+        writeInstructionFrame(NiuInstructionFrame.create(id: id).encoded())
     }
 
     private func writeInstructionFrame(_ frame: Data) {
@@ -1237,12 +1254,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.sendReadOnlyInstruction(.multimediaStatus)
         }, for: .touchUpInside)
 
+        let projectionInfoButton = UIButton(type: .system)
+        styleLiveSessionButton(projectionInfoButton,
+                               title: CWL("只读字段：读取投屏信息（按协议版本选 0x56 / 0x2F）"))
+        projectionInfoButton.addAction(UIAction { [weak self] _ in
+            self?.sendProjectionInfoFieldRead()
+        }, for: .touchUpInside)
+
         liveSessionController.updateFactory(liveSessionFactory)
         updateLiveSessionUI()
         return makeSection(title: CWL("车辆授权会话（SDK 适配器）"),
                            views: [notice, liveSessionStatusLabel,
                                    credentialButton,
                                    hidStatusButton, multimediaStatusButton,
+                                   projectionInfoButton,
                                    liveSessionStartButton, liveSessionStopButton,
                                    liveSessionRouteLabel, liveSessionModeControl,
                                    liveSessionReadAddressButton, liveSessionAddressLabel,
@@ -1278,6 +1303,34 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 text = "\(instruction.title)：车辆拒绝"
             case .failed(let reason):
                 text = "\(instruction.title)：\(reason)"
+            }
+            self.setStatus(CWL(text))
+        }
+    }
+
+    /// Reads `db_wifi_projection_info` with the field code that matches the
+    /// negotiated protocol version (V2 `0x56`, V1 `0x2F`). Read-only, single
+    /// shot, no retry.
+    private func sendProjectionInfoFieldRead() {
+        precondition(Thread.isMainThread)
+        guard kqiAuth == nil else {
+            setStatus(CWL("认证进行中，未发送字段读取。"))
+            return
+        }
+        let version = inferredProtocolVersion ?? 20
+        let field = NiuDbField.projectionInfo
+        let label = field.describe(protocolVersion: version)
+        setStatus(CWL("\(label)：发送中…"))
+        sendFieldRead(field, protocolVersion: version) { [weak self] result in
+            guard let self else { return }
+            let text: String
+            switch result {
+            case .acknowledged:
+                text = "\(label)：已确认"
+            case .rejected:
+                text = "\(label)：车辆拒绝"
+            case .failed(let reason):
+                text = "\(label)：\(reason)"
             }
             self.setStatus(CWL(text))
         }

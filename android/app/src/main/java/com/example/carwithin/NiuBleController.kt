@@ -1137,6 +1137,22 @@ internal class NiuBleController(context: Context) {
     internal fun sendInstruction(
         instruction: NiuInstruction,
         callback: (NiuInstructionResult) -> Unit,
+    ) = sendInstructionFrame(instruction.id, callback)
+
+    /**
+     * Sends one `dbcmd2` field read using the code that matches the negotiated
+     * protocol version (V2 `0x56`, V1 `0x2F`). Read-only, single shot; same
+     * no-retry contract as [sendInstruction].
+     */
+    internal fun sendFieldRead(
+        field: NiuDbField,
+        protocolVersion: Int,
+        callback: (NiuInstructionResult) -> Unit,
+    ) = sendInstructionFrame(field.code(protocolVersion), callback)
+
+    private fun sendInstructionFrame(
+        id: Long,
+        callback: (NiuInstructionResult) -> Unit,
     ) = main.post {
         val current = mutableState.value
         if (instructionPending != null) {
@@ -1164,7 +1180,7 @@ internal class NiuBleController(context: Context) {
             return@post
         }
         instructionPending = callback
-        writeInstructionFrame(NiuInstructionFrame.create(instruction.id).encoded())
+        writeInstructionFrame(NiuInstructionFrame.create(id).encoded())
     }
 
     private fun writeInstructionFrame(frame: ByteArray) {

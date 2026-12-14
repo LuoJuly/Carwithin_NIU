@@ -409,6 +409,27 @@ internal fun NiuLiveAuthorizationDialog(
                         }
                     }) { Text("获取多媒体状态") }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val version = match?.protocolVersion ?: 20
+                        val field = NiuDbField.PROJECTION_INFO
+                        val label = field.describe(version)
+                        instructionMessage = "$label：发送中…"
+                        controller.sendFieldRead(field, version) { result ->
+                            instructionMessage = when (result) {
+                                NiuInstructionResult.Acknowledged -> "$label：已确认"
+                                NiuInstructionResult.Rejected -> "$label：车辆拒绝"
+                                is NiuInstructionResult.Failed -> "$label：${result.reason}"
+                            }
+                        }
+                    }) { Text("读取投屏信息（V2 0x56 / V1 0x2F）") }
+                }
+                Text(
+                    "字段码按本次匹配到的协议版本选择：V2 用 0x56，V1 用 0x2F。" +
+                        "字段表来自 iOS 5.20.10 静态还原，帧布局仍未坐实，失败不重试。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 instructionMessage?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall)
                 }

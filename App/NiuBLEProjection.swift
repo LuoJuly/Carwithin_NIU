@@ -5449,6 +5449,57 @@ enum NiuInstruction: UInt32, CaseIterable {
     var hexID: String { String(format: "0x%08X", rawValue) }
 }
 
+// MARK: - dbcmd2 field codes (recovered from iOS 5.20.10 manager)
+
+/// Application-layer field codes for `dbcmd2` reads/writes.
+///
+/// Recovered from the two field tables inside the 5.20.10 `manager` binary:
+/// V2 table at `0x100523480`, V1 table at `0x101ECB000`. The same logical
+/// field uses different wire codes per BLE protocol version, so callers must
+/// pass the negotiated version instead of hard-coding a constant.
+///
+/// Verification points (all disassemble to `mov w9, #imm; mov x1, x9;
+/// bl 0x102d72d18`):
+///
+///     V1 projectionInfo 0x101ECB9C0  0x2F
+///     V2 projectionInfo 0x100524AB4  0x56
+///     V1 dbCommand      0x101ECC0C0  0x70
+///     V2 dbCommand      0x100524854  0x52
+///     V1 appCommand     0x101ECBDD4  0x38
+///     V2 appCommand     0x10052586C  0x7F
+enum NiuDbField: String, CaseIterable {
+    case projectionInfo
+    case dbCommand
+    case appCommand
+
+    var title: String {
+        switch self {
+        case .projectionInfo: return "投屏信息"
+        case .dbCommand: return "仪表命令"
+        case .appCommand: return "车端 App 命令"
+        }
+    }
+
+    /// Wire code for the negotiated protocol version.
+    ///
+    /// `protocolVersion >= 20` means V2/V21 and uses the newer table; V1 (`10`)
+    /// and anything older use the legacy table.
+    func code(protocolVersion: Int) -> UInt32 {
+        let isV2 = protocolVersion >= 20
+        switch self {
+        case .projectionInfo: return isV2 ? 0x56 : 0x2F
+        case .dbCommand: return isV2 ? 0x52 : 0x70
+        case .appCommand: return isV2 ? 0x7F : 0x38
+        }
+    }
+
+    func describe(protocolVersion: Int) -> String {
+        let table = protocolVersion >= 20 ? "V2" : "V1"
+        return String(format: "%@ · %@ · 0x%02X", title, table,
+                      code(protocolVersion: protocolVersion))
+    }
+}
+
 // MARK: - InstructionsRequestPayload wire layout
 
 /// Layout recovered from `NiuBLELib` 5.19.0:
