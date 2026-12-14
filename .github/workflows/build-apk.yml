@@ -1,5 +1,6 @@
 name: Build release APK
 # 2026-12-14: rerun after a transient Gradle failure on 8d8f8fb (local clean build passed)
+# 2026-12-15: rerun after a CI-only Gradle failure on db37254 (local testDebugUnitTest + assembleRelease passed)
 
 on:
   push:
