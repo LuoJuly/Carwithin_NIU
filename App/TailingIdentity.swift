@@ -8,7 +8,7 @@ struct TailingIdentity {
     let phoneID: String
 
     static func load() throws -> TailingIdentity {
-        let service = (Bundle.main.bundleIdentifier ?? "com.hanlinzhou.SameDeviceCarPlayPoC") + ".tailing.identity.v1"
+        let service = (Bundle.main.bundleIdentifier ?? "com.luojuly.SameDeviceCarPlayPoC") + ".tailing.identity.v1"
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service, kSecAttrAccount as String: "identity"]
         var lookup = query

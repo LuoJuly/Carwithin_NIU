@@ -10,7 +10,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.xmz28.carwithin"
+        applicationId = "com.luojuly.carwithin"
         minSdk = 26
         targetSdk = 36
         versionCode = 10

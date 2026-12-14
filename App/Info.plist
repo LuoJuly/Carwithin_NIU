@@ -104,7 +104,7 @@
 			<key>UTTypeDescription</key>
 			<string>CarWithin Vehicle Preset</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.xmz28.carwithin.vehicle-preset</string>
+			<string>com.luojuly.carwithin.vehicle-preset</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

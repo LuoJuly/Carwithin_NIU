@@ -9,7 +9,7 @@ enum NS150LAIdentity {
     static func load() throws -> TailingIdentity {
         lock.lock()
         defer { lock.unlock() }
-        let service = (Bundle.main.bundleIdentifier ?? "com.hanlinzhou.SameDeviceCarPlayPoC") + ".tailing.identity.v1.rsa1024"
+        let service = (Bundle.main.bundleIdentifier ?? "com.luojuly.SameDeviceCarPlayPoC") + ".tailing.identity.v1.rsa1024"
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service, kSecAttrAccount as String: "identity"]
         var directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,

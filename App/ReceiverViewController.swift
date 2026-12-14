@@ -5517,7 +5517,7 @@ extension ReceiverViewController {
                 .control(CWL("自动更新车型预设"), automaticVehiclePresetUpdate),
                 .action(CWL("从文件导入"), icon: ("folder", .systemBlue)) { [weak self] in
                     guard let self else { return }
-                    let type = UTType(exportedAs: "com.xmz28.carwithin.vehicle-preset", conformingTo: .json)
+                    let type = UTType(exportedAs: "com.luojuly.carwithin.vehicle-preset", conformingTo: .json)
                     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [type], asCopy: true)
                     picker.delegate = self
                     self.vehiclePresetPicker = picker
