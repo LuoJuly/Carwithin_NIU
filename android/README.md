@@ -6,7 +6,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-小牛分支为 **1.1.4（构建 10）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支为 **1.1.5（构建 11）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 
@@ -39,7 +39,7 @@ NX 风速 Pro 2026 五寸预设默认使用 Wi-Fi 直连。选中仪表后，应
 新版 Actions 测试包首次安装默认选择小牛 Wi-Fi 投屏。进入「当前输出 → 小牛」选择车型，四档都使用 TCP 11119。
 
 - NXT Hyper 2024 5 寸建议先试 800×260。
-- NX 风速 Pro 2026 5 寸建议先试 800×480。
+- NX 风速 Pro 2026 5 寸预设为 800×480。
 - NXT 大师 2025 5 寸试用 800×336。
 - U3 全系 2026 4.3 寸试用 480×192。
 
@@ -57,7 +57,7 @@ NX 风速 Pro 2026 五寸预设默认使用 Wi-Fi 直连。选中仪表后，应
 2. 打开「当前输出」选择小牛档位，再点「使用当前 Wi-Fi 热点（AP）」。仪表 IP 留空时自动选择网关，也可以手动指定同一子网内的仪表 IPv4 地址。路由就绪后再开始投屏。
 3. 回首页启动本机 CarLife。TCP 11119 建立后界面才显示已连接。CarLife 输入画布低于 320 px 时只在来源侧放大，小牛编码流仍保持上表尺寸。
 
-小牛 Android 输出仍待实车验证。连接失败时先确认手机仍连接仪表热点，仪表处于投屏页面，再查看 TCP 日志。连接后黑屏可单独切换分片格式试验。
+NX 风速 Pro 2026 已完成 Android Wi-Fi 投屏实车测试。连接失败时，先确认手机与仪表的连接方式一致，仪表处于投屏页面，再查看 TCP 日志。
 
 高德完整地图位于「设置 → CarLife」，按需开启。仪表出画和触控表现取决于手机车联组件和仪表固件。
 
@@ -102,7 +102,7 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 
 ## 从源码构建
 
-构建小牛版请使用 `android-v1.1.4-niu.3` 对应的 `android/` 目录、JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载依赖。
+构建小牛版请使用 `android-v1.1.5-niu.5` 对应的 `android/` 目录、JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载依赖。
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug

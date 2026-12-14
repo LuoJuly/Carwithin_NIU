@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)
 
-CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
+CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
 
 > ChatGPT 6.3 Astra assisted with protocol analysis, implementation and documentation for this fork. The project maintainer handles vehicle testing, parameter selection and releases.
 
@@ -15,11 +15,11 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 | Platform | Release | Which file to use |
 | --- | --- | --- |
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
-| Android | [Android 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
+| Android | [Android 1.1.5 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
-Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. Use the Actions artifacts for the new profiles, dynamic pacing and dashboard diagnostics. In-app update checks and history use this repository’s published releases for each platform. Releases without an update manifest link to GitHub for manual download and do not trigger automatic upgrade prompts. Both builds include `SHA256SUMS.txt`.
+Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. This release includes the new profiles, dynamic pacing and dashboard diagnostics. In-app update checks and history use this repository’s published releases for each platform. Releases without an update manifest link to GitHub for manual download and do not trigger automatic upgrade prompts. Both builds include `SHA256SUMS.txt`.
 
-New installations of the Actions builds default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. On a U MAX fitted with the 2024 NXT Hyper 5-inch dashboard, the iPhone Wi-Fi 800×260 setting has produced video on a real vehicle. The 800×336 standard size remains available.
+New installations default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. On a U MAX fitted with the 2024 NXT Hyper 5-inch dashboard, the iPhone Wi-Fi 800×260 setting has produced video on a real vehicle. The 800×336 standard size remains available.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ For a phone hotspot or a shared network, connect the dashboard first and enter i
 
 ### NXT Master and U3 trial profiles
 
-These options are available in the latest Actions builds. Park first and confirm Wi-Fi navigation works in the NIU app. Complete any pairing and network setup required by the dashboard. Select a model before adjusting its settings. On a modified vehicle, match the video area to the installed dashboard.
+These options are included in this release. Park first and confirm Wi-Fi navigation works in the NIU app. Complete any pairing and network setup required by the dashboard. Select a model before adjusting its settings. On a modified vehicle, match the video area to the installed dashboard.
 
 | Model | Suggested video area | Output |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-Select **NX Wind Pro 2026** in the vehicle presets. Changing the resolution to 800×480 alone leaves the selected vehicle unchanged. In Wi-Fi Direct mode the app waits for navigation confirmation and listens for dashboard heartbeats without sending its own. Keep the H.264 level on Auto. If Android has a different connection mode saved for this model, select Wi-Fi Direct in connection settings.
+Android Wi-Fi projection has been tested on the **NX Wind Pro 2026**. Select this model in the vehicle presets. Changing the resolution to 800×480 alone leaves the selected vehicle unchanged. In Wi-Fi Direct mode the app waits for navigation confirmation and listens for dashboard heartbeats without sending its own. Keep the H.264 level on Auto. If Android has a different connection mode saved for this model, select Wi-Fi Direct in connection settings.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 

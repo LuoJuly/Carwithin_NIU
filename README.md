@@ -2,9 +2,9 @@
 
 [English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.4](https://img.shields.io/badge/APK-v1.1.4-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)
 
-CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/8faf3c24660531b9c709c57cec6bbb25a9d1f545) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
+CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
 
 > 本修改版由 ChatGPT 6.3 Astra 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
 
@@ -15,13 +15,13 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 | 平台 | 本分支发布包 | 选择文件 |
 | --- | --- | --- |
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
-| Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
+| Android | [Android 1.1.5（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
-> **首次设置**　新版测试包在全新安装时默认选择小牛 Wi-Fi 投屏。升级保留已选输出和已有设置。请根据实际安装的仪表选择车型。U MAX 换装 2024 款 NXT Hyper 5 寸仪表时，iPhone Wi-Fi 投屏的 800×260 已实车出图，也可以试用标准尺寸 800×336。
+> **首次设置**　全新安装时默认选择小牛 Wi-Fi 投屏。升级保留已选输出和已有设置。请根据实际安装的仪表选择车型。U MAX 换装 2024 款 NXT Hyper 5 寸仪表时，iPhone Wi-Fi 投屏的 800×260 已实车出图，也可以试用标准尺寸 800×336。
 
 ## GitHub Actions 构建产物
 
-下载区仍指向 Releases。双端的新车型、动态帧率和连接调试功能请使用下方的 Actions 测试包。应用内「检查更新」和「版本记录」按平台读取本仓库的正式发布。缺少更新清单的版本可在 GitHub 查看和下载，应用不会据此自动提醒升级。
+下载区仍指向 Releases。本次发布已包含新车型预设、动态帧率和连接调试功能。应用内「检查更新」和「版本记录」按平台读取本仓库的正式发布。缺少更新清单的版本可在 GitHub 查看和下载，应用不会据此自动提醒升级。
 
 在 GitHub 登录后打开下列工作流，选择成功的运行记录，在页面底部的 Artifacts 下载压缩包。每次构建都附有 `SHA256SUMS.txt`，产物保留 14 天。两项工作流均可在 Actions 中手动运行。
 
@@ -72,7 +72,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 ### NXT 大师与 U3 试用预设
 
-以下选项随本次 Actions 测试包提供。先停车，用小牛官方 App 确认仪表支持 Wi-Fi 投屏，并按车辆要求完成连接准备。选择车型后再调整具体参数。试用尺寸按导航区域填写，改装仪表请以实际显示效果为准。
+以下选项已包含在本次发布中。先停车，用小牛官方 App 确认仪表支持 Wi-Fi 投屏，并按车辆要求完成连接准备。选择车型后再调整具体参数。试用尺寸按导航区域填写，改装仪表请以实际显示效果为准。
 
 | 车型 | 建议起始尺寸 | 发送设置 |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 | 分片格式 | 倒计数、时间戳＋字节偏移、时间戳＋倒计数，可独立切换 |
 | 分片校验 | 倒计数可选 CRC16 或 `00 00`。时间戳＋字节偏移没有校验字段。时间戳＋倒计数固定使用 CRC16 |
 
-**NX 风速 Pro 2026** 请在「车型预设」里选择对应车型。只改成 800×480 不会切换车型。使用 Wi-Fi 直连时，应用等待仪表确认导航启动，接收仪表心跳，手机不主动发心跳。建议保留 H.264 自动等级。已保存其他连接方式的 Android 用户可在连接设置中切换到 Wi-Fi 直连。
+**NX 风速 Pro 2026** 已完成 Android Wi-Fi 投屏实车测试。请在「车型预设」里选择对应车型。只改成 800×480 不会切换车型。使用 Wi-Fi 直连时，应用等待仪表确认导航启动，接收仪表心跳，手机不主动发心跳。建议保留 H.264 自动等级。已保存其他连接方式的 Android 用户可在连接设置中切换到 Wi-Fi 直连。
 
 **原 2025 NX 实验档**可用 800×480 加「时间戳＋字节偏移」复现分片方式，原试用参数为 15 FPS、1 Mbps。参考 [SakanaToT 的分片实现](https://github.com/SakanaToT/Carwithin-NX2025pro5inch/commit/bd76a3a0c0da2524beff68198b3af43d876e7449)。三种格式每片最多承载 4096 字节视频。请按仪表能识别的格式选择。
 

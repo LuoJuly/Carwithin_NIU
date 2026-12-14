@@ -6,7 +6,7 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Download and install
 
-[Download the NIU build 1.1.4 (10)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
+[Download the NIU build 1.1.5 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
 
 From 小牛蓝牙连接, connect to your own dashboard and check the NIU characteristic pair. Tap 开启通知 to count incoming packets and bytes, then 停止通知 to stop. Bluetooth image transfer is still limited to local testing.
 
@@ -14,9 +14,9 @@ The test APK uses a fresh signing key for each build. For upgrades, sign the uns
 
 Update checks and release history use this fork’s Android releases. Versions without update metadata link to GitHub for manual download. The main branch incorporates [CarWithin Android 1.1.5 (build 11)](https://github.com/xmz28/CarWithin/commit/ece8497), including the Voge SR250GT Gen 2 Pro 7-inch and ZXMOTO 500RR 2025/2026 experimental profiles and connection recovery changes. The experimental Cyclone RT250 profile supports the dashboard hotspot or Wi-Fi Direct. For the RC401, join the dashboard to the phone hotspot and enter the dashboard IPv4 address.
 
-The NX Wind Pro 2026 5-inch preset defaults to Wi-Fi Direct. Select the dashboard to use the group owner address. The app waits for navigation confirmation and uses timestamp and countdown framing with CRC16. Only the dashboard sends heartbeats. You can change a previously saved connection mode in settings.
+Android Wi-Fi projection has been tested on an NX Wind Pro 2026. The 5-inch preset defaults to Wi-Fi Direct. Select the dashboard to use the group owner address. The app waits for navigation confirmation and uses timestamp and countdown framing with CRC16. Only the dashboard sends heartbeats. You can change a previously saved connection mode in settings.
 
-The Actions build defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 and NX Wind Pro 2026 request 60 FPS and 6 Mbps. NXT Master 2025 and U3 series 2026 use trial profiles with 15 FPS, 1 Mbps, timestamp and countdown packets, navigation confirmation and periodic heartbeats. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
+The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 and NX Wind Pro 2026 request 60 FPS and 6 Mbps. NXT Master 2025 and U3 series 2026 use trial profiles with 15 FPS, 1 Mbps, timestamp and countdown packets, navigation confirmation and periodic heartbeats. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
 
 ## Quick start
 
@@ -76,7 +76,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-Open `android/` from `android-v1.1.4-niu.3` in Android Studio with JDK 21 and Android SDK 37.
+Open `android/` from `android-v1.1.5-niu.5` in Android Studio with JDK 21 and Android SDK 37.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
