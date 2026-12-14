@@ -7,7 +7,7 @@ import UIKit
 // Local smoke harness for App/NiuBLEProjection.swift.
 //
 // Build with Swift on a machine that has it, for example:
-//   swiftc -parse-as-library App/NiuBLEProjection.swift Tools/NiuBLEProjectionSmoke.swift -o niu-ble-smoke
+//   swiftc -parse-as-library App/NiuBLEProjection.swift App/NiuBLEImageFrame.swift Tools/NiuBLEProjectionSmoke.swift -o niu-ble-smoke
 //
 // It uses the real sender and a mock peer. No radio, network, credentials or
 // vehicle connection is involved.
@@ -222,6 +222,85 @@ private final class MockMixedChannel: NiuBLEProjectionNavigationChannel,
         writtenFrames.append(frame)
         if autoComplete {
             completion(completeWithFailure ? .failure(MockPeerFailure()) : .success(()))
+        } else {
+            completions.append(completion)
+        }
+    }
+
+    func finishNext(_ result: Result<Void, Error>) {
+        completions.removeFirst()(result)
+    }
+}
+
+private final class MockNavigationControlModule: NiuBLEAuthorizedNavigationModule,
+                                                NiuBLEAuthorizedNavigationModuleCleanup {
+    var peerUUID: UUID
+    var connectionGeneration: UInt64
+    var protocolVersion: Int
+    var mtu: Int
+    var isReady: Bool
+    var targetID: Int
+    private(set) var cleanupCount = 0
+    private(set) var protectedPayloads: [Data] = []
+
+    init(context: NiuLiveVehicleConnectionContext,
+         mtu: Int = 247,
+         targetID: Int = 0x12,
+         isReady: Bool = true) {
+        self.peerUUID = context.peerIdentifier
+        self.connectionGeneration = context.connectionGeneration
+        self.protocolVersion = context.protocolVersion
+        self.mtu = mtu
+        self.isReady = isReady
+        self.targetID = targetID
+    }
+
+    static func toyProtect(_ payload: Data) -> Data? {
+        guard payload.count == 16 else { return nil }
+        return Data(payload.map { $0 ^ 0x5A })
+    }
+
+    func protectNavigationControlPayload(_ payload: Data) throws -> Data? {
+        protectedPayloads.append(payload)
+        return Self.toyProtect(payload)
+    }
+
+    func unprotectNavigationControlReplyPayload(_ protected: Data) throws -> Data? {
+        Self.toyProtect(protected)
+    }
+
+    func endAuthorizedNavigationModule() {
+        cleanupCount += 1
+    }
+}
+
+private final class MockGatedNavigationChannel: NiuBLEProjectionNavigationChannel {
+    var connectionGeneration: UInt32 = 7
+    var isReady = true
+    var protocolVersion = 20
+    var mtu = 247
+    var maximumWriteLength = 509
+    var supportsWriteWithoutResponse = false
+    var maximumWriteLengthWithoutResponse = 0
+    var navigationControlGate: NiuBLEProjectionNavigationControlGate?
+    weak var provider: NiuBLEAuthorizedNavigationModuleProvider?
+    var autoComplete = true
+
+    private(set) var writtenFrames: [Data] = []
+    private(set) var encodedMessages: [NiuBLEProjectionMessage] = []
+    private(set) var completions: [(Result<Void, Error>) -> Void] = []
+
+    func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
+        encodedMessages.append(message)
+        guard let provider else { throw MockPeerFailure() }
+        return try provider.encodeNavigationMessage(message)
+    }
+
+    func writeNavigationFrame(_ frame: Data,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        writtenFrames.append(frame)
+        if autoComplete {
+            completion(.success(()))
         } else {
             completions.append(completion)
         }
@@ -4404,6 +4483,419 @@ struct NiuBLEProjectionSmoke {
         }
         check(replaySizes.count == 29 && replayBudget == 501 && replayChunks == 377,
               "29-size legacy JPEG replay yields 377 chunks at 501")
+
+        // MARK: Kqi authorized grant -> legacy control module handoff
+        // Injected fakes only: no SDK, credentials, radio or vehicle.
+
+        func legacyCheckedFrame(_ body: Data) -> Data {
+            var frame = body
+            var sum = 0
+            for byte in body {
+                sum = (sum + Int(byte)) & 0xFF
+            }
+            frame.append(UInt8(sum))
+            return frame
+        }
+
+        func legacyControlReplyFrame(module: MockNavigationControlModule,
+                                     child: UInt8) -> Data {
+            var payload = Data(repeating: 0, count: 16)
+            payload[0] = UInt8(module.targetID)
+            payload[1] = child
+            let protected = MockNavigationControlModule.toyProtect(payload)!
+            return legacyCheckedFrame(Data([0x01, 0x8D, 0x00]) + protected)
+        }
+
+        func legacy04Ack(_ index: UInt16, missing: [UInt16] = []) -> Data {
+            let inner = try! NiuBLEProjectionInnerAckCodec.encode(
+                echoedIndex: UInt32(index),
+                status: missing.isEmpty ? .success : .missing,
+                missingIndices: missing
+            )
+            return legacyCheckedFrame(Data([0x04]) + inner)
+        }
+
+        func legacy05Ack(_ index: UInt16, field: Data? = nil) -> Data {
+            var frame = Data([0x05])
+            let value = UInt32(index)
+            frame.append(UInt8(truncatingIfNeeded: value >> 24))
+            frame.append(UInt8(truncatingIfNeeded: value >> 16))
+            frame.append(UInt8(truncatingIfNeeded: value >> 8))
+            frame.append(UInt8(truncatingIfNeeded: value))
+            frame.append(field ?? Data(repeating: 0, count: 14))
+            return legacyCheckedFrame(frame)
+        }
+
+        let handoffPeer = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let handoffContext = NiuLiveVehicleConnectionContext(peerIdentifier: handoffPeer,
+                                                             connectionGeneration: 7,
+                                                             protocolVersion: 20)
+        let handoff = NiuBLEAuthorizedNavigationHandoff()
+
+        // Absence: no module factory / factory returns nil -> no capability.
+        check(handoff.resolve(context: handoffContext, moduleFactory: nil) == nil,
+              "handoff without module factory stays authorization-only")
+        var absentFactoryCalls = 0
+        let absent = handoff.resolve(context: handoffContext, moduleFactory: { _ in
+            absentFactoryCalls += 1
+            return nil
+        })
+        check(absent == nil && absentFactoryCalls == 1 && handoff.provider == nil,
+              "handoff absent module publishes no navigation capability")
+
+        // Independently supplied resolver/source stays authoritative.
+        let suppliedMarker = MockCapabilityMarker()
+        var suppliedModuleCalls = 0
+        let supplied = handoff.resolve(
+            context: handoffContext,
+            independentlySuppliedResolver: { _ in
+                NiuLiveVehicleAuthorizedCapabilities(
+                    capabilities: .bluetoothNavigation,
+                    bluetoothNavigationSource: suppliedMarker)
+            },
+            moduleFactory: { _ in
+                suppliedModuleCalls += 1
+                return MockNavigationControlModule(context: handoffContext)
+            }
+        )
+        check(supplied?.capabilities == NiuLiveAdapterCapabilitySet.bluetoothNavigation
+                && (supplied?.bluetoothNavigationSource as? MockCapabilityMarker) === suppliedMarker
+                && suppliedModuleCalls == 0
+                && handoff.provider == nil,
+              "independent resolver remains authoritative and skips module factory")
+        var foreignFactoryCalls = 0
+        let foreignResult = handoff.resolve(
+            context: handoffContext,
+            moduleFactory: { _ in
+                foreignFactoryCalls += 1
+                return MockNavigationControlModule(context: handoffContext)
+            },
+            hasForeignNavigationProvider: { true }
+        )
+        check(foreignResult == nil && foreignFactoryCalls == 0,
+              "existing foreign navigation provider is never replaced")
+
+        // Wrong peer/generation/protocol/MTU modules are rejected and cleaned once.
+        let wrongPeerModule = MockNavigationControlModule(context: handoffContext)
+        wrongPeerModule.peerUUID = UUID()
+        check(handoff.resolve(context: handoffContext, moduleFactory: { _ in wrongPeerModule }) == nil
+                && wrongPeerModule.cleanupCount == 1
+                && handoff.provider == nil,
+              "wrong peer module is rejected")
+        let wrongGenerationModule = MockNavigationControlModule(context: handoffContext)
+        wrongGenerationModule.connectionGeneration += 1
+        check(handoff.resolve(context: handoffContext,
+                              moduleFactory: { _ in wrongGenerationModule }) == nil
+                && wrongGenerationModule.cleanupCount == 1,
+              "wrong generation module is rejected")
+        let wrongProtocolModule = MockNavigationControlModule(context: handoffContext)
+        wrongProtocolModule.protocolVersion = 10
+        check(handoff.resolve(context: handoffContext,
+                              moduleFactory: { _ in wrongProtocolModule }) == nil
+                && wrongProtocolModule.cleanupCount == 1,
+              "wrong protocol module is rejected")
+        let wrongMTUModule = MockNavigationControlModule(context: handoffContext, mtu: 0)
+        check(handoff.resolve(context: handoffContext, moduleFactory: { _ in wrongMTUModule }) == nil
+                && wrongMTUModule.cleanupCount == 1,
+              "module without a real valid MTU is rejected")
+        let notReadyModule = MockNavigationControlModule(context: handoffContext, isReady: false)
+        check(handoff.resolve(context: handoffContext, moduleFactory: { _ in notReadyModule }) == nil
+                && notReadyModule.cleanupCount == 1,
+              "not-ready module is rejected")
+
+        // Late/stale host binding after the factory returns publishes nothing.
+        let lateHostModule = MockNavigationControlModule(context: handoffContext)
+        var hostBindingCurrent = true
+        let lateHostResult = handoff.resolve(
+            context: handoffContext,
+            moduleFactory: { _ in
+                hostBindingCurrent = false
+                return lateHostModule
+            },
+            hostBindingIsCurrent: { hostBindingCurrent }
+        )
+        check(lateHostResult == nil && lateHostModule.cleanupCount == 1 && handoff.provider == nil,
+              "stale host binding after factory return is rejected")
+
+        // Legitimate handoff: exact offered context and same-session binding.
+        let handoffModule = MockNavigationControlModule(context: handoffContext)
+        var offeredContexts: [NiuLiveVehicleConnectionContext] = []
+        var legitimateFactoryCalls = 0
+        let handoffResult = handoff.resolve(
+            context: handoffContext,
+            moduleFactory: { context in
+                legitimateFactoryCalls += 1
+                offeredContexts.append(context)
+                return handoffModule
+            }
+        )
+        check(offeredContexts == [handoffContext] && legitimateFactoryCalls == 1,
+              "module factory receives the exact post-grant context once")
+        check(handoffResult?.capabilities == NiuLiveAdapterCapabilitySet.bluetoothNavigation,
+              "bound legacy module publishes the navigation capability")
+        let moduleProvider = handoffResult!.bluetoothNavigationSource
+            as! NiuBLEAuthorizedNavigationModuleProvider
+        check(moduleProvider === handoff.provider && handoff.boundContext == handoffContext,
+              "handoff binds the wrapper to the same session context")
+        check(moduleProvider.isReady
+                && moduleProvider.peerUUID == handoffContext.peerIdentifier
+                && moduleProvider.connectionEpoch == Int(handoffContext.connectionGeneration)
+                && moduleProvider.protocolVersion == handoffContext.protocolVersion
+                && moduleProvider.mtu == handoffModule.mtu
+                && moduleProvider.navigationTargetID == handoffModule.targetID
+                && (moduleProvider is NiuBLEAuthorizedNavigationAckSource)
+                && (moduleProvider is NiuBLEAuthorizedNavigationRetransmitAckSource),
+              "wrapper exposes live binding, MTU, target and both ACK sources")
+        _ = handoff.resolve(context: handoffContext,
+                            moduleFactory: { _ in
+                                legitimateFactoryCalls += 1
+                                return handoffModule
+                            })
+        check(legitimateFactoryCalls == 1 && handoff.provider === moduleProvider,
+              "repeated same-context resolution does not replace the bound provider")
+
+        // Same-session sender + real transport: controls first, data gated until
+        // both protected start and info replies confirm.
+        let gatedChannel = MockGatedNavigationChannel()
+        gatedChannel.connectionGeneration = UInt32(truncatingIfNeeded: handoffContext.connectionGeneration)
+        gatedChannel.protocolVersion = handoffContext.protocolVersion
+        gatedChannel.mtu = handoffModule.mtu
+        gatedChannel.navigationControlGate = moduleProvider
+        gatedChannel.provider = moduleProvider
+        let gatedTransport = NiuBLEProjectionNavigationTransport(channel: gatedChannel, timeout: 2)
+        let gatedSender = try! NiuBLEProjectionSender(
+            transport: gatedTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.5)
+        )
+        try! gatedSender.begin(fileData: syntheticPayload(count: 1000),
+                               width: 345,
+                               height: 255,
+                               speedKmh: nil,
+                               now: 0)
+        let gatedDescriptor = gatedSender.lastTransferDescriptor!
+        let expectedLegacyStart = NiuBLEImageFrame.legacyStart(
+            version: 20,
+            target: handoffModule.targetID,
+            chunkCount: Int(gatedDescriptor.chunkCount),
+            checksum: UInt16(truncatingIfNeeded: gatedDescriptor.checksumValue),
+            protect: MockNavigationControlModule.toyProtect
+        )
+        let expectedLegacyInfo = NiuBLEImageFrame.legacyInfo(
+            version: 20,
+            target: handoffModule.targetID,
+            width: Int(gatedDescriptor.metadata.width),
+            height: Int(gatedDescriptor.metadata.height),
+            jpegLength: Int(gatedDescriptor.metadata.byteLength),
+            protect: MockNavigationControlModule.toyProtect
+        )
+        check(gatedChannel.writtenFrames.count == 1
+                && gatedChannel.writtenFrames[0] == expectedLegacyStart!
+                && gatedTransport.pendingWriteCount > 0,
+              "only protected transferStart is written; metadata/data stay queued")
+        let handoffToken = gatedChannel.connectionGeneration
+        let tailIndex = gatedDescriptor.chunkCount - 1
+        let prematureAck = legacy04Ack(tailIndex)
+        check(moduleProvider.parseNavigationAcknowledgement(prematureAck,
+                                                            sessionToken: handoffToken) == nil,
+              "data ACK is rejected before start and info confirmation")
+        var unrelatedTelemetry = Data(repeating: 0x01, count: 20)
+        unrelatedTelemetry[0] = 0x01
+        unrelatedTelemetry[1] = 0xA2
+        moduleProvider.receiveNavigationNotification(unrelatedTelemetry)
+        check(moduleProvider.isReady
+                && moduleProvider.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.awaitingStart
+                && gatedChannel.writtenFrames.count == 1
+                && gatedTransport.pendingWriteCount > 0,
+              "unrelated 20-byte 01 telemetry while awaiting start neither invalidates nor advances")
+
+        moduleProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: handoffModule, child: 0x01))
+        check(gatedChannel.writtenFrames.count == 2
+                && gatedChannel.writtenFrames[1] == expectedLegacyInfo!,
+              "start confirmation releases only the protected info control")
+        let infoBytes = [UInt8](gatedChannel.writtenFrames[1])
+        let decodedInfoPayload = infoBytes.count == 20
+            ? MockNavigationControlModule.toyProtect(Data(infoBytes[3..<19]))
+            : nil
+        let expectedInfoPayload = Data([UInt8(handoffModule.targetID), 0x02, 0x01, 0x01])
+            + gatedDescriptor.metadata.encoded
+        check(decodedInfoPayload == expectedInfoPayload,
+              "protected info control payload matches canonical metadata format")
+        moduleProvider.receiveNavigationNotification(unrelatedTelemetry)
+        check(moduleProvider.isReady
+                && moduleProvider.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.awaitingInfo
+                && gatedChannel.writtenFrames.count == 2,
+              "unrelated 20-byte 01 telemetry while awaiting info neither invalidates nor advances")
+        moduleProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: handoffModule, child: 0x02))
+        let legacyChunkCount = Int(gatedDescriptor.chunkCount)
+        check(gatedChannel.writtenFrames.count == 2 + legacyChunkCount,
+              "info confirmation releases the queued legacy image chunks")
+        let writtenChunkFrames = Array(gatedChannel.writtenFrames.dropFirst(2))
+        check(writtenChunkFrames.allSatisfy { $0.first == 0x04 }
+                && writtenChunkFrames.allSatisfy { $0.count <= gatedChannel.maximumWriteLength },
+              "queued image frames are legacy command-04 chunks within the write limit")
+
+        // Strict legacy 04 / 05 distinction and missing-list parsing.
+        let parsedAck = moduleProvider.parseNavigationAcknowledgement(
+            legacy04Ack(tailIndex), sessionToken: handoffToken)
+        check(parsedAck == NiuBLEProjectionAcknowledgement(sessionToken: handoffToken,
+                                                           confirmedThroughIndex: tailIndex),
+              "legacy 04 success reply parses as a normal group ACK")
+        let handoffMissingAck = moduleProvider.parseNavigationAcknowledgement(
+            legacy04Ack(tailIndex, missing: [0]), sessionToken: handoffToken)
+        check(handoffMissingAck?.confirmedThroughIndex == tailIndex
+                && handoffMissingAck?.missingIndices == [0],
+              "legacy 04 missing list parses into the semantic ACK")
+        check(moduleProvider.parseNavigationRetransmitAcknowledgement(
+                legacy04Ack(tailIndex), sessionToken: handoffToken) == nil,
+              "legacy 04 is never accepted as a command-05 retransmit receipt")
+        let legacy05 = legacy05Ack(0)
+        check(moduleProvider.parseNavigationAcknowledgement(
+                legacy05, sessionToken: handoffToken) == nil,
+              "legacy 05 is never accepted as a normal command-04 group ACK")
+        check(moduleProvider.parseNavigationRetransmitAcknowledgement(
+                legacy05, sessionToken: handoffToken)
+                == NiuBLEProjectionChunkAcknowledgement(sessionToken: handoffToken, index: 0),
+              "legacy 05 clean receipt parses as a distinct chunk acknowledgement")
+        var nonZero05 = Data(repeating: 0, count: 14)
+        nonZero05[0] = 0x01
+        let bad05 = legacy05Ack(0, field: nonZero05)
+        check(moduleProvider.parseNavigationRetransmitAcknowledgement(
+                bad05, sessionToken: handoffToken) == nil
+                && moduleProvider.parseNavigationAcknowledgement(
+                    bad05, sessionToken: handoffToken) == nil,
+              "legacy 05 with a nonzero status field never confirms")
+        check(moduleProvider.parseNavigationAcknowledgement(
+                legacy04Ack(tailIndex), sessionToken: handoffToken &+ 1) == nil
+                && moduleProvider.parseNavigationRetransmitAcknowledgement(
+                    legacy05, sessionToken: handoffToken &+ 1) == nil,
+              "both legacy ACK parsers reject a stale session token")
+        try! gatedSender.receive(parsedAck!, now: 0.1)
+        check(gatedSender.state == .completed,
+              "validated legacy 04 completes the gated image transfer")
+
+        // Out-of-order and malformed control replies fail closed.
+        let orderModule = MockNavigationControlModule(context: handoffContext)
+        let orderProvider = NiuBLEAuthorizedNavigationModuleProvider(
+            context: handoffContext, module: orderModule)
+        _ = try? orderProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))
+        _ = try? orderProvider.encodeNavigationMessage(.metadata(gatedDescriptor.metadata))
+        orderProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: orderModule, child: 0x02))
+        check(!orderProvider.isReady
+                && orderModule.cleanupCount == 1
+                && orderProvider.controlState == .invalidated,
+              "out-of-order info reply before start fails closed and cleans up once")
+        orderProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: orderModule, child: 0x01))
+        check(orderProvider.controlState == .invalidated
+                && orderProvider.parseNavigationAcknowledgement(
+                    legacy04Ack(tailIndex), sessionToken: handoffToken) == nil,
+              "late control/ACK callbacks after invalidation are ignored")
+
+        let badReplyModule = MockNavigationControlModule(context: handoffContext)
+        let badReplyProvider = NiuBLEAuthorizedNavigationModuleProvider(
+            context: handoffContext, module: badReplyModule)
+        _ = try? badReplyProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))
+        var badReplyFrame = legacyControlReplyFrame(module: badReplyModule, child: 0x01)
+        badReplyFrame[badReplyFrame.count - 1] = badReplyFrame[badReplyFrame.count - 1] &+ 1
+        badReplyProvider.receiveNavigationNotification(badReplyFrame)
+        check(!badReplyProvider.isReady && badReplyModule.cleanupCount == 1,
+              "malformed legacy control reply fails closed")
+
+        // Invalidation is idempotent and stale callbacks never revive it.
+        handoff.invalidate()
+        check(moduleProvider.isReady == false
+                && handoff.provider == nil
+                && handoff.boundContext == nil
+                && handoffModule.cleanupCount == 1,
+              "handoff invalidation detaches and cleans up the module once")
+        handoff.invalidate()
+        check(handoffModule.cleanupCount == 1,
+              "repeated handoff invalidation does not double-clean the module")
+        moduleProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: handoffModule, child: 0x01))
+        check(!moduleProvider.isReady
+                && moduleProvider.parseNavigationAcknowledgement(
+                    legacy04Ack(tailIndex), sessionToken: handoffToken) == nil
+                && moduleProvider.parseNavigationRetransmitAcknowledgement(
+                    legacy05, sessionToken: handoffToken) == nil,
+              "late callbacks after invalidation never recover the provider")
+
+        // Replacement/wrong generation: old provider invalidated, late old
+        // callbacks cannot affect the new session.
+        let nextContext = NiuLiveVehicleConnectionContext(peerIdentifier: handoffPeer,
+                                                          connectionGeneration: 8,
+                                                          protocolVersion: 20)
+        let firstReplacementModule = MockNavigationControlModule(context: handoffContext)
+        _ = handoff.resolve(context: handoffContext,
+                            moduleFactory: { _ in firstReplacementModule })
+        let firstReplacementProvider = handoff.provider
+        let nextModule = MockNavigationControlModule(context: nextContext)
+        let nextResult = handoff.resolve(context: nextContext,
+                                         moduleFactory: { _ in nextModule })
+        let nextProvider = nextResult?.bluetoothNavigationSource
+            as? NiuBLEAuthorizedNavigationModuleProvider
+        check(firstReplacementModule.cleanupCount == 1
+                && handoff.provider === nextProvider
+                && nextProvider !== firstReplacementProvider
+                && nextProvider?.isReady == true,
+              "new context invalidates the previous provider and binds the new one")
+        firstReplacementProvider?.receiveNavigationNotification(
+            legacyControlReplyFrame(module: firstReplacementModule, child: 0x01))
+        check(nextProvider?.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.idle
+                && nextProvider?.parseNavigationAcknowledgement(
+                    legacy04Ack(tailIndex), sessionToken: handoffToken) == nil,
+              "late old-session callbacks do not touch the new binding")
+        handoff.invalidate()
+        check(nextModule.cleanupCount == 1,
+              "new binding cleanup runs once on invalidation")
+
+        // Live module drift after binding is rejected and gate invalidation stops
+        // queued image data without another wire write.
+        let driftModule = MockNavigationControlModule(context: handoffContext)
+        let driftProvider = NiuBLEAuthorizedNavigationModuleProvider(
+            context: handoffContext, module: driftModule)
+        driftModule.connectionGeneration += 1
+        check(!driftProvider.isReady && driftProvider.isNavigationControlGateInvalidated,
+              "module context drift after binding invalidates the gate")
+        check((try? driftProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))) == nil,
+              "drifting module refuses further semantic encoding")
+
+        let gateHandoff = NiuBLEAuthorizedNavigationHandoff()
+        let gateModule = MockNavigationControlModule(context: handoffContext)
+        _ = gateHandoff.resolve(context: handoffContext,
+                                moduleFactory: { _ in gateModule })
+        let gateProvider = gateHandoff.provider!
+        let stoppedChannel = MockGatedNavigationChannel()
+        stoppedChannel.navigationControlGate = gateProvider
+        stoppedChannel.provider = gateProvider
+        let stoppedTransport = NiuBLEProjectionNavigationTransport(channel: stoppedChannel,
+                                                                   timeout: 2)
+        let stoppedSender = try! NiuBLEProjectionSender(
+            transport: stoppedTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.5)
+        )
+        try! stoppedSender.begin(fileData: syntheticPayload(count: 500),
+                                 width: 345,
+                                 height: 255,
+                                 speedKmh: nil,
+                                 now: 0)
+        check(stoppedChannel.writtenFrames.count == 1,
+              "queued data waits before either control reply")
+        gateHandoff.invalidate()
+        _ = stoppedSender.tick(now: 1)
+        check(stoppedSender.state == .failed(.disconnected)
+                && stoppedChannel.writtenFrames.count == 1
+                && gateModule.cleanupCount == 1,
+              "handoff invalidation stops queued data and fails the sender closed")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

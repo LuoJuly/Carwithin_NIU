@@ -15,47 +15,8 @@ private enum NiuBLENotificationPhase: Equatable {
     case error(String)
 }
 
-/// Explicitly injected, already-authorized navigation provider. There is no
-/// default implementation in this app; it must describe the live peer/epoch and
-/// encode only semantic navigation messages.
-protocol NiuBLEAuthorizedNavigationProvider: AnyObject {
-    var isReady: Bool { get }
-    var peerUUID: UUID { get }
-    var connectionEpoch: Int { get }
-    var protocolVersion: Int { get }
-    var mtu: Int { get }
-    func encodeNavigationMessage(_ message: NiuBLEProjectionMessage) throws -> Data
-    func receiveNavigationNotification(_ data: Data)
-}
-
-/// Optional, opt-in provider capability. Only a provider that explicitly checks
-/// its own framing may turn a verified RX data field into a semantic ACK; this
-/// app never parses arbitrary notifications itself, and a provider without this
-/// capability never produces a business ACK.
-protocol NiuBLEAuthorizedNavigationAckSource: AnyObject {
-    func parseNavigationAcknowledgement(_ data: Data,
-                                        sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement?
-}
-
-/// Optional, opt-in legacy v10/v20 selective-retransmit capability. A provider
-/// opts in only when it can verify a 20-byte command-05 acknowledgement with the
-/// matching echo and all 14 trailing bytes zero. This is distinct from the
-/// normal command-04 group acknowledgement and never falls back to it.
-protocol NiuBLEAuthorizedNavigationRetransmitAckSource: AnyObject {
-    func parseNavigationRetransmitAcknowledgement(
-        _ data: Data,
-        sessionToken: UInt32
-    ) -> NiuBLEProjectionChunkAcknowledgement?
-}
-
-/// Optional, opt-in navigation-field capability. The provider owns the family,
-/// the compact/full capability and the only authorized field encoder. The app
-/// supplies validated semantic fields and never builds raw commands.
-protocol NiuBLEAuthorizedNavigationFieldSource: AnyObject {
-    var navigationFamily: NiuNavigationFamily { get }
-    var navigationCapability: NiuNavigationCapability { get }
-    func submitNavigationFields(_ fields: [String: String]) throws
-}
+// The authorized navigation provider protocols live in NiuBLEProjection.swift
+// so the transport-neutral module and its smoke tests can exercise them.
 
 enum NiuBLEAuthorizedNavigationError: Error, Equatable {
     case noProvider
@@ -123,6 +84,9 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
     var isReady: Bool { !closed && validation() }
     var protocolVersion: Int { provider.protocolVersion }
     var mtu: Int { provider.mtu }
+    var navigationControlGate: NiuBLEProjectionNavigationControlGate? {
+        provider as? NiuBLEProjectionNavigationControlGate
+    }
 
     var maximumWriteLength: Int {
         guard isReady else { return 0 }
@@ -163,13 +127,14 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
         guard supportsSelectiveRetransmit else {
             throw NiuBLECoreBluetoothNavigationChannelError.invalidFrame
         }
+        let target = (provider as? NiuBLEAuthorizedNavigationTargetSource)?.navigationTargetID ?? 0
         do {
             let normal = try provider.encodeNavigationMessage(
                 .dataChunk(index: index, payload: payload)
             )
             guard let expectedNormal = NiuBLEImageFrame.chunk(
                     version: provider.protocolVersion,
-                    target: 0,
+                    target: target,
                     index: Int(index),
                     retransmit: false,
                     payload: payload
@@ -177,7 +142,7 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
                 normal == expectedNormal,
                 let retransmit = NiuBLEImageFrame.chunk(
                     version: provider.protocolVersion,
-                    target: 0,
+                    target: target,
                     index: Int(index),
                     retransmit: true,
                     payload: payload
@@ -565,9 +530,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// Trusted, same-context post-authorization capabilities for the built-in Kqi
     /// adapter. There is no default transport: when this is nil (or returns nil)
     /// the session is authorization-only and the UI says so. Any returned object
-    /// must already be bound to the exact supplied context.
+    /// must already be bound to the exact supplied context. When independently
+    /// supplied, this resolver stays authoritative and the built-in module
+    /// handoff below is not used.
     var kqiAuthorizedCapabilityResolver: ((NiuLiveVehicleConnectionContext)
         -> NiuLiveVehicleAuthorizedCapabilities?)?
+    /// Trusted in-process SDK injection point for the optional legacy v10/v20
+    /// navigation control module. It is offered only the exact validated
+    /// post-grant connection context (after a verified, authorized Kqi grant);
+    /// the returned module must prove the same peer/generation/version, real
+    /// MTU, readiness and authorized target. There is no default module: when
+    /// this is nil or returns nil, BLE image navigation stays disabled with an
+    /// explicit Chinese status and no channel is advertised.
+    var kqiNavigationControlModuleFactory: ((NiuLiveVehicleConnectionContext)
+        -> NiuBLEAuthorizedNavigationModule?)?
+    private let kqiNavigationHandoff = NiuBLEAuthorizedNavigationHandoff()
     private var lastAppliedLiveSessionState: NiuLiveVehicleSessionState = .idle
     private var liveAttachedNavigationSource: AnyObject?
     private var liveNavigationAttachSkipped = false
@@ -1739,6 +1716,47 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return context == current && session.boundContext == context
     }
 
+    /// Built-in Kqi post-grant handoff. An independently supplied resolver or an
+    /// already attached foreign provider stays authoritative. Only the exact
+    /// validated current grant context reaches the optional trusted module
+    /// factory; there is no default module and no guessed target/MTU.
+    func kqiAuthorizedCapabilities(for context: NiuLiveVehicleConnectionContext)
+        -> NiuLiveVehicleAuthorizedCapabilities? {
+        if let supplied = kqiAuthorizedCapabilityResolver {
+            kqiNavigationHandoff.invalidate()
+            return supplied(context)
+        }
+        guard !isDisposed,
+              liveSessionContext() == context,
+              let session = liveSessionController.session,
+              session.boundContext == context,
+              session.authorizationProvider.isLiveAuthorizedAdapter,
+              session.authorizationProvider.authorizedConnectionGeneration
+                == context.connectionGeneration else {
+            kqiNavigationHandoff.invalidate()
+            return nil
+        }
+        return kqiNavigationHandoff.resolve(
+            context: context,
+            independentlySuppliedResolver: nil,
+            moduleFactory: kqiNavigationControlModuleFactory,
+            hostBindingIsCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.liveSessionContext() == context
+                    && self.liveSessionController.session?.boundContext == context
+                    && self.liveSessionController.session?.authorizationProvider
+                        .authorizedConnectionGeneration == context.connectionGeneration
+            },
+            hasForeignNavigationProvider: { [weak self] in
+                guard let self else { return true }
+                guard let current = self.navigationProvider else { return false }
+                let handoffObject: AnyObject? = self.kqiNavigationHandoff.provider
+                    .map { $0 as AnyObject }
+                return (current as AnyObject) !== handoffObject
+            }
+        )
+    }
+
     private func installLiveSessionCapabilities() {
         guard liveSessionBindingMatches(),
               liveSessionController.session != nil else { return }
@@ -1755,6 +1773,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 attachAuthorizedNavigationProvider(navigation)
             } else {
                 // Never override an independently injected navigation binding.
+                if let handoffProvider = kqiNavigationHandoff.provider,
+                   (handoffProvider as AnyObject) === (navigation as AnyObject) {
+                    kqiNavigationHandoff.invalidate()
+                }
                 liveNavigationAttachSkipped = true
             }
         }
@@ -1788,8 +1810,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let source = liveAttachedNavigationSource,
            let current = navigationProvider,
            (current as AnyObject) === source {
+            if authorizedIntegration.isTransferActive {
+                stopImageTransfer()
+            }
+            if sampleWriteSender != nil {
+                cancelSampleWriteTest(detail: CWL("已授权会话结束，已停止后续写入。"))
+            }
+            if let handoffProvider = kqiNavigationHandoff.provider,
+               (handoffProvider as AnyObject) === source {
+                kqiNavigationHandoff.invalidate()
+            }
             attachAuthorizedNavigationProvider(nil)
         }
+        kqiNavigationHandoff.invalidate()
         liveAttachedNavigationSource = nil
         liveNavigationAttachSkipped = false
         let registry = NiuAuthorizedVehicleAdapterRegistry.shared
@@ -1873,8 +1906,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// navigation object must be the attached provider, it must be live, and it
     /// must offer its own verified ACK decoding before image tests can run.
     private func liveSessionBLECapabilityText(_ state: NiuLiveVehicleSessionState) -> String? {
-        guard state.isAuthorized,
-              liveSessionController.capabilities.contains(.bluetoothNavigation) else { return nil }
+        guard state.isAuthorized else { return nil }
+        guard liveSessionController.capabilities.contains(.bluetoothNavigation) else {
+            if let current = navigationProvider,
+               (current as AnyObject) !== liveAttachedNavigationSource {
+                return CWL("蓝牙图片：本会话未发布蓝牙导航能力，保留独立绑定；不会自动发送。")
+            }
+            return CWL("蓝牙图片：已授权，但未提供受支持的导航控制模块；通道保持禁用，不会发送。")
+        }
         if liveNavigationAttachSkipped {
             return CWL("蓝牙图片：已有独立导航绑定，本页未覆盖；不会自动发送。")
         }
@@ -1886,6 +1925,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if !(provider is NiuBLEAuthorizedNavigationAckSource) {
             return CWL("蓝牙图片：通道已就绪，但适配器未提供 ACK 解析能力；图片测试不可用。")
+        }
+        if (provider.protocolVersion == 10 || provider.protocolVersion == 20),
+           !(provider is NiuBLEAuthorizedNavigationRetransmitAckSource) {
+            return CWL("蓝牙图片：通道已就绪，但适配器未提供独立重传确认解析；不会发送。")
         }
         return CWL("蓝牙图片：通道与 ACK 已就绪；仍需手动发送。")
     }
@@ -1907,7 +1950,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return CWL("等待第 \(nextAttempt) 次重试（有界退避）；断开或停止会立即作废。")
         case .authorized(let attempts, let capabilities):
             if capabilities.isEmpty {
-                return CWL("已通过车辆认证（第 \(attempts) 次尝试），但该适配器未提供 Wi-Fi 投影状态或蓝牙导航图片能力。仅授权成功：不会发送导航，也不会读取或显示地址。")
+                return CWL("已通过车辆认证（第 \(attempts) 次尝试），但当前没有可用的 Wi-Fi 投影状态或受保护的导航控制模块。仅授权成功：蓝牙图片保持禁用，不会发送导航，也不会读取或显示地址。")
             }
             return CWL("已授权（第 \(attempts) 次尝试）。能力：\(capabilities.title)。地址与图片仍需各自校验，授权不代表仪表已显示成功。")
         case .denied(let attempt):
@@ -4012,8 +4055,36 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               navigationProvider === provider,
               isNavigationProviderLive(provider) else { return }
         provider.receiveNavigationNotification(data)
+        guard isNavigationProviderLive(provider) else {
+            invalidateRejectedLiveNavigationProvider(provider)
+            return
+        }
         handleSampleWriteNotification(data, from: provider)
         handleIntegrationNotification(data, from: provider)
+    }
+
+    /// A module-invalidated live provider stops any active transfer and is
+    /// detached without touching an independently injected foreign provider.
+    private func invalidateRejectedLiveNavigationProvider(
+        _ provider: NiuBLEAuthorizedNavigationProvider
+    ) {
+        guard let source = liveAttachedNavigationSource,
+              (source as AnyObject) === (provider as AnyObject),
+              let current = navigationProvider,
+              (current as AnyObject) === (provider as AnyObject) else { return }
+        if authorizedIntegration.isTransferActive {
+            stopImageTransfer()
+        }
+        if sampleWriteSender != nil {
+            cancelSampleWriteTest(detail: CWL("导航控制回复无效，已停止后续写入。"))
+        }
+        if let handoffProvider = kqiNavigationHandoff.provider,
+           (handoffProvider as AnyObject) === (provider as AnyObject) {
+            kqiNavigationHandoff.invalidate()
+        }
+        attachAuthorizedNavigationProvider(nil)
+        liveAttachedNavigationSource = nil
+        liveNavigationAttachSkipped = false
     }
 
     /// Only a verified, session-bound ACK supplied by an opt-in provider may reach
@@ -4322,7 +4393,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
         resetNotificationState(disable: true)
+        kqiNavigationHandoff.invalidate()
         navigationProvider = nil
+        liveAttachedNavigationSource = nil
+        liveNavigationAttachSkipped = false
         roleResolution = .notChecked
         connectingPeripheral?.delegate = nil
         connectedPeripheral?.delegate = nil
@@ -4704,6 +4778,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func suspendForBackground() {
         stopScan()
         resetNotificationState(disable: true)
+        kqiNavigationHandoff.invalidate()
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -4725,7 +4800,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveSessionTickWorkItem?.cancel()
         liveSessionTickWorkItem = nil
         liveSessionController.dispose()
+        kqiNavigationHandoff.invalidate()
         liveAttachedNavigationSource = nil
+        liveNavigationAttachSkipped = false
         liveOwnedProjectionSource = nil
         liveValidatedAddress = nil
         lastAppliedLiveSessionState = .cancelled
@@ -5678,7 +5755,7 @@ final class NiuKqiLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
             credentials: credentials,
             controller: controller,
             authorizedCapabilityResolver: { [weak controller] context in
-                controller?.kqiAuthorizedCapabilityResolver?(context)
+                controller?.kqiAuthorizedCapabilities(for: context)
             }
         )
     }

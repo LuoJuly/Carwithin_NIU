@@ -590,9 +590,13 @@ protocol NiuBLEProjectionNavigationChannel: AnyObject {
                               completion: @escaping (Result<Void, Error>) -> Void)
     /// Best-effort cancellation of a queued or stalled write after failure.
     func cancelPendingNavigationWrite()
+    /// Optional control-stage gate owned by the authorized navigation provider.
+    /// No default gate: providers without controls keep the existing behavior.
+    var navigationControlGate: NiuBLEProjectionNavigationControlGate? { get }
 }
 
 extension NiuBLEProjectionNavigationChannel {
+    var navigationControlGate: NiuBLEProjectionNavigationControlGate? { nil }
     /// Mixed legacy writes are opt-in and require the characteristic to advertise
     /// `.writeWithoutResponse`. A channel that does not override this keeps the
     /// fully acknowledged path.
@@ -713,6 +717,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     }
 
     private let channel: NiuBLEProjectionNavigationChannel
+    private let controlGate: NiuBLEProjectionNavigationControlGate?
     private let boundGeneration: UInt32
     private let boundMaximumWriteLength: Int
     private let boundMaximumWriteLengthWithoutResponse: Int
@@ -746,6 +751,10 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         self.timeout = timeout
         self.maximumQueuedFrames = maximumQueuedFrames
         self.clock = now
+        self.controlGate = channel.navigationControlGate
+        self.controlGate?.setNavigationControlGateChangeHandler { [weak self] in
+            self?.navigationControlGateChanged()
+        }
     }
 
     var sessionToken: UInt32 { boundGeneration }
@@ -1128,6 +1137,32 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         channel.cancelPendingNavigationWrite()
     }
 
+    /// A control reply may unblock queued metadata/data, or invalidate the gate.
+    /// A stale late callback after invalidation cannot revive the transport.
+    private func navigationControlGateChanged() {
+        var shouldCancel = false
+        lock.lock()
+        if let controlGate, controlGate.isNavigationControlGateInvalidated {
+            switch currentState {
+            case .idle, .writing:
+                failLocked(.staleConnection)
+                shouldCancel = true
+            case .failed, .closed:
+                break
+            }
+            lock.unlock()
+            if shouldCancel {
+                cancelPendingChannelWrite()
+            }
+            return
+        }
+        let canStart = !writeInFlight
+        lock.unlock()
+        if canStart {
+            startNextWrite()
+        }
+    }
+
     private func startNextWrite() {
         var pending: PendingFrame?
         var token: UInt64 = 0
@@ -1142,6 +1177,18 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             return
         case .idle, .writing:
             break
+        }
+        if let controlGate {
+            if controlGate.isNavigationControlGateInvalidated {
+                failLocked(.staleConnection)
+                lock.unlock()
+                cancelPendingChannelWrite()
+                return
+            }
+            if !controlGate.allowsNavigationMessage(pendingFrames[0].message) {
+                lock.unlock()
+                return
+            }
         }
         guard channel.isReady, channel.connectionGeneration == boundGeneration else {
             failLocked(.staleConnection)
@@ -5556,6 +5603,459 @@ public final class NiuLiveVehicleSessionController {
         }
         tornDownSessionIdentities.insert(identity)
         (session as? NiuLiveVehicleAdapterSessionCleanup)?.endLiveSession()
+    }
+}
+
+// MARK: - Authorized navigation provider and legacy control-module handoff
+//
+// Trusted host injection point for the optional SDK module factory lives on
+// NiuBluetoothViewController (`kqiNavigationControlModuleFactory`). There is no
+// default module and no default navigation provider. The built-in Kqi factory
+// offers the exact post-grant connection context only after a verified grant;
+// without a bound module the session stays authorization-only.
+
+/// Explicitly injected, already-authorized navigation provider. There is no
+/// default implementation in this app; it must describe the live peer/epoch and
+/// encode only semantic navigation messages.
+protocol NiuBLEAuthorizedNavigationProvider: AnyObject {
+    var isReady: Bool { get }
+    var peerUUID: UUID { get }
+    var connectionEpoch: Int { get }
+    var protocolVersion: Int { get }
+    var mtu: Int { get }
+    func encodeNavigationMessage(_ message: NiuBLEProjectionMessage) throws -> Data
+    func receiveNavigationNotification(_ data: Data)
+}
+
+/// Optional, opt-in provider capability. Only a provider that explicitly checks
+/// its own framing may turn a verified RX data field into a semantic ACK; this
+/// app never parses arbitrary notifications itself, and a provider without this
+/// capability never produces a business ACK.
+protocol NiuBLEAuthorizedNavigationAckSource: AnyObject {
+    func parseNavigationAcknowledgement(_ data: Data,
+                                        sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement?
+}
+
+/// Optional, opt-in legacy v10/v20 selective-retransmit capability. A provider
+/// opts in only when it can verify a 20-byte command-05 acknowledgement with the
+/// matching echo and all 14 trailing bytes zero. This is distinct from the
+/// normal command-04 group acknowledgement and never falls back to it.
+protocol NiuBLEAuthorizedNavigationRetransmitAckSource: AnyObject {
+    func parseNavigationRetransmitAcknowledgement(
+        _ data: Data,
+        sessionToken: UInt32
+    ) -> NiuBLEProjectionChunkAcknowledgement?
+}
+
+/// Optional, opt-in navigation-field capability. The provider owns the family,
+/// the compact/full capability and the only authorized field encoder. The app
+/// supplies validated semantic fields and never builds raw commands.
+protocol NiuBLEAuthorizedNavigationFieldSource: AnyObject {
+    var navigationFamily: NiuNavigationFamily { get }
+    var navigationCapability: NiuNavigationCapability { get }
+    func submitNavigationFields(_ fields: [String: String]) throws
+}
+
+/// Optional target-id source for providers whose channel validates legacy 05
+/// framing. The target is always the module's authorized value, never guessed.
+protocol NiuBLEAuthorizedNavigationTargetSource: AnyObject {
+    var navigationTargetID: Int { get }
+}
+
+/// Optional trusted typed SDK navigation control module for one exact live
+/// connection. It owns the authorized target id, the live binding facts
+/// (including the real negotiated MTU), and the protected legacy v10/v20
+/// transferStart/metadata payload codec. It never exposes raw writes or grants
+/// authorization. There is deliberately no default implementation.
+protocol NiuBLEAuthorizedNavigationModule: AnyObject {
+    var peerUUID: UUID { get }
+    var connectionGeneration: UInt64 { get }
+    var protocolVersion: Int { get }
+    var mtu: Int { get }
+    var isReady: Bool { get }
+    /// Authorized one-byte legacy navigation target id (0...255).
+    var targetID: Int { get }
+    /// Protect exactly one 16-byte legacy control payload with the module's
+    /// authorized session block. Returning nil or throwing fails closed.
+    func protectNavigationControlPayload(_ payload: Data) throws -> Data?
+    /// Unprotect exactly one 16-byte legacy control reply block. Returning nil
+    /// or throwing fails closed.
+    func unprotectNavigationControlReplyPayload(_ protected: Data) throws -> Data?
+}
+
+/// Optional cleanup hook called exactly once when a bound module is invalidated,
+/// replaced, rejected for a wrong context, or the authorized session ends.
+protocol NiuBLEAuthorizedNavigationModuleCleanup: AnyObject {
+    func endAuthorizedNavigationModule()
+}
+
+enum NiuBLEAuthorizedNavigationModuleError: Error, Equatable, CustomStringConvertible {
+    case bindingInvalid
+    case invalidState
+    case invalidFrame
+    case invalidMessage
+
+    var description: String {
+        switch self {
+        case .bindingInvalid: return "authorized navigation module binding is not live"
+        case .invalidState: return "authorized navigation control sequence is invalid"
+        case .invalidFrame: return "authorized navigation frame is invalid"
+        case .invalidMessage: return "semantic message is not supported by the legacy image adapter"
+        }
+    }
+}
+
+/// Control-stage gate consulted by the existing navigation transport before a
+/// wire write starts. Encoded data stays queued until the module confirms start
+/// and info; there is no bypass and no default gate.
+protocol NiuBLEProjectionNavigationControlGate: AnyObject {
+    var isNavigationControlGateInvalidated: Bool { get }
+    func allowsNavigationMessage(_ message: NiuBLEProjectionMessage) -> Bool
+    func setNavigationControlGateChangeHandler(_ handler: (() -> Void)?)
+}
+
+/// Concrete legacy v10/v20 wrapper around one ready authorized module. It owns
+/// the protected control framing/sequencing via existing helpers, reuses
+/// NiuBLEImageFrame legacy chunk encoding, parses strict legacy 04 and 05
+/// replies separately, and never writes image data before start+info confirm.
+final class NiuBLEAuthorizedNavigationModuleProvider:
+    NiuBLEAuthorizedNavigationProvider,
+    NiuBLEAuthorizedNavigationAckSource,
+    NiuBLEAuthorizedNavigationRetransmitAckSource,
+    NiuBLEAuthorizedNavigationTargetSource,
+    NiuBLEProjectionNavigationControlGate {
+
+    enum ControlState: Equatable {
+        case idle
+        case awaitingStart
+        case awaitingInfo
+        case ready
+        case invalidated
+    }
+
+    private let context: NiuLiveVehicleConnectionContext
+    private let module: NiuBLEAuthorizedNavigationModule
+    private(set) var controlState: ControlState = .idle
+    private var activeDescriptor: NiuBLEProjectionTransferDescriptor?
+    private var invalidated = false
+    private var moduleCleanedUp = false
+    private var gateChangeHandler: (() -> Void)?
+
+    init(context: NiuLiveVehicleConnectionContext,
+         module: NiuBLEAuthorizedNavigationModule) {
+        self.context = context
+        self.module = module
+        guard Self.bindingMatches(context: context, module: module) else {
+            invalidated = true
+            controlState = .invalidated
+            cleanupModuleIfNeeded()
+            return
+        }
+    }
+
+    var isBound: Bool {
+        !invalidated && controlState != .invalidated
+            && Self.bindingMatches(context: context, module: module)
+    }
+
+    var isReady: Bool { isBound }
+    var peerUUID: UUID { module.peerUUID }
+    var connectionEpoch: Int { Int(truncatingIfNeeded: module.connectionGeneration) }
+    var protocolVersion: Int { module.protocolVersion }
+    var mtu: Int { module.mtu }
+    var navigationTargetID: Int { module.targetID }
+
+    var isNavigationControlGateInvalidated: Bool {
+        invalidated || controlState == .invalidated
+            || !Self.bindingMatches(context: context, module: module)
+    }
+
+    func setNavigationControlGateChangeHandler(_ handler: (() -> Void)?) {
+        gateChangeHandler = handler
+    }
+
+    func allowsNavigationMessage(_ message: NiuBLEProjectionMessage) -> Bool {
+        guard isReady else { return false }
+        switch message {
+        case .transferStart:
+            return controlState == .idle || controlState == .awaitingStart
+        case .metadata:
+            return controlState == .awaitingInfo
+        case .dataChunk, .confirmRequest:
+            return controlState == .ready
+        }
+    }
+
+    func encodeNavigationMessage(_ message: NiuBLEProjectionMessage) throws -> Data {
+        guard isReady else {
+            invalidate()
+            throw NiuBLEAuthorizedNavigationModuleError.bindingInvalid
+        }
+        switch message {
+        case .transferStart(let descriptor):
+            guard controlState == .idle || controlState == .ready else {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidState
+            }
+            guard let checksum = UInt16(exactly: descriptor.checksumValue),
+                  let frame = NiuBLEImageFrame.legacyStart(
+                      version: module.protocolVersion,
+                      target: module.targetID,
+                      chunkCount: Int(descriptor.chunkCount),
+                      checksum: checksum,
+                      protect: { [module = self.module] payload in
+                          try module.protectNavigationControlPayload(payload)
+                      }) else {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
+            }
+            activeDescriptor = descriptor
+            controlState = .awaitingStart
+            return frame
+
+        case .metadata(let metadata):
+            guard let descriptor = activeDescriptor,
+                  metadata == descriptor.metadata,
+                  controlState == .awaitingStart || controlState == .awaitingInfo else {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidState
+            }
+            guard let frame = NiuBLEImageFrame.legacyInfo(
+                version: module.protocolVersion,
+                target: module.targetID,
+                width: Int(metadata.width),
+                height: Int(metadata.height),
+                jpegLength: Int(metadata.byteLength),
+                protect: { [module = self.module] payload in
+                    try module.protectNavigationControlPayload(payload)
+                }) else {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
+            }
+            return frame
+
+        case .dataChunk(let index, let payload):
+            guard let descriptor = activeDescriptor,
+                  controlState == .awaitingStart
+                    || controlState == .awaitingInfo
+                    || controlState == .ready,
+                  Int(index) < Int(descriptor.chunkCount),
+                  !payload.isEmpty,
+                  payload.count <= descriptor.payloadBudget,
+                  let frame = NiuBLEImageFrame.chunk(
+                      version: module.protocolVersion,
+                      target: module.targetID,
+                      index: Int(index),
+                      retransmit: false,
+                      payload: payload) else {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
+            }
+            return frame
+
+        case .confirmRequest:
+            throw NiuBLEAuthorizedNavigationModuleError.invalidMessage
+        }
+    }
+
+    func receiveNavigationNotification(_ data: Data) {
+        guard isReady else { return }
+        switch controlState {
+        case .awaitingStart:
+            handleLegacyControlReply(data, expectedChild: 0x01)
+        case .awaitingInfo:
+            handleLegacyControlReply(data, expectedChild: 0x02)
+        case .idle, .ready, .invalidated:
+            return
+        }
+    }
+
+    func parseNavigationAcknowledgement(_ data: Data,
+                                        sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement? {
+        guard isReady,
+              controlState == .ready,
+              UInt32(truncatingIfNeeded: context.connectionGeneration) == sessionToken else {
+            return nil
+        }
+        let bytes = [UInt8](data)
+        guard bytes.count == 20, bytes[0] == 0x04 else { return nil }
+        let echoed = Self.bigEndianUInt32(bytes, offset: 1)
+        guard let index = UInt16(exactly: echoed) else { return nil }
+        guard case .chunk(let decodedIndex, _) = NiuBLEImageFrame.reply(
+            version: module.protocolVersion,
+            target: module.targetID,
+            frame: data,
+            expectedSubtype: 0x04,
+            expectedIndex: Int(index)),
+            decodedIndex == Int(index) else {
+            return nil
+        }
+        let inner = Data(bytes[1..<19])
+        guard let decoded = try? NiuBLEProjectionInnerAckCodec.decode(
+            inner,
+            expectedEchoedIndex: UInt32(index),
+            group: 0...index) else {
+            return nil
+        }
+        return decoded.semanticAcknowledgement(sessionToken: sessionToken,
+                                               confirmedThroughIndex: index)
+    }
+
+    func parseNavigationRetransmitAcknowledgement(
+        _ data: Data,
+        sessionToken: UInt32
+    ) -> NiuBLEProjectionChunkAcknowledgement? {
+        guard isReady,
+              controlState == .ready,
+              UInt32(truncatingIfNeeded: context.connectionGeneration) == sessionToken else {
+            return nil
+        }
+        let bytes = [UInt8](data)
+        guard bytes.count == 20, bytes[0] == 0x05 else { return nil }
+        let echoed = Self.bigEndianUInt32(bytes, offset: 1)
+        guard let index = UInt16(exactly: echoed) else { return nil }
+        guard case .retransmit(let decodedIndex) = NiuBLEImageFrame.reply(
+            version: module.protocolVersion,
+            target: module.targetID,
+            frame: data,
+            expectedSubtype: 0x05,
+            expectedIndex: Int(index)),
+            decodedIndex == Int(index) else {
+            return nil
+        }
+        return NiuBLEProjectionChunkAcknowledgement(sessionToken: sessionToken,
+                                                    index: index)
+    }
+
+    /// Idempotent invalidation: stop accepting notifications/ACKs, close the
+    /// gate, and call the optional module cleanup exactly once.
+    func invalidate() {
+        guard !invalidated else { return }
+        invalidated = true
+        controlState = .invalidated
+        activeDescriptor = nil
+        cleanupModuleIfNeeded()
+        let handler = gateChangeHandler
+        gateChangeHandler = nil
+        handler?()
+    }
+
+    private func handleLegacyControlReply(_ data: Data, expectedChild: Int) {
+        let bytes = [UInt8](data)
+        let looksLikeControl = bytes.count >= 2 && bytes[0] == 0x01 && bytes[1] == 0x8D
+        guard looksLikeControl else { return }
+        guard let accepted = NiuBLEImageFrame.legacyControlReply(
+            version: module.protocolVersion,
+            target: module.targetID,
+            expectedChild: expectedChild,
+            frame: data,
+            unprotect: { [module = self.module] protected in
+                try module.unprotectNavigationControlReplyPayload(protected)
+            }),
+            accepted == .accepted else {
+            invalidate()
+            return
+        }
+        switch expectedChild {
+        case 0x01:
+            controlState = .awaitingInfo
+        case 0x02:
+            controlState = .ready
+        default:
+            invalidate()
+            return
+        }
+        gateChangeHandler?()
+    }
+
+    private func cleanupModuleIfNeeded() {
+        guard !moduleCleanedUp else { return }
+        moduleCleanedUp = true
+        (module as? NiuBLEAuthorizedNavigationModuleCleanup)?.endAuthorizedNavigationModule()
+    }
+
+    private static func bindingMatches(context: NiuLiveVehicleConnectionContext,
+                                       module: NiuBLEAuthorizedNavigationModule) -> Bool {
+        guard module.isReady,
+              context.connectionGeneration > 0,
+              context.protocolVersion == 10 || context.protocolVersion == 20,
+              module.peerUUID == context.peerIdentifier,
+              module.connectionGeneration == context.connectionGeneration,
+              module.protocolVersion == context.protocolVersion,
+              (23...517).contains(module.mtu),
+              (0...255).contains(module.targetID) else {
+            return false
+        }
+        return true
+    }
+
+    private static func bigEndianUInt32(_ bytes: [UInt8], offset: Int) -> UInt32 {
+        (UInt32(bytes[offset]) << 24)
+            | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8)
+            | UInt32(bytes[offset + 3])
+    }
+}
+
+/// Small testable post-grant binding for the built-in Kqi authorized capability
+/// resolver. An independently supplied resolver or foreign provider remains
+/// authoritative; otherwise only the exact validated context is offered to the
+/// optional module factory. Stale contexts/providers are invalidated exactly once.
+final class NiuBLEAuthorizedNavigationHandoff {
+    typealias Resolver = (NiuLiveVehicleConnectionContext) -> NiuLiveVehicleAuthorizedCapabilities?
+    typealias ModuleFactory = (NiuLiveVehicleConnectionContext) -> NiuBLEAuthorizedNavigationModule?
+
+    private(set) var provider: NiuBLEAuthorizedNavigationModuleProvider?
+    private(set) var boundContext: NiuLiveVehicleConnectionContext?
+    private var invalidationToken: UInt64 = 0
+
+    func resolve(context: NiuLiveVehicleConnectionContext,
+                 independentlySuppliedResolver: Resolver? = nil,
+                 moduleFactory: ModuleFactory? = nil,
+                 hostBindingIsCurrent: () -> Bool = { true },
+                 hasForeignNavigationProvider: () -> Bool = { false })
+        -> NiuLiveVehicleAuthorizedCapabilities? {
+        if let independentlySuppliedResolver {
+            invalidate()
+            return independentlySuppliedResolver(context)
+        }
+        if let provider, boundContext == context, provider.isBound {
+            return NiuLiveVehicleAuthorizedCapabilities(
+                capabilities: .bluetoothNavigation,
+                bluetoothNavigationSource: provider)
+        }
+        invalidate()
+        let token = invalidationToken
+        guard hostBindingIsCurrent(),
+              !hasForeignNavigationProvider(),
+              context.connectionGeneration > 0,
+              context.protocolVersion == 10 || context.protocolVersion == 20,
+              let moduleFactory else {
+            return nil
+        }
+        guard let module = moduleFactory(context) else { return nil }
+        guard token == invalidationToken,
+              hostBindingIsCurrent(),
+              !hasForeignNavigationProvider() else {
+            (module as? NiuBLEAuthorizedNavigationModuleCleanup)?
+                .endAuthorizedNavigationModule()
+            return nil
+        }
+        let candidate = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                module: module)
+        guard candidate.isBound else {
+            candidate.invalidate()
+            return nil
+        }
+        provider = candidate
+        boundContext = context
+        return NiuLiveVehicleAuthorizedCapabilities(
+            capabilities: .bluetoothNavigation,
+            bluetoothNavigationSource: candidate)
+    }
+
+    /// Idempotent: clears the bound provider and invalidates the module once.
+    func invalidate() {
+        invalidationToken &+= 1
+        let previous = provider
+        provider = nil
+        boundContext = nil
+        previous?.invalidate()
     }
 }
 
