@@ -339,7 +339,13 @@ internal data class NiuSettings(
     }
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
-        val transport = when (packetFormat) {
+        // Wi-Fi Direct (P2P) 按 NX 风速 Pro 官方抓包适配：时间戳＋倒计数＋CRC16。
+        val format = if (connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P) {
+            NiuPacketFormat.TIMESTAMP_COUNTDOWN
+        } else {
+            packetFormat
+        }
+        val transport = when (format) {
             NiuPacketFormat.TIMESTAMP -> StreamProfile.Transport.NIU_NX2025_TCP
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP
             NiuPacketFormat.COUNTDOWN -> StreamProfile.Transport.NIU_TCP
@@ -372,6 +378,8 @@ internal data class NiuSettings(
         fun defaultFor(model: InstrumentModel): NiuSettings {
             val profile = requireNotNull(model.profile) { "小牛设置需要仪表预设" }
             val u3Reference = model in niuNewSessionModels
+            // NX 风速 Pro：官方抓包用时间戳＋倒计数＋CRC16、只发 05 07 启动包。
+            val nxProReference = model == InstrumentModel.NIU_OS_FIVE
             return NiuSettings(
                 width = profile.width(),
                 height = profile.height(),
@@ -387,8 +395,12 @@ internal data class NiuSettings(
                 refreshAfterMotion = true,
                 checksum = true,
                 spsLevel = 0,
-                packetFormat = if (u3Reference) NiuPacketFormat.TIMESTAMP_COUNTDOWN else NiuPacketFormat.COUNTDOWN,
-                strictNavigation = u3Reference,
+                packetFormat = if (u3Reference || nxProReference) {
+                    NiuPacketFormat.TIMESTAMP_COUNTDOWN
+                } else {
+                    NiuPacketFormat.COUNTDOWN
+                },
+                strictNavigation = u3Reference || nxProReference,
                 heartbeatEnabled = true,
                 heartbeatIntervalSeconds = if (u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (u3Reference) 10 else 0,
