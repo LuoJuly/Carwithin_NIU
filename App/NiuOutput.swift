@@ -589,16 +589,27 @@ final class NiuOutput: @unchecked Sendable {
         /// 关键帧和静止画面补帧都由独立设置决定，默认 1 秒。
         private var keyframeInterval: TimeInterval { TimeInterval(settings.keyframeInterval.rawValue) }
         private var keepAlive: TimeInterval { keyframeInterval }
-        /// Android 标准预设优先 High@3.1；超出 Level 3.1 或使用 iOS 车型预设时交给 AutoLevel。
+        /// Android 标准预设优先按帧率选择 Level：≤27fps 用 High@2.2，
+        /// >27fps 用 High@3.0；超出对应等级上限时才交给 AutoLevel。
+        ///
+        /// 依据：官方 App 抓包（192.168.1.2 → 192.168.1.1:11119）的 SPS
+        /// `67 64 00 1E ...`，profile_idc=0x64(High)、level_idc=0x1E(3.0)，
+        /// 与仪表资料“≤27fps 用 2.2、>27fps 用 3.0”一致。
         private var encoderProfileLevel: CFString {
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             let width = settings.resolution.width, height = settings.resolution.height
             let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
             let macroblocksPerSecond = macroblocks * settings.effectiveFrameRate
+            if settings.effectiveFrameRate <= 27 {
+                guard macroblocks <= 1620, macroblocksPerSecond <= 40_500 else {
+                    return kVTProfileLevel_H264_High_AutoLevel
+                }
+                return kVTProfileLevel_H264_High_2_2
+            }
             guard macroblocks <= 3600, macroblocksPerSecond <= 108_000 else {
                 return kVTProfileLevel_H264_High_AutoLevel
             }
-            return kVTProfileLevel_H264_High_3_1
+            return kVTProfileLevel_H264_High_3_0
         }
 
         func append(_ data: Data, keyframe: Bool) {
