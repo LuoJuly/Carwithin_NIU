@@ -12,7 +12,9 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 新版「检查更新」与「版本记录」仅显示本仓库发布的 Android 版本。缺少更新清单时，可在发布页手动下载。反馈请提交至 [Issues](https://github.com/LuoJuly/Carwithin_NIU/issues)。
 
-本次测试包同步了 [CarWithin 1.1.4 的 Android 改动](https://github.com/xmz28/CarWithin/commit/765cde25b36285bc39e7e43814577b7bcf2a7ee5)，包括音频恢复、视频解码、九号重连和春风 800MT-X 竖屏画面调整。
+主分支已同步 [CarWithin Android 1.1.5（构建 11）](https://github.com/xmz28/CarWithin/commit/ece8497) 的无极 SR250GT 二代 Pro 七寸、张雪 500RR 25／26 款实验档及断线恢复改动。上面的下载链接仍指向已发布的小牛版。
+
+NX 风速 Pro 2026 五寸预设默认使用 Wi-Fi 直连。选中仪表后，应用读取组主地址并等待导航启动确认。直连时固定使用时间戳＋倒计数和 CRC16，手机只接收心跳。已有用户可在连接设置里切换到直连。
 
 ## 开始使用
 

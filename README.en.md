@@ -45,7 +45,7 @@ These options are available in the latest Actions builds. Park first and confirm
 | Model | Suggested video area | Output |
 | --- | --- | --- |
 | NXT Hyper 2024 · 5-inch (U MAX retrofit) | 800×260, iPhone Wi-Fi video confirmed on a real vehicle | 60 FPS, 6 Mbps, countdown (defaults, not measured) |
-| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS, 6 Mbps, countdown |
+| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS, 6 Mbps, Wi-Fi Direct, timestamp and countdown, CRC16 |
 | NXT Master 2025 · 5-inch | 800×336, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
 | U3 series 2026 · 4.3-inch | 480×192, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
 
@@ -77,7 +77,7 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-**NX Wind Pro 5-inch** owners can start with 800×480, countdown packets, zero checksum and a 48 px top margin. Use 3.0 to reproduce the earlier 60 FPS SPS declaration. On iOS, enter 720×432 or 640×384 manually if needed.
+Select **NX Wind Pro 2026** in the vehicle presets. Changing the resolution to 800×480 alone leaves the selected vehicle unchanged. In Wi-Fi Direct mode the app waits for navigation confirmation and listens for dashboard heartbeats without sending its own. Keep the H.264 level on Auto. If Android has a different connection mode saved for this model, select Wi-Fi Direct in connection settings.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 
