@@ -20,7 +20,7 @@ internal data class NiuLiveConnectionContext(
             "protocolVersion=$protocolVersion)"
 }
 
-private fun NiuLiveConnectionContext.sameAs(other: NiuLiveConnectionContext): Boolean =
+internal fun NiuLiveConnectionContext.sameAs(other: NiuLiveConnectionContext): Boolean =
     generation == other.generation &&
         protocolVersion == other.protocolVersion &&
         peer.equals(other.peer, ignoreCase = true)
@@ -30,6 +30,10 @@ internal data class NiuAuthorizedSdkCapabilities(
     val projection: NiuAuthorizedProjectionEventSource? = null,
     val imageTransport: NiuAuthorizedImageTransport? = null,
     val navigationAdapter: NiuAuthorizedNavigationAdapter? = null,
+    /** Shown in the live authorized status when [imageTransport] is intentionally absent. */
+    val imageUnavailableReason: String? = null,
+    /** True when another session already owns the image slot and must not be replaced. */
+    val imageBlocked: Boolean = false,
 )
 
 internal interface NiuAuthorizedSdkSession : NiuVehicleAuthProvider {
@@ -142,6 +146,7 @@ internal class NiuLiveAuthorizationHost(
     private var projectionState = NiuLiveCapabilityState.NOT_APPLICABLE
     private var imageState = NiuLiveCapabilityState.NOT_APPLICABLE
     private var navigationState = NiuLiveCapabilityState.NOT_APPLICABLE
+    private var imageUnavailableReason: String? = null
 
     val state: NiuLiveAuthorizationState get() = currentState
 
@@ -458,6 +463,9 @@ internal class NiuLiveAuthorizationHost(
     }
 
     private fun authorizedReason(): String {
+        if (imageState != NiuLiveCapabilityState.BOUND) {
+            imageUnavailableReason?.let { return it }
+        }
         val missing = buildList {
             if (projectionState != NiuLiveCapabilityState.BOUND) add("投影")
             if (imageState != NiuLiveCapabilityState.BOUND) add("蓝牙图片")
@@ -497,14 +505,25 @@ internal class NiuLiveAuthorizationHost(
         }
 
         val image = capabilities.imageTransport
+        imageUnavailableReason = capabilities.imageUnavailableReason
         imageState = when {
+            image == null && capabilities.imageBlocked -> NiuLiveCapabilityState.BLOCKED
             image == null -> NiuLiveCapabilityState.MISSING
-            !imageCandidateMatches(image, bound) -> NiuLiveCapabilityState.FAILED
-            !NiuAuthorizedIntegration.attachImageTransportIfEmpty(image) ->
+            !imageCandidateMatches(image, bound) -> {
+                runCatching { image.stop() }
+                NiuLiveCapabilityState.FAILED
+            }
+            !NiuAuthorizedIntegration.attachImageTransportIfEmpty(image) -> {
+                // A failed attach never takes ownership of the existing or candidate adapter.
+                if (NiuAuthorizedIntegration.boundImageTransport() !== image) {
+                    runCatching { image.stop() }
+                }
                 NiuLiveCapabilityState.BLOCKED
+            }
             else -> {
                 ownedImage = image
                 if (imageBoundValid(image, bound)) {
+                    imageUnavailableReason = null
                     NiuLiveCapabilityState.BOUND
                 } else {
                     releaseImage()
@@ -637,8 +656,10 @@ internal class NiuLiveAuthorizationHost(
     private fun releaseImage() {
         ownedImage?.let {
             runCatching { NiuAuthorizedIntegration.detachImageTransport(it) }
+            runCatching { it.stop() }
         }
         ownedImage = null
+        imageUnavailableReason = null
     }
 
     private fun releaseNavigation() {
@@ -657,6 +678,7 @@ internal class NiuLiveAuthorizationHost(
         projectionState = NiuLiveCapabilityState.NOT_APPLICABLE
         imageState = NiuLiveCapabilityState.NOT_APPLICABLE
         navigationState = NiuLiveCapabilityState.NOT_APPLICABLE
+        imageUnavailableReason = null
     }
 
     private fun liveMatches(): Boolean {

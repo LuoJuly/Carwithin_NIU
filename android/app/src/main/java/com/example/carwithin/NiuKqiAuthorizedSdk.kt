@@ -53,7 +53,9 @@ internal object NiuKqiCredentialVault {
  * It is invoked only after the Kqi handshake succeeded, with the exact live connection
  * context. Implementations must return capability objects already bound to that context
  * (using the existing semantic interfaces); they must never fabricate a provider or expose
- * the raw GATT link. The default returns no capabilities.
+ * the raw GATT link. The default returns no capabilities. The app BLE screen installs
+ * [NiuKqiImageHandoff] here; future protected-control SDKs inject their provider through
+ * [NiuKqiImageProviderHook].
  */
 internal fun interface NiuKqiCapabilityProvider {
     fun capabilitiesFor(context: NiuLiveConnectionContext): NiuAuthorizedSdkCapabilities

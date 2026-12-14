@@ -69,14 +69,18 @@ internal fun NiuBleSection(
     val liveHost = remember {
         NiuLiveAuthorizationHost(dispatch = { block -> liveMain.post(block) })
     }
-    val kqiFactory = remember(controller) {
-        NiuKqiAuthorizedSdkFactory(object : NiuKqiAuthHost {
-            override fun authenticate(
-                credentials: NiuKqiCredentials,
-                generation: Long,
-                callback: (NiuKqiAuthResult) -> Unit,
-            ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
-        })
+    val imageHandoff = remember(controller) { NiuKqiImageHandoff(controller) }
+    val kqiFactory = remember(controller, imageHandoff) {
+        NiuKqiAuthorizedSdkFactory(
+            host = object : NiuKqiAuthHost {
+                override fun authenticate(
+                    credentials: NiuKqiCredentials,
+                    generation: Long,
+                    callback: (NiuKqiAuthResult) -> Unit,
+                ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
+            },
+            capabilityProvider = imageHandoff,
+        )
     }
     DisposableEffect(kqiFactory) {
         // A foreign factory, if one was installed first, keeps ownership.
@@ -163,6 +167,7 @@ internal fun NiuBleSection(
             if (event == Lifecycle.Event.ON_STOP) {
                 pendingPermission = null
                 liveHost.stop()
+                imageHandoff.stop()
                 controller.onBackground()
             }
         }
@@ -174,7 +179,7 @@ internal fun NiuBleSection(
     }
 
     val latestOnLog by rememberUpdatedState(onLog)
-    DisposableEffect(liveHost, controller) {
+    DisposableEffect(liveHost, controller, imageHandoff) {
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
             liveAuthState = next
@@ -194,9 +199,11 @@ internal fun NiuBleSection(
             } else {
                 controller.clearLiveAuthorizationBinding()
             }
+            imageHandoff.onLiveState(next)
         }
         onDispose {
             liveHost.onStateChanged = null
+            imageHandoff.stop()
             liveHost.dispose()
             controller.clearLiveAuthorizationBinding()
         }
