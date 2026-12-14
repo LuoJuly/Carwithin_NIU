@@ -11,10 +11,9 @@ import java.security.MessageDigest
  * Read-only NIU cloud calls needed to obtain a vehicle's BLE credentials.
  *
  * Ported from the MIT-licensed `BaesTheorem/niu-kqi` project (`niu_cloud.py`).
- * The official app logs in with `md5(password)` and then reads
- * `v5/ble/bleinfo?sn=` (bound vehicles) or `v5/device/bluetooth_secret?mac=`
- * (kick scooters). Every reply is `{status, desc, data}`; `status != 0` is an
- * error.
+ * Login sends `md5(password)` and then reads `v5/ble/bleinfo?sn=` (bound
+ * vehicles) or `v5/device/bluetooth_secret?mac=` (kick scooters). Every reply
+ * is `{status, desc, data}`; `status != 0` is an error.
  *
  * Design rules kept from the reference implementation:
  *  - only the account owner's own vehicle is queried;
@@ -47,7 +46,7 @@ internal object NiuKqiCloud {
     private const val TIMEOUT_MILLIS = 15_000
     private val APP_IDS = listOf("niu_8xt1afu6", "niu_ktdrr960")
 
-    /** `md5(password)` is what the official app sends; callers must clear the plaintext afterwards. */
+    /** Login sends `md5(password)`; callers must clear the plaintext afterwards. */
     fun passwordHash(password: String): String =
         MessageDigest.getInstance("MD5")
             .digest(password.toByteArray(Charsets.UTF_8))
@@ -125,8 +124,7 @@ internal object NiuKqiCloud {
     }
 
     /**
-     * 账号绑定的车辆列表。官方 App 只凭账号密码就能显示车型并开始蓝牙投屏，
-     * 所以 SSN 留空时用这个列表自动解析 SN。
+     * 账号绑定的车辆列表。SN 留空时用这个列表自动解析要查询的车辆。
      */
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {

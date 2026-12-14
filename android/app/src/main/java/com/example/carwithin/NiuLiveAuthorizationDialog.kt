@@ -453,7 +453,7 @@ internal fun NiuLiveAuthorizationDialog(
                 }
                 Text(
                     "字段码按本次匹配到的协议版本选择：V2 用 0x56，V1 用 0x2F。" +
-                        "字段表来自 iOS 5.20.10 静态还原，帧布局仍未坐实，失败不重试。",
+                        "此读取仍属实验性，帧布局尚未验证，失败不重试。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

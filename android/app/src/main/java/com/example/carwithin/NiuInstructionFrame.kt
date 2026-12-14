@@ -1,20 +1,15 @@
 package com.example.carwithin
 
 /**
- * `InstructionsRequestPayload` wire layout, recovered from NiuBLELib 5.19.0.
+ * NIU instruction request payload and frame encoding.
  *
- * `payloadConfig.order` (static array at __DATA 0xBFA90) is `[0, 1, 2, 3]`.
- * `generateParts` maps:
- *   key 0 -> offset 0x08 (arc4random)
- *   key 1 -> offset 0x0C (now)
- *   key 2 -> offset 0x10 (now - 5s)
- *   key 3 -> offset 0x14 (InstructionsCode.ids)
- * Every value is byte-reversed, i.e. a big-endian UInt32.
+ * The 16-byte payload is four big-endian UInt32 values: random value, now,
+ * now - 5s, and instruction id.
  *
  * Frame family: header(2) index(1) payload(16) checksum(1) = 20 bytes.
- * The `0x0122` write header is the same family KQi tooling uses for
- * acknowledged writes. It is NOT yet confirmed against this dashboard, so the
- * sender must treat an unexpected reply as failure instead of retrying blindly.
+ * The `0x0122` write header is the same family used for acknowledged writes.
+ * It is NOT yet confirmed against this dashboard, so the sender must treat an
+ * unexpected reply as failure instead of retrying blindly.
  */
 internal data class NiuInstructionFrame(
     val id: Long,
@@ -43,9 +38,8 @@ internal data class NiuInstructionFrame(
 
     companion object {
         /**
-         * Current dashboards use `01 22 00`. The official app loads this header
-         * from a plist (`firstFrameHeader`); callers may pass a different 3-byte
-         * header to [encoded].
+         * Current dashboards use `01 22 00`; callers may pass a different
+         * 3-byte header to [encoded].
          */
         internal val DEFAULT_HEADER = byteArrayOf(0x01, 0x22, 0x00)
 
@@ -72,10 +66,9 @@ internal data class NiuInstructionFrame(
 }
 
 /**
- * V2 communication frame recovered from `NiuBLELib` 5.20.10.
+ * V2 communication frame (`A5 5A` container).
  *
- * Layout (confirmed at instruction level, see
- * `NIU-Analysis/NIU-iOS-52010-audit/V2通信帧格式.md`):
+ * Layout:
  *
  * ```
  * A5 5A | len (u16 LE) | command | 01 05 | payload | 96
@@ -83,9 +76,9 @@ internal data class NiuInstructionFrame(
  * ```
  *
  * [command] is the `dbcmd2` field code (`0x56` for projection info on V2).
- * The real payload is the 32-byte `frameHeader(method:)` output derived from
- * the authenticated `hexKey`; until that derivation is implemented callers
- * must supply the payload explicitly.
+ * The real payload is a 32-byte value derived from the authenticated `hexKey`;
+ * until that derivation is implemented callers must supply the payload
+ * explicitly.
  */
 internal data class NiuV2Frame(
     val command: Int,

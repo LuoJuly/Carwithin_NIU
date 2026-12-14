@@ -7350,9 +7350,8 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: mac)
     }
 
-    /// Bound vehicles for the logged-in account. The official app shows the
-    /// vehicle model and starts BLE projection without asking for an SN, so the
-    /// same list is used here to resolve the SN automatically.
+    /// Bound vehicles for the logged-in account. When no SN is supplied, the
+    /// first bound vehicle's SN is used.
     static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
         let data = try await request(
             method: "GET",
@@ -7488,7 +7487,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     }
 }
 
-// MARK: - NIU business instructions (recovered from InstructionsCode)
+// MARK: - NIU business instructions
 
 enum NiuInstructionCategory: String, CaseIterable {
     case lease = "租赁"
@@ -7501,7 +7500,7 @@ enum NiuInstructionCategory: String, CaseIterable {
     case key = "钥匙"
 }
 
-/// Identifiers recovered from `NiuBLELib`'s `InstructionsCode.debugDescription`.
+/// NIU business instruction identifiers.
 /// The wire payload (random, two timestamps, code) is not implemented here.
 enum NiuInstruction: UInt32, CaseIterable {
     case leaseOn = 0x00000001
@@ -7598,24 +7597,14 @@ enum NiuInstruction: UInt32, CaseIterable {
     var hexID: String { String(format: "0x%08X", rawValue) }
 }
 
-// MARK: - dbcmd2 field codes (recovered from iOS 5.20.10 manager)
+// MARK: - dbcmd2 field codes
 
 /// Application-layer field codes for `dbcmd2` reads/writes.
 ///
-/// Recovered from the two field tables inside the 5.20.10 `manager` binary:
-/// V2 table at `0x100523480`, V1 table at `0x101ECB000`. The same logical
-/// field uses different wire codes per BLE protocol version, so callers must
-/// pass the negotiated version instead of hard-coding a constant.
-///
-/// Verification points (all disassemble to `mov w9, #imm; mov x1, x9;
-/// bl 0x102d72d18`):
-///
-///     V1 projectionInfo 0x101ECB9C0  0x2F
-///     V2 projectionInfo 0x100524AB4  0x56
-///     V1 dbCommand      0x101ECC0C0  0x70
-///     V2 dbCommand      0x100524854  0x52
-///     V1 appCommand     0x101ECBDD4  0x38
-///     V2 appCommand     0x10052586C  0x7F
+/// The same logical field uses different wire codes per BLE protocol version,
+/// so callers must pass the negotiated version instead of hard-coding a
+/// constant. V2 maps projectionInfo/dbCommand/appCommand to 0x56/0x52/0x7F;
+/// V1 maps them to 0x2F/0x70/0x38.
 enum NiuDbField: String, CaseIterable {
     case projectionInfo
     case dbCommand
@@ -7631,8 +7620,8 @@ enum NiuDbField: String, CaseIterable {
 
     /// Wire code for the negotiated protocol version.
     ///
-    /// `protocolVersion >= 20` means V2/V21 and uses the newer table; V1 (`10`)
-    /// and anything older use the legacy table.
+    /// `protocolVersion >= 20` means V2/V21 and uses the V2 codes; V1 (`10`)
+    /// and anything older use the V1 codes.
     func code(protocolVersion: Int) -> UInt32 {
         let isV2 = protocolVersion >= 20
         switch self {
@@ -7649,15 +7638,15 @@ enum NiuDbField: String, CaseIterable {
     }
 }
 
-// MARK: - InstructionsRequestPayload wire layout
+// MARK: - Instruction request payload wire layout
 
-/// Layout recovered from `NiuBLELib` 5.19.0:
-/// `payloadConfig.order` at __DATA 0xBFA90 is `[0, 1, 2, 3]`; `generateParts`
-/// maps key 0..3 to offsets 0x08, 0x0C, 0x10, 0x14 and byte-reverses each
-/// UInt32. Frame family is header(2) index(1) payload(16) checksum(1).
+/// Instruction request payload layout.
+///
+/// The 16-byte payload is four big-endian UInt32 values: random value, now,
+/// now - 5s, and instruction id. Frame family is header(2) index(1) payload(16)
+/// checksum(1).
 struct NiuInstructionFrame: Equatable {
-    /// Current dashboards use `01 22 00`. The official app loads this header from
-    /// a plist (`firstFrameHeader`); callers may pass another 3-byte header.
+    /// Current dashboards use `01 22 00`; callers may pass another 3-byte header.
     static let defaultHeader: [UInt8] = [0x01, 0x22, 0x00]
 
     let id: UInt32
@@ -7706,18 +7695,17 @@ struct NiuInstructionFrame: Equatable {
 
 // MARK: - V2 communication frame (A5 5A)
 
-/// V2 communication frame recovered from `NiuBLELib` 5.20.10.
+/// V2 communication frame (`A5 5A` container).
 ///
-/// Layout (all confirmed at instruction level, see
-/// `NIU-Analysis/NIU-iOS-52010-audit/V2通信帧格式.md`):
+/// Layout:
 ///
 ///     A5 5A | len (u16 LE) | command | 01 05 | payload | 96
 ///     len = payload.count + 3
 ///
 /// `command` is the `dbcmd2` field code (`0x56` for projection info on V2).
-/// The real payload is the 32-byte `frameHeader(method:)` output derived from
-/// the authenticated `hexKey`; until that derivation is implemented this type
-/// only encodes the container, and callers must supply the payload explicitly.
+/// The real payload is a 32-byte value derived from the authenticated
+/// `hexKey`; until that derivation is implemented this type only encodes the
+/// container, and callers must supply the payload explicitly.
 struct NiuV2Frame {
     let command: UInt8
     let payload: Data

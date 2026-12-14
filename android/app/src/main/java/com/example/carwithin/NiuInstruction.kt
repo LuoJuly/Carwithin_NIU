@@ -1,12 +1,11 @@
 package com.example.carwithin
 
 /**
- * NIU `InstructionsCode` table recovered from `NiuBLELib.framework`
- * (`InstructionsCode.debugDescription`, iOS 5.19.0).
+ * NIU business instruction identifiers.
  *
- * Only the identifiers are asserted here. The wire payload also carries a
- * random value and two timestamps (see `InstructionsRequestPayload`); sending
- * is deliberately not implemented until that layout is confirmed.
+ * Only the identifiers are defined here. The wire payload also carries a
+ * random value and two timestamps; sending is deliberately not implemented
+ * until that layout is confirmed.
  */
 internal enum class NiuInstruction(
     val id: Long,

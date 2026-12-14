@@ -5,19 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Field codes recovered from the iOS 5.20.10 `manager` binary.
- *
- * Verification points in the binary (each is `mov w9, #imm; mov x1, x9;
- * bl 0x102d72d18`):
- *
- * ```
- * V1 projectionInfo 0x101ECB9C0  0x2F
- * V2 projectionInfo 0x100524AB4  0x56
- * V1 dbCommand      0x101ECC0C0  0x70
- * V2 dbCommand      0x100524854  0x52
- * V1 appCommand     0x101ECBDD4  0x38
- * V2 appCommand     0x10052586C  0x7F
- * ```
+ * Verifies the `dbcmd2` field codes selected for each BLE protocol version
+ * and the V2 `A5 5A` frame encoding.
  */
 class NiuDbFieldTest {
     @Test
@@ -66,7 +55,7 @@ class NiuDbFieldTest {
     }
 
     @Test
-    fun v2FrameMatchesRecoveredLayout() {
+    fun v2FrameUsesExpectedLayout() {
         val payload = ByteArray(16) { it.toByte() }
         val frame = NiuV2Frame(0x56, payload).encoded()
         assertEquals(24, frame.size)

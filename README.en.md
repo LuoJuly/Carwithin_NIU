@@ -1,6 +1,6 @@
 # CarWithin
 
-**English** · [简体中文](README.md) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
+**English** · [简体中文](README.md) · [Supported devices](#supported-devices) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)
 
@@ -10,6 +10,31 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 ![CarWithin connections between the phone, browsers, wireless CarLife and compatible dashboards](docs/images/carwithin-connections-en.png)
 
+## Supported devices
+
+Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phone running Android 8.0 or later with a compatible local CarLife service.
+
+### NIU Wi-Fi projection
+
+Under Current Output → 小牛 → Wi-Fi 投屏, select the **dashboard installed on the vehicle**, especially after a retrofit. The video settings below are defaults. Test results apply only to the combinations listed.
+
+| Dashboard profile | Video size | Default output | Vehicle testing |
+| --- | --- | --- | --- |
+| NXT Hyper 2024 · 5-inch | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
+| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. This profile defaults to Wi-Fi Direct |
+| NXT Master 2025 · 5-inch | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| U3 series 2026 · 4.3-inch | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+
+The dashboard must accept video on TCP port 11119. Bluetooth-only NIU navigation displays cannot currently receive video from this app. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
+
+### Other displays
+
+- **Head units and browsers** include compatible wireless CarLife head units and browsers on phones, tablets and computers on the same local network.
+- **Electric scooters** include Ninebot 4.3-, 5- and 7-inch dashboards, TAILG 4.3-inch dashboards, ZEEHO AE and SE+ models, and selected Shouqu dashboards.
+- **Motorcycles** include the CFMOTO 800MT-X, KOVE 450RR, Honda NWG150, Voge SR250GT Gen 2 Pro and ZXMOTO 500RR.
+
+Some profiles are experimental. See the [iOS dashboard guide](docs/dashboards/README.en.md) and [Android device list](android/README.en.md) for model, connection and testing details.
+
 ## Download and install
 
 | Platform | Release | Which file to use |
@@ -17,9 +42,11 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
 | Android | [Android 1.1.5 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
-Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. This release includes the new profiles, dynamic pacing and dashboard diagnostics. In-app update checks and history use this repository’s published releases for each platform. Releases without an update manifest link to GitHub for manual download and do not trigger automatic upgrade prompts. Both builds include `SHA256SUMS.txt`.
+Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key.
 
-New installations default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. On a U MAX fitted with the 2024 NXT Hyper 5-inch dashboard, the iPhone Wi-Fi 800×260 setting has produced video on a real vehicle. The 800×336 standard size remains available.
+In-app update checks and version history use this repository’s published releases for each platform. Releases without an update manifest remain available for manual download on GitHub and do not trigger automatic upgrade prompts.
+
+New installations default to NIU Wi-Fi projection. Upgrades keep the saved output and settings.
 
 ## Quick start
 
@@ -38,18 +65,11 @@ For a phone hotspot or a shared network, connect the dashboard first and enter i
 
 ## NIU video settings
 
-### NXT Master and U3 trial profiles
+### Dashboard profiles and connection settings
 
-These options are included in this release. Park first and confirm Wi-Fi navigation works in the NIU app. Complete any pairing and network setup required by the dashboard. Select a model before adjusting its settings. On a modified vehicle, match the video area to the installed dashboard.
+Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in Wi-Fi Direct mode.
 
-| Model | Suggested video area | Output |
-| --- | --- | --- |
-| NXT Hyper 2024 · 5-inch (U MAX retrofit) | 800×260, iPhone Wi-Fi video confirmed on a real vehicle | 60 FPS, 6 Mbps, countdown (defaults, not measured) |
-| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS, 6 Mbps, Wi-Fi Direct, timestamp and countdown, CRC16 |
-| NXT Master 2025 · 5-inch | 800×336, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
-| U3 series 2026 · 4.3-inch | 480×192, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
-
-The two experimental profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source and enable navigation confirmation, a three-second heartbeat and a ten-second timeout. Existing profiles retain their platform’s connection behavior.
+The NXT Master 2025 and U3 series 2026 trial profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source, use timestamp and countdown framing, and enable navigation confirmation, a three-second heartbeat and a ten-second timeout.
 
 | Connection setting | Behavior |
 | --- | --- |
@@ -118,8 +138,6 @@ In the image preview, tap 本地文件传输测试 to run a local file transfer 
 - Record the time, dashboard firmware, output size, packet format and checksum. Keep private vehicle identifiers and keys out of reports.
 
 ## Build from source
-
-Use [Build unsigned IPA](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) or [Build release APK](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-apk.yml). Sign in to GitHub to download the workflow artifacts, retained for 14 days. The iOS job runs the settings and packet smoke checks before Xcode builds the app. The Android job runs JVM tests and builds both APK variants.
 
 For a local build, open `TDSCarKit.xcodeproj` on macOS with Xcode or open `android/` in Android Studio with JDK 21 and Android SDK 37. See the [iOS build and signing guide in Chinese](README.md#从源码构建), [Android guide](android/README.en.md), [upstream guide](README.upstream.en.md) and [NIU changelog](CHANGELOG-NIU.md).
 

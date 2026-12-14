@@ -6,13 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins the recovered `InstructionsCode` identifiers. A wrong constant here would
- * make a future sender target the wrong vehicle function, so these values come
- * straight from the library's own debug strings.
+ * Pins the NIU instruction identifiers. A wrong constant here would make a
+ * sender target the wrong vehicle function.
  */
 class NiuInstructionTest {
     @Test
-    fun tableHasEveryRecoveredInstruction() {
+    fun tableContainsEveryInstruction() {
         assertEquals(31, NiuInstruction.entries.size)
     }
 

@@ -33,8 +33,7 @@ internal object NiuBleImageFrame {
     private const val REPLY_COMMAND = 0x8D
     private const val TAIL_BYTE = 0x96
     /**
-     * Control frames use `01 0D 00`; the official app reads this from a plist
-     * (`firstFrameHeader`), so callers may pass another 3-byte header.
+     * Control frames use `01 0D 00`; callers may pass another 3-byte header.
      */
     internal val LEGACY_CONTROL_HEADER = byteArrayOf(0x01, 0x0D, 0x00)
 

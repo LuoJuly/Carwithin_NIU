@@ -30,9 +30,8 @@ internal enum NiuBLEImageFrame {
     private static let requestCommand: UInt8 = 0x0D
     private static let replyCommand: UInt8 = 0x8D
     private static let tailByte: UInt8 = 0x96
-    /// Control frames use `01 0D 00` on the current dashboards. The official app
-    /// reads these bytes from a plist (`firstFrameHeader`), so callers may pass a
-    /// different 3-byte header instead of relying on this default.
+    /// Control frames use `01 0D 00` on the current dashboards. Callers may pass
+    /// a different 3-byte header instead of relying on this default.
     internal static let legacyControlHeader: [UInt8] = [0x01, 0x0D, 0x00]
 
     // MARK: - Encoders

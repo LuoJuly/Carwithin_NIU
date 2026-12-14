@@ -1205,8 +1205,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
-    /// Sends one recovered [NiuInstruction] frame. The header/payload layout comes
-    /// from static analysis, not a live capture; a rejected or timed-out reply is
+    /// Sends one [NiuInstruction] frame. The header/payload layout is not yet
+    /// confirmed against a live capture; a rejected or timed-out reply is
     /// reported as failure with no automatic retry.
     func sendInstruction(_ instruction: NiuInstruction,
                          completion: @escaping (NiuInstructionResult) -> Void) {
@@ -1214,10 +1214,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     /// Sends one `dbcmd2` field read. The code is chosen by the negotiated
-    /// protocol version (`0x56` on V2, `0x2F` on V1), recovered from the
-    /// 5.20.10 manager field tables. Same caveat as [sendInstruction]: the
-    /// frame layout is static analysis, so a rejected or timed-out reply is
-    /// reported as failure with no automatic retry.
+    /// protocol version (`0x56` on V2, `0x2F` on V1). Same caveat as
+    /// [sendInstruction]: the frame layout is not yet verified, so a rejected
+    /// or timed-out reply is reported as failure with no automatic retry.
     func sendFieldRead(_ field: NiuDbField,
                        protocolVersion: Int,
                        completion: @escaping (NiuInstructionResult) -> Void) {
@@ -1232,10 +1231,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     /// Sends the experimental V2 (`A5 5A`) container for one `dbcmd2` field.
     ///
-    /// The container layout is confirmed by static analysis, but the payload
-    /// still uses the recovered 16-byte instruction payload as a placeholder.
-    /// The real payload is the 32-byte `frameHeader(method:)` output derived
-    /// from the authenticated `hexKey`. Treat any reply as diagnostic only.
+    /// The container layout is experimental and unverified on a live link, and
+    /// the payload still uses the 16-byte instruction payload as a placeholder.
+    /// The real payload is a 32-byte value derived from the authenticated
+    /// `hexKey`. Treat any reply as diagnostic only.
     func sendV2FieldRead(_ field: NiuDbField,
                          protocolVersion: Int,
                          completion: @escaping (NiuInstructionResult) -> Void) {
@@ -1511,9 +1510,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     /// Sends the experimental V2 (`A5 5A`) projection field read.
-    /// The container is confirmed by static analysis; the payload is a
-    /// placeholder until the authenticated `frameHeader(method:)` derivation
-    /// is implemented. Diagnostic only, no retry.
+    /// The container is experimental and unverified on a live link; the payload
+    /// is a placeholder until the authenticated `hexKey` derivation is
+    /// implemented. Diagnostic only, no retry.
     private func sendV2ProjectionInfoRead() {
         precondition(Thread.isMainThread)
         guard kqiAuth == nil else {
@@ -1569,7 +1568,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     let session = try await NiuKqiCloud.login(
                         account: account, password: password, region: .domestic
                     )
-                    // 官方 App 只凭账号密码即可显示车辆并投屏；SN 留空时从绑定列表取。
+                    // SN 留空时从账号绑定车辆列表取第一辆。
                     let resolvedSerial: String
                     if serial.isEmpty {
                         let vehicles = try await NiuKqiCloud.fetchBoundVehicles(session)

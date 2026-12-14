@@ -1,30 +1,14 @@
 package com.example.carwithin
 
 /**
- * `dbcmd2` application-layer field codes recovered from the iOS 5.20.10
- * `manager` binary.
- *
- * Two field tables exist:
- *
- * - V2 table at `0x100523480`
- * - V1 table at `0x101ECB000`
+ * `dbcmd2` application-layer field codes.
  *
  * The same logical field uses a different wire code per BLE protocol version,
  * so callers pass the negotiated version instead of hard-coding a constant.
+ * V2 maps projectionInfo/dbCommand/appCommand to 0x56/0x52/0x7F; V1 maps them
+ * to 0x2F/0x70/0x38.
  *
- * Verified call sites (each disassembles to `mov w9, #imm; mov x1, x9;
- * bl 0x102d72d18`):
- *
- * ```
- * V1 projectionInfo 0x101ECB9C0  0x2F
- * V2 projectionInfo 0x100524AB4  0x56
- * V1 dbCommand      0x101ECC0C0  0x70
- * V2 dbCommand      0x100524854  0x52
- * V1 appCommand     0x101ECBDD4  0x38
- * V2 appCommand     0x10052586C  0x7F
- * ```
- *
- * This table is only the field selector. The `dbcmd2` request frame layout
+ * This mapping is only the field selector. The `dbcmd2` request frame layout
  * itself is still unconfirmed; see [NiuInstructionFrame] for the frame family
  * currently used by the read-only probes.
  */
@@ -37,8 +21,8 @@ internal enum class NiuDbField(val title: String) {
     /**
      * Wire code for the negotiated protocol version.
      *
-     * `protocolVersion >= 20` means V2/V21; V1 (10) and older use the legacy
-     * table.
+     * `protocolVersion >= 20` means V2/V21 and uses the V2 codes; V1 (10) and
+     * older use the V1 codes.
      */
     fun code(protocolVersion: Int): Long {
         val isV2 = protocolVersion >= 20

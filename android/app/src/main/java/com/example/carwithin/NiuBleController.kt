@@ -1224,11 +1224,11 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
     }
 
     /**
-     * Sends one recovered [NiuInstruction] frame on the live link.
+     * Sends one [NiuInstruction] frame on the live link.
      *
-     * The frame header (`0122`) and the 16-byte payload come from static
-     * analysis, not from a live capture. Callers must treat a rejected or
-     * timed-out reply as failure; there is no automatic retry.
+     * The frame header (`0122`) and the 16-byte payload are not yet confirmed
+     * by a live capture. Callers must treat a rejected or timed-out reply as
+     * failure; there is no automatic retry.
      */
     internal fun sendInstruction(
         instruction: NiuInstruction,
@@ -1254,10 +1254,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
     /**
      * Sends the experimental V2 (`A5 5A`) container for one `dbcmd2` field.
      *
-     * The container layout is confirmed by static analysis, but the payload
-     * still uses the recovered 16-byte instruction payload as a placeholder.
-     * The real payload is the 32-byte `frameHeader(method:)` output derived
-     * from the authenticated `hexKey`. Diagnostic only, no retry.
+     * The container layout is experimental and unverified on a live link, and
+     * the payload still uses the 16-byte instruction payload as a placeholder.
+     * The real payload is a 32-byte value derived from the authenticated
+     * `hexKey`. Diagnostic only, no retry.
      */
     internal fun sendV2FieldRead(
         field: NiuDbField,

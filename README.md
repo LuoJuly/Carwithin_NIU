@@ -1,6 +1,6 @@
 # CarWithin
 
-[English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
+[English](README.en.md) · **简体中文** · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)
 
@@ -10,6 +10,31 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 ![CarWithin 连接示意图，展示手机、浏览器、无线 CarLife 与兼容仪表的连接方式](docs/images/carwithin-connections-zh.png)
 
+## 支持的设备
+
+iPhone 需运行 iOS 16 或更高版本，使用本机 CarPlay。Android 手机需运行 Android 8.0 或更高版本，并能启动同机 CarLife。
+
+### 小牛 Wi-Fi 投屏
+
+在「当前输出 → 小牛 → Wi-Fi 投屏」选择**实际安装的仪表**。换过仪表时按仪表型号选。下表的尺寸、帧率和码率是预设值，实车结果仅适用于列出的设备组合。
+
+| 仪表预设 | 视频尺寸 | 默认输出 | 验证情况 |
+| --- | --- | --- | --- |
+| NXT Hyper 2024 · 5 寸 | 800×260 | 60 FPS · 6 Mbps | **iPhone 已出图**，测试车为换装该仪表的 U MAX，连接仪表 Wi-Fi |
+| NX 风速 Pro 2026 · 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Android Wi-Fi 已实测**，该预设默认使用 Wi-Fi 直连 |
+| NXT 大师 2025 · 5 寸 | 800×336 | 15 FPS · 1 Mbps | 试用预设，待实车验证 |
+| U3 全系 2026 · 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | 试用预设，待实车验证 |
+
+仪表需支持 TCP 11119 视频接收。仅支持蓝牙导航的仪表暂不能用本应用投屏。详见[小牛连接方式](docs/小牛GO投屏与仪表适配.md#连接方式)和[投屏参数](#两端的小牛投屏设置)。
+
+### 其他投屏设备
+
+- **车机与浏览器**　兼容的无线 CarLife 车机，以及同一局域网内可用浏览器接收画面的手机、平板和电脑。
+- **电动车仪表**　九号 4.3、5、7 寸，台铃 4.3 寸，极核 AE 系列、SE+ 和首驱等。
+- **摩托车仪表**　春风 800MT-X、凯越 450RR、本田 NWG150、无极 SR250GT 二代 Pro、张雪 500RR 等。
+
+部分车型仅提供实验预设。各平台的型号、连接方式和验证范围见 [iOS 仪表指南](docs/dashboards/README.md)和 [Android 设备清单](android/README.md)。
+
 ## 下载与安装
 
 | 平台 | 本分支发布包 | 选择文件 |
@@ -17,18 +42,9 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
 | Android | [Android 1.1.5（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
-> **首次设置**　全新安装时默认选择小牛 Wi-Fi 投屏。升级保留已选输出和已有设置。请根据实际安装的仪表选择车型。U MAX 换装 2024 款 NXT Hyper 5 寸仪表时，iPhone Wi-Fi 投屏的 800×260 已实车出图，也可以试用标准尺寸 800×336。
+> **首次设置**　全新安装默认选择小牛 Wi-Fi 投屏。升级会保留已选输出和已有设置。
 
-## GitHub Actions 构建产物
-
-下载区仍指向 Releases。本次发布已包含新车型预设、动态帧率和连接调试功能。应用内「检查更新」和「版本记录」按平台读取本仓库的正式发布。缺少更新清单的版本可在 GitHub 查看和下载，应用不会据此自动提醒升级。
-
-在 GitHub 登录后打开下列工作流，选择成功的运行记录，在页面底部的 Artifacts 下载压缩包。每次构建都附有 `SHA256SUMS.txt`，产物保留 14 天。两项工作流均可在 Actions 中手动运行。
-
-| 工作流 | 内容与用途 |
-| --- | --- |
-| [iPhone IPA](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-ipa.yml) | `CarWithin-NIU-unsigned-ipa` 包含未签名的 Release IPA。需要自行签名安装。本机 CarPlay 认证还需要合法授权的 MFi 身份，CI 不包含身份材料。 |
-| [Android Release](https://github.com/LuoJuly/Carwithin_NIU/actions/workflows/build-apk.yml) | `CarWithin-NIU-release-apk` 包含供自行签名的 `release-unsigned.apk` 和可直接试装的 `release-test-signed.apk`。两者均由同一次 Release 构建生成。 |
+应用内「检查更新」和「版本记录」按平台读取本仓库的正式发布。缺少更新清单的版本仍可在 GitHub Releases 手动下载，应用不会自动提示升级。
 
 Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用其他密钥签名的同包名应用。需要长期覆盖升级时，请对未签名包使用自己保管的固定密钥。
 
@@ -70,18 +86,11 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 ## 两端的小牛投屏设置
 
-### NXT 大师与 U3 试用预设
+### 车型与连接设置
 
-以下选项已包含在本次发布中。先停车，用小牛官方 App 确认仪表支持 Wi-Fi 投屏，并按车辆要求完成连接准备。选择车型后再调整具体参数。试用尺寸按导航区域填写，改装仪表请以实际显示效果为准。
+先停车确认仪表支持 Wi-Fi 投屏，再按[支持的设备](#支持的设备)选择车型。NXT Hyper 2024 可在 800×260 之外试用标准尺寸 800×336。NX 风速 Pro 2026 在 Wi-Fi 直连模式下使用时间戳＋倒计数和 CRC16。
 
-| 车型 | 建议起始尺寸 | 发送设置 |
-| --- | --- | --- |
-| NXT Hyper 2024 · 5 寸（U MAX 换装） | 800×260，iPhone Wi-Fi 已实车出图 | 默认 60 FPS，6 Mbps，标准倒计数（非实测） |
-| NX 风速 Pro 2026 · 5 寸 | 800×480 | 60 FPS，6 Mbps，Wi-Fi 直连，时间戳＋倒计数，CRC16 |
-| NXT 大师 2025 · 5 寸 | 800×336，待验证 | 15 FPS，1 Mbps，时间戳＋倒计数 |
-| U3 全系 2026 · 4.3 寸 | 480×192，待验证 | 15 FPS，1 Mbps，时间戳＋倒计数 |
-
-后两款参考 [riczs2022 的 U3 适配](https://github.com/riczs2022/CarWithNIU-U3Pro)，默认请求 30 FPS 画面源，开启导航启动确认、3 秒周期心跳和 10 秒超时检测。旧车型沿用各平台原有连接方式。
+NXT 大师 2025 和 U3 全系 2026 的试用预设参考 [riczs2022 的 U3 适配](https://github.com/riczs2022/CarWithNIU-U3Pro)。两者默认请求 30 FPS 画面源，使用时间戳＋倒计数，开启导航启动确认、3 秒周期心跳和 10 秒超时检测。
 
 | 连接设置 | 作用 |
 | --- | --- |
@@ -114,7 +123,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 ## iOS 功能
 
-- 本机 CarPlay 画面投到小牛 Wi-Fi 仪表。NX 风速 Pro 5 寸与 U MAX 换装的 2024 NXT Hyper 5 寸有实车记录，NXT 大师 2025 和 U3 2026 的试配尺寸待验证。[车型与投屏能力清单](docs/小牛GO投屏与仪表适配.md)
+- 本机 CarPlay 画面可投到兼容的小牛 Wi-Fi 仪表。U MAX 换装 NXT Hyper 2024 五寸仪表已验证 iPhone 出图。[查看各车型的实测平台](#支持的设备)
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
 - H.264 High，无 B 帧，关键帧携带 SPS/PPS
 - 四个标准尺寸和 2024 NXT Hyper 的 800×260 均可一键套用

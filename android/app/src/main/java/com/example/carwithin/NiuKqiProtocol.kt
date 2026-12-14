@@ -224,7 +224,7 @@ internal object NiuKqiCrypto {
 
     fun crc16Hex(hex: String): String = "%04x".format(crc16(hex))
 
-    /** 16 ASCII characters or 32 hex characters, exactly like the official app. */
+    /** Accepts 16 ASCII characters or 32 hex characters. */
     fun keyBytes(key: String): ByteArray {
         return when (key.length) {
             16 -> key.toByteArray(Charsets.UTF_8)
