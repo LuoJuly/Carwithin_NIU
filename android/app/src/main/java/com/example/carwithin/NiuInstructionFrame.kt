@@ -62,3 +62,46 @@ internal data class NiuInstructionFrame(
         }
     }
 }
+
+/**
+ * V2 communication frame recovered from `NiuBLELib` 5.20.10.
+ *
+ * Layout (confirmed at instruction level, see
+ * `NIU-Analysis/NIU-iOS-52010-audit/V2通信帧格式.md`):
+ *
+ * ```
+ * A5 5A | len (u16 LE) | command | 01 05 | payload | 96
+ * len = payload.size + 3
+ * ```
+ *
+ * [command] is the `dbcmd2` field code (`0x56` for projection info on V2).
+ * The real payload is the 32-byte `frameHeader(method:)` output derived from
+ * the authenticated `hexKey`; until that derivation is implemented callers
+ * must supply the payload explicitly.
+ */
+internal data class NiuV2Frame(
+    val command: Int,
+    val payload: ByteArray,
+) {
+    fun encoded(): ByteArray {
+        val length = payload.size + 3
+        val out = ByteArray(payload.size + 8)
+        out[0] = 0xA5.toByte()
+        out[1] = 0x5A.toByte()
+        out[2] = (length and 0xFF).toByte()
+        out[3] = ((length ushr 8) and 0xFF).toByte()
+        out[4] = (command and 0xFF).toByte()
+        out[5] = 0x01.toByte()
+        out[6] = 0x05.toByte()
+        payload.copyInto(out, 7)
+        out[out.size - 1] = 0x96.toByte()
+        return out
+    }
+
+    companion object {
+        fun isAck(frame: ByteArray): Boolean =
+            frame.size >= 5 &&
+                frame[0] == 0xA5.toByte() &&
+                frame[1] == 0x5A.toByte()
+    }
+}

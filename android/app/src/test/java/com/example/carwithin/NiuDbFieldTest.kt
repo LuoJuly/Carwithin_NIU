@@ -64,4 +64,30 @@ class NiuDbFieldTest {
         assertEquals(0x22.toByte(), frame[1])
         assertEquals(0x00.toByte(), frame[2])
     }
+
+    @Test
+    fun v2FrameMatchesRecoveredLayout() {
+        val payload = ByteArray(16) { it.toByte() }
+        val frame = NiuV2Frame(0x56, payload).encoded()
+        assertEquals(24, frame.size)
+        assertEquals(0xA5.toByte(), frame[0])
+        assertEquals(0x5A.toByte(), frame[1])
+        assertEquals(0x13.toByte(), frame[2]) // len = 16 + 3
+        assertEquals(0x00.toByte(), frame[3])
+        assertEquals(0x56.toByte(), frame[4])
+        assertEquals(0x01.toByte(), frame[5])
+        assertEquals(0x05.toByte(), frame[6])
+        assertEquals(0x0F.toByte(), frame[22])
+        assertEquals(0x96.toByte(), frame[23])
+    }
+
+    @Test
+    fun v2FrameLengthUsesLittleEndian() {
+        val payload = ByteArray(300) { it.toByte() }
+        val frame = NiuV2Frame(0x7F, payload).encoded()
+        // len = 303 = 0x012F
+        assertEquals(0x2F.toByte(), frame[2])
+        assertEquals(0x01.toByte(), frame[3])
+        assertEquals(0x96.toByte(), frame.last())
+    }
 }

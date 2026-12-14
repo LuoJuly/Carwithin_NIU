@@ -1153,6 +1153,29 @@ internal class NiuBleController(context: Context) {
     private fun sendInstructionFrame(
         id: Long,
         callback: (NiuInstructionResult) -> Unit,
+    ) = sendEncodedFrame(NiuInstructionFrame.create(id).encoded(), callback)
+
+    /**
+     * Sends the experimental V2 (`A5 5A`) container for one `dbcmd2` field.
+     *
+     * The container layout is confirmed by static analysis, but the payload
+     * still uses the recovered 16-byte instruction payload as a placeholder.
+     * The real payload is the 32-byte `frameHeader(method:)` output derived
+     * from the authenticated `hexKey`. Diagnostic only, no retry.
+     */
+    internal fun sendV2FieldRead(
+        field: NiuDbField,
+        protocolVersion: Int,
+        callback: (NiuInstructionResult) -> Unit,
+    ) {
+        val code = field.code(protocolVersion)
+        val payload = NiuInstructionFrame.create(code).payload
+        sendEncodedFrame(NiuV2Frame(code.toInt(), payload).encoded(), callback)
+    }
+
+    private fun sendEncodedFrame(
+        frame: ByteArray,
+        callback: (NiuInstructionResult) -> Unit,
     ) = main.post {
         val current = mutableState.value
         if (instructionPending != null) {
@@ -1180,7 +1203,7 @@ internal class NiuBleController(context: Context) {
             return@post
         }
         instructionPending = callback
-        writeInstructionFrame(NiuInstructionFrame.create(id).encoded())
+        writeInstructionFrame(frame)
     }
 
     private fun writeInstructionFrame(frame: ByteArray) {

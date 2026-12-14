@@ -5551,6 +5551,44 @@ struct NiuInstructionFrame: Equatable {
     }
 }
 
+// MARK: - V2 communication frame (A5 5A)
+
+/// V2 communication frame recovered from `NiuBLELib` 5.20.10.
+///
+/// Layout (all confirmed at instruction level, see
+/// `NIU-Analysis/NIU-iOS-52010-audit/V2通信帧格式.md`):
+///
+///     A5 5A | len (u16 LE) | command | 01 05 | payload | 96
+///     len = payload.count + 3
+///
+/// `command` is the `dbcmd2` field code (`0x56` for projection info on V2).
+/// The real payload is the 32-byte `frameHeader(method:)` output derived from
+/// the authenticated `hexKey`; until that derivation is implemented this type
+/// only encodes the container, and callers must supply the payload explicitly.
+struct NiuV2Frame {
+    let command: UInt8
+    let payload: Data
+
+    func encoded() -> Data {
+        var body = Data(capacity: payload.count + 8)
+        body.append(0xA5)
+        body.append(0x5A)
+        let length = UInt16(payload.count + 3)
+        body.append(UInt8(length & 0xFF))
+        body.append(UInt8((length >> 8) & 0xFF))
+        body.append(command)
+        body.append(0x01)
+        body.append(0x05)
+        body.append(payload)
+        body.append(0x96)
+        return body
+    }
+
+    static func isAck(_ data: Data) -> Bool {
+        data.count >= 5 && data[0] == 0xA5 && data[1] == 0x5A
+    }
+}
+
 enum NiuInstructionResult: Equatable {
     case acknowledged
     case rejected

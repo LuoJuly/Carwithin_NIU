@@ -423,6 +423,20 @@ internal fun NiuLiveAuthorizationDialog(
                             }
                         }
                     }) { Text("读取投屏信息（V2 0x56 / V1 0x2F）") }
+                    OutlinedButton(onClick = {
+                        val version = 20
+                        val field = NiuDbField.PROJECTION_INFO
+                        val code = field.code(version)
+                        val label = "V2 A5 5A · 0x%02X".format(code)
+                        instructionMessage = "$label：发送中…"
+                        controller.sendV2FieldRead(field, version) { result ->
+                            instructionMessage = when (result) {
+                                NiuInstructionResult.Acknowledged -> "$label：已确认"
+                                NiuInstructionResult.Rejected -> "$label：车辆拒绝"
+                                is NiuInstructionResult.Failed -> "$label：${result.reason}"
+                            }
+                        }
+                    }) { Text("实验性：V2 A5 5A") }
                 }
                 Text(
                     "字段码按本次匹配到的协议版本选择：V2 用 0x56，V1 用 0x2F。" +

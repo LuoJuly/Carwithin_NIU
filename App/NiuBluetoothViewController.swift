@@ -1080,6 +1080,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func sendInstructionFrame(id: UInt32,
                                       completion: @escaping (NiuInstructionResult) -> Void) {
+        sendEncodedFrame(NiuInstructionFrame.create(id: id).encoded(), completion: completion)
+    }
+
+    /// Sends the experimental V2 (`A5 5A`) container for one `dbcmd2` field.
+    ///
+    /// The container layout is confirmed by static analysis, but the payload
+    /// still uses the recovered 16-byte instruction payload as a placeholder.
+    /// The real payload is the 32-byte `frameHeader(method:)` output derived
+    /// from the authenticated `hexKey`. Treat any reply as diagnostic only.
+    func sendV2FieldRead(_ field: NiuDbField,
+                         protocolVersion: Int,
+                         completion: @escaping (NiuInstructionResult) -> Void) {
+        let code = field.code(protocolVersion: protocolVersion)
+        let payload = NiuInstructionFrame.create(id: code).payload
+        let frame = NiuV2Frame(command: UInt8(code & 0xFF), payload: payload).encoded()
+        sendEncodedFrame(frame, completion: completion)
+    }
+
+    private func sendEncodedFrame(_ frame: Data,
+                                  completion: @escaping (NiuInstructionResult) -> Void) {
         precondition(Thread.isMainThread)
         guard !isDisposed,
               let peripheral = connectedPeripheral,
@@ -1096,7 +1116,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         instructionPending = completion
-        writeInstructionFrame(NiuInstructionFrame.create(id: id).encoded())
+        writeInstructionFrame(frame)
     }
 
     private func writeInstructionFrame(_ frame: Data) {
@@ -1261,13 +1281,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.sendProjectionInfoFieldRead()
         }, for: .touchUpInside)
 
+        let v2ProjectionButton = UIButton(type: .system)
+        styleLiveSessionButton(v2ProjectionButton,
+                               title: CWL("实验性：V2 A5 5A 读投屏信息（payload 占位）"))
+        v2ProjectionButton.addAction(UIAction { [weak self] _ in
+            self?.sendV2ProjectionInfoRead()
+        }, for: .touchUpInside)
+
         liveSessionController.updateFactory(liveSessionFactory)
         updateLiveSessionUI()
         return makeSection(title: CWL("车辆授权会话（SDK 适配器）"),
                            views: [notice, liveSessionStatusLabel,
                                    credentialButton,
                                    hidStatusButton, multimediaStatusButton,
-                                   projectionInfoButton,
+                                   projectionInfoButton, v2ProjectionButton,
                                    liveSessionStartButton, liveSessionStopButton,
                                    liveSessionRouteLabel, liveSessionModeControl,
                                    liveSessionReadAddressButton, liveSessionAddressLabel,
@@ -1322,6 +1349,35 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let label = field.describe(protocolVersion: version)
         setStatus(CWL("\(label)：发送中…"))
         sendFieldRead(field, protocolVersion: version) { [weak self] result in
+            guard let self else { return }
+            let text: String
+            switch result {
+            case .acknowledged:
+                text = "\(label)：已确认"
+            case .rejected:
+                text = "\(label)：车辆拒绝"
+            case .failed(let reason):
+                text = "\(label)：\(reason)"
+            }
+            self.setStatus(CWL(text))
+        }
+    }
+
+    /// Sends the experimental V2 (`A5 5A`) projection field read.
+    /// The container is confirmed by static analysis; the payload is a
+    /// placeholder until the authenticated `frameHeader(method:)` derivation
+    /// is implemented. Diagnostic only, no retry.
+    private func sendV2ProjectionInfoRead() {
+        precondition(Thread.isMainThread)
+        guard kqiAuth == nil else {
+            setStatus(CWL("认证进行中，未发送 V2 帧。"))
+            return
+        }
+        let field = NiuDbField.projectionInfo
+        let code = field.code(protocolVersion: 20)
+        let label = String(format: "V2 A5 5A · 0x%02X", code)
+        setStatus(CWL("\(label)：发送中…"))
+        sendV2FieldRead(field, protocolVersion: 20) { [weak self] result in
             guard let self else { return }
             let text: String
             switch result {
