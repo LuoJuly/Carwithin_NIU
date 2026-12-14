@@ -201,9 +201,24 @@ internal fun niuBleMetadata(
 internal fun niuBleHex(bytes: ByteArray): String =
     bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
 
-/** Example payload budget formula, kept independent of any real negotiated MTU. */
+/** Hard ceiling for one legacy 10/20 JPEG payload; the 8-byte frame header stays below 512. */
+internal const val NiuBleLegacyMaxPayload = 501
+
+/** Legacy 10/20 data chunk overhead: 8 protocol bytes plus 11 ATT bytes (3 header + 8). */
+internal const val NiuBleLegacyMtuOverhead = 11
+
+/**
+ * Example payload budget formula, kept independent of any real negotiated MTU.
+ * Versions 10/20 keep the existing 8-byte protocol deduction, apply the native 3-byte ATT
+ * header deduction for every negotiated MTU and never exceed 501 JPEG bytes. Version 21
+ * keeps its original formula unchanged.
+ */
 internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int =
-    mtu - (if (protocolVersion >= 21) 15 else 8) - (if (mtu > 23) 3 else 0)
+    if (protocolVersion >= 21) {
+        mtu - 15 - (if (mtu > 23) 3 else 0)
+    } else {
+        minOf(NiuBleLegacyMaxPayload, mtu - NiuBleLegacyMtuOverhead)
+    }
 
 /**
  * Adaptive navigation task contract: the authorized session supplies the task `mtu_size`,

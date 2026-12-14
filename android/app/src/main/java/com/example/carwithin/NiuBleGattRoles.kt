@@ -10,9 +10,18 @@ import java.util.Locale
 
 internal const val NiuBleCccdUuid = "00002902-0000-1000-8000-00805f9b34fb"
 internal const val NiuBlePreferredMtu = 247
+internal const val NiuBleLegacyPreferredMtu = 517
 internal const val NiuBleMtuTimeoutMs = 3_000L
 internal const val NiuBleNotifyTimeoutMs = 4_000L
 internal const val NiuBleTxTimeoutMs = 4_000L
+
+/**
+ * Legacy 10/20 JPEG chunks benefit from the largest usable ATT MTU; other protocols keep
+ * the previous 247 request. The resolved budget still uses only the observed MTU.
+ */
+internal fun niuBlePreferredMtu(protocolVersion: Int?): Int =
+    if (protocolVersion == 10 || protocolVersion == 20) NiuBleLegacyPreferredMtu
+    else NiuBlePreferredMtu
 
 /** Real payload limit only after an observed MTU; an offline estimate is never used. */
 internal fun niuBleMaxWritePayload(mtu: Int?): Int =
@@ -265,15 +274,86 @@ internal class NiuBleTxGate {
 }
 
 /**
+ * Link write mode for one already-encoded authorized frame. Both modes still occupy the
+ * single-flight gate until Android's `onCharacteristicWrite` or the bounded timeout;
+ * [NO_RESPONSE] only removes the peer ATT acknowledgement, not the local callback.
+ */
+internal enum class NiuBleWriteMode {
+    ACKNOWLEDGED,
+    NO_RESPONSE,
+}
+
+/**
+ * Resolves the effective GATT write mode for the real authorized path. No-response is only
+ * allowed for a structurally validated legacy 10/20 normal JPEG chunk (command 04) when the
+ * TX characteristic advertises `PROPERTY_WRITE_NO_RESPONSE`; protected control frames and
+ * retransmit chunks (05) always fall back to an acknowledged write.
+ */
+internal fun niuBleAuthorizedWriteMode(
+    requested: NiuBleWriteMode,
+    protocolVersion: Int,
+    supportsNoResponse: Boolean,
+    frame: ByteArray,
+): NiuBleWriteMode =
+    if (requested == NiuBleWriteMode.NO_RESPONSE &&
+        protocolVersion in setOf(10, 20) &&
+        supportsNoResponse &&
+        niuBleIsValidatedLegacyJpegChunk(frame)
+    ) {
+        NiuBleWriteMode.NO_RESPONSE
+    } else {
+        NiuBleWriteMode.ACKNOWLEDGED
+    }
+
+/**
+ * One authorized frame plus the write mode its provider wants. The provider still owns all
+ * payload construction and protection; the controller only chooses the GATT write type.
+ */
+internal data class NiuBleNavigationWrite(
+    val frame: ByteArray,
+    val mode: NiuBleWriteMode = NiuBleWriteMode.ACKNOWLEDGED,
+)
+
+/**
  * Explicitly injected, vehicle-authorized navigation adapter. There is deliberately no
  * implementation and no default provider in this build, so TX stays disabled and the UI
  * can never manufacture packets. Payloads are provided by the adapter and validated
- * against the observed MTU before any single acknowledged write.
+ * against the observed MTU before any single-flight write. Control frames and any legacy
+ * group tail must stay [NiuBleWriteMode.ACKNOWLEDGED]; only interior JPEG chunks may ask
+ * for [NiuBleWriteMode.NO_RESPONSE].
  */
 internal interface NiuBleAuthorizedNavigationSession {
     /** Must be true only for the live BLE connection generation captured at injection. */
     fun isBoundTo(connectionGeneration: Long): Boolean
     fun isReady(): Boolean
+
+    /** Legacy single-frame accessor kept for providers that only produce acknowledged writes. */
     fun nextEncodedFrame(): ByteArray?
+
+    /**
+     * Mode-aware accessor. The default keeps existing providers acknowledged-only.
+     */
+    fun nextWrite(): NiuBleNavigationWrite? =
+        nextEncodedFrame()?.let { NiuBleNavigationWrite(it, NiuBleWriteMode.ACKNOWLEDGED) }
+
     fun onNotification(payload: ByteArray)
+
+    /**
+     * Called once after a single-flight write completes (or fails/falls back). It reports
+     * link-level completion only and is never treated as an image ACK.
+     */
+    fun onWriteCompleted(mode: NiuBleWriteMode, success: Boolean) = Unit
+}
+
+/**
+ * Optional combined provider seam. One injected instance can be returned by
+ * [NiuAuthorizedImageTransport.session] for [NiuBleFileTransfer] and attached to the
+ * controller as the authorized navigation frame source. The provider supplies its own
+ * protected control frames and readiness; the controller supplies the serialized GATT
+ * write path and mode handling.
+ */
+internal interface NiuBleAuthorizedFileSession :
+    NiuBleFileSession,
+    NiuBleAuthorizedNavigationSession {
+    /** One instance is both the semantic file session and the authorized frame source. */
 }

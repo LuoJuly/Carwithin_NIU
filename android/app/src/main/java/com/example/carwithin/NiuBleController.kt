@@ -89,6 +89,8 @@ internal class NiuBleController(context: Context) {
     private val txGate = NiuBleTxGate()
     private var navigationSession: NiuBleAuthorizedNavigationSession? = null
     private var txWriteInFlight = false
+    private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
+    private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
 
     private var kqiAuth: NiuKqiAuthSession? = null
     private var kqiAuthCallback: ((NiuKqiAuthResult) -> Unit)? = null
@@ -150,8 +152,12 @@ internal class NiuBleController(context: Context) {
     private val txTimeout = Runnable {
         if (!txWriteInFlight) return@Runnable
         txWriteInFlight = false
+        val mode = txWriteMode
+        val session = txWriteSession
+        txWriteSession = null
         txGate.complete()
         txGate.unbind()
+        runCatching { session?.onWriteCompleted(mode, false) }
         setStatus("授权导航写入超时，已停止发送")
     }
 
@@ -392,9 +398,14 @@ internal class NiuBleController(context: Context) {
     }
 
     /**
-     * Single-flight acknowledged write supplied by the injected adapter. The frame is never
-     * manufactured here; it must already be encoded, and it must fit the observed MTU and
-     * the 512-byte acknowledged-write cap.
+     * Single-flight write supplied by the injected adapter. The frame is never manufactured
+     * here; it must already be encoded and fit the observed MTU plus the 512-byte cap.
+     *
+     * Legacy 10/20 JPEG interior chunks may request [NiuBleWriteMode.NO_RESPONSE] when the
+     * TX characteristic advertises `PROPERTY_WRITE_NO_RESPONSE` and the frame is a
+     * structurally validated normal JPEG chunk (04); control frames, group tails and
+     * retransmits stay acknowledged. Both write types remain single-flight until Android's
+     * `onCharacteristicWrite` or the bounded timeout. Neither completion is an image ACK.
      */
     internal fun requestAuthorizedNavigationWrite(
         session: NiuBleAuthorizedNavigationSession,
@@ -406,6 +417,7 @@ internal class NiuBleController(context: Context) {
         if (txWriteInFlight) return@post
         if (!txGate.isBound) return@post
         val roles = mutableState.value.gattRoles ?: return@post
+        // Control and group-tail frames still need an acknowledged write path.
         if (!roles.txAcknowledgedWrite) return@post
         val characteristic = txCharacteristic ?: return@post
         val writeLimit = niuBleAcknowledgedWriteLimit(observedMtu)
@@ -417,27 +429,46 @@ internal class NiuBleController(context: Context) {
             false
         }
         if (!ready) return@post
-        val frame = try {
-            session.nextEncodedFrame()
+        val write = try {
+            session.nextWrite()
         } catch (_: RuntimeException) {
             null
         } ?: return@post
-        if (frame.size > writeLimit) return@post
-        if (txGate.tryBegin(connectionToken, true, frame.size) != NiuBleTxDecision.ALLOWED) {
+        if (write.frame.size > writeLimit) {
+            runCatching { session.onWriteCompleted(write.mode, false) }
+            return@post
+        }
+        val mode = niuBleAuthorizedWriteMode(
+            requested = write.mode,
+            protocolVersion = roles.protocolVersion,
+            supportsNoResponse = roles.txWriteNoResponse,
+            frame = write.frame,
+        )
+        val noResponse = mode == NiuBleWriteMode.NO_RESPONSE
+        if (txGate.tryBegin(connectionToken, true, write.frame.size) != NiuBleTxDecision.ALLOWED) {
+            runCatching { session.onWriteCompleted(mode, false) }
             return@post
         }
         val started = try {
             if (Build.VERSION.SDK_INT >= 33) {
                 link.writeCharacteristic(
                     characteristic,
-                    frame,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                    write.frame,
+                    if (noResponse) {
+                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    } else {
+                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    },
                 ) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
-                characteristic.value = frame
+                characteristic.value = write.frame
                 @Suppress("DEPRECATION")
-                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                characteristic.writeType = if (noResponse) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                }
                 @Suppress("DEPRECATION")
                 link.writeCharacteristic(characteristic)
             }
@@ -449,10 +480,16 @@ internal class NiuBleController(context: Context) {
         if (!started) {
             txGate.complete()
             txGate.unbind()
+            runCatching { session.onWriteCompleted(mode, false) }
             setStatus("授权导航写入启动失败，已停止发送")
             return@post
         }
+        // Android still serializes local writes and delivers onCharacteristicWrite for
+        // WRITE_TYPE_NO_RESPONSE; only the peer ATT response is suppressed. Keep the gate
+        // held for both modes so the next write is not queued into GATT_BUSY.
         txWriteInFlight = true
+        txWriteMode = mode
+        txWriteSession = session
         main.removeCallbacks(txTimeout)
         main.postDelayed(txTimeout, NiuBleTxTimeoutMs)
     }
@@ -829,10 +866,17 @@ internal class NiuBleController(context: Context) {
                     if (!txWriteInFlight) return@post
                     main.removeCallbacks(txTimeout)
                     txWriteInFlight = false
+                    val mode = txWriteMode
+                    val session = txWriteSession
+                    txWriteSession = null
                     txGate.complete()
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         txGate.unbind()
+                        runCatching { session?.onWriteCompleted(mode, false) }
                         setStatus("授权导航写入失败（$status），已停止发送")
+                    } else {
+                        runCatching { session?.onWriteCompleted(mode, true) }
+                        session?.let(::scheduleNextAuthorizedNavigationWrite)
                     }
                 }
             }
@@ -943,7 +987,8 @@ internal class NiuBleController(context: Context) {
         setStatus("正在开启通知…")
         if (observedMtu == null) {
             val requested = try {
-                link.requestMtu(NiuBlePreferredMtu)
+                // Legacy JPEG benefits from the largest usable MTU; 21 keeps 247.
+                link.requestMtu(niuBlePreferredMtu(current.gattRoles?.protocolVersion))
             } catch (_: SecurityException) {
                 false
             } catch (_: RuntimeException) {
@@ -1064,10 +1109,29 @@ internal class NiuBleController(context: Context) {
         setStatus(message)
     }
 
+    /**
+     * One bounded continuation per main-loop turn: the provider's queue decides when to
+     * stop, and the single-flight gate still rejects overlap. This never runs for a stale
+     * session, a failed write or an unbound gate.
+     */
+    private fun scheduleNextAuthorizedNavigationWrite(
+        session: NiuBleAuthorizedNavigationSession,
+    ) {
+        if (navigationSession !== session) return
+        if (!txGate.isBound || txWriteInFlight) return
+        main.post { requestAuthorizedNavigationWrite(session) }
+    }
+
     private fun invalidateTxOnMain() {
         main.removeCallbacks(txTimeout)
+        val active = txWriteInFlight
+        val mode = txWriteMode
+        val session = txWriteSession
         txWriteInFlight = false
+        txWriteSession = null
+        txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
         txGate.unbind()
+        if (active) runCatching { session?.onWriteCompleted(mode, false) }
     }
 
     private fun writeKqiFrameOnMain(frameHex: String) {        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
@@ -1396,7 +1460,13 @@ internal class NiuBleController(context: Context) {
         mtuWaiter = 0L
         pendingCccd = null
         cccdWriteInFlight = false
+        val activeTx = txWriteInFlight
+        val activeMode = txWriteMode
+        val activeSession = txWriteSession
         txWriteInFlight = false
+        txWriteSession = null
+        txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
+        if (activeTx) runCatching { activeSession?.onWriteCompleted(activeMode, false) }
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(txTimeout)

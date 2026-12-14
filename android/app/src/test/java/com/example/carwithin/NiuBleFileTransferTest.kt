@@ -12,13 +12,18 @@ class NiuBleFileTransferTest {
         minImageBytes: Int = 0,
         groupSize: Int = 30,
         payloadLimit: Int = 0,
+        mtu: Int = 100,
+        protocolVersion: Int = 21,
+        imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
     ) = NiuBleSettings(
         imageWidth = 345,
         imageHeight = 255,
         minImageBytes = minImageBytes,
-        mtu = 100,
+        mtu = mtu,
         payloadLimit = payloadLimit,
         ackGroupSize = groupSize,
+        protocolVersion = protocolVersion,
+        imageProfile = imageProfile,
     )
 
     @Test fun normalTransferIncludesTailAckAndReassembles() {
@@ -353,12 +358,412 @@ class NiuBleFileTransferTest {
         assertRejected("索引不匹配", niuBleDecodeInnerAck(stale, 9, 15, 10, 15))
     }
 
+    @Test fun legacyBudgetIsCappedAt501AndMtuMinus11() {
+        fun budget(
+            mtu: Int,
+            version: Int,
+            limit: Int = 0,
+            profile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
+        ) = NiuBleSettings(
+            mtu = mtu,
+            protocolVersion = version,
+            payloadLimit = limit,
+            imageProfile = profile,
+        ).effectivePayloadBudget(null)
+
+        assertEquals(501, budget(512, 20))
+        assertEquals(501, budget(517, 10))
+        assertEquals(174, budget(185, 20))
+        assertEquals(12, budget(23, 10))
+        assertEquals(400, budget(512, 20, limit = 400))
+        assertEquals(501, budget(512, 20, limit = 506))
+        // The adaptive task budget stays the more conservative limit when it is smaller.
+        assertEquals(231, budget(247, 20, profile = NiuBleImageProfile.ADAPTIVE_NAVIGATION))
+        // Version 21 keeps its previous behavior.
+        assertEquals(499, budget(517, 21))
+        assertEquals(82, budget(100, 21))
+    }
+
+    @Test fun authorizedWriteModeFallsBackUnlessLegacyAndSupported() {
+        val normal = NiuBleImageFrame.chunk(20, 0x12, 0, false, ByteArray(3))!!
+        val retransmit = NiuBleImageFrame.chunk(20, 0x12, 0, true, ByteArray(3))!!
+        assertEquals(
+            NiuBleWriteMode.NO_RESPONSE,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.NO_RESPONSE, 10, true, normal),
+        )
+        assertEquals(
+            NiuBleWriteMode.NO_RESPONSE,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.NO_RESPONSE, 20, true, normal),
+        )
+        assertEquals(
+            NiuBleWriteMode.ACKNOWLEDGED,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.NO_RESPONSE, 21, true, normal),
+        )
+        assertEquals(
+            NiuBleWriteMode.ACKNOWLEDGED,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.NO_RESPONSE, 20, false, normal),
+        )
+        assertEquals(
+            NiuBleWriteMode.ACKNOWLEDGED,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.NO_RESPONSE, 20, true, retransmit),
+        )
+        assertEquals(
+            NiuBleWriteMode.ACKNOWLEDGED,
+            niuBleAuthorizedWriteMode(NiuBleWriteMode.ACKNOWLEDGED, 20, true, normal),
+        )
+        assertEquals(
+            NiuBleWriteMode.ACKNOWLEDGED,
+            niuBleAuthorizedWriteMode(
+                NiuBleWriteMode.NO_RESPONSE,
+                20,
+                true,
+                normal.copyOf().also {
+                    it[it.size - 1] = (it[it.size - 1] + 1).toByte()
+                },
+            ),
+        )
+    }
+
+    @Test fun legacyNavigationRequestsLargestMtuWhile21KeepsPrevious() {
+        assertEquals(517, niuBlePreferredMtu(10))
+        assertEquals(517, niuBlePreferredMtu(20))
+        assertEquals(247, niuBlePreferredMtu(21))
+        assertEquals(247, niuBlePreferredMtu(null))
+    }
+
+    @Test fun synthetic6468UsesMixedLegacyWritesAndTailBusinessAck() {
+        val file = ByteArray(6_468) { (it * 13).toByte() }
+        val session = MixedRecordingSession(mtu = 512, protocolVersion = 20)
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            session,
+        )
+        assertTrue(result.reason ?: "success", result.success)
+        assertEquals(13, result.chunks)
+        assertEquals(1, result.ackGroups)
+        assertEquals(0, result.retransmits)
+        assertEquals(0, session.confirmRequests)
+        assertEquals(
+            List(12) { NiuBleWriteMode.NO_RESPONSE } + NiuBleWriteMode.ACKNOWLEDGED,
+            session.writeModes,
+        )
+        assertEquals(List(12) { 509 } + 464, session.writeValueLengths)
+        assertEquals(12, session.ackIndex)
+        // The business ACK is separate, arrives 97 ms after the tail write, and the wait
+        // only starts once that acknowledged tail write has completed.
+        assertEquals(session.tailCompletedAt, session.ackWaitAt)
+        assertEquals(97L, session.ackDueAt - session.tailCompletedAt)
+    }
+
+    @Test fun version21NeverUsesMixedWritesEvenIfTheSessionClaimsSupport() {
+        val session = MixedRecordingSession(
+            mtu = 512,
+            protocolVersion = 21,
+            supportsMixedLegacyWrites = true,
+        )
+        val result = NiuBleFileTransfer.transfer(
+            ByteArray(6_468) { it.toByte() },
+            settings(mtu = 512, protocolVersion = 21),
+            session,
+        )
+        assertTrue(result.reason ?: "success", result.success)
+        assertTrue(session.writeModes.all { it == NiuBleWriteMode.ACKNOWLEDGED })
+        assertEquals(1, session.confirmRequests)
+    }
+
+    @Test fun mixedWriteFallsBackToAcknowledgedWhenUnsupported() {
+        val file = ByteArray(6_468) { (it * 13).toByte() }
+        val session = MixedRecordingSession(
+            mtu = 512,
+            protocolVersion = 20,
+            supportsMixedLegacyWrites = false,
+        )
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            session,
+        )
+        assertTrue(result.reason ?: "success", result.success)
+        assertEquals(13, result.chunks)
+        assertTrue(session.writeModes.all { it == NiuBleWriteMode.ACKNOWLEDGED })
+        assertEquals(1, session.confirmRequests)
+    }
+
+    @Test fun mixedWriteHandlesSmallMtuPartialAndSingleChunkGroups() {
+        val partial = MixedRecordingSession(mtu = 185, protocolVersion = 20)
+        val partialResult = NiuBleFileTransfer.transfer(
+            ByteArray(400) { it.toByte() },
+            settings(mtu = 185, protocolVersion = 20, groupSize = 2),
+            partial,
+        )
+        assertTrue(partialResult.reason ?: "success", partialResult.success)
+        assertEquals(3, partialResult.chunks)
+        assertEquals(2, partialResult.ackGroups)
+        assertEquals(
+            listOf(
+                NiuBleWriteMode.NO_RESPONSE,
+                NiuBleWriteMode.ACKNOWLEDGED,
+                NiuBleWriteMode.ACKNOWLEDGED,
+            ),
+            partial.writeModes,
+        )
+        assertEquals(listOf(182, 182, 60), partial.writeValueLengths)
+
+        val single = MixedRecordingSession(mtu = 185, protocolVersion = 20)
+        val singleResult = NiuBleFileTransfer.transfer(
+            ByteArray(100) { it.toByte() },
+            settings(mtu = 185, protocolVersion = 20),
+            single,
+        )
+        assertTrue(singleResult.reason ?: "success", singleResult.success)
+        assertEquals(1, singleResult.chunks)
+        assertEquals(listOf(NiuBleWriteMode.ACKNOWLEDGED), single.writeModes)
+        assertEquals(0, single.confirmRequests)
+    }
+
+    @Test fun mixedWriteSequenceReplayProduces377Chunks() {
+        val sizes = buildList {
+            repeat(7) { add(6_468) }
+            add(6_463)
+            add(6_474)
+            add(6_463)
+            add(6_472)
+            repeat(3) { add(6_492) }
+            repeat(15) { add(6_502) }
+        }
+        assertEquals(29, sizes.size)
+        var chunks = 0
+        for (size in sizes) {
+            val session = NiuBleLocalLoopbackSession(
+                mtu = 512,
+                protocolVersion = 20,
+                mixedLegacy = true,
+            )
+            val result = NiuBleFileTransfer.transfer(
+                ByteArray(size),
+                settings(mtu = 512, protocolVersion = 20),
+                session,
+            )
+            assertTrue("size $size: ${result.reason}", result.success)
+            assertEquals(13, result.chunks)
+            chunks += result.chunks
+        }
+        assertEquals(377, chunks)
+    }
+
+    @Test fun legacyChunkAckDecoderRequiresExactIndexChecksumAndWindow() {
+        val ack = niuBleEncodeLegacyChunkAck(12)
+        assertEquals(20, ack.size)
+        assertEquals(0x04, ack[0].toInt() and 0xFF)
+        val accepted = niuBleDecodeLegacyChunkAck(ack, connectionId = 9, expectedThroughIndex = 12, groupStart = 0)
+        assertTrue(accepted is NiuBleInnerAckResult.Accepted)
+        assertEquals(12, (accepted as NiuBleInnerAckResult.Accepted).ack.throughIndex)
+        assertTrue(accepted.ack.missing.isEmpty())
+        assertTrue(NiuBleImageFrame.reply(20, 0x12, ack, 0x04, 12) is NiuBleImageFrame.Reply.Chunk)
+
+        val missing = niuBleDecodeLegacyChunkAck(
+            niuBleEncodeLegacyChunkAck(12, listOf(10, 12)),
+            connectionId = 9,
+            expectedThroughIndex = 12,
+            groupStart = 0,
+        )
+        assertEquals(
+            listOf(10, 12),
+            (missing as NiuBleInnerAckResult.Accepted).ack.missing,
+        )
+
+        assertRejected(
+            "索引不匹配",
+            niuBleDecodeLegacyChunkAck(ack, 9, expectedThroughIndex = 11, groupStart = 0),
+        )
+        assertRejected(
+            "校验和",
+            niuBleDecodeLegacyChunkAck(
+                ack.copyOf().also { it[19] = (it[19] + 1).toByte() },
+                9,
+                12,
+                0,
+            ),
+        )
+        assertRejected(
+            "长度",
+            niuBleDecodeLegacyChunkAck(ack.copyOf(19), 9, 12, 0),
+        )
+    }
+
+    @Test fun mixedTailAckWaitsForTailWriteAndEarlyAckIsBuffered() {
+        val file = ByteArray(6_468) { (it * 3).toByte() }
+        val early = MixedRecordingSession(
+            mtu = 512,
+            protocolVersion = 20,
+            earlyAckDuringTailWrite = true,
+        )
+        val earlyResult = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            early,
+        )
+        assertTrue(earlyResult.reason ?: "success", earlyResult.success)
+        assertEquals(early.tailCompletedAt, early.ackWaitAt)
+        assertEquals(97L, early.ackDueAt - early.tailCompletedAt)
+
+        val wrong = MixedRecordingSession(
+            mtu = 512,
+            protocolVersion = 20,
+            earlyAckDuringTailWrite = true,
+            wrongEarlyAck = true,
+        )
+        val wrongResult = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            wrong,
+        )
+        assertFalse(wrongResult.success)
+        assertTrue(wrongResult.reason!!.contains("索引"))
+    }
+
+    @Test fun mixedCancelOrDisconnectCannotComplete() {
+        val file = ByteArray(6_468) { (it * 5).toByte() }
+        val cancelled = MixedRecordingSession(mtu = 512, protocolVersion = 20)
+        val cancelResult = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            cancelled,
+            isCancelled = { cancelled.writeIndexes.size >= 12 },
+        )
+        assertFalse(cancelResult.success)
+        assertTrue(cancelResult.reason!!.contains("取消"))
+
+        val disconnected = MixedRecordingSession(
+            mtu = 512,
+            protocolVersion = 20,
+            disconnectOnAck = true,
+        )
+        val disconnectResult = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 512, protocolVersion = 20),
+            disconnected,
+        )
+        assertFalse(disconnectResult.success)
+        assertTrue(disconnectResult.reason!!.contains("断开"))
+    }
+
     private fun assertRejected(expected: String, result: NiuBleInnerAckResult) {
         assertTrue(result is NiuBleInnerAckResult.Rejected)
         assertTrue(
             (result as NiuBleInnerAckResult.Rejected).reason,
             result.reason.contains(expected),
         )
+    }
+
+    /**
+     * Offline semantic peer for legacy 10/20 mixed writes. It builds real 509/464-byte
+     * chunk frames, records write modes and uses virtual time so ACK ordering is asserted
+     * without any sleep or radio access.
+     */
+    private class MixedRecordingSession(
+        override val mtu: Int,
+        override val protocolVersion: Int,
+        override val connectionId: Long = 9L,
+        override val supportsMixedLegacyWrites: Boolean = true,
+        private val ackDelayMillis: Long = 97L,
+        private val earlyAckDuringTailWrite: Boolean = false,
+        private val wrongEarlyAck: Boolean = false,
+        private val disconnectOnAck: Boolean = false,
+    ) : NiuBleFileSession {
+        override var ready: Boolean = true
+            private set
+        var now: Long = 0L
+        var tailCompletedAt: Long = -1L
+            private set
+        var ackDueAt: Long = -1L
+            private set
+        var ackWaitAt: Long = -1L
+            private set
+        var ackIndex: Int = -1
+            private set
+        var confirmRequests: Int = 0
+            private set
+        val writeIndexes = mutableListOf<Int>()
+        val writeModes = mutableListOf<NiuBleWriteMode>()
+        val writeValueLengths = mutableListOf<Int>()
+        private var chunkCount = 0
+        private var payloadBudget = 0
+        private var groupSize = 0
+        private var tailIndex = -1
+        private var pendingAck: NiuBleFileAck? = null
+        private var pendingEarly: NiuBleFileAck? = null
+
+        override fun send(event: NiuBleFileEvent): Boolean {
+            if (!ready) return false
+            when (event) {
+                is NiuBleFileEvent.TransferStart -> {
+                    assertEquals(NiuBleWriteMode.ACKNOWLEDGED, event.writeMode)
+                    chunkCount = event.chunkCount
+                    payloadBudget = event.payloadBudget
+                    groupSize = event.groupSize
+                    if (chunkCount <= 0 || payloadBudget <= 0 || groupSize <= 0) {
+                        ready = false
+                        return false
+                    }
+                }
+                is NiuBleFileEvent.DataChunk -> {
+                    writeIndexes += event.index
+                    writeModes += event.writeMode
+                    val frame = NiuBleImageFrame.chunk(
+                        version = protocolVersion,
+                        target = 0x12,
+                        index = event.index,
+                        retransmit = false,
+                        payload = event.payload,
+                    ) ?: run {
+                        ready = false
+                        return false
+                    }
+                    writeValueLengths += frame.size
+                    now += if (event.writeMode == NiuBleWriteMode.NO_RESPONSE) 2 else 5
+                    if (!supportsMixedLegacyWrites ||
+                        event.writeMode != NiuBleWriteMode.ACKNOWLEDGED ||
+                        event.index !in 0 until chunkCount
+                    ) {
+                        return ready
+                    }
+                    val groupStart = (event.index / groupSize) * groupSize
+                    val groupEnd = minOf(groupStart + groupSize - 1, chunkCount - 1)
+                    if (event.index == groupEnd) {
+                        tailIndex = event.index
+                        tailCompletedAt = now
+                        ackDueAt = now + ackDelayMillis
+                        if (earlyAckDuringTailWrite) {
+                            pendingEarly = NiuBleFileAck(
+                                connectionId = connectionId,
+                                throughIndex = if (wrongEarlyAck) event.index + 1 else event.index,
+                                missing = emptyList(),
+                            )
+                        }
+                    }
+                }
+                is NiuBleFileEvent.ConfirmRequest -> {
+                    confirmRequests++
+                    pendingAck = NiuBleFileAck(connectionId, event.throughIndex, emptyList())
+                }
+            }
+            return ready
+        }
+
+        override fun receiveAck(timeoutMillis: Long): NiuBleFileAck? {
+            if (!supportsMixedLegacyWrites) return pendingAck.also { pendingAck = null }
+            if (ackWaitAt < 0) ackWaitAt = now
+            if (tailIndex < 0 || ackDueAt < 0) return null
+            if (now + timeoutMillis < ackDueAt) return null
+            now = ackDueAt
+            val ack = pendingEarly ?: NiuBleFileAck(connectionId, tailIndex, emptyList())
+            pendingEarly = null
+            ackIndex = ack.throughIndex
+            if (disconnectOnAck) ready = false
+            return ack
+        }
     }
 
     private class FakeSession(

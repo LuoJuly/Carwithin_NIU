@@ -11,11 +11,20 @@ internal sealed interface NiuBleFileEvent {
         val chunkCount: Int,
         val payloadBudget: Int,
         val groupSize: Int,
+        val writeMode: NiuBleWriteMode = NiuBleWriteMode.ACKNOWLEDGED,
     ) : NiuBleFileEvent
 
-    data class DataChunk(val index: Int, val payload: ByteArray) : NiuBleFileEvent
+    data class DataChunk(
+        val index: Int,
+        val payload: ByteArray,
+        val writeMode: NiuBleWriteMode = NiuBleWriteMode.ACKNOWLEDGED,
+    ) : NiuBleFileEvent
 
-    data class ConfirmRequest(val throughIndex: Int) : NiuBleFileEvent
+    /** Legacy/older adapters request a separate semantic confirmation write. */
+    data class ConfirmRequest(
+        val throughIndex: Int,
+        val writeMode: NiuBleWriteMode = NiuBleWriteMode.ACKNOWLEDGED,
+    ) : NiuBleFileEvent
 }
 
 internal data class NiuBleFileAck(
@@ -144,6 +153,77 @@ internal fun niuBleEncodeInnerAck(throughIndex: Long, missing: List<Int>): ByteA
     return out
 }
 
+internal const val NiuBleLegacyChunkAckCommand = 0x04
+internal const val NiuBleLegacyChunkAckLength = 20
+
+/**
+ * Canonical 20-byte legacy 10/20 chunk ACK: command 04, big-endian UInt32 confirmed index,
+ * 14-byte inner group record and an additive low-8-bit checksum. This never constructs a
+ * vehicle control frame; it only mirrors the verified notification layout for tests and
+ * injected providers.
+ */
+internal fun niuBleEncodeLegacyChunkAck(
+    throughIndex: Int,
+    missing: List<Int> = emptyList(),
+): ByteArray {
+    require(throughIndex in 0..NiuBleImageFrame.MAX_INDEX)
+    val frame = ByteArray(NiuBleLegacyChunkAckLength)
+    frame[0] = NiuBleLegacyChunkAckCommand.toByte()
+    frame[1] = (throughIndex ushr 24).toByte()
+    frame[2] = (throughIndex ushr 16).toByte()
+    frame[3] = (throughIndex ushr 8).toByte()
+    frame[4] = throughIndex.toByte()
+    niuBleEncodeInnerAck(throughIndex.toLong(), missing).copyInto(frame, 5)
+    frame[NiuBleLegacyChunkAckLength - 1] = niuBleAdditiveChecksum(
+        frame,
+        NiuBleLegacyChunkAckLength - 1,
+    )
+    return frame
+}
+
+/**
+ * Decodes only the 20-byte legacy business ACK named by [expectedThroughIndex]. A wrong
+ * index, command, checksum or missing window fails closed; the caller still checks the
+ * live connection generation. A write completion alone is never accepted as an image ACK.
+ */
+internal fun niuBleDecodeLegacyChunkAck(
+    frame: ByteArray,
+    connectionId: Long,
+    expectedThroughIndex: Int,
+    groupStart: Int,
+): NiuBleInnerAckResult {
+    if (expectedThroughIndex !in 0..NiuBleImageFrame.MAX_INDEX) {
+        return NiuBleInnerAckResult.Rejected("确认索引无效")
+    }
+    if (frame.size != NiuBleLegacyChunkAckLength) {
+        return NiuBleInnerAckResult.Rejected("确认数据长度无效")
+    }
+    if ((frame[0].toInt() and 0xFF) != NiuBleLegacyChunkAckCommand) {
+        return NiuBleInnerAckResult.Rejected("确认命令无效")
+    }
+    val echoed = niuBleBeU32(frame, 1)
+    if (echoed != expectedThroughIndex.toLong()) {
+        return NiuBleInnerAckResult.Rejected("确认索引不匹配（过期或错误）")
+    }
+    val actual = niuBleAdditiveChecksum(frame, NiuBleLegacyChunkAckLength - 1)
+    if (actual != frame[NiuBleLegacyChunkAckLength - 1]) {
+        return NiuBleInnerAckResult.Rejected("确认校验和无效")
+    }
+    return niuBleDecodeInnerAck(
+        data = frame.copyOfRange(5, 19),
+        connectionId = connectionId,
+        expectedThroughIndex = expectedThroughIndex.toLong(),
+        groupStart = groupStart,
+        groupEnd = expectedThroughIndex,
+    )
+}
+
+internal fun niuBleAdditiveChecksum(bytes: ByteArray, count: Int): Byte {
+    var sum = 0
+    for (index in 0 until count) sum = (sum + (bytes[index].toInt() and 0xFF)) and 0xFF
+    return sum.toByte()
+}
+
 /**
  * Optional explicitly supplied ready session. The engine only accepts semantic events;
  * this repository has no physical implementation of this interface.
@@ -153,11 +233,21 @@ internal interface NiuBleFileSession {
     val ready: Boolean
     val mtu: Int
     val protocolVersion: Int
+
+    /**
+     * True only for a legacy 10/20 session that can write interior JPEG chunks with
+     * `WRITE_TYPE_NO_RESPONSE` while keeping control, group-tail and retransmitted chunks
+     * acknowledged. The default preserves the existing acknowledged-only behavior.
+     */
+    val supportsMixedLegacyWrites: Boolean get() = false
+
     fun send(event: NiuBleFileEvent): Boolean
 
     /**
      * Must return null after a bounded wait of at most [timeoutMillis]; implementations
-     * must never block indefinitely. Tests may return immediately.
+     * must never block indefinitely. Tests may return immediately. For a mixed legacy
+     * session the wait starts only after the acknowledged group tail write has completed;
+     * any early matching notification must be buffered by the session.
      */
     fun receiveAck(timeoutMillis: Long): NiuBleFileAck?
 }
@@ -233,11 +323,43 @@ internal object NiuBleFileTransfer {
             repeat(ACK_ATTEMPTS) {
                 if (isCancelled()) return null
                 if (!valid()) return null
-                if (!session.send(NiuBleFileEvent.ConfirmRequest(through))) return null
+                if (!session.send(
+                        NiuBleFileEvent.ConfirmRequest(
+                            throughIndex = through,
+                            writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+                        ),
+                    )
+                ) {
+                    return null
+                }
                 val ack = session.receiveAck(ACK_TIMEOUT_MILLIS) ?: return@repeat
                 return ack
             }
             return null
+        }
+
+        /**
+         * Legacy JPEG only: interior normal chunks may skip the link response, but the
+         * last chunk of every group is an acknowledged write. The acknowledged tail write
+         * must complete before the caller starts the business-ACK timeout, so this never
+         * polls a write that is still enqueued. No synthetic confirmation write is sent.
+         */
+        val mixedLegacy = version in setOf(10, 20) &&
+            session.supportsMixedLegacyWrites &&
+            budget + 8 <= NiuBleImageFrame.MAX_FRAME_BYTES &&
+            budget + 8 <= mtu - 3
+
+        fun chunkMode(part: Int, groupEnd: Int): NiuBleWriteMode =
+            if (mixedLegacy && part != groupEnd) {
+                NiuBleWriteMode.NO_RESPONSE
+            } else {
+                NiuBleWriteMode.ACKNOWLEDGED
+            }
+
+        fun awaitBusinessAck(through: Int): NiuBleFileAck? {
+            if (isCancelled()) return null
+            if (!valid()) return null
+            return session.receiveAck(ACK_TIMEOUT_MILLIS)
         }
 
         val metadata = niuBleMetadata(
@@ -252,6 +374,7 @@ internal object NiuBleFileTransfer {
                     chunkCount = chunks,
                     payloadBudget = budget,
                     groupSize = settings.ackGroupSize,
+                    writeMode = NiuBleWriteMode.ACKNOWLEDGED,
                 ),
             )
         ) return failure("发送传输开始失败")
@@ -267,13 +390,25 @@ internal object NiuBleFileTransfer {
             for (part in groupStart..groupEnd) {
                 if (isCancelled()) return failure("传输已取消")
                 if (!valid()) return failure("文件会话已断开或身份变化")
-                if (!session.send(NiuBleFileEvent.DataChunk(part, payload(part)))) {
+                if (!session.send(
+                        NiuBleFileEvent.DataChunk(
+                            index = part,
+                            payload = payload(part),
+                            writeMode = chunkMode(part, groupEnd),
+                        ),
+                    )
+                ) {
                     return failure("发送分片失败")
                 }
             }
 
             if (isCancelled()) return failure("传输已取消")
-            var ack = requestAck(groupEnd) ?: return failure("等待确认超时")
+            if (!valid()) return failure("文件会话已断开或身份变化")
+            var ack = if (mixedLegacy) {
+                awaitBusinessAck(groupEnd)
+            } else {
+                requestAck(groupEnd)
+            } ?: return failure("等待确认超时")
             if (!valid()) return failure("文件会话已断开或身份变化")
             ackGroups++
             ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
@@ -284,13 +419,40 @@ internal object NiuBleFileTransfer {
                 for (part in missing) {
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
-                    if (!session.send(NiuBleFileEvent.DataChunk(part, payload(part)))) {
+                    if (!session.send(
+                            NiuBleFileEvent.DataChunk(
+                                index = part,
+                                payload = payload(part),
+                                writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+                            ),
+                        )
+                    ) {
                         return failure("重传分片失败")
                     }
                     retransmits++
                 }
                 if (isCancelled()) return failure("传输已取消")
-                ack = requestAck(groupEnd) ?: return failure("重传确认超时")
+                if (!valid()) return failure("文件会话已断开或身份变化")
+                val nextAck = if (mixedLegacy) {
+                    // A retransmitted tail already asked for the link response; otherwise
+                    // re-send the tail acknowledged to request the next group ACK.
+                    if (groupEnd !in missing) {
+                        if (!session.send(
+                                NiuBleFileEvent.DataChunk(
+                                    index = groupEnd,
+                                    payload = payload(groupEnd),
+                                    writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+                                ),
+                            )
+                        ) {
+                            return failure("重传确认失败")
+                        }
+                    }
+                    awaitBusinessAck(groupEnd)
+                } else {
+                    requestAck(groupEnd)
+                }
+                ack = nextAck ?: return failure("重传确认超时")
                 if (!valid()) return failure("文件会话已断开或身份变化")
                 ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
                 missing = ack.missing
@@ -352,9 +514,11 @@ internal class NiuBleLocalLoopbackSession(
     override val protocolVersion: Int,
     override val connectionId: Long = 1L,
     private val dropOneChunk: Boolean = false,
+    private val mixedLegacy: Boolean = false,
 ) : NiuBleFileSession {
     override var ready: Boolean = true
         private set
+    override val supportsMixedLegacyWrites: Boolean get() = mixedLegacy
     private var totalBytes = 0
     private var chunkCount = 0
     private var payloadBudget = 0
@@ -364,6 +528,12 @@ internal class NiuBleLocalLoopbackSession(
     private var pendingAck: NiuBleFileAck? = null
     private var dropPending = dropOneChunk
     private val chunks = linkedMapOf<Int, ByteArray>()
+
+    /** Ordered write modes and payload sizes requested by the sender, for offline tests. */
+    val writeModes = mutableListOf<NiuBleWriteMode>()
+    val writePayloadSizes = mutableListOf<Int>()
+    var confirmRequests: Int = 0
+        private set
     var simulatedLosses: Int = 0
         private set
 
@@ -396,6 +566,8 @@ internal class NiuBleLocalLoopbackSession(
                 lastAckError = null
             }
             is NiuBleFileEvent.DataChunk -> {
+                writeModes += event.writeMode
+                writePayloadSizes += event.payload.size
                 if (dropPending) {
                     dropPending = false
                     simulatedLosses++
@@ -405,33 +577,43 @@ internal class NiuBleLocalLoopbackSession(
                 ) {
                     chunks[event.index] = event.payload.copyOf()
                 }
+                if (mixedLegacy && event.writeMode == NiuBleWriteMode.ACKNOWLEDGED &&
+                    event.index in 0 until chunkCount
+                ) {
+                    val groupStart = (event.index / groupSize) * groupSize
+                    val groupEnd = minOf(groupStart + groupSize - 1, chunkCount - 1)
+                    if (event.index == groupEnd) queueAck(event.index)
+                }
             }
             is NiuBleFileEvent.ConfirmRequest -> {
-                pendingAck = null
-                if (groupSize <= 0) return false
-                if (event.throughIndex in 0 until chunkCount) {
-                    val groupStart = (event.throughIndex / groupSize) * groupSize
-                    val missing = (groupStart..event.throughIndex)
-                        .filter { !chunks.containsKey(it) }
-                    if (missing.size > NiuBleFileTransfer.MAX_MISSING) {
-                        ready = false
-                        return false
-                    }
-                    val decoded = niuBleDecodeInnerAck(
-                        data = niuBleEncodeInnerAck(event.throughIndex.toLong(), missing),
-                        connectionId = connectionId,
-                        expectedThroughIndex = event.throughIndex.toLong(),
-                        groupStart = groupStart,
-                        groupEnd = event.throughIndex,
-                    )
-                    when (decoded) {
-                        is NiuBleInnerAckResult.Accepted -> pendingAck = decoded.ack
-                        is NiuBleInnerAckResult.Rejected -> lastAckError = decoded.reason
-                    }
-                }
+                confirmRequests++
+                queueAck(event.throughIndex)
             }
         }
         return ready
+    }
+
+    private fun queueAck(throughIndex: Int) {
+        pendingAck = null
+        if (groupSize <= 0) return
+        if (throughIndex !in 0 until chunkCount) return
+        val groupStart = (throughIndex / groupSize) * groupSize
+        val missing = (groupStart..throughIndex).filter { !chunks.containsKey(it) }
+        if (missing.size > NiuBleFileTransfer.MAX_MISSING) {
+            ready = false
+            return
+        }
+        val decoded = niuBleDecodeInnerAck(
+            data = niuBleEncodeInnerAck(throughIndex.toLong(), missing),
+            connectionId = connectionId,
+            expectedThroughIndex = throughIndex.toLong(),
+            groupStart = groupStart,
+            groupEnd = throughIndex,
+        )
+        when (decoded) {
+            is NiuBleInnerAckResult.Accepted -> pendingAck = decoded.ack
+            is NiuBleInnerAckResult.Rejected -> lastAckError = decoded.reason
+        }
     }
 
     override fun receiveAck(timeoutMillis: Long): NiuBleFileAck? =

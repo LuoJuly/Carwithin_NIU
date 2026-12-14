@@ -30,7 +30,9 @@ class NiuBlePreviewTest {
     }
 
     @Test fun payloadBudgetMatchesTheOfflineReference() {
-        assertEquals(15, niuBlePayloadBudget(23, 20))
+        // Legacy 10/20 always subtracts the 11-byte ATT/protocol overhead; version 21 is
+        // unchanged and keeps its original example formula.
+        assertEquals(12, niuBlePayloadBudget(23, 20))
         assertEquals(8, niuBlePayloadBudget(23, 21))
         assertEquals(89, niuBlePayloadBudget(100, 20))
         assertEquals(89, niuBlePayloadBudget(100, 10))
