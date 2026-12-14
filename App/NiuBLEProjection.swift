@@ -3184,9 +3184,11 @@ public enum NiuBLEProjectionAckGate {
 //
 // This lifecycle never opens a radio, builds a packet, handles a credential or
 // runs an authentication algorithm. A live result requires an explicitly
-// injected adapter that reports itself live and bound to the current connection
-// generation. The bundled simulator is offline only and produces a distinct
-// success type, so a simulated result cannot be mistaken for live access.
+// injected adapter that reports itself live and either already bound to the
+// current connection generation or explicitly ready to authenticate for that
+// exact generation. The bundled simulator is offline only and produces a
+// distinct success type, so a simulated result cannot be mistaken for live
+// access.
 
 public enum NiuVehicleAuthorizationOrigin: String, Equatable, Sendable {
     case offlineSimulation
@@ -3270,10 +3272,21 @@ public struct NiuVehicleAuthorizationResponse: Equatable, Sendable {
 public protocol NiuVehicleAuthorizationProvider: AnyObject {
     var isLiveAuthorizedAdapter: Bool { get }
     var authorizedConnectionGeneration: UInt64? { get }
+    /// Narrow opt-in for a live adapter that is not authorized yet but can start
+    /// its real handshake for exactly this connection generation. This is not a
+    /// grant: the engine still requires a granted reply, and the host rechecks
+    /// `authorizedConnectionGeneration` before publishing anything. The default
+    /// is nil, so every other provider keeps the existing "must already be
+    /// authorized" requirement.
+    var readyToAuthenticateGeneration: UInt64? { get }
 
     func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
                             respond: @escaping (NiuVehicleAuthorizationResponse) -> Void)
     func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity)
+}
+
+public extension NiuVehicleAuthorizationProvider {
+    var readyToAuthenticateGeneration: UInt64? { nil }
 }
 
 public struct NiuVehicleAuthorizationPolicy: Equatable, Sendable {
@@ -3587,8 +3600,14 @@ public final class NiuVehicleAuthorizationEngine {
             // be live, even if a caller accidentally injects one.
             return !provider.isLiveAuthorizedAdapter
         case .liveAuthorizedAdapter:
-            return provider.isLiveAuthorizedAdapter
-                && provider.authorizedConnectionGeneration == generation
+            guard provider.isLiveAuthorizedAdapter else { return false }
+            let authorized = provider.authorizedConnectionGeneration
+            if authorized == generation { return true }
+            // Explicitly opted-in first handshake for this exact generation. A
+            // provider already authorized for another generation is never
+            // downgraded to a readiness-only flow.
+            return authorized == nil
+                && provider.readyToAuthenticateGeneration == generation
         }
     }
 
@@ -3871,14 +3890,16 @@ private final class NiuVehicleAuthorizationSimulationProvider: NiuVehicleAuthori
 
 // MARK: - Live vehicle adapter host integration (typed, opt-in)
 //
-// The app does not bundle an authorized vendor SDK. A host that links one must
-// install a factory explicitly; with no factory the controller reports
+// A host installs a factory explicitly. The NIU app ships a trusted Kqi adapter
+// that can start the real handshake before it is authorized; other hosts and
+// tests may install their own. With no factory the controller reports
 // `sdkMissing` and stops. The factory receives the exact live connection
 // context and must return a session bound to that peer, generation and matched
 // protocol version. The controller reuses `NiuVehicleAuthorizationEngine` in
-// live mode, rechecks the binding on every callback and tick, and publishes a
-// capability only after a live grant. Nothing here reads a credential, builds a
-// packet or installs offline data into an app registry.
+// live mode, rechecks the binding, active factory, readiness and generation on
+// every callback and tick, and publishes a capability only after a live grant
+// that independently established authorization. Nothing here reads a
+// credential, builds a packet or installs offline data into an app registry.
 
 /// One live BLE connection as seen by the host: peer, host generation and the
 /// matched NIU protocol version. All three must still agree when a result is
@@ -3937,6 +3958,33 @@ public protocol NiuLiveVehicleAdapterSession: AnyObject {
     var bluetoothNavigationSource: AnyObject? { get }
 }
 
+/// One post-authorization capability contribution. Sources are existing typed
+/// objects owned by the session; the host binds them only when the capability
+/// and its object are both present.
+public struct NiuLiveVehicleAuthorizedCapabilities {
+    public let capabilities: NiuLiveAdapterCapabilitySet
+    public let projectionStatusSource: AnyObject?
+    public let bluetoothNavigationSource: AnyObject?
+
+    public init(capabilities: NiuLiveAdapterCapabilitySet,
+                projectionStatusSource: AnyObject? = nil,
+                bluetoothNavigationSource: AnyObject? = nil) {
+        self.capabilities = capabilities
+        self.projectionStatusSource = projectionStatusSource
+        self.bluetoothNavigationSource = bluetoothNavigationSource
+    }
+}
+
+/// Narrowly scoped, optional post-authorization hook for sessions whose
+/// navigation or projection objects only exist after the handshake (Kqi is one).
+/// It is called at most once per accepted grant, on the controller's serial
+/// queue, and only while the context, provider identity and authorized
+/// generation still match. A capability without its matching object is dropped;
+/// this hook never creates a transport, reads a credential or invents data.
+public protocol NiuLiveVehicleAdapterAuthorizedCapabilities: AnyObject {
+    func authorizedCapabilities() -> NiuLiveVehicleAuthorizedCapabilities?
+}
+
 /// Optional session-owned cleanup. Called at most once when the controller ends,
 /// replaces or disposes a bound session. Implementations must stop their own
 /// work and must not start a new authorization.
@@ -3944,7 +3992,8 @@ public protocol NiuLiveVehicleAdapterSessionCleanup: AnyObject {
     func endLiveSession()
 }
 
-/// Trusted in-process factory. There is no default implementation.
+/// Trusted in-process factory. This module provides no default; trusted host
+/// code installs one explicitly.
 public protocol NiuLiveVehicleAdapterFactory: AnyObject {
     /// Returns a session bound to exactly this context, or nil when the adapter
     /// cannot serve the current peer, generation or protocol version.
@@ -3997,9 +4046,9 @@ public enum NiuLiveVehicleStartRejection: Equatable, Sendable {
         case .unsupportedContext:
             return "当前连接代次或协议版本不受支持：不会请求车辆 SDK 适配器，也不会沿用旧结果。"
         case .factoryDeclined:
-            return "已安装的 SDK 适配器拒绝当前连接（设备、代次或协议不匹配），未获得授权。"
+            return "已安装的 SDK 适配器拒绝当前连接（未保存车辆凭证，或设备、代次、协议不匹配），未获得授权。"
         case .providerMismatch:
-            return "SDK 适配器不是已授权的实时适配器，或未绑定当前连接代次；结果已作废。"
+            return "SDK 适配器不是实时适配器，既未绑定当前连接代次，也未声明可对该代次开始认证；结果已作废。"
         case .capabilityIncomplete:
             return "SDK 适配器声明的能力缺少对应对象；为保证真实可用性，本次授权未开始。"
         }
@@ -4186,7 +4235,14 @@ public enum NiuLiveRoutePlanner {
 public final class NiuLiveVehicleSessionController {
     public private(set) var state: NiuLiveVehicleSessionState = .idle
     public private(set) var context: NiuLiveVehicleConnectionContext?
+    /// Published only after a verified grant. No capability is inferred from a
+    /// pending handshake, readiness or a simulator result.
     public private(set) var capabilities: NiuLiveAdapterCapabilitySet = []
+    /// Sources actually bound at the accepted grant. They are the session's own
+    /// objects, optionally contributed by the post-authorization hook; nothing
+    /// is created or attached here.
+    public private(set) var projectionStatusSource: AnyObject?
+    public private(set) var bluetoothNavigationSource: AnyObject?
     public private(set) var session: NiuLiveVehicleAdapterSession?
     public private(set) var trace: [NiuVehicleAuthorizationTraceEvent] = []
     public private(set) var lastRejection: NiuLiveVehicleStartRejection?
@@ -4202,8 +4258,8 @@ public final class NiuLiveVehicleSessionController {
     private let policy: NiuVehicleAuthorizationPolicy
     private let timeSource: () -> TimeInterval
     private var engine: NiuVehicleAuthorizationEngine?
-    private var sessionCapabilities: NiuLiveAdapterCapabilitySet = []
     private var boundProviderIdentity: ObjectIdentifier?
+    private var boundFactoryIdentity: ObjectIdentifier?
     private var tornDownSessionIdentities: Set<ObjectIdentifier> = []
     private var disposed = false
 
@@ -4265,9 +4321,18 @@ public final class NiuLiveVehicleSessionController {
             return reject(.factoryDeclined)
         }
         let provider = session.authorizationProvider
+        let generation = context.connectionGeneration
+        let authorizedGeneration = provider.authorizedConnectionGeneration
+        let alreadyAuthorized = authorizedGeneration == generation
+        // A live adapter may start its first real handshake only when it opts in
+        // for this exact generation and is not already bound to another one.
+        // Existing providers that report no readiness keep the original "must
+        // already be authorized" requirement.
+        let readyToAuthenticate = authorizedGeneration == nil
+            && provider.readyToAuthenticateGeneration == generation
         guard session.boundContext == context,
               provider.isLiveAuthorizedAdapter,
-              provider.authorizedConnectionGeneration == context.connectionGeneration else {
+              alreadyAuthorized || readyToAuthenticate else {
             discardSession(session)
             invalidate()
             state = .unavailable
@@ -4284,10 +4349,12 @@ public final class NiuLiveVehicleSessionController {
 
         self.context = context
         self.session = session
-        self.sessionCapabilities = declared
         self.capabilities = []
+        self.projectionStatusSource = nil
+        self.bluetoothNavigationSource = nil
         self.trace = []
         self.boundProviderIdentity = ObjectIdentifier(provider as AnyObject)
+        self.boundFactoryIdentity = ObjectIdentifier(factory as AnyObject)
         let bridge = NiuLiveAuthorizationProviderBridge(inner: provider,
                                                         onResolved: { [weak self] in
             self?.syncFromEngine()
@@ -4309,7 +4376,15 @@ public final class NiuLiveVehicleSessionController {
 
     /// Drives deadlines, retries and revocation checks. Safe to call at any time.
     public func tick(now: TimeInterval) {
-        guard !disposed, let engine else { return }
+        guard !disposed else { return }
+        guard factoryIsCurrent else {
+            if state.isActive {
+                engine?.cancel(now: now)
+                end(.unavailable)
+            }
+            return
+        }
+        guard let engine else { return }
         if state.isAuthorized {
             // Revocation check only: a granted session that loses the host
             // binding or provider liveness expires instead of staying usable.
@@ -4352,9 +4427,11 @@ public final class NiuLiveVehicleSessionController {
         engine = nil
         teardownSession()
         capabilities = []
-        sessionCapabilities = []
+        projectionStatusSource = nil
+        bluetoothNavigationSource = nil
         context = nil
         boundProviderIdentity = nil
+        boundFactoryIdentity = nil
         if state.isActive { state = .cancelled }
     }
 
@@ -4399,30 +4476,87 @@ public final class NiuLiveVehicleSessionController {
                 // Impossible in live mode; fail closed rather than publish it.
                 end(.expired)
             case .liveAdapterAccepted(let attempts):
-                guard validateBinding() else {
+                // A provider may answer synchronously during dispatch, so a
+                // second sync of the same completed phase must not re-resolve or
+                // re-bind anything.
+                guard !state.isAuthorized else { return }
+                // A granted reply is not enough: full authorization, the active
+                // factory, the live context and the provider identity must all
+                // still hold before anything is published.
+                guard let context, let session,
+                      validateBinding(),
+                      providerAuthorizationEstablished(for: context, session: session) else {
                     end(.expired)
                     return
                 }
-                capabilities = sessionCapabilities
-                state = .authorized(attempts: attempts, capabilities: sessionCapabilities)
+                let resolved = resolveAuthorizedCapabilities()
+                capabilities = resolved.capabilities
+                projectionStatusSource = resolved.projection
+                bluetoothNavigationSource = resolved.navigation
+                state = .authorized(attempts: attempts, capabilities: resolved.capabilities)
             }
         }
     }
 
-    /// Peer/generation/protocol, stable provider identity and host binding. A nil
-    /// validator (tests only) still requires a live provider bound to the exact
-    /// generation and a supported protocol version.
+    /// The installed factory must still be the one that produced this session.
+    /// Replacing or uninstalling it invalidates the binding even if a caller
+    /// bypassed `updateFactory`.
+    private var factoryIsCurrent: Bool {
+        guard let factory, let boundFactoryIdentity else { return false }
+        return ObjectIdentifier(factory as AnyObject) == boundFactoryIdentity
+    }
+
+    /// Peer/generation/protocol, stable provider identity, active factory and
+    /// host binding. A nil validator (tests only) still requires a live provider
+    /// that established authorization for the exact generation.
     private func validateBinding() -> Bool {
-        guard !disposed, let context, let session, let boundProviderIdentity,
+        guard !disposed, let context, let session,
               context.connectionGeneration > 0,
               NiuAdaptiveNavigationImageProfile.supportedProtocolVersions
                 .contains(context.protocolVersion),
-              session.boundContext == context else { return false }
+              session.boundContext == context,
+              factoryIsCurrent else { return false }
         if let connectionValidator, !connectionValidator() { return false }
+        return providerAuthorizationEstablished(for: context, session: session)
+    }
+
+    /// Independent authorization check: the same session provider instance must
+    /// still be live and must have established authorization for exactly this
+    /// connection generation. `readyToAuthenticateGeneration` deliberately does
+    /// not satisfy it.
+    private func providerAuthorizationEstablished(
+        for context: NiuLiveVehicleConnectionContext,
+        session: NiuLiveVehicleAdapterSession
+    ) -> Bool {
+        guard let boundProviderIdentity else { return false }
         let provider = session.authorizationProvider
         return ObjectIdentifier(provider as AnyObject) == boundProviderIdentity
             && provider.isLiveAuthorizedAdapter
             && provider.authorizedConnectionGeneration == context.connectionGeneration
+    }
+
+    /// Re-reads the authorized session (never a pre-handshake snapshot) and asks
+    /// an opted-in session for objects that only exist after the handshake. A
+    /// capability without its source is dropped instead of being fabricated.
+    private func resolveAuthorizedCapabilities()
+        -> (capabilities: NiuLiveAdapterCapabilitySet,
+            projection: AnyObject?,
+            navigation: AnyObject?) {
+        guard let session, context != nil else { return ([], nil, nil) }
+        var resolved = session.capabilities
+        var projection = session.projectionStatusSource
+        var navigation = session.bluetoothNavigationSource
+        if let hook = session as? NiuLiveVehicleAdapterAuthorizedCapabilities,
+           let contribution = hook.authorizedCapabilities() {
+            resolved.formUnion(contribution.capabilities)
+            if let source = contribution.projectionStatusSource { projection = source }
+            if let source = contribution.bluetoothNavigationSource { navigation = source }
+        }
+        if !resolved.contains(.projectionStatus) { projection = nil }
+        if projection == nil { resolved.remove(.projectionStatus) }
+        if !resolved.contains(.bluetoothNavigation) { navigation = nil }
+        if navigation == nil { resolved.remove(.bluetoothNavigation) }
+        return (resolved, projection, navigation)
     }
 
     private func end(_ newState: NiuLiveVehicleSessionState) {
@@ -4430,18 +4564,22 @@ public final class NiuLiveVehicleSessionController {
         engine = nil
         teardownSession()
         capabilities = []
-        sessionCapabilities = []
+        projectionStatusSource = nil
+        bluetoothNavigationSource = nil
         context = nil
         boundProviderIdentity = nil
+        boundFactoryIdentity = nil
     }
 
     private func invalidate() {
         engine = nil
         teardownSession()
         capabilities = []
-        sessionCapabilities = []
+        projectionStatusSource = nil
+        bluetoothNavigationSource = nil
         context = nil
         boundProviderIdentity = nil
+        boundFactoryIdentity = nil
     }
 
     /// Calls the optional session cleanup at most once per session object.
@@ -4480,6 +4618,9 @@ private final class NiuLiveAuthorizationProviderBridge: NiuVehicleAuthorizationP
 
     var isLiveAuthorizedAdapter: Bool { inner.isLiveAuthorizedAdapter }
     var authorizedConnectionGeneration: UInt64? { inner.authorizedConnectionGeneration }
+    /// Must be forwarded explicitly: the engine only sees this bridge, and the
+    /// protocol-extension default would otherwise hide concrete readiness.
+    var readyToAuthenticateGeneration: UInt64? { inner.readyToAuthenticateGeneration }
 
     func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
                             respond: @escaping (NiuVehicleAuthorizationResponse) -> Void) {

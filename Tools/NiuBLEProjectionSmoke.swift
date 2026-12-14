@@ -205,6 +205,7 @@ private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
 private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
     var isLiveAuthorizedAdapter: Bool
     var authorizedConnectionGeneration: UInt64?
+    var readyToAuthenticateGeneration: UInt64?
     var callbackTime: TimeInterval = 0
     var cancelReply: NiuVehicleAuthorizationReply?
 
@@ -215,9 +216,11 @@ private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
     private var lastResponder: ((NiuVehicleAuthorizationResponse) -> Void)?
 
     init(isLiveAuthorizedAdapter: Bool = true,
-         authorizedConnectionGeneration: UInt64? = 1) {
+         authorizedConnectionGeneration: UInt64? = 1,
+         readyToAuthenticateGeneration: UInt64? = nil) {
         self.isLiveAuthorizedAdapter = isLiveAuthorizedAdapter
         self.authorizedConnectionGeneration = authorizedConnectionGeneration
+        self.readyToAuthenticateGeneration = readyToAuthenticateGeneration
     }
 
     var lastRequest: NiuVehicleAuthorizationRequest? { requests.last }
@@ -249,10 +252,18 @@ private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard let request = requests.last else { return }
         respond(to: request.identity, reply: reply)
     }
+
+    /// Models a real adapter: it records the authorized generation before it
+    /// reports a grant.
+    func grant(establishingGeneration generation: UInt64) {
+        authorizedConnectionGeneration = generation
+        respondToLast(.granted)
+    }
 }
 
 private final class MockLiveAdapterSession: NiuLiveVehicleAdapterSession,
-                                           NiuLiveVehicleAdapterSessionCleanup {
+                                           NiuLiveVehicleAdapterSessionCleanup,
+                                           NiuLiveVehicleAdapterAuthorizedCapabilities {
     var authorizationProvider: NiuVehicleAuthorizationProvider
     var capabilities: NiuLiveAdapterCapabilitySet
     var boundContext = NiuLiveVehicleConnectionContext(
@@ -261,6 +272,9 @@ private final class MockLiveAdapterSession: NiuLiveVehicleAdapterSession,
         protocolVersion: 0)
     var projectionStatusSource: AnyObject?
     var bluetoothNavigationSource: AnyObject?
+    /// Post-authorization contribution used by the delayed-binding regression.
+    var authorizedCapabilityContribution: NiuLiveVehicleAuthorizedCapabilities?
+    private(set) var authorizedCapabilityCallCount = 0
     private(set) var cleanupCount = 0
 
     init(authorizationProvider: NiuVehicleAuthorizationProvider,
@@ -271,6 +285,11 @@ private final class MockLiveAdapterSession: NiuLiveVehicleAdapterSession,
         self.capabilities = capabilities
         self.projectionStatusSource = projectionStatusSource
         self.bluetoothNavigationSource = bluetoothNavigationSource
+    }
+
+    func authorizedCapabilities() -> NiuLiveVehicleAuthorizedCapabilities? {
+        authorizedCapabilityCallCount += 1
+        return authorizedCapabilityContribution
     }
 
     func endLiveSession() {
@@ -2673,6 +2692,201 @@ struct NiuBLEProjectionSmoke {
         let fullPlan = NiuLiveRoutePlanner.plan(session: .live(fullController.state))
         check(fullPlan.first { $0.route == .bleImage }?.outcome == .authorized,
               "BLE image route is available with a navigation capability")
+
+        // Real-style Kqi start: a live adapter that is not authorized yet but is
+        // explicitly ready for this exact generation must receive its first
+        // handshake. Readiness is not authorization and publishes nothing.
+        liveNow = 0
+        let pendingAuthProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: 7)
+        let pendingAuthSession = MockLiveAdapterSession(
+            authorizationProvider: pendingAuthProvider,
+            capabilities: [])
+        pendingAuthSession.authorizedCapabilityContribution =
+            NiuLiveVehicleAuthorizedCapabilities(
+                capabilities: .bluetoothNavigation,
+                bluetoothNavigationSource: MockCapabilityMarker())
+        let pendingAuthFactory = MockLiveAdapterFactory()
+        pendingAuthFactory.session = pendingAuthSession
+        let pendingAuthController = NiuLiveVehicleSessionController(
+            factory: pendingAuthFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        pendingAuthController.connectionValidator = { true }
+        check(pendingAuthController.start(context: liveContext, gate: .ready) == nil,
+              "real-style start dispatches the first handshake before authorization")
+        check(pendingAuthProvider.requests.count == 1,
+              "pre-authorization provider receives one handshake request")
+        check(pendingAuthProvider.lastRequest?.identity.connectionGeneration == 7,
+              "first handshake is bound to the current connection generation")
+        check(pendingAuthController.state == .requesting(attempt: 1),
+              "pre-authorization start is pending, never authorized")
+        check(pendingAuthController.capabilities.isEmpty,
+              "a pending handshake publishes no capability")
+        check(pendingAuthController.bluetoothNavigationSource == nil,
+              "a pending handshake binds no delayed source")
+        check(pendingAuthSession.authorizedCapabilityCallCount == 0,
+              "post-authorization capabilities are not queried before a grant")
+
+        // A grant that does not establish authorization fails closed.
+        pendingAuthProvider.respondToLast(.granted)
+        check(pendingAuthProvider.authorizedConnectionGeneration == nil,
+              "fake grant did not claim an authorized generation")
+        check(pendingAuthController.state == .expired,
+              "grant without established authorization expires")
+        check(pendingAuthController.capabilities.isEmpty,
+              "unverified grant publishes no capability")
+        check(pendingAuthController.bluetoothNavigationSource == nil,
+              "unverified grant binds no delayed source")
+        check(pendingAuthController.session == nil,
+              "unverified grant detaches the session")
+
+        // Authorized success binds the capability that only exists afterwards.
+        liveNow = 0
+        let kqiStyleProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: 7)
+        let kqiStyleNavigationMarker = MockCapabilityMarker()
+        let kqiStyleSession = MockLiveAdapterSession(
+            authorizationProvider: kqiStyleProvider,
+            capabilities: [])
+        kqiStyleSession.authorizedCapabilityContribution =
+            NiuLiveVehicleAuthorizedCapabilities(
+                capabilities: .bluetoothNavigation,
+                bluetoothNavigationSource: kqiStyleNavigationMarker)
+        let kqiStyleFactory = MockLiveAdapterFactory()
+        kqiStyleFactory.session = kqiStyleSession
+        let kqiStyleController = NiuLiveVehicleSessionController(
+            factory: kqiStyleFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        kqiStyleController.connectionValidator = { true }
+        _ = kqiStyleController.start(context: liveContext, gate: .ready)
+        kqiStyleProvider.grant(establishingGeneration: 7)
+        check(kqiStyleController.state
+                == .authorized(attempts: 1, capabilities: .bluetoothNavigation),
+              "verified grant publishes the post-authorization capability")
+        check(kqiStyleController.capabilities == .bluetoothNavigation,
+              "post-authorization capability is exposed once")
+        check(kqiStyleController.bluetoothNavigationSource === kqiStyleNavigationMarker,
+              "delayed navigation source is bound from the authorized session")
+        check(kqiStyleSession.authorizedCapabilityCallCount == 1,
+              "post-authorization hook runs once per accepted grant")
+        let kqiStylePlan = NiuLiveRoutePlanner.plan(session: .live(kqiStyleController.state))
+        check(kqiStylePlan.first { $0.route == .bleImage }?.outcome == .authorized,
+              "delayed BLE image capability routes as authorized")
+        check(kqiStylePlan.first { $0.route == .phoneHotspot }?.outcome == .missingCapability,
+              "authorization-only projection still reports the missing capability")
+
+        // Authorization-only is valid: no capability and no fabricated source.
+        let authOnlyProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: 7)
+        let authOnlyFactory = MockLiveAdapterFactory()
+        authOnlyFactory.session = MockLiveAdapterSession(
+            authorizationProvider: authOnlyProvider,
+            capabilities: [])
+        let authOnlyController = NiuLiveVehicleSessionController(
+            factory: authOnlyFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        authOnlyController.connectionValidator = { true }
+        _ = authOnlyController.start(context: liveContext, gate: .ready)
+        authOnlyProvider.grant(establishingGeneration: 7)
+        check(authOnlyController.state == .authorized(attempts: 1, capabilities: []),
+              "authorization without business capabilities is still authorized")
+        check(authOnlyController.capabilities.isEmpty &&
+                authOnlyController.bluetoothNavigationSource == nil &&
+                authOnlyController.projectionStatusSource == nil,
+              "authorization-only session publishes no invented capability")
+
+        // A late grant after the connection is gone must not bind anything.
+        liveNow = 0
+        let lateAuthProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: 7)
+        let lateAuthSession = MockLiveAdapterSession(
+            authorizationProvider: lateAuthProvider,
+            capabilities: [])
+        lateAuthSession.authorizedCapabilityContribution =
+            NiuLiveVehicleAuthorizedCapabilities(
+                capabilities: .bluetoothNavigation,
+                bluetoothNavigationSource: MockCapabilityMarker())
+        let lateAuthFactory = MockLiveAdapterFactory()
+        lateAuthFactory.session = lateAuthSession
+        let lateAuthController = NiuLiveVehicleSessionController(
+            factory: lateAuthFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        lateAuthController.connectionValidator = { true }
+        _ = lateAuthController.start(context: liveContext, gate: .ready)
+        lateAuthController.connectionLost()
+        lateAuthProvider.grant(establishingGeneration: 7)
+        check(lateAuthController.state == .disconnected,
+              "late grant after connection loss stays disconnected")
+        check(lateAuthController.capabilities.isEmpty,
+              "late grant binds no capability")
+        check(lateAuthSession.authorizedCapabilityCallCount == 0,
+              "late grant never queries post-authorization capabilities")
+
+        // A first handshake that times out can retry; cancellation is scoped to
+        // one attempt instead of permanently disabling the provider.
+        liveNow = 0
+        let retryFirstAuthPolicy = NiuVehicleAuthorizationPolicy(
+            maximumAttempts: 3,
+            responseTimeout: 1,
+            initialBackoff: 0.5,
+            maximumBackoff: 0.5)
+        let retryFirstAuthProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: 7)
+        let retryFirstAuthFactory = MockLiveAdapterFactory()
+        retryFirstAuthFactory.session = MockLiveAdapterSession(
+            authorizationProvider: retryFirstAuthProvider,
+            capabilities: [])
+        let retryFirstAuthController = NiuLiveVehicleSessionController(
+            factory: retryFirstAuthFactory,
+            policy: retryFirstAuthPolicy,
+            timeSource: { liveNow })
+        retryFirstAuthController.connectionValidator = { true }
+        _ = retryFirstAuthController.start(context: liveContext, gate: .ready)
+        liveNow = 1
+        retryFirstAuthController.tick(now: liveNow)
+        check(retryFirstAuthController.state == .waitingToRetry(nextAttempt: 2),
+              "timed-out first handshake schedules a retry")
+        liveNow = 1.5
+        retryFirstAuthController.tick(now: liveNow)
+        check(retryFirstAuthProvider.requests.count == 2,
+              "retry reaches the provider after a timed-out first handshake")
+        retryFirstAuthProvider.grant(establishingGeneration: 7)
+        check(retryFirstAuthController.state == .authorized(attempts: 2, capabilities: []),
+              "retried first handshake can establish authorization")
+
+        // Existing unauthorized generic providers keep the strict requirement:
+        // no readiness means no request is ever dispatched.
+        let strictProvider = MockAuthorizationProvider(
+            isLiveAuthorizedAdapter: true,
+            authorizedConnectionGeneration: nil,
+            readyToAuthenticateGeneration: nil)
+        let strictFactory = MockLiveAdapterFactory()
+        strictFactory.session = MockLiveAdapterSession(
+            authorizationProvider: strictProvider,
+            capabilities: [])
+        let strictController = NiuLiveVehicleSessionController(
+            factory: strictFactory,
+            policy: livePolicy,
+            timeSource: { liveNow })
+        check(strictController.start(context: liveContext, gate: .ready)
+                == .providerMismatch,
+              "generic unauthenticated provider still requires prior authorization")
+        check(strictProvider.requests.isEmpty,
+              "strict provider receives no pre-authorization request")
 
         // A grant that arrives after the host binding is gone must not publish.
         let staleGrantProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
