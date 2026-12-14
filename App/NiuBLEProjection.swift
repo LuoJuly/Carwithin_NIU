@@ -4050,6 +4050,14 @@ public struct NiuBLEDiagnosticLog {
                                   attempt: Int,
                                   reason: NiuVehicleAuthorizationLogReason)
         case navigationStream(NiuNavigationStreamLog)
+        /// Frame-level diagnostic. Hex is truncated by the caller and never
+        /// contains credentials, device names or addresses.
+        case frame(direction: FrameDirection, bytes: Int, hex: String)
+    }
+
+    public enum FrameDirection: String, Equatable {
+        case tx
+        case rx
     }
 
     public struct Entry: Equatable {

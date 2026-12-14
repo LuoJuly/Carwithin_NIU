@@ -83,6 +83,10 @@ internal fun NiuBleSection(
         NiuAuthorizedSdkRegistry.install(kqiFactory)
         onDispose { NiuAuthorizedSdkRegistry.uninstall(kqiFactory) }
     }
+    DisposableEffect(controller, onLog) {
+        controller.logSink = onLog
+        onDispose { controller.logSink = null }
+    }
     var liveAuthState by remember { mutableStateOf(liveHost.state) }
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }

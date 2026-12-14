@@ -102,6 +102,9 @@ internal class NiuBleController(context: Context) {
         finishInstruction(NiuInstructionResult.Failed("指令响应超时"))
     }
 
+    /** Optional local frame log sink. Never receives credentials or device identifiers. */
+    internal var logSink: ((String) -> Unit)? = null
+
     private val scanTimeout = Runnable {
         finishScanOnMain(
             if (mutableState.value.devices.isEmpty()) "未发现蓝牙设备，可重试扫描"
@@ -870,6 +873,9 @@ internal class NiuBleController(context: Context) {
             }
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
+            if (instructionPending != null || kqiAuth != null) {
+                logSink?.invoke("RX ${frameLog(value)}")
+            }
             if (instructionPending != null) {
                 if (NiuInstructionFrame.isAck(value)) {
                     finishInstruction(NiuInstructionResult.Acknowledged)
@@ -1064,8 +1070,7 @@ internal class NiuBleController(context: Context) {
         txGate.unbind()
     }
 
-    private fun writeKqiFrameOnMain(frameHex: String) {
-        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
+    private fun writeKqiFrameOnMain(frameHex: String) {        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
         val characteristic = txCharacteristic
             ?: return finishKqiAuth(NiuKqiAuthResult.Failed("写特征未绑定"))
         if (kqiAuth == null) return
@@ -1074,6 +1079,7 @@ internal class NiuBleController(context: Context) {
         }
         val frame = runCatching { NiuKqiCrypto.hexToBytes(frameHex) }.getOrNull()
             ?: return finishKqiAuth(NiuKqiAuthResult.Failed("认证帧编码失败"))
+        logSink?.invoke("TX 认证 ${frameLog(frame)}")
         val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
         if (frame.size > limit) {
             return finishKqiAuth(NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"))
@@ -1167,6 +1173,7 @@ internal class NiuBleController(context: Context) {
             ?: return finishInstruction(NiuInstructionResult.Failed("写特征未绑定"))
         if (instructionPending == null) return
         if (kqiWriteInFlight) return finishInstruction(NiuInstructionResult.Failed("写入忙"))
+        logSink?.invoke("TX 指令 ${frameLog(frame)}")
         val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
         if (frame.size > limit) {
             return finishInstruction(NiuInstructionResult.Failed("MTU 不足，无法写入指令"))
@@ -1205,6 +1212,12 @@ internal class NiuBleController(context: Context) {
         val callback = instructionPending
         instructionPending = null
         callback?.invoke(result)
+    }
+
+    private fun frameLog(bytes: ByteArray, limit: Int = 32): String {
+        val slice = if (bytes.size <= limit) bytes else bytes.copyOf(limit)
+        val text = NiuKqiCrypto.bytesToHex(slice)
+        return if (bytes.size > limit) "$text…(${bytes.size}B)" else "$text (${bytes.size}B)"
     }
 
     private fun completeNotifyOperation() {

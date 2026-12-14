@@ -1096,6 +1096,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishInstruction(.failed("指令帧超出单次写入长度"))
             return
         }
+        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: frameLog(frame)))
         instructionTimer?.invalidate()
         instructionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishInstruction(.failed("指令响应超时"))
@@ -1117,6 +1118,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         completion?(result)
     }
 
+    private func frameLog(_ data: Data, limit: Int = 32) -> String {
+        let text = data.prefix(limit).map { String(format: "%02x", $0) }.joined()
+        return data.count > limit ? text + "…" : text
+    }
+
     private func writeKqiFrame(_ frameHex: String) {
         precondition(Thread.isMainThread)
         guard kqiAuth != nil else { return }
@@ -1135,6 +1141,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishKqiAuth(.failed("认证帧超出单次写入长度"))
             return
         }
+        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: frameLog(frame)))
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishKqiAuth(.failed("车辆认证超时"))
@@ -3288,7 +3295,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             CWL("CarWithin 蓝牙诊断日志（本机内存，手动导出）"),
             CWL("共 \(diagnosticLog.entryCount) 条 · 丢弃 \(diagnosticLog.droppedCount) 条 · 已记录 \(elapsed) 秒"),
             CWL("累计 RX \(diagnosticLog.rxPackets) 包 / \(diagnosticLog.rxBytes) 字节 · TX \(diagnosticLog.txWrites) 次 / \(diagnosticLog.txBytes) 字节（失败 \(diagnosticLog.txFailures)）· 已确认业务 ACK \(diagnosticLog.acknowledgedGroups) 组"),
-            CWL("不含原始字节、设备标识、名称、凭据或错误描述；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
+            CWL("帧级记录仅含截断 hex（≤32 字节），不含凭据、设备标识、名称或地址；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
             ""
         ]
         let entries = diagnosticLog.entries
@@ -3334,6 +3341,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return CWL("TX 写入失败 · \(bytes) 字节 · 错误码 \(errorCode)")
         case .acknowledgement(let group, let missing):
             return CWL("业务 ACK 已确认 · 分片组 \(group) · 缺失 \(missing)")
+        case .frame(let direction, let bytes, let hex):
+            let label = direction == .tx ? "TX" : "RX"
+            return CWL("\(label) 帧 · \(bytes) 字节 · \(hex)")
         case .test(let kind, let state, let packets, let bytes):
             let name: String
             switch kind {
@@ -4118,6 +4128,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
         if instructionPending != nil, let value = characteristic.value {
+            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: frameLog(value)))
             if NiuInstructionFrame.isAck(value) {
                 finishInstruction(.acknowledged)
                 return
@@ -4128,6 +4139,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
         }
         if let value = characteristic.value, let auth = kqiAuth {
+            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: frameLog(value)))
             if let step = auth.accept(value) {
                 switch step {
                 case .write(let frameHex):
