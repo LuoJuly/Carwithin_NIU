@@ -286,12 +286,13 @@ enum NiuFragmentFormat: Int, CaseIterable, Sendable {
     }
 }
 
-/// 分片格式的独立存档键；默认倒计数。
+/// 分片格式的独立存档键；新用户默认时间戳＋倒计数（与 NX 风速 Pro 官方抓包一致）。
 enum NiuFragmentFormatStore {
     static let key = "niuVideo.fragmentFormat"
 
     static func load(defaults: UserDefaults = .standard) -> NiuFragmentFormat {
-        NiuFragmentFormat(rawValue: defaults.integer(forKey: key)) ?? .countdown
+        guard defaults.object(forKey: key) != nil else { return .timestampCountdown }
+        return NiuFragmentFormat(rawValue: defaults.integer(forKey: key)) ?? .timestampCountdown
     }
 
     static func save(_ format: NiuFragmentFormat, defaults: UserDefaults = .standard) {
