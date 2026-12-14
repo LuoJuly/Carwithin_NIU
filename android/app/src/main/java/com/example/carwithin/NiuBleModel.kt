@@ -241,7 +241,7 @@ internal fun niuBleLastChunkBytes(byteCount: Int, payloadBudget: Int): Int {
 }
 
 /** The tail group is acknowledged too, so a non-empty run always has at least one batch. */
-internal fun niuBleAckBatches(chunkCount: Int, groupSize: Int = 30): Int =
+internal fun niuBleAckBatches(chunkCount: Int, groupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP): Int =
     if (chunkCount <= 0 || groupSize <= 0) 0 else (chunkCount + groupSize - 1) / groupSize
 
 internal fun niuBleSum16(bytes: ByteArray): Int {
@@ -341,7 +341,7 @@ internal fun niuBleImageSummary(
     height: Int = NiuBleImageHeight,
     minBytes: Int = NiuBleImageMinBytes,
     manualPayloadLimit: Int = 0,
-    ackGroupSize: Int = 30,
+    ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
 ): NiuBleImageSummary {
     val calculatedBudget = if (imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {

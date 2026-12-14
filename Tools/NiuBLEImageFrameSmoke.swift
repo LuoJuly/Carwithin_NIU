@@ -204,6 +204,36 @@ struct NiuBLEImageFrameSmoke {
             bytes("01 0D 00 48 5B 5B 5B 5A 58 6E 0C 5A 5A 5A 5A 5A 5A 5A 5A 63"),
             "legacy start"
         )
+        var reservedPayload: Data?
+        let reserved = NiuBLEImageFrame.legacyStart(
+            version: 20, target: 0x12, chunkCount: 2, checksum: 0x3456,
+            md5Low32: 0x89AB_CDEF, protect: { payload in
+                reservedPayload = payload
+                return toyProtect(payload)
+            }
+        )
+        expectEqual(reservedPayload, bytes("12 01 01 01 00 02 34 56 89 AB CD EF 00 00 00 00"),
+                    "legacy start md5 low32 payload")
+        expectEqual(reserved?.prefix(3), Data([0x01, 0x0D, 0x00]),
+                    "legacy start default header")
+        expectEqual(
+            NiuBLEImageFrame.legacyStart(version: 20, target: 0x12, chunkCount: 2,
+                                         checksum: 0x3456,
+                                         controlHeader: [0x01, 0x0E, 0x00],
+                                         protect: toyProtect)?.prefix(3),
+            Data([0x01, 0x0E, 0x00]),
+            "legacy start custom header"
+        )
+        expectNil(NiuBLEImageFrame.legacyStart(version: 20, target: 0x12, chunkCount: 2,
+                                               checksum: 0x3456,
+                                               controlHeader: [0x01, 0x0E],
+                                               protect: toyProtect),
+                  "legacy start short header")
+        expectNil(NiuBLEImageFrame.legacyInfo(version: 20, target: 0x12, width: 345, height: 255,
+                                              jpegLength: 12_345,
+                                              controlHeader: [0x01, 0x0E, 0x00, 0x00],
+                                              protect: toyProtect),
+                  "legacy info long header")
         expectEqual(
             NiuBLEImageFrame.legacyStart(version: 10, target: 0x12, chunkCount: 2,
                                          checksum: 0x3456, protect: toyProtect),

@@ -196,6 +196,47 @@ class NiuBleImageFrameTest {
         )
     }
 
+    @Test fun legacyStartReservesMd5Low32() {
+        var captured: ByteArray? = null
+        val frame = NiuBleImageFrame.legacyStart(
+            20, 0x12, 2, 0x3456, md5Low32 = 0x89ABCDEFL,
+        ) { payload ->
+            captured = payload
+            payload
+        }
+        assertNotNull(frame)
+        val payload = captured
+        assertNotNull(payload)
+        assertEquals(0x89.toByte(), payload!![8])
+        assertEquals(0xAB.toByte(), payload[9])
+        assertEquals(0xCD.toByte(), payload[10])
+        assertEquals(0xEF.toByte(), payload[11])
+    }
+
+    @Test fun legacyControlHeaderCanBeOverridden() {
+        val header = byteArrayOf(0x01, 0x0E, 0x00)
+        val frame = NiuBleImageFrame.legacyStart(
+            20, 0x12, 2, 0x3456, controlHeader = header, protect = ::toyProtect,
+        )
+        assertNotNull(frame)
+        assertEquals(0x01.toByte(), frame!![0])
+        assertEquals(0x0E.toByte(), frame[1])
+        assertEquals(0x00.toByte(), frame[2])
+        assertNull(
+            NiuBleImageFrame.legacyStart(
+                20, 0x12, 2, 0x3456, controlHeader = byteArrayOf(0x01, 0x0E),
+                protect = ::toyProtect,
+            ),
+        )
+        assertNull(
+            NiuBleImageFrame.legacyInfo(
+                20, 0x12, 345, 255, 12_345,
+                controlHeader = byteArrayOf(0x01, 0x0E, 0x00, 0x00),
+                protect = ::toyProtect,
+            ),
+        )
+    }
+
     @Test fun legacyControlReplyDecodesProtectedStartAndInfo() {
         assertEquals(
             NiuBleImageFrame.Reply.Accepted,

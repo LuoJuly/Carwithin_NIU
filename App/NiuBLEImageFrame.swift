@@ -22,10 +22,18 @@ internal enum NiuBLEImageFrame {
 
     internal static let maximumFrameBytes = 512
     internal static let maximumIndex = 65_534
+    /// The dashboard accepts at most 30 chunks per confirmation group. Larger
+    /// images must split into several groups; the limit comes from the vendor
+    /// protocol reference and is not yet exercised by a live capture.
+    internal static let maximumChunksPerGroup = 30
 
     private static let requestCommand: UInt8 = 0x0D
     private static let replyCommand: UInt8 = 0x8D
     private static let tailByte: UInt8 = 0x96
+    /// Control frames use `01 0D 00` on the current dashboards. The official app
+    /// reads these bytes from a plist (`firstFrameHeader`), so callers may pass a
+    /// different 3-byte header instead of relying on this default.
+    internal static let legacyControlHeader: [UInt8] = [0x01, 0x0D, 0x00]
 
     // MARK: - Encoders
 
@@ -68,10 +76,15 @@ internal enum NiuBLEImageFrame {
     /// Legacy versions 10/20 start control block. The 16-byte navigation payload must be
     /// protected by the caller's authorized session block provider; this codec never
     /// supplies a passthrough or production crypto.
+    ///
+    /// The trailing 8 bytes are reserved. `md5Low32` is written into bytes 8..11 when
+    /// the caller has a file checksum; the current NXT captures carry zeros there.
     internal static func legacyStart(version: Int,
                                      target: Int,
                                      chunkCount: Int,
                                      checksum: UInt16,
+                                     md5Low32: UInt32 = 0,
+                                     controlHeader: [UInt8] = NiuBLEImageFrame.legacyControlHeader,
                                      protect: (Data) throws -> Data?) -> Data? {
         guard version == 10 || version == 20,
               let targetByte = UInt8(exactly: target),
@@ -83,8 +96,11 @@ internal enum NiuBLEImageFrame {
         payload.append(0x01)
         appendUInt16(count, to: &payload)
         appendUInt16(checksum, to: &payload)
-        payload.append(contentsOf: [UInt8](repeating: 0, count: 8))
-        return protectedLegacyFrame(payload: payload, protect: protect)
+        appendUInt32(md5Low32, to: &payload)
+        payload.append(contentsOf: [0, 0, 0, 0])
+        return protectedLegacyFrame(payload: payload,
+                                    header: controlHeader,
+                                    protect: protect)
     }
 
     /// Legacy versions 10/20 navigation-info control block. The 16-byte payload must be
@@ -94,6 +110,7 @@ internal enum NiuBLEImageFrame {
                                     width: Int,
                                     height: Int,
                                     jpegLength: Int,
+                                    controlHeader: [UInt8] = NiuBLEImageFrame.legacyControlHeader,
                                     protect: (Data) throws -> Data?) -> Data? {
         guard version == 10 || version == 20,
               let targetByte = UInt8(exactly: target),
@@ -112,7 +129,9 @@ internal enum NiuBLEImageFrame {
         payload.append(0x01)
         payload.append(0x00)
         payload.append(0x00)
-        return protectedLegacyFrame(payload: payload, protect: protect)
+        return protectedLegacyFrame(payload: payload,
+                                    header: controlHeader,
+                                    protect: protect)
     }
 
     /// Decodes a legacy 10/20 control reply. The 16-byte protected area is handed only to
@@ -196,14 +215,14 @@ internal enum NiuBLEImageFrame {
     // MARK: - Private framing
 
     private static func protectedLegacyFrame(payload: Data,
+                                             header: [UInt8],
                                              protect: (Data) throws -> Data?) -> Data? {
         guard payload.count == 16,
+              header.count == 3,
               let protected = try? protect(payload),
               protected.count == 16 else { return nil }
         var frame = Data(capacity: 20)
-        frame.append(0x01)
-        frame.append(0x0D)
-        frame.append(0x00)
+        frame.append(contentsOf: header)
         frame.append(protected)
         frame.append(checksum([UInt8](frame), count: frame.count))
         return frame

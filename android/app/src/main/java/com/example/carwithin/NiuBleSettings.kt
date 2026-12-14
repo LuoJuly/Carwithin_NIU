@@ -37,7 +37,7 @@ internal data class NiuBleSettings(
     val protocolVersion: Int = 0,
     val mtu: Int = 100,
     val payloadLimit: Int = 0,
-    val ackGroupSize: Int = 30,
+    val ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
 ) {
     fun validationMessage(): String? =

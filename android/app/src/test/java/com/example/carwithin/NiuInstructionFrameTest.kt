@@ -39,6 +39,22 @@ class NiuInstructionFrameTest {
     }
 
     @Test
+    fun encodedHeaderCanBeOverridden() {
+        val encoded = frame.encoded(header = byteArrayOf(0x01, 0x0E, 0x00))
+        assertEquals(20, encoded.size)
+        assertEquals(0x01.toByte(), encoded[0])
+        assertEquals(0x0E.toByte(), encoded[1])
+        assertEquals(0x00.toByte(), encoded[2])
+        var sum = 0
+        for (index in 0 until encoded.size - 1) {
+            sum = (sum + (encoded[index].toInt() and 0xFF)) and 0xFF
+        }
+        assertEquals(sum.toByte(), encoded.last())
+        // A malformed header falls back to the default 01 22 00.
+        assertArrayEquals(frame.encoded(), frame.encoded(header = byteArrayOf(0x01)))
+    }
+
+    @Test
     fun timeWindowIsFiveSeconds() {
         val payload = frame.payload
         val now = readBE(payload, 4)

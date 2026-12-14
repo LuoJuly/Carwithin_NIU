@@ -2626,7 +2626,7 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
     public static let maximumImageBytes = 9 * 1024
     public static let minimumImageQuality = 0.01
     public static let maximumQualityIterations = 10
-    public static let defaultChunkGroupSize = 30
+    public static let defaultChunkGroupSize = NiuBLEImageFrame.maximumChunksPerGroup
     public static let defaultMaximumFileBytes = maximumImageBytes
     public static let supportedProtocolVersions = [10, 20, 21]
     /// Task-MTU overhead for the legacy v10/v20 JPEG chunk frame.
@@ -7656,6 +7656,10 @@ enum NiuDbField: String, CaseIterable {
 /// maps key 0..3 to offsets 0x08, 0x0C, 0x10, 0x14 and byte-reverses each
 /// UInt32. Frame family is header(2) index(1) payload(16) checksum(1).
 struct NiuInstructionFrame: Equatable {
+    /// Current dashboards use `01 22 00`. The official app loads this header from
+    /// a plist (`firstFrameHeader`); callers may pass another 3-byte header.
+    static let defaultHeader: [UInt8] = [0x01, 0x22, 0x00]
+
     let id: UInt32
     let random: UInt32
     let nowSeconds: UInt32
@@ -7669,8 +7673,8 @@ struct NiuInstructionFrame: Equatable {
         return data
     }
 
-    func encoded() -> Data {
-        var body = Data([0x01, 0x22, 0x00])
+    func encoded(header: [UInt8] = NiuInstructionFrame.defaultHeader) -> Data {
+        var body = Data(header.count == 3 ? header : Self.defaultHeader)
         body.append(payload)
         var sum: UInt8 = 0
         for byte in body { sum = sum &+ byte }

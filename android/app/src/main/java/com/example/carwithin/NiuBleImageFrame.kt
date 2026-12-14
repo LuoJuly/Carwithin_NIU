@@ -26,10 +26,17 @@ internal object NiuBleImageFrame {
 
     internal const val MAX_FRAME_BYTES = 512
     internal const val MAX_INDEX = 65_534
+    /** Vendor reference: at most 30 chunks per confirmation group; not yet hit by a live capture. */
+    internal const val MAX_CHUNKS_PER_GROUP = 30
 
     private const val REQUEST_COMMAND = 0x0D
     private const val REPLY_COMMAND = 0x8D
     private const val TAIL_BYTE = 0x96
+    /**
+     * Control frames use `01 0D 00`; the official app reads this from a plist
+     * (`firstFrameHeader`), so callers may pass another 3-byte header.
+     */
+    internal val LEGACY_CONTROL_HEADER = byteArrayOf(0x01, 0x0D, 0x00)
 
     // MARK: - Encoders
 
@@ -72,6 +79,8 @@ internal object NiuBleImageFrame {
         target: Int,
         chunkCount: Int,
         checksum: Int,
+        md5Low32: Long = 0,
+        controlHeader: ByteArray = LEGACY_CONTROL_HEADER,
         protect: (ByteArray) -> ByteArray?,
     ): ByteArray? {
         if (version != 10 && version != 20) return null
@@ -85,7 +94,8 @@ internal object NiuBleImageFrame {
         payload[3] = 0x01
         putUInt16(payload, 4, chunkCount)
         putUInt16(payload, 6, checksum)
-        return protectedLegacyFrame(payload, protect)
+        putUInt32(payload, 8, md5Low32 and 0xFFFFFFFFL)
+        return protectedLegacyFrame(payload, controlHeader, protect)
     }
 
     /**
@@ -98,6 +108,7 @@ internal object NiuBleImageFrame {
         width: Int,
         height: Int,
         jpegLength: Int,
+        controlHeader: ByteArray = LEGACY_CONTROL_HEADER,
         protect: (ByteArray) -> ByteArray?,
     ): ByteArray? {
         if (version != 10 && version != 20) return null
@@ -116,7 +127,7 @@ internal object NiuBleImageFrame {
         payload[13] = 0x01
         payload[14] = 0x00
         payload[15] = 0x00
-        return protectedLegacyFrame(payload, protect)
+        return protectedLegacyFrame(payload, controlHeader, protect)
     }
 
     /**
@@ -202,9 +213,10 @@ internal object NiuBleImageFrame {
 
     private fun protectedLegacyFrame(
         payload: ByteArray,
+        header: ByteArray,
         protect: (ByteArray) -> ByteArray?,
     ): ByteArray? {
-        if (payload.size != 16) return null
+        if (payload.size != 16 || header.size != 3) return null
         val protected = try {
             protect(payload.copyOf())
         } catch (_: Exception) {
@@ -212,9 +224,7 @@ internal object NiuBleImageFrame {
         } ?: return null
         if (protected.size != 16) return null
         val frame = ByteArray(20)
-        frame[0] = 0x01
-        frame[1] = 0x0D
-        frame[2] = 0x00
+        header.copyInto(frame, 0)
         protected.copyInto(frame, 3)
         frame[19] = checksum(frame, 19)
         return frame

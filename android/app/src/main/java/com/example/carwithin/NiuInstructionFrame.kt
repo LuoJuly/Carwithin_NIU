@@ -31,8 +31,9 @@ internal data class NiuInstructionFrame(
             return out
         }
 
-    fun encoded(): ByteArray {
-        val body = byteArrayOf(0x01, 0x22, 0x00) + payload
+    fun encoded(header: ByteArray = DEFAULT_HEADER): ByteArray {
+        val resolved = if (header.size == 3) header else DEFAULT_HEADER
+        val body = resolved + payload
         var sum = 0
         for (byte in body) sum = (sum + (byte.toInt() and 0xFF)) and 0xFF
         return body + sum.toByte()
@@ -41,6 +42,13 @@ internal data class NiuInstructionFrame(
     fun hex(): String = NiuKqiCrypto.bytesToHex(encoded())
 
     companion object {
+        /**
+         * Current dashboards use `01 22 00`. The official app loads this header
+         * from a plist (`firstFrameHeader`); callers may pass a different 3-byte
+         * header to [encoded].
+         */
+        internal val DEFAULT_HEADER = byteArrayOf(0x01, 0x22, 0x00)
+
         fun create(id: Long, nowSeconds: Long = System.currentTimeMillis() / 1000L): NiuInstructionFrame {
             val random = java.security.SecureRandom().nextInt().toLong() and 0xFFFFFFFFL
             return NiuInstructionFrame(id, random, nowSeconds)
