@@ -361,6 +361,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var navigationAssembly: NiuNavigationAssembly?
     private var navigationExtendedRows: [UIView] = []
 
+    // MARK: - Offline vehicle authorization simulation
+    // This section drives only the local state engine. It never starts a scan,
+    // connects a peripheral, writes a vehicle or calls the authorized integration.
+
+    private let vehicleAuthorizationScenarioButton = UIButton(type: .system)
+    private let vehicleAuthorizationStatusLabel = UILabel()
+    private let vehicleAuthorizationTraceTextView = UITextView()
+    private var selectedVehicleAuthorizationScenario: NiuVehicleAuthorizationSimulationScenario = .success
+
     /// Bounded, in-memory only. It deliberately survives disconnects and is never
     /// written to disk, uploaded or shared without an explicit user action.
     private var diagnosticLog = NiuBLEDiagnosticLog()
@@ -649,6 +658,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [settingsButton]))
             return
         }
+        let vehicleAuthorizationSection = vehicleAuthorizationTestSection()
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
         stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
             localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
@@ -670,6 +680,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(imageSection)
         stack.addArrangedSubview(magicWheelSection)
         stack.addArrangedSubview(navigationSection)
+        stack.addArrangedSubview(vehicleAuthorizationSection)
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(previewSection)
 
@@ -867,6 +878,168 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                    navigationCapabilityControl, fields, navigationFixtureControl,
                                    runButton, fixtureButton, sendButton,
                                    navigationPreviewLabel, note])
+    }
+
+    private func vehicleAuthorizationTestSection() -> UIStackView {
+        let notice = makePlaceholder(CWL("仅本地模拟，不会连接或授权车辆"))
+        notice.font = .preferredFont(forTextStyle: .subheadline)
+        notice.textColor = .systemRed
+
+        vehicleAuthorizationScenarioButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        vehicleAuthorizationScenarioButton.titleLabel?.numberOfLines = 0
+        vehicleAuthorizationScenarioButton.titleLabel?.lineBreakMode = .byWordWrapping
+        vehicleAuthorizationScenarioButton.contentHorizontalAlignment = .leading
+        vehicleAuthorizationScenarioButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        vehicleAuthorizationScenarioButton.backgroundColor = .secondarySystemBackground
+        vehicleAuthorizationScenarioButton.layer.cornerRadius = 8
+        vehicleAuthorizationScenarioButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        vehicleAuthorizationScenarioButton.showsMenuAsPrimaryAction = true
+
+        vehicleAuthorizationStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        vehicleAuthorizationStatusLabel.textColor = .secondaryLabel
+        vehicleAuthorizationStatusLabel.numberOfLines = 0
+
+        vehicleAuthorizationTraceTextView.isEditable = false
+        vehicleAuthorizationTraceTextView.isSelectable = true
+        vehicleAuthorizationTraceTextView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        vehicleAuthorizationTraceTextView.backgroundColor = .secondarySystemBackground
+        vehicleAuthorizationTraceTextView.layer.cornerRadius = 6
+        vehicleAuthorizationTraceTextView.heightAnchor.constraint(equalToConstant: 190).isActive = true
+
+        let runButton = makeRowButton(CWL("运行离线场景（不连接车辆）"))
+        runButton.addAction(UIAction { [weak self] _ in
+            self?.runOfflineVehicleAuthorizationScenario()
+        }, for: .touchUpInside)
+        let resetButton = makeRowButton(CWL("重置离线模拟（仅清空本区域）"))
+        resetButton.addAction(UIAction { [weak self] _ in
+            self?.resetOfflineVehicleAuthorizationSimulation()
+        }, for: .touchUpInside)
+
+        let note = makePlaceholder(CWL("场景使用虚拟时间一次性播放，最多 3 次尝试。成功仅代表本地状态机完成，不代表车辆接受、授权或绑定；断开会让旧结果作废，重连只续跑仍在进行的流程。日志仅写入离线前缀、状态、尝试次数和原因码。"))
+
+        vehicleAuthorizationScenarioChanged()
+        return makeSection(title: CWL("车辆认证（离线测试）"),
+                           views: [notice, vehicleAuthorizationScenarioButton,
+                                   vehicleAuthorizationStatusLabel, runButton, resetButton,
+                                   vehicleAuthorizationTraceTextView, note])
+    }
+
+    private func updateVehicleAuthorizationScenarioButton() {
+        let scenario = selectedVehicleAuthorizationScenario
+        vehicleAuthorizationScenarioButton.setTitle(CWL("场景：\(scenario.title) ▾"), for: .normal)
+        let actions = NiuVehicleAuthorizationSimulationScenario.allCases.map { candidate in
+            UIAction(title: CWL(candidate.title),
+                     state: candidate == scenario ? .on : .off) { [weak self] _ in
+                self?.selectVehicleAuthorizationScenario(candidate)
+            }
+        }
+        vehicleAuthorizationScenarioButton.menu = UIMenu(title: CWL("选择离线场景"),
+                                                         children: actions)
+    }
+
+    private func selectVehicleAuthorizationScenario(_ scenario: NiuVehicleAuthorizationSimulationScenario) {
+        selectedVehicleAuthorizationScenario = scenario
+        vehicleAuthorizationScenarioChanged()
+    }
+
+    private func vehicleAuthorizationScenarioChanged() {
+        updateVehicleAuthorizationScenarioButton()
+        let scenario = selectedVehicleAuthorizationScenario
+        vehicleAuthorizationStatusLabel.text = CWL("已选择：\(scenario.title)。尚未运行。")
+        vehicleAuthorizationTraceTextView.text = CWL("尚未运行。选择场景后点击“运行离线场景”。")
+    }
+
+    private func runOfflineVehicleAuthorizationScenario() {
+        let result = NiuVehicleAuthorizationSimulation.run(selectedVehicleAuthorizationScenario)
+        var lines = [
+            CWL("场景：\(result.scenario.title)"),
+            CWL("来源：离线模拟（不连接车辆）")
+        ]
+        for event in result.trace {
+            lines.append("#\(event.sequence) t=\(String(format: "%.1f", event.virtualTime))s · 尝试 \(event.attempt) · \(vehicleAuthorizationStateText(event.state)) / \(vehicleAuthorizationReasonText(event.reason))")
+            appendDiagnosticLog(.vehicleAuthorization(offline: event.offline,
+                                                      state: event.state,
+                                                      attempt: event.attempt,
+                                                      reason: event.reason))
+        }
+        vehicleAuthorizationTraceTextView.text = lines.joined(separator: "\n")
+        vehicleAuthorizationStatusLabel.text = vehicleAuthorizationResultText(result)
+    }
+
+    private func resetOfflineVehicleAuthorizationSimulation() {
+        vehicleAuthorizationScenarioChanged()
+        vehicleAuthorizationStatusLabel.text = CWL("离线模拟已重置；诊断日志和其他连接状态未改变。")
+    }
+
+    private func vehicleAuthorizationResultText(_ result: NiuVehicleAuthorizationSimulationResult) -> String {
+        var text: String
+        if let outcome = result.outcome {
+            switch outcome {
+            case .offlineSimulationSucceeded(let attempts):
+                text = CWL("离线模拟成功 · 第 \(attempts) 次尝试 · 未连接车辆，未获得真实授权、设备绑定或车辆能力。")
+            case .liveAdapterAccepted(let attempts):
+                text = CWL("已授权适配器语义接受 · 第 \(attempts) 次尝试 · 未执行真实车辆认证。")
+            }
+        } else {
+            switch result.phase {
+            case .denied(let attempt):
+                text = CWL("模拟车辆拒绝 · 第 \(attempt) 次尝试后终止。")
+            case .exhausted(let attempts):
+                text = CWL("模拟尝试用尽 · 共 \(attempts) 次，未成功。")
+            case .cancelled:
+                text = CWL("离线模拟已取消。")
+            case .disconnected:
+                text = CWL("已断开，旧结果作废。")
+            case .unavailable:
+                text = CWL("离线模拟不可用。")
+            case .idle:
+                text = CWL("离线模拟尚未开始。")
+            case .requesting(let attempt):
+                text = CWL("离线模拟等待第 \(attempt) 次回复。")
+            case .waitingToRetry(let nextAttempt):
+                text = CWL("离线模拟等待第 \(nextAttempt) 次重试。")
+            case .completed:
+                text = CWL("离线模拟结束。")
+            }
+        }
+        if result.ignoredResponseCount > 0 {
+            text += CWL(" 已丢弃 \(result.ignoredResponseCount) 个过期或重复回复。")
+        }
+        return text
+    }
+
+    private func vehicleAuthorizationStateText(_ state: NiuVehicleAuthorizationLogState) -> String {
+        switch state {
+        case .idle: return CWL("空闲")
+        case .started: return CWL("开始")
+        case .requesting: return CWL("请求中")
+        case .waitingToRetry: return CWL("等待重试")
+        case .completed: return CWL("完成")
+        case .denied: return CWL("拒绝")
+        case .exhausted: return CWL("尝试用尽")
+        case .cancelled: return CWL("已取消")
+        case .disconnected: return CWL("已断开")
+        case .unavailable: return CWL("不可用")
+        }
+    }
+
+    private func vehicleAuthorizationReasonText(_ reason: NiuVehicleAuthorizationLogReason) -> String {
+        switch reason {
+        case .started: return CWL("开始流程")
+        case .requestDispatched: return CWL("已发送语义请求")
+        case .responseAccepted: return CWL("已接受回复")
+        case .responseDenied: return CWL("车辆拒绝")
+        case .responseTransient: return CWL("暂时失败")
+        case .retryScheduled: return CWL("已安排重试")
+        case .attemptTimedOut: return CWL("本次超时")
+        case .attemptsExhausted: return CWL("尝试次数用尽")
+        case .disconnected: return CWL("连接断开，结果作废")
+        case .reconnected: return CWL("已用新连接代次重连")
+        case .cancelled: return CWL("已取消")
+        case .staleResponse: return CWL("已丢弃过期回复")
+        case .duplicateResponse: return CWL("已丢弃重复回复")
+        case .providerUnavailable: return CWL("无匹配的已授权适配器")
+        }
     }
 
     private func labeledField(_ title: String, _ field: UITextField) -> UIStackView {
@@ -2379,6 +2552,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             case .unavailable: stateText = CWL("不可用")
             }
             return CWL("\(name) · \(stateText) · 分片/包 \(packets) · 字节 \(bytes)")
+        case .vehicleAuthorization(let offline, let state, let attempt, let reason):
+            let prefix = offline ? CWL("离线车辆认证") : CWL("车辆认证（已授权适配器）")
+            return CWL("\(prefix) · \(vehicleAuthorizationStateText(state)) · 尝试 \(attempt) · \(vehicleAuthorizationReasonText(reason))")
         }
     }
 

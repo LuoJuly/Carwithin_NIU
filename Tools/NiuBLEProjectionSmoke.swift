@@ -153,6 +153,55 @@ private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
     }
 }
 
+private final class MockAuthorizationProvider: NiuVehicleAuthorizationProvider {
+    var isLiveAuthorizedAdapter: Bool
+    var authorizedConnectionGeneration: UInt64?
+    var callbackTime: TimeInterval = 0
+    var cancelReply: NiuVehicleAuthorizationReply?
+
+    private(set) var requests: [NiuVehicleAuthorizationRequest] = []
+    private(set) var cancellations: [NiuVehicleAuthorizationIdentity] = []
+    private var responders: [NiuVehicleAuthorizationIdentity:
+                                (NiuVehicleAuthorizationResponse) -> Void] = [:]
+    private var lastResponder: ((NiuVehicleAuthorizationResponse) -> Void)?
+
+    init(isLiveAuthorizedAdapter: Bool = true,
+         authorizedConnectionGeneration: UInt64? = 1) {
+        self.isLiveAuthorizedAdapter = isLiveAuthorizedAdapter
+        self.authorizedConnectionGeneration = authorizedConnectionGeneration
+    }
+
+    var lastRequest: NiuVehicleAuthorizationRequest? { requests.last }
+
+    func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
+                            respond: @escaping (NiuVehicleAuthorizationResponse) -> Void) {
+        requests.append(request)
+        responders[request.identity] = respond
+        lastResponder = respond
+    }
+
+    func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {
+        cancellations.append(identity)
+        if let cancelReply, let respond = responders[identity] {
+            respond(NiuVehicleAuthorizationResponse(identity: identity, reply: cancelReply))
+        }
+    }
+
+    func respond(to identity: NiuVehicleAuthorizationIdentity,
+                 reply: NiuVehicleAuthorizationReply) {
+        responders[identity]?(NiuVehicleAuthorizationResponse(identity: identity, reply: reply))
+    }
+
+    func respondRaw(_ response: NiuVehicleAuthorizationResponse) {
+        lastResponder?(response)
+    }
+
+    func respondToLast(_ reply: NiuVehicleAuthorizationReply) {
+        guard let request = requests.last else { return }
+        respond(to: request.identity, reply: reply)
+    }
+}
+
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
@@ -1545,6 +1594,437 @@ struct NiuBLEProjectionSmoke {
                 step: NiuNavigationStep(maneuverCode: 1, remainingMetres: 10, etaHour: 1, etaMinute: 60),
                 family: .dbPngV3, capability: .full)
         }
+
+        // Vehicle authorization lifecycle: offline-first state engine and its simulator.
+        let authorizationPolicy = NiuVehicleAuthorizationPolicy(maximumAttempts: 3,
+                                                                responseTimeout: 5,
+                                                                initialBackoff: 1,
+                                                                maximumBackoff: 4)
+        check(NiuVehicleAuthorizationPolicy(maximumAttempts: 9).maximumAttempts == 3,
+              "authorization policy caps total attempts at three")
+
+        func authorizationResponse(_ identity: NiuVehicleAuthorizationIdentity,
+                                   _ reply: NiuVehicleAuthorizationReply)
+            -> NiuVehicleAuthorizationResponse {
+            NiuVehicleAuthorizationResponse(identity: identity, reply: reply)
+        }
+
+        func makeAuthorizationEngine(_ provider: MockAuthorizationProvider,
+                                     mode: NiuVehicleAuthorizationEngine.Mode = .liveAuthorizedAdapter)
+            -> NiuVehicleAuthorizationEngine {
+            NiuVehicleAuthorizationEngine(mode: mode,
+                                          provider: provider,
+                                          policy: authorizationPolicy,
+                                          timeSource: { provider.callbackTime })
+        }
+
+        let missingAuthorizationProvider = NiuVehicleAuthorizationEngine(mode: .liveAuthorizedAdapter,
+                                                                         provider: nil,
+                                                                         policy: authorizationPolicy)
+        check(!missingAuthorizationProvider.begin(generation: 1, now: 0),
+              "authorization without provider does not start")
+        check(missingAuthorizationProvider.phase == .unavailable,
+              "authorization without provider stays unavailable")
+        check(missingAuthorizationProvider.attemptCount == 0,
+              "authorization without provider sends no attempt")
+        let missingOfflineEngine = NiuVehicleAuthorizationEngine(mode: .offlineSimulation,
+                                                                 provider: nil,
+                                                                 policy: authorizationPolicy)
+        check(!missingOfflineEngine.begin(generation: 1, now: 0),
+              "offline authorization still needs an explicit provider")
+        check(missingOfflineEngine.phase == .unavailable,
+              "offline authorization without provider is unavailable")
+
+        let nonLiveProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: false,
+                                                        authorizedConnectionGeneration: 1)
+        let nonLiveEngine = makeAuthorizationEngine(nonLiveProvider)
+        check(!nonLiveEngine.begin(generation: 1, now: 0),
+              "authorization rejects a provider that is not live")
+        check(nonLiveProvider.requests.isEmpty,
+              "non-live provider receives no request")
+
+        let mismatchedProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: true,
+                                                           authorizedConnectionGeneration: 2)
+        let mismatchedEngine = makeAuthorizationEngine(mismatchedProvider)
+        check(!mismatchedEngine.begin(generation: 1, now: 0),
+              "authorization rejects a mismatched connection generation")
+        check(mismatchedEngine.phase == .unavailable,
+              "mismatched adapter is unavailable")
+
+        let successProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: true,
+                                                        authorizedConnectionGeneration: 1)
+        let successEngine = makeAuthorizationEngine(successProvider)
+        check(successEngine.begin(generation: 1, now: 0),
+              "authorization starts with a live matching adapter")
+        check(successProvider.requests.count == 1,
+              "authorization asks the provider once")
+        guard let successRequest = successProvider.lastRequest else {
+            fatalError("authorization provider did not receive a request")
+        }
+        check(successRequest.identity.attempt == 1,
+              "authorization first attempt is 1")
+        check(successRequest.identity.connectionGeneration == 1,
+              "authorization request is bound to the connection generation")
+        check(successRequest.origin == .liveAuthorizedAdapter,
+              "live request is typed as a live adapter request")
+        successProvider.respond(to: successRequest.identity, reply: .granted)
+        check(successEngine.phase == .completed(.liveAdapterAccepted(attempts: 1)),
+              "authorization completes after a live grant")
+        check(successEngine.outcome == .liveAdapterAccepted(attempts: 1),
+              "live grant is never typed as a simulation")
+        successProvider.respond(to: successRequest.identity, reply: .granted)
+        check(successEngine.phase == .completed(.liveAdapterAccepted(attempts: 1)),
+              "duplicate authorization reply does not change the result")
+        check(successEngine.trace.contains { $0.reason == .duplicateResponse },
+              "duplicate rejection is traced")
+        check(!successEngine.reconnect(generation: 2, now: 2),
+              "reconnect requires a prior disconnect")
+
+        let rejectionProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let rejectionEngine = makeAuthorizationEngine(rejectionProvider)
+        rejectionEngine.begin(generation: 1, now: 0)
+        guard let rejectionRequest = rejectionProvider.lastRequest else {
+            fatalError("rejection provider did not receive a request")
+        }
+        rejectionProvider.respond(to: rejectionRequest.identity, reply: .denied)
+        check(rejectionEngine.phase == .denied(attempt: 1),
+              "denial is terminal on the first attempt")
+        check(rejectionEngine.outcome == nil,
+              "denial produces no authorization outcome")
+        rejectionEngine.tick(now: 100)
+        check(rejectionEngine.phase == .denied(attempt: 1),
+              "denial never retries")
+
+        let retryProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let retryEngine = makeAuthorizationEngine(retryProvider)
+        retryEngine.begin(generation: 1, now: 0)
+        retryProvider.respondToLast(.transientFailure)
+        check(retryEngine.phase == .waitingToRetry(nextAttempt: 2),
+              "transient failure schedules a retry")
+        retryEngine.tick(now: 0.5)
+        check(retryEngine.attemptCount == 1,
+              "backoff waits before the first retry")
+        retryEngine.tick(now: 1)
+        check(retryEngine.attemptCount == 2,
+              "first retry dispatches after the initial backoff")
+        retryProvider.respondToLast(.transientFailure)
+        check(retryEngine.phase == .waitingToRetry(nextAttempt: 3),
+              "second transient failure schedules the final attempt")
+        retryEngine.tick(now: 2.5)
+        check(retryEngine.attemptCount == 2,
+              "exponential backoff waits longer before the final attempt")
+        retryEngine.tick(now: 3)
+        check(retryEngine.attemptCount == 3,
+              "final retry dispatches after the exponential backoff")
+        retryProvider.respondToLast(.granted)
+        check(retryEngine.outcome == .liveAdapterAccepted(attempts: 3),
+              "authorization succeeds on the final bounded attempt")
+
+        let exhaustionProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let exhaustionEngine = makeAuthorizationEngine(exhaustionProvider)
+        exhaustionEngine.begin(generation: 1, now: 0)
+        exhaustionProvider.respondToLast(.transientFailure)
+        exhaustionEngine.tick(now: 1)
+        exhaustionProvider.respondToLast(.transientFailure)
+        exhaustionEngine.tick(now: 3)
+        exhaustionProvider.respondToLast(.transientFailure)
+        check(exhaustionEngine.phase == .exhausted(attempts: 3),
+              "transient failures exhaust after three total attempts")
+        let exhaustedRequests = exhaustionProvider.requests.count
+        exhaustionEngine.tick(now: 100)
+        check(exhaustionProvider.requests.count == exhaustedRequests,
+              "exhaustion never schedules another attempt")
+
+        let timeoutProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let timeoutEngine = makeAuthorizationEngine(timeoutProvider)
+        timeoutEngine.begin(generation: 1, now: 0)
+        guard let timeoutRequest = timeoutProvider.lastRequest else {
+            fatalError("timeout provider did not receive a request")
+        }
+        timeoutEngine.tick(now: 4.999)
+        check(timeoutEngine.phase == .requesting(attempt: 1),
+              "authorization waits for the full timeout")
+        timeoutEngine.tick(now: 5)
+        check(timeoutEngine.phase == .waitingToRetry(nextAttempt: 2),
+              "timeout schedules the next attempt")
+        timeoutProvider.callbackTime = 5.1
+        timeoutProvider.respond(to: timeoutRequest.identity, reply: .granted)
+        check(timeoutEngine.phase == .waitingToRetry(nextAttempt: 2),
+              "late reply after timeout is discarded")
+        check(timeoutEngine.trace.contains { $0.reason == .staleResponse },
+              "late reply after timeout is traced")
+        timeoutEngine.tick(now: 6)
+        check(timeoutEngine.phase == .requesting(attempt: 2),
+              "timeout retry starts a fresh attempt")
+        timeoutEngine.cancel(now: 6.1)
+
+        let deadlineProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let deadlineEngine = makeAuthorizationEngine(deadlineProvider)
+        deadlineEngine.begin(generation: 1, now: 0)
+        guard let deadlineRequest = deadlineProvider.lastRequest else {
+            fatalError("deadline provider did not receive a request")
+        }
+        deadlineProvider.callbackTime = authorizationPolicy.responseTimeout
+        deadlineProvider.respond(to: deadlineRequest.identity, reply: .granted)
+        check(deadlineEngine.phase == .waitingToRetry(nextAttempt: 2),
+              "reply exactly at the deadline expires without a tick")
+        check(deadlineEngine.outcome == nil,
+              "deadline reply never grants authorization")
+        check(deadlineEngine.trace.contains { $0.reason == .attemptTimedOut },
+              "deadline reply is traced as a timeout")
+        check(deadlineProvider.cancellations == [deadlineRequest.identity],
+              "deadline reply cancels the expired provider attempt")
+
+        let revokedProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let revokedEngine = makeAuthorizationEngine(revokedProvider)
+        revokedEngine.begin(generation: 1, now: 0)
+        guard let revokedRequest = revokedProvider.lastRequest else {
+            fatalError("revoked provider did not receive a request")
+        }
+        revokedProvider.isLiveAuthorizedAdapter = false
+        revokedProvider.respond(to: revokedRequest.identity, reply: .granted)
+        check(revokedEngine.phase == .unavailable,
+              "revoked provider reply cannot grant authorization")
+        check(revokedEngine.outcome == nil,
+              "revoked provider reply has no outcome")
+        check(revokedEngine.trace.contains { $0.reason == .providerUnavailable },
+              "revoked provider reply is traced as unavailable")
+
+        let changedGenerationProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let changedGenerationEngine = makeAuthorizationEngine(changedGenerationProvider)
+        changedGenerationEngine.begin(generation: 1, now: 0)
+        guard let changedGenerationRequest = changedGenerationProvider.lastRequest else {
+            fatalError("changed-generation provider did not receive a request")
+        }
+        changedGenerationProvider.authorizedConnectionGeneration = 2
+        changedGenerationProvider.respond(to: changedGenerationRequest.identity, reply: .granted)
+        check(changedGenerationEngine.phase == .unavailable,
+              "provider generation change invalidates an in-flight reply")
+        check(changedGenerationEngine.outcome == nil,
+              "generation-mismatched reply has no outcome")
+
+        let connectedReconnectProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let connectedReconnectEngine = makeAuthorizationEngine(connectedReconnectProvider)
+        connectedReconnectEngine.begin(generation: 1, now: 0)
+        check(!connectedReconnectEngine.reconnect(generation: 5, now: 0.5),
+              "reconnect is refused while still connected")
+        check(connectedReconnectProvider.requests.count == 1,
+              "refused reconnect submits no request")
+        check(connectedReconnectEngine.phase == .requesting(attempt: 1),
+              "refused reconnect leaves the attempt pending")
+
+        let cancellationProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let cancellationEngine = makeAuthorizationEngine(cancellationProvider)
+        cancellationEngine.begin(generation: 1, now: 0)
+        guard let cancellationRequest = cancellationProvider.lastRequest else {
+            fatalError("cancellation provider did not receive a request")
+        }
+        cancellationEngine.cancel(now: 1)
+        check(cancellationEngine.phase == .cancelled,
+              "authorization can be cancelled")
+        check(cancellationProvider.cancellations == [cancellationRequest.identity],
+              "cancellation reaches the provider")
+        cancellationProvider.callbackTime = 2
+        cancellationProvider.respond(to: cancellationRequest.identity, reply: .granted)
+        check(cancellationEngine.phase == .cancelled,
+              "reply after cancellation is discarded")
+        check(cancellationEngine.trace.contains { $0.reason == .staleResponse },
+              "reply after cancellation is traced")
+        check(cancellationEngine.outcome == nil,
+              "cancellation clears the outcome")
+
+        let synchronousCancelProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let synchronousCancelEngine = makeAuthorizationEngine(synchronousCancelProvider)
+        synchronousCancelEngine.begin(generation: 1, now: 0)
+        guard let synchronousCancelRequest = synchronousCancelProvider.lastRequest else {
+            fatalError("synchronous cancel provider did not receive a request")
+        }
+        synchronousCancelProvider.cancelReply = .granted
+        synchronousCancelEngine.cancel(now: 1)
+        check(synchronousCancelEngine.phase == .cancelled,
+              "synchronous cancel callback cannot complete the flow")
+        check(synchronousCancelEngine.outcome == nil,
+              "synchronous cancel callback has no outcome")
+        check(synchronousCancelEngine.trace.contains { $0.reason == .staleResponse },
+              "synchronous cancel callback is traced as stale")
+        check(synchronousCancelProvider.cancellations == [synchronousCancelRequest.identity],
+              "synchronous cancel reaches the provider")
+
+        let synchronousDisconnectProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let synchronousDisconnectEngine = makeAuthorizationEngine(synchronousDisconnectProvider)
+        synchronousDisconnectEngine.begin(generation: 1, now: 0)
+        guard let synchronousDisconnectRequest = synchronousDisconnectProvider.lastRequest else {
+            fatalError("synchronous disconnect provider did not receive a request")
+        }
+        synchronousDisconnectProvider.cancelReply = .granted
+        synchronousDisconnectEngine.disconnect(now: 1)
+        check(synchronousDisconnectEngine.phase == .disconnected,
+              "synchronous disconnect callback cannot complete the flow")
+        check(synchronousDisconnectEngine.outcome == nil,
+              "synchronous disconnect callback has no outcome")
+        check(synchronousDisconnectEngine.trace.contains { $0.reason == .staleResponse },
+              "synchronous disconnect callback is traced as stale")
+        check(synchronousDisconnectProvider.cancellations == [synchronousDisconnectRequest.identity],
+              "synchronous disconnect reaches the provider")
+
+        let identityProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let identityEngine = makeAuthorizationEngine(identityProvider)
+        identityEngine.begin(generation: 1, now: 0)
+        guard let identityRequest = identityProvider.lastRequest else {
+            fatalError("identity provider did not receive a request")
+        }
+        let wrongRun = NiuVehicleAuthorizationIdentity(
+            runID: identityRequest.identity.runID + 1,
+            attempt: identityRequest.identity.attempt,
+            connectionGeneration: identityRequest.identity.connectionGeneration)
+        let wrongAttempt = NiuVehicleAuthorizationIdentity(
+            runID: identityRequest.identity.runID,
+            attempt: identityRequest.identity.attempt + 1,
+            connectionGeneration: identityRequest.identity.connectionGeneration)
+        let wrongGeneration = NiuVehicleAuthorizationIdentity(
+            runID: identityRequest.identity.runID,
+            attempt: identityRequest.identity.attempt,
+            connectionGeneration: identityRequest.identity.connectionGeneration + 1)
+        identityProvider.respondRaw(authorizationResponse(wrongRun, .granted))
+        identityProvider.respondRaw(authorizationResponse(wrongAttempt, .granted))
+        identityProvider.respondRaw(authorizationResponse(wrongGeneration, .granted))
+        check(identityEngine.phase == .requesting(attempt: 1),
+              "wrong identities do not disturb the pending request")
+        check(identityEngine.trace.filter { $0.reason == .staleResponse }.count == 3,
+              "wrong run, attempt and generation identities are all traced as stale")
+        identityProvider.respond(to: identityRequest.identity, reply: .granted)
+        check(identityEngine.outcome == .liveAdapterAccepted(attempts: 1),
+              "correct identity still completes after wrong replies")
+
+        let invalidateProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let invalidateEngine = makeAuthorizationEngine(invalidateProvider)
+        invalidateEngine.begin(generation: 1, now: 0)
+        invalidateProvider.respondToLast(.granted)
+        check(invalidateEngine.outcome != nil,
+              "authorization result exists before disconnect")
+        invalidateEngine.disconnect(now: 1)
+        check(invalidateEngine.phase == .disconnected,
+              "disconnect moves authorization to disconnected")
+        check(invalidateEngine.outcome == nil,
+              "disconnect invalidates the prior authorization result")
+        check(invalidateEngine.reconnect(generation: 2, now: 2),
+              "reconnect accepts a fresh generation")
+        check(invalidateEngine.phase == .idle,
+              "reconnect without an active flow does not restart")
+        check(invalidateProvider.requests.count == 1,
+              "reconnect without an active flow sends no request")
+
+        let reconnectProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let reconnectEngine = makeAuthorizationEngine(reconnectProvider)
+        reconnectEngine.begin(generation: 1, now: 0)
+        guard let staleRequest = reconnectProvider.lastRequest else {
+            fatalError("reconnect provider did not receive the first request")
+        }
+        reconnectEngine.disconnect(now: 1)
+        check(reconnectProvider.cancellations == [staleRequest.identity],
+              "disconnect cancels the pending request")
+        reconnectProvider.authorizedConnectionGeneration = 2
+        reconnectEngine.reconnect(generation: 2, now: 2)
+        check(reconnectProvider.requests.count == 2,
+              "reconnect starts a fresh request for the active flow")
+        guard let freshRequest = reconnectProvider.lastRequest else {
+            fatalError("reconnect provider did not receive the fresh request")
+        }
+        check(freshRequest.identity.runID != staleRequest.identity.runID,
+              "reconnect uses a fresh run identity")
+        check(freshRequest.identity.connectionGeneration == 2,
+              "reconnect request binds the fresh generation")
+        check(freshRequest.identity.attempt == 1,
+              "reconnect restarts at attempt 1")
+        reconnectProvider.respond(to: staleRequest.identity, reply: .granted)
+        reconnectProvider.respond(to: staleRequest.identity, reply: .granted)
+        check(reconnectEngine.phase == .requesting(attempt: 1),
+              "stale generation replies leave the fresh request pending")
+        check(reconnectEngine.trace.filter { $0.reason == .staleResponse }.count == 2,
+              "stale generation replies are discarded")
+        reconnectProvider.respond(to: freshRequest.identity, reply: .granted)
+        check(reconnectEngine.outcome == .liveAdapterAccepted(attempts: 1),
+              "fresh generation reply completes the flow")
+        check(!reconnectEngine.reconnect(generation: 2, now: 3),
+              "reconnect rejects a non-newer generation")
+
+        let simulationSuccess = NiuVehicleAuthorizationSimulation.run(.success)
+        check(simulationSuccess.phase == .completed(.offlineSimulationSucceeded(attempts: 1)),
+              "simulated success is typed as offline")
+        check(simulationSuccess.succeededOffline,
+              "simulated success reports offline success")
+        check(simulationSuccess.trace.allSatisfy { $0.offline },
+              "simulator trace is entirely offline")
+
+        let simulationRejection = NiuVehicleAuthorizationSimulation.run(.rejection)
+        check(simulationRejection.phase == .denied(attempt: 1),
+              "simulated rejection terminates")
+        check(simulationRejection.outcome == nil,
+              "simulated rejection has no outcome")
+
+        let simulationRetry = NiuVehicleAuthorizationSimulation.run(.transientThenSuccess)
+        check(simulationRetry.outcome == .offlineSimulationSucceeded(attempts: 2),
+              "simulated transient failure retries then succeeds offline")
+        check(simulationRetry.attempts == 2,
+              "simulated retry reports two attempts")
+
+        let simulationTimeout = NiuVehicleAuthorizationSimulation.run(.repeatedTimeout)
+        check(simulationTimeout.phase == .exhausted(attempts: 3),
+              "simulated repeated timeouts exhaust three attempts")
+        check(simulationTimeout.attempts == 3,
+              "simulated timeout reports three attempts")
+        check(simulationTimeout.trace.filter { $0.reason == .attemptTimedOut }.count == 3,
+              "simulated timeout records each timeout")
+
+        let simulationDisconnect = NiuVehicleAuthorizationSimulation.run(.disconnectThenStaleReply)
+        check(simulationDisconnect.outcome == .offlineSimulationSucceeded(attempts: 1),
+              "simulated reconnect succeeds on the fresh generation")
+        check(simulationDisconnect.ignoredResponseCount == 1,
+              "simulated disconnect discards the stale reply")
+        check(simulationDisconnect.trace.contains { $0.reason == .staleResponse },
+              "simulated disconnect traces the stale reply")
+
+        let isolationProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+        let isolationEngine = makeAuthorizationEngine(isolationProvider)
+        isolationEngine.begin(generation: 1, now: 0)
+        isolationProvider.respondToLast(.granted)
+        let isolatedPhase = isolationEngine.phase
+        _ = NiuVehicleAuthorizationSimulation.run(.success)
+        check(isolationEngine.phase == isolatedPhase,
+              "simulator does not mutate a live engine")
+
+        let liveInOfflineProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: true,
+                                                              authorizedConnectionGeneration: 1)
+        let liveInOfflineEngine = NiuVehicleAuthorizationEngine(mode: .offlineSimulation,
+                                                                provider: liveInOfflineProvider,
+                                                                policy: authorizationPolicy)
+        check(!liveInOfflineEngine.begin(generation: 1, now: 0),
+              "offline mode refuses a live provider")
+        check(liveInOfflineEngine.phase == .unavailable,
+              "live provider in offline mode is unavailable")
+        check(liveInOfflineProvider.requests.isEmpty,
+              "offline mode never submits to a live provider")
+
+        let offlineModeProvider = MockAuthorizationProvider(isLiveAuthorizedAdapter: false,
+                                                            authorizedConnectionGeneration: nil)
+        let offlineModeEngine = makeAuthorizationEngine(offlineModeProvider, mode: .offlineSimulation)
+        check(offlineModeEngine.begin(generation: 1, now: 0),
+              "offline engine runs its own semantic flow")
+        check(offlineModeProvider.lastRequest?.origin == .offlineSimulation,
+              "offline request is typed as a simulation")
+        offlineModeProvider.respondToLast(.granted)
+        check(offlineModeEngine.outcome == .offlineSimulationSucceeded(attempts: 1),
+              "offline mode never produces a live outcome")
+
+        var authorizationLog = NiuBLEDiagnosticLog(capacity: 8)
+        let authorizationLogEvent = NiuBLEDiagnosticLog.Event.vehicleAuthorization(
+            offline: true,
+            state: .completed,
+            attempt: 2,
+            reason: .responseAccepted)
+        authorizationLog.record(authorizationLogEvent, at: Date(timeIntervalSince1970: 10))
+        check(authorizationLog.entries.last?.event == authorizationLogEvent,
+              "vehicle authorization log event is recorded")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

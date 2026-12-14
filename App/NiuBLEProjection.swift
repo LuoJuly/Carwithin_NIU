@@ -2680,6 +2680,695 @@ public enum NiuBLEProjectionAckGate {
     }
 }
 
+// MARK: - Vehicle authorization lifecycle (offline-first, semantic only)
+//
+// This lifecycle never opens a radio, builds a packet, handles a credential or
+// runs an authentication algorithm. A live result requires an explicitly
+// injected adapter that reports itself live and bound to the current connection
+// generation. The bundled simulator is offline only and produces a distinct
+// success type, so a simulated result cannot be mistaken for live access.
+
+public enum NiuVehicleAuthorizationOrigin: String, Equatable, Sendable {
+    case offlineSimulation
+    case liveAuthorizedAdapter
+}
+
+public enum NiuVehicleAuthorizationLogState: Int, Equatable, Sendable {
+    case idle = 0
+    case started = 1
+    case requesting = 2
+    case waitingToRetry = 3
+    case completed = 4
+    case denied = 5
+    case exhausted = 6
+    case cancelled = 7
+    case disconnected = 8
+    case unavailable = 9
+}
+
+public enum NiuVehicleAuthorizationLogReason: Int, Equatable, Sendable {
+    case started = 1
+    case requestDispatched = 2
+    case responseAccepted = 3
+    case responseDenied = 4
+    case responseTransient = 5
+    case retryScheduled = 6
+    case attemptTimedOut = 7
+    case attemptsExhausted = 8
+    case disconnected = 9
+    case reconnected = 10
+    case cancelled = 11
+    case staleResponse = 12
+    case duplicateResponse = 13
+    case providerUnavailable = 14
+}
+
+public struct NiuVehicleAuthorizationIdentity: Hashable, Sendable {
+    public let runID: UInt64
+    public let attempt: Int
+    public let connectionGeneration: UInt64
+
+    public init(runID: UInt64, attempt: Int, connectionGeneration: UInt64) {
+        self.runID = runID
+        self.attempt = attempt
+        self.connectionGeneration = connectionGeneration
+    }
+}
+
+public struct NiuVehicleAuthorizationRequest: Equatable, Sendable {
+    public let identity: NiuVehicleAuthorizationIdentity
+    public let origin: NiuVehicleAuthorizationOrigin
+
+    public init(identity: NiuVehicleAuthorizationIdentity,
+                origin: NiuVehicleAuthorizationOrigin) {
+        self.identity = identity
+        self.origin = origin
+    }
+}
+
+public enum NiuVehicleAuthorizationReply: Equatable, Sendable {
+    case granted
+    case denied
+    case transientFailure
+}
+
+public struct NiuVehicleAuthorizationResponse: Equatable, Sendable {
+    public let identity: NiuVehicleAuthorizationIdentity
+    public let reply: NiuVehicleAuthorizationReply
+
+    public init(identity: NiuVehicleAuthorizationIdentity,
+                reply: NiuVehicleAuthorizationReply) {
+        self.identity = identity
+        self.reply = reply
+    }
+}
+
+/// Semantic provider boundary. It carries no payload, credential or error text.
+/// A live implementation must report itself live and bound to the exact current
+/// connection generation; the engine still validates every reply identity.
+/// Replies must be delivered through the responder passed to `beginAuthorization`.
+public protocol NiuVehicleAuthorizationProvider: AnyObject {
+    var isLiveAuthorizedAdapter: Bool { get }
+    var authorizedConnectionGeneration: UInt64? { get }
+
+    func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
+                            respond: @escaping (NiuVehicleAuthorizationResponse) -> Void)
+    func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity)
+}
+
+public struct NiuVehicleAuthorizationPolicy: Equatable, Sendable {
+    public let maximumAttempts: Int
+    public let responseTimeout: TimeInterval
+    public let initialBackoff: TimeInterval
+    public let maximumBackoff: TimeInterval
+
+    public init(maximumAttempts: Int = 3,
+                responseTimeout: TimeInterval = 5,
+                initialBackoff: TimeInterval = 1,
+                maximumBackoff: TimeInterval = 4) {
+        self.maximumAttempts = min(max(1, maximumAttempts), 3)
+        self.responseTimeout = responseTimeout.isFinite ? max(0.001, responseTimeout) : 5
+        let start = initialBackoff.isFinite ? max(0, initialBackoff) : 1
+        self.initialBackoff = start
+        self.maximumBackoff = maximumBackoff.isFinite ? max(start, maximumBackoff) : 4
+    }
+
+    public static let standard = NiuVehicleAuthorizationPolicy()
+}
+
+public struct NiuVehicleAuthorizationTraceEvent: Equatable, Sendable {
+    public let sequence: Int
+    public let virtualTime: TimeInterval
+    public let attempt: Int
+    public let state: NiuVehicleAuthorizationLogState
+    public let reason: NiuVehicleAuthorizationLogReason
+    public let offline: Bool
+
+    public init(sequence: Int,
+                virtualTime: TimeInterval,
+                attempt: Int,
+                state: NiuVehicleAuthorizationLogState,
+                reason: NiuVehicleAuthorizationLogReason,
+                offline: Bool) {
+        self.sequence = sequence
+        self.virtualTime = virtualTime
+        self.attempt = attempt
+        self.state = state
+        self.reason = reason
+        self.offline = offline
+    }
+}
+
+/// Offline success and adapter acceptance are separate cases on purpose. Only
+/// the latter describes a provider that claimed to be a live authorized
+/// adapter, and neither calls an existing vehicle integration.
+public enum NiuVehicleAuthorizationOutcome: Equatable, Sendable {
+    case offlineSimulationSucceeded(attempts: Int)
+    case liveAdapterAccepted(attempts: Int)
+
+    public var attempts: Int {
+        switch self {
+        case .offlineSimulationSucceeded(let attempts): return attempts
+        case .liveAdapterAccepted(let attempts): return attempts
+        }
+    }
+
+    public var isOffline: Bool {
+        if case .offlineSimulationSucceeded = self { return true }
+        return false
+    }
+}
+
+public enum NiuVehicleAuthorizationPhase: Equatable, Sendable {
+    case idle
+    case unavailable
+    case requesting(attempt: Int)
+    case waitingToRetry(nextAttempt: Int)
+    case denied(attempt: Int)
+    case exhausted(attempts: Int)
+    case cancelled
+    case disconnected
+    case completed(NiuVehicleAuthorizationOutcome)
+}
+
+/// Pure Foundation lifecycle state machine. There are no timers or queues:
+/// callers drive time through `tick(now:)`, so tests and the simulator use
+/// bounded virtual time and no background work survives cancellation/disconnect.
+/// Callers and provider callbacks must stay on one serial queue; the app uses
+/// the main queue. The `now` arguments and the injected time source must share
+/// one monotonic time domain.
+public final class NiuVehicleAuthorizationEngine {
+    public enum Mode: Equatable, Sendable {
+        case offlineSimulation
+        case liveAuthorizedAdapter
+    }
+
+    private struct PendingAttempt {
+        let identity: NiuVehicleAuthorizationIdentity
+        let deadline: TimeInterval
+    }
+
+    public let mode: Mode
+    public let policy: NiuVehicleAuthorizationPolicy
+
+    public private(set) var phase: NiuVehicleAuthorizationPhase = .idle
+    public private(set) var outcome: NiuVehicleAuthorizationOutcome?
+    public private(set) var attemptCount = 0
+    public private(set) var currentGeneration: UInt64?
+    public private(set) var trace: [NiuVehicleAuthorizationTraceEvent] = []
+
+    private let provider: NiuVehicleAuthorizationProvider?
+    /// Must use the same monotonic time domain as the `now` passed to the public
+    /// methods. It lets provider callbacks observe the current time even when no
+    /// tick has run yet.
+    private let timeSource: () -> TimeInterval
+    private let traceCapacity = 64
+    private var currentTime: TimeInterval = 0
+    private var nextRunID: UInt64 = 1
+    private var activeRunID: UInt64?
+    private var pending: PendingAttempt?
+    private var retryDeadline: TimeInterval?
+    private var wantsFlow = false
+    private var awaitingReconnect = false
+    private var resolvedIdentities: [NiuVehicleAuthorizationIdentity] = []
+    private var expiredIdentities: [NiuVehicleAuthorizationIdentity] = []
+    private var nextTraceSequence = 1
+
+    public init(mode: Mode,
+                provider: NiuVehicleAuthorizationProvider? = nil,
+                policy: NiuVehicleAuthorizationPolicy = .standard,
+                timeSource: @escaping () -> TimeInterval = {
+                    ProcessInfo.processInfo.systemUptime
+                }) {
+        self.mode = mode
+        self.provider = provider
+        self.policy = policy
+        self.timeSource = timeSource
+    }
+
+    public var isOffline: Bool { mode == .offlineSimulation }
+
+    public var isActive: Bool {
+        if case .requesting = phase { return true }
+        if case .waitingToRetry = phase { return true }
+        return false
+    }
+
+    /// Starts a fresh run bound to `generation`. Returns false when an attempt
+    /// flow is already active or no matching live adapter is available.
+    @discardableResult
+    public func begin(generation: UInt64, now: TimeInterval) -> Bool {
+        advanceTime(now)
+        guard !isActive else { return false }
+        if let currentGeneration, generation < currentGeneration {
+            return false
+        }
+        currentGeneration = generation
+        awaitingReconnect = false
+        wantsFlow = true
+        outcome = nil
+        guard providerAvailable(for: generation) else {
+            phase = .unavailable
+            wantsFlow = false
+            record(state: .unavailable, reason: .providerUnavailable, attempt: 0)
+            return false
+        }
+        startFreshRun(generation: generation)
+        return true
+    }
+
+    /// Only the responder created for a specific submitted attempt can reach
+    /// this method. The claimed response identity is checked, but acceptance is
+    /// bound to `expectedIdentity` captured by that responder.
+    private func handleProviderResponse(_ response: NiuVehicleAuthorizationResponse,
+                                        expectedIdentity: NiuVehicleAuthorizationIdentity) {
+        let receivedAt = monotonicNow()
+        guard let pending,
+              case .requesting = phase,
+              pending.identity == expectedIdentity,
+              response.identity == expectedIdentity else {
+            recordRejected(expectedIdentity)
+            return
+        }
+        if receivedAt >= pending.deadline {
+            expireTimedOutAttempt(pending)
+            record(state: currentLogState, reason: .staleResponse, attempt: expectedIdentity.attempt)
+            return
+        }
+        guard let currentGeneration,
+              expectedIdentity.connectionGeneration == currentGeneration,
+              providerAvailable(for: currentGeneration) else {
+            self.pending = nil
+            rememberExpired(expectedIdentity)
+            wantsFlow = false
+            activeRunID = nil
+            outcome = nil
+            phase = .unavailable
+            record(state: .unavailable, reason: .providerUnavailable, attempt: expectedIdentity.attempt)
+            provider?.cancelAuthorization(expectedIdentity)
+            return
+        }
+        self.pending = nil
+        handleResolvedResponse(response.reply, identity: expectedIdentity)
+    }
+
+    private func recordRejected(_ identity: NiuVehicleAuthorizationIdentity) {
+        let duplicate = !expiredIdentities.contains(identity)
+            && resolvedIdentities.contains(identity)
+        record(state: currentLogState,
+               reason: duplicate ? .duplicateResponse : .staleResponse,
+               attempt: identity.attempt)
+    }
+
+    /// Drives timeouts and retries. Time only moves forward.
+    public func tick(now: TimeInterval) {
+        advanceTime(now)
+        switch phase {
+        case .requesting:
+            guard let pending, currentTime >= pending.deadline else { return }
+            expireTimedOutAttempt(pending)
+        case .waitingToRetry:
+            guard let retryDeadline, currentTime >= retryDeadline else { return }
+            self.retryDeadline = nil
+            guard let generation = currentGeneration, providerAvailable(for: generation) else {
+                phase = .unavailable
+                wantsFlow = false
+                activeRunID = nil
+                record(state: .unavailable, reason: .providerUnavailable, attempt: attemptCount)
+                return
+            }
+            dispatchAttempt(generation: generation)
+        default:
+            return
+        }
+    }
+
+    /// Invalidates pending work and any prior result. An active flow is kept so
+    /// a later reconnect with a fresh generation can start a fresh request.
+    public func disconnect(now: TimeInterval) {
+        advanceTime(now)
+        let pending = self.pending
+        self.pending = nil
+        if let pending {
+            rememberExpired(pending.identity)
+        }
+        retryDeadline = nil
+        activeRunID = nil
+        outcome = nil
+        awaitingReconnect = true
+        phase = .disconnected
+        record(state: .disconnected, reason: .disconnected, attempt: attemptCount)
+        if let pending {
+            provider?.cancelAuthorization(pending.identity)
+        }
+    }
+
+    /// Accepts only a newer generation and only after an explicit disconnect.
+    /// A still-wanted flow starts over with a fresh run identity; stale replies
+    /// from the previous generation are ignored.
+    @discardableResult
+    public func reconnect(generation: UInt64, now: TimeInterval) -> Bool {
+        advanceTime(now)
+        guard awaitingReconnect else { return false }
+        if let currentGeneration, generation <= currentGeneration {
+            return false
+        }
+        awaitingReconnect = false
+        currentGeneration = generation
+        outcome = nil
+        let pending = self.pending
+        self.pending = nil
+        if let pending {
+            rememberExpired(pending.identity)
+        }
+        retryDeadline = nil
+        record(state: .started, reason: .reconnected, attempt: 0)
+        if let pending {
+            provider?.cancelAuthorization(pending.identity)
+        }
+        if wantsFlow, providerAvailable(for: generation) {
+            startFreshRun(generation: generation)
+            return true
+        }
+        if wantsFlow {
+            phase = .unavailable
+            wantsFlow = false
+            record(state: .unavailable, reason: .providerUnavailable, attempt: attemptCount)
+        } else {
+            phase = .idle
+        }
+        return true
+    }
+
+    public func cancel(now: TimeInterval) {
+        advanceTime(now)
+        let pending = self.pending
+        self.pending = nil
+        if let pending {
+            rememberExpired(pending.identity)
+        }
+        retryDeadline = nil
+        wantsFlow = false
+        activeRunID = nil
+        outcome = nil
+        awaitingReconnect = false
+        phase = .cancelled
+        record(state: .cancelled, reason: .cancelled, attempt: attemptCount)
+        if let pending {
+            provider?.cancelAuthorization(pending.identity)
+        }
+    }
+
+    private func providerAvailable(for generation: UInt64) -> Bool {
+        guard let provider else { return false }
+        switch mode {
+        case .offlineSimulation:
+            // The offline engine must never submit to an adapter that claims to
+            // be live, even if a caller accidentally injects one.
+            return !provider.isLiveAuthorizedAdapter
+        case .liveAuthorizedAdapter:
+            return provider.isLiveAuthorizedAdapter
+                && provider.authorizedConnectionGeneration == generation
+        }
+    }
+
+    private func startFreshRun(generation: UInt64) {
+        let runID = nextRunID
+        nextRunID &+= 1
+        activeRunID = runID
+        attemptCount = 0
+        retryDeadline = nil
+        phase = .idle
+        record(state: .started, reason: .started, attempt: 0)
+        dispatchAttempt(generation: generation)
+    }
+
+    private func dispatchAttempt(generation: UInt64) {
+        guard let provider, let runID = activeRunID, wantsFlow else {
+            phase = .unavailable
+            wantsFlow = false
+            record(state: .unavailable, reason: .providerUnavailable, attempt: attemptCount)
+            return
+        }
+        attemptCount += 1
+        let identity = NiuVehicleAuthorizationIdentity(runID: runID,
+                                                       attempt: attemptCount,
+                                                       connectionGeneration: generation)
+        pending = PendingAttempt(identity: identity,
+                                 deadline: currentTime + policy.responseTimeout)
+        retryDeadline = nil
+        phase = .requesting(attempt: attemptCount)
+        record(state: .requesting, reason: .requestDispatched, attempt: attemptCount)
+        let request = NiuVehicleAuthorizationRequest(identity: identity,
+                                                      origin: mode == .offlineSimulation
+                                                          ? .offlineSimulation
+                                                          : .liveAuthorizedAdapter)
+        provider.beginAuthorization(request) { [weak self] response in
+            guard let self else { return }
+            self.handleProviderResponse(response, expectedIdentity: identity)
+        }
+    }
+
+    private func handleResolvedResponse(_ reply: NiuVehicleAuthorizationReply,
+                                        identity: NiuVehicleAuthorizationIdentity) {
+        rememberResolved(identity)
+        switch reply {
+        case .granted:
+            let result: NiuVehicleAuthorizationOutcome = mode == .offlineSimulation
+                ? .offlineSimulationSucceeded(attempts: identity.attempt)
+                : .liveAdapterAccepted(attempts: identity.attempt)
+            outcome = result
+            wantsFlow = false
+            activeRunID = nil
+            phase = .completed(result)
+            record(state: .completed, reason: .responseAccepted, attempt: identity.attempt)
+        case .denied:
+            wantsFlow = false
+            activeRunID = nil
+            phase = .denied(attempt: identity.attempt)
+            record(state: .denied, reason: .responseDenied, attempt: identity.attempt)
+        case .transientFailure:
+            record(state: .requesting, reason: .responseTransient, attempt: identity.attempt)
+            scheduleRetryOrExhaust(after: identity.attempt)
+        }
+    }
+
+    private func scheduleRetryOrExhaust(after attempt: Int) {
+        guard attempt < policy.maximumAttempts else {
+            retryDeadline = nil
+            wantsFlow = false
+            activeRunID = nil
+            phase = .exhausted(attempts: attempt)
+            record(state: .exhausted, reason: .attemptsExhausted, attempt: attempt)
+            return
+        }
+        var delay = policy.initialBackoff
+        for _ in 0..<max(0, attempt - 1) {
+            delay = min(policy.maximumBackoff, delay * 2)
+        }
+        retryDeadline = currentTime + min(policy.maximumBackoff, delay)
+        phase = .waitingToRetry(nextAttempt: attempt + 1)
+        record(state: .waitingToRetry, reason: .retryScheduled, attempt: attempt + 1)
+    }
+
+    private func expireTimedOutAttempt(_ pending: PendingAttempt) {
+        self.pending = nil
+        rememberExpired(pending.identity)
+        record(state: .requesting, reason: .attemptTimedOut, attempt: pending.identity.attempt)
+        provider?.cancelAuthorization(pending.identity)
+        scheduleRetryOrExhaust(after: pending.identity.attempt)
+    }
+
+    private var currentLogState: NiuVehicleAuthorizationLogState {
+        switch phase {
+        case .idle: return .idle
+        case .unavailable: return .unavailable
+        case .requesting: return .requesting
+        case .waitingToRetry: return .waitingToRetry
+        case .denied: return .denied
+        case .exhausted: return .exhausted
+        case .cancelled: return .cancelled
+        case .disconnected: return .disconnected
+        case .completed: return .completed
+        }
+    }
+
+    private func advanceTime(_ now: TimeInterval) {
+        guard now.isFinite else { return }
+        currentTime = max(currentTime, now)
+    }
+
+    private func monotonicNow() -> TimeInterval {
+        let value = timeSource()
+        guard value.isFinite else { return currentTime }
+        currentTime = max(currentTime, value)
+        return currentTime
+    }
+
+    private func rememberResolved(_ identity: NiuVehicleAuthorizationIdentity) {
+        guard !resolvedIdentities.contains(identity) else { return }
+        resolvedIdentities.append(identity)
+        if resolvedIdentities.count > 32 {
+            resolvedIdentities.removeFirst()
+        }
+    }
+
+    private func rememberExpired(_ identity: NiuVehicleAuthorizationIdentity) {
+        guard !expiredIdentities.contains(identity) else { return }
+        expiredIdentities.append(identity)
+        if expiredIdentities.count > 32 {
+            expiredIdentities.removeFirst()
+        }
+    }
+
+    private func record(state: NiuVehicleAuthorizationLogState,
+                        reason: NiuVehicleAuthorizationLogReason,
+                        attempt: Int) {
+        if trace.count >= traceCapacity {
+            trace.removeFirst()
+        }
+        trace.append(NiuVehicleAuthorizationTraceEvent(sequence: nextTraceSequence,
+                                                       virtualTime: currentTime,
+                                                       attempt: max(0, attempt),
+                                                       state: state,
+                                                       reason: reason,
+                                                       offline: mode == .offlineSimulation))
+        nextTraceSequence += 1
+    }
+}
+
+public enum NiuVehicleAuthorizationSimulationScenario: Int, CaseIterable, Equatable, Sendable {
+    case success = 0
+    case rejection = 1
+    case transientThenSuccess = 2
+    case repeatedTimeout = 3
+    case disconnectThenStaleReply = 4
+
+    public var title: String {
+        switch self {
+        case .success: return "模拟成功（仅离线）"
+        case .rejection: return "车辆拒绝（终止）"
+        case .transientThenSuccess: return "暂时失败后重试成功"
+        case .repeatedTimeout: return "连续超时直至用尽"
+        case .disconnectThenStaleReply: return "断开/重连后丢弃过期回复"
+        }
+    }
+}
+
+public struct NiuVehicleAuthorizationSimulationResult: Equatable, Sendable {
+    public let scenario: NiuVehicleAuthorizationSimulationScenario
+    public let phase: NiuVehicleAuthorizationPhase
+    public let outcome: NiuVehicleAuthorizationOutcome?
+    public let attempts: Int
+    public let trace: [NiuVehicleAuthorizationTraceEvent]
+    public let ignoredResponseCount: Int
+
+    public var succeededOffline: Bool {
+        outcome?.isOffline == true
+    }
+}
+
+/// Deterministic, instantaneous playback over the same engine used by a future
+/// live adapter. It never touches a radio or an existing integration.
+public enum NiuVehicleAuthorizationSimulation {
+    public static func run(_ scenario: NiuVehicleAuthorizationSimulationScenario,
+                           policy: NiuVehicleAuthorizationPolicy = .standard)
+        -> NiuVehicleAuthorizationSimulationResult {
+        let provider = NiuVehicleAuthorizationSimulationProvider()
+        var now: TimeInterval = 0
+        let engine = NiuVehicleAuthorizationEngine(mode: .offlineSimulation,
+                                                   provider: provider,
+                                                   policy: policy,
+                                                   timeSource: { now })
+        engine.begin(generation: 1, now: now)
+
+        switch scenario {
+        case .success:
+            if let request = provider.lastRequest {
+                provider.respond(to: request.identity, reply: .granted)
+            }
+        case .rejection:
+            if let request = provider.lastRequest {
+                provider.respond(to: request.identity, reply: .denied)
+            }
+        case .transientThenSuccess:
+            if let request = provider.lastRequest {
+                provider.respond(to: request.identity, reply: .transientFailure)
+            }
+            now += policy.initialBackoff
+            engine.tick(now: now)
+            if let request = provider.lastRequest {
+                provider.respond(to: request.identity, reply: .granted)
+            }
+        case .repeatedTimeout:
+            var guardCount = 0
+            while guardCount < policy.maximumAttempts * 3 {
+                switch engine.phase {
+                case .requesting:
+                    now += policy.responseTimeout
+                    engine.tick(now: now)
+                case .waitingToRetry(let nextAttempt):
+                    var delay = policy.initialBackoff
+                    for _ in 1..<max(1, nextAttempt - 1) {
+                        delay = min(policy.maximumBackoff, delay * 2)
+                    }
+                    now += min(policy.maximumBackoff, delay)
+                    engine.tick(now: now)
+                default:
+                    guardCount = policy.maximumAttempts * 3
+                }
+                guardCount += 1
+            }
+        case .disconnectThenStaleReply:
+            guard let first = provider.lastRequest else { break }
+            now = 1
+            engine.disconnect(now: now)
+            now = 2
+            engine.reconnect(generation: 2, now: now)
+            guard let second = provider.lastRequest,
+                  second.identity != first.identity else { break }
+            provider.respond(to: first.identity, reply: .granted)
+            provider.respond(to: second.identity, reply: .granted)
+        }
+
+        let ignored = engine.trace.filter {
+            $0.reason == .staleResponse || $0.reason == .duplicateResponse
+        }.count
+        return NiuVehicleAuthorizationSimulationResult(scenario: scenario,
+                                                       phase: engine.phase,
+                                                       outcome: engine.outcome,
+                                                       attempts: engine.attemptCount,
+                                                       trace: engine.trace,
+                                                       ignoredResponseCount: ignored)
+    }
+}
+
+/// Offline-only scripted responder for `NiuVehicleAuthorizationSimulation`. It
+/// is not a live adapter and is never injected into a live engine.
+private final class NiuVehicleAuthorizationSimulationProvider: NiuVehicleAuthorizationProvider {
+    var isLiveAuthorizedAdapter: Bool { false }
+    var authorizedConnectionGeneration: UInt64? { nil }
+
+    private var responders: [NiuVehicleAuthorizationIdentity:
+                                (NiuVehicleAuthorizationResponse) -> Void] = [:]
+    private(set) var lastRequest: NiuVehicleAuthorizationRequest?
+
+    func beginAuthorization(_ request: NiuVehicleAuthorizationRequest,
+                            respond: @escaping (NiuVehicleAuthorizationResponse) -> Void) {
+        lastRequest = request
+        responders[request.identity] = respond
+    }
+
+    /// Retains old responders so the disconnect scenario can deliberately
+    /// deliver a stale reply and prove that the engine discards it.
+    func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {}
+
+    func respond(to identity: NiuVehicleAuthorizationIdentity,
+                 reply: NiuVehicleAuthorizationReply) {
+        responders[identity]?(NiuVehicleAuthorizationResponse(identity: identity, reply: reply))
+    }
+}
+
 /// Bounded, in-memory BLE diagnostic log.
 ///
 /// It stores only controlled event codes with numeric metadata and timestamps.
@@ -2721,6 +3410,10 @@ public struct NiuBLEDiagnosticLog {
         case transmitFailure(bytes: Int, errorCode: Int)
         case acknowledgement(group: Int, missing: Int)
         case test(kind: TestKind, state: TestState, packets: Int, bytes: Int)
+        case vehicleAuthorization(offline: Bool,
+                                  state: NiuVehicleAuthorizationLogState,
+                                  attempt: Int,
+                                  reason: NiuVehicleAuthorizationLogReason)
     }
 
     public struct Entry: Equatable {

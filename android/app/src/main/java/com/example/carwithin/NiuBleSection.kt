@@ -61,6 +61,7 @@ internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
     var navTestOpen by remember { mutableStateOf(false) }
+    var authTestOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
@@ -179,6 +180,12 @@ internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
             Text("蓝牙导航测试（本地）")
         }
         OutlinedButton(
+            onClick = { authTestOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("车辆认证（离线测试）")
+        }
+        OutlinedButton(
             onClick = { settingsOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -188,6 +195,10 @@ internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
 
     if (navTestOpen) {
         NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = onLog)
+    }
+
+    if (authTestOpen) {
+        NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = onLog)
     }
 
     if (previewOpen) {
