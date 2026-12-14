@@ -589,23 +589,16 @@ final class NiuOutput: @unchecked Sendable {
         /// 关键帧和静止画面补帧都由独立设置决定，默认 1 秒。
         private var keyframeInterval: TimeInterval { TimeInterval(settings.keyframeInterval.rawValue) }
         private var keepAlive: TimeInterval { keyframeInterval }
-        /// Android 标准预设优先按帧率选择 Level：≤27fps 用 High@2.2，
-        /// >27fps 用 High@3.0；超出对应等级上限时才交给 AutoLevel。
+        /// Android 标准预设优先 High@3.0。VideoToolbox 的 High profile 最低就是 3.0，
+        /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc。
         ///
-        /// 依据：官方 App 抓包（192.168.1.2 → 192.168.1.1:11119）的 SPS
-        /// `67 64 00 1E ...`，profile_idc=0x64(High)、level_idc=0x1E(3.0)，
-        /// 与仪表资料“≤27fps 用 2.2、>27fps 用 3.0”一致。
+        /// 依据：官方 App 抓包（NX 风速 Pro）的 SPS `67 64 00 1E ...`，
+        /// profile_idc=0x64(High)、level_idc=0x1E(3.0)。
         private var encoderProfileLevel: CFString {
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             let width = settings.resolution.width, height = settings.resolution.height
             let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
             let macroblocksPerSecond = macroblocks * settings.effectiveFrameRate
-            if settings.effectiveFrameRate <= 27 {
-                guard macroblocks <= 1620, macroblocksPerSecond <= 40_500 else {
-                    return kVTProfileLevel_H264_High_AutoLevel
-                }
-                return kVTProfileLevel_H264_High_2_2
-            }
             guard macroblocks <= 3600, macroblocksPerSecond <= 108_000 else {
                 return kVTProfileLevel_H264_High_AutoLevel
             }
@@ -1145,6 +1138,8 @@ struct NiuVideoSettings: Equatable {
         var copy = self
         copy.strictStart = true
         copy.format = .timestampCountdown
+        // 官方 SPS 是 High@3.0；≤27fps 时按仪表资料降到 2.2。
+        copy.spsLevel = effectiveFrameRate <= 27 ? .level22 : .level30
         return copy
     }
 
