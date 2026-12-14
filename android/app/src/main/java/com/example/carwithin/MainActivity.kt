@@ -1387,7 +1387,10 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Rule()
-                NiuBleSection(onLog = service::record)
+                NiuBleSection(
+                    onLog = service::record,
+                    currentPreviewFrame = service::currentPreviewFrame,
+                )
             }
         }
         if (editingArea) {

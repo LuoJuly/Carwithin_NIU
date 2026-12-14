@@ -3414,6 +3414,7 @@ public struct NiuBLEDiagnosticLog {
                                   state: NiuVehicleAuthorizationLogState,
                                   attempt: Int,
                                   reason: NiuVehicleAuthorizationLogReason)
+        case navigationStream(NiuNavigationStreamLog)
     }
 
     public struct Entry: Equatable {
@@ -3570,5 +3571,598 @@ private extension Data {
             | UInt32(self[offset + 1]) << 16
             | UInt32(self[offset + 2]) << 8
             | UInt32(self[offset + 3])
+    }
+}
+
+// MARK: - Continuous navigation image stream (Foundation only)
+//
+// Transport-free state for the repeated local image test. An independently
+// authorized provider may later inject capability and rate-sync evidence, but
+// nothing here writes a radio. A local loopback success is never vehicle ACK.
+
+public enum NiuNavigationImageSource: String, CaseIterable, Equatable, Sendable {
+    case sample
+    case currentProjection
+
+    public var title: String {
+        switch self {
+        case .sample: return "动态样图"
+        case .currentProjection: return "当前投屏画面"
+        }
+    }
+}
+
+public enum NiuNavigationFrameCadence: Int, CaseIterable, Equatable, Sendable {
+    case one = 1
+    case two = 2
+    case five = 5
+
+    public var interval: TimeInterval { 1 / Double(rawValue) }
+    public var title: String { "\(rawValue) FPS" }
+}
+
+public enum NiuNavigationAuthorizationState: Equatable, Sendable {
+    case noSession
+    case staleGeneration(current: Int, expected: Int)
+    case unsupported
+    case navigationUnavailable
+    case busy
+    case disconnected
+    case transportNotReady
+    case rateNotReady
+    case ready(generation: Int)
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    public var detail: String {
+        switch self {
+        case .noSession:
+            return "未接入已授权适配器：真实通道不可用，连续图片只能在本地回环中验证。"
+        case .staleGeneration(let current, let expected):
+            return "连接代已变更（适配器 \(current)，当前 \(expected)）：旧证据作废，需要重新同步。"
+        case .unsupported:
+            return "当前会话未提供导航图片能力，或能力未知。"
+        case .navigationUnavailable:
+            return "当前会话导航不可用。"
+        case .busy:
+            return "导航通道忙，请稍后重试。"
+        case .disconnected:
+            return "蓝牙已断开。"
+        case .transportNotReady:
+            return "传输通道尚未就绪。"
+        case .rateNotReady:
+            return "速率同步尚未确认。"
+        case .ready:
+            return "已授权且速率同步完成。"
+        }
+    }
+}
+
+/// Typed evidence that only a separately authorized provider may produce.
+/// `navigationSupported == nil` means unknown and is never treated as ready.
+public struct NiuNavigationAuthorizationEvidence: Equatable, Sendable {
+    public var generation: Int
+    public var hasSession: Bool
+    public var connected: Bool
+    public var navigationSupported: Bool?
+    public var navigationAvailable: Bool
+    public var busy: Bool
+    public var transportReady: Bool
+    public var rateReady: Bool
+
+    public init(generation: Int,
+                hasSession: Bool = true,
+                connected: Bool = true,
+                navigationSupported: Bool? = nil,
+                navigationAvailable: Bool = true,
+                busy: Bool = false,
+                transportReady: Bool = true,
+                rateReady: Bool = false) {
+        self.generation = generation
+        self.hasSession = hasSession
+        self.connected = connected
+        self.navigationSupported = navigationSupported
+        self.navigationAvailable = navigationAvailable
+        self.busy = busy
+        self.transportReady = transportReady
+        self.rateReady = rateReady
+    }
+
+    public func state(expectedGeneration: Int) -> NiuNavigationAuthorizationState {
+        guard hasSession else { return .noSession }
+        guard generation == expectedGeneration else {
+            return .staleGeneration(current: generation, expected: expectedGeneration)
+        }
+        guard connected else { return .disconnected }
+        guard navigationSupported == true else { return .unsupported }
+        guard navigationAvailable else { return .navigationUnavailable }
+        guard !busy else { return .busy }
+        guard transportReady else { return .transportNotReady }
+        guard rateReady else { return .rateNotReady }
+        return .ready(generation: generation)
+    }
+}
+
+public enum NiuNavigationSyncFailure: Int, Equatable, Sendable {
+    case denied = 1
+    case busy = 2
+    case unsupported = 3
+    case timeout = 4
+    case disconnected = 5
+    case revoked = 6
+    case generationChanged = 7
+    case transportLost = 8
+    case capabilityLost = 9
+    case cancelled = 10
+
+    public var detail: String {
+        switch self {
+        case .denied: return "已授权适配器拒绝了速率同步。"
+        case .busy: return "已授权适配器忙。"
+        case .unsupported: return "已授权适配器不支持速率同步。"
+        case .timeout: return "速率同步超时（5 秒）。"
+        case .disconnected: return "速率同步期间连接断开。"
+        case .revoked: return "授权已撤销或会话已失效。"
+        case .generationChanged: return "连接代已变更，旧同步结果作废。"
+        case .transportLost: return "传输通道已失去就绪状态。"
+        case .capabilityLost: return "导航能力或可用性已失效。"
+        case .cancelled: return "本地页面已离开，速率同步已取消。"
+        }
+    }
+}
+
+public enum NiuNavigationSyncPhase: Equatable, Sendable {
+    case idle
+    case unavailable(NiuNavigationAuthorizationState)
+    case pending(generation: Int, attempt: Int, elapsedMilliseconds: Int)
+    case confirmed(generation: Int, attempt: Int, elapsedMilliseconds: Int)
+    case failed(generation: Int?, attempt: Int, reason: NiuNavigationSyncFailure)
+
+    public var isPending: Bool {
+        if case .pending = self { return true }
+        return false
+    }
+
+    public var isConfirmed: Bool {
+        if case .confirmed = self { return true }
+        return false
+    }
+}
+
+public enum NiuNavigationSyncReply: Equatable, Sendable {
+    case confirmed
+    case failed(NiuNavigationSyncFailure)
+}
+
+/// Small semantic coordinator for rate sync. It accepts only typed replies with
+/// the current generation and current attempt, so stale or duplicate replies are
+/// rejected even after a user-requested retry. Five-second timeout is checked
+/// against caller-supplied monotonic time; no timer or sleep lives here.
+public final class NiuNavigationSyncCoordinator {
+    public static let timeoutInterval: TimeInterval = 5
+
+    public private(set) var phase: NiuNavigationSyncPhase = .idle
+    public private(set) var evidence: NiuNavigationAuthorizationEvidence?
+    public private(set) var expectedGeneration = 0
+
+    private var attempts = 0
+    private var pendingStartedAt: TimeInterval?
+
+    public init() {}
+
+    @discardableResult
+    public func update(evidence: NiuNavigationAuthorizationEvidence?,
+                       expectedGeneration: Int) -> NiuNavigationSyncPhase {
+        let previous = self.evidence
+        let previousGeneration = self.expectedGeneration
+        self.evidence = evidence
+        self.expectedGeneration = expectedGeneration
+        if phase.isPending || phase.isConfirmed {
+            if evidence == nil || evidence?.hasSession == false {
+                invalidate(.revoked)
+            } else if previousGeneration != expectedGeneration
+                        || previous?.generation != evidence?.generation {
+                invalidate(.generationChanged)
+            } else if evidence?.connected == false {
+                invalidate(.disconnected)
+            } else if evidence?.navigationSupported != true
+                        || evidence?.navigationAvailable == false
+                        || evidence?.busy == true {
+                invalidate(.capabilityLost)
+            } else if evidence?.transportReady == false {
+                invalidate(.transportLost)
+            }
+        }
+        return phase
+    }
+
+    @discardableResult
+    public func start(now: TimeInterval) -> NiuNavigationSyncPhase {
+        if phase.isPending || phase.isConfirmed { return phase }
+        guard let evidence else {
+            phase = .unavailable(.noSession)
+            return phase
+        }
+        let state = evidence.state(expectedGeneration: expectedGeneration)
+        switch state {
+        case .rateNotReady:
+            break
+        case .ready:
+            phase = .confirmed(generation: evidence.generation,
+                               attempt: attempts,
+                               elapsedMilliseconds: 0)
+            return phase
+        default:
+            phase = .unavailable(state)
+            return phase
+        }
+        attempts += 1
+        pendingStartedAt = now
+        phase = .pending(generation: evidence.generation, attempt: attempts, elapsedMilliseconds: 0)
+        return phase
+    }
+
+    @discardableResult
+    public func retry(now: TimeInterval) -> NiuNavigationSyncPhase {
+        guard case .failed = phase else { return phase }
+        phase = .idle
+        return start(now: now)
+    }
+
+    @discardableResult
+    public func expireIfNeeded(now: TimeInterval) -> Bool {
+        guard case .pending(let generation, let attempt, _) = phase,
+              let startedAt = pendingStartedAt else { return false }
+        let elapsed = max(0, now - startedAt)
+        if elapsed >= Self.timeoutInterval {
+            pendingStartedAt = nil
+            phase = .failed(generation: generation, attempt: attempt, reason: .timeout)
+            return true
+        }
+        phase = .pending(generation: generation,
+                         attempt: attempt,
+                         elapsedMilliseconds: Int((elapsed * 1000).rounded()))
+        return false
+    }
+
+    /// Returns true only when the reply is a valid answer to the current attempt.
+    @discardableResult
+    public func receive(_ reply: NiuNavigationSyncReply,
+                        attempt: Int,
+                        generation: Int,
+                        now: TimeInterval) -> Bool {
+        _ = expireIfNeeded(now: now)
+        guard case .pending(let expectedGeneration, let currentAttempt, let elapsedMilliseconds) = phase,
+              attempt == currentAttempt,
+              generation == expectedGeneration,
+              evidence?.generation == generation,
+              evidence?.hasSession == true,
+              evidence?.connected == true else { return false }
+        pendingStartedAt = nil
+        switch reply {
+        case .confirmed:
+            phase = .confirmed(generation: generation,
+                               attempt: attempt,
+                               elapsedMilliseconds: elapsedMilliseconds)
+        case .failed(let reason):
+            phase = .failed(generation: generation, attempt: attempt, reason: reason)
+        }
+        return true
+    }
+
+    public func invalidate(_ reason: NiuNavigationSyncFailure) {
+        switch phase {
+        case .pending(let generation, let attempt, _),
+             .confirmed(let generation, let attempt, _):
+            pendingStartedAt = nil
+            phase = .failed(generation: generation, attempt: attempt, reason: reason)
+        default:
+            break
+        }
+    }
+
+    public func detach() {
+        evidence = nil
+        pendingStartedAt = nil
+        phase = .idle
+    }
+}
+
+/// Fresh live snapshot supplied by the parent. `expectedGeneration` is the
+/// current connection generation; `evidence` is nil when no live adapter exists.
+public struct NiuNavigationCapabilitySnapshot: Equatable, Sendable {
+    public let evidence: NiuNavigationAuthorizationEvidence?
+    public let expectedGeneration: Int
+
+    public init(evidence: NiuNavigationAuthorizationEvidence?, expectedGeneration: Int) {
+        self.evidence = evidence
+        self.expectedGeneration = expectedGeneration
+    }
+}
+
+public struct NiuNavigationRateSyncReply: Equatable, Sendable {
+    public let attempt: Int
+    public let generation: Int
+    public let outcome: NiuNavigationSyncReply
+
+    public init(attempt: Int, generation: Int, outcome: NiuNavigationSyncReply) {
+        self.attempt = attempt
+        self.generation = generation
+        self.outcome = outcome
+    }
+}
+
+/// Optional capability+rate-sync interface implemented only by a separately
+/// authorized navigation provider. It carries semantic evidence and typed
+/// replies; it must never expose raw writes or grant readiness by itself.
+public protocol NiuNavigationAuthorizedCapabilitySyncAdapter: AnyObject {
+    var navigationCapabilityEvidence: NiuNavigationAuthorizationEvidence? { get }
+    func requestNavigationRateSync(attempt: Int,
+                                   generation: Int,
+                                   completion: @escaping (NiuNavigationRateSyncReply) -> Void)
+}
+
+public enum NiuNavigationLocalScenario: Int, CaseIterable, Equatable, Sendable {
+    case success
+    case timeout
+
+    public var title: String {
+        switch self {
+        case .success: return "成功"
+        case .timeout: return "超时"
+        }
+    }
+}
+
+public enum NiuNavigationLocalSyncPhase: Equatable, Sendable {
+    case idle
+    case running(scenario: NiuNavigationLocalScenario, elapsedMilliseconds: Int)
+    case succeeded(elapsedMilliseconds: Int)
+    case timedOut(elapsedMilliseconds: Int)
+}
+
+/// Local-only rate-sync rehearsal. It uses real monotonic elapsed time and never
+/// produces commands or live evidence.
+public struct NiuNavigationLocalSyncSimulation {
+    public static let successInterval: TimeInterval = 0.5
+    public static let timeoutInterval: TimeInterval = 5
+
+    public private(set) var phase: NiuNavigationLocalSyncPhase = .idle
+    private var startedAt: TimeInterval?
+
+    public init() {}
+
+    @discardableResult
+    public mutating func start(_ scenario: NiuNavigationLocalScenario,
+                               now: TimeInterval) -> NiuNavigationLocalSyncPhase {
+        startedAt = now
+        phase = .running(scenario: scenario, elapsedMilliseconds: 0)
+        return phase
+    }
+
+    @discardableResult
+    public mutating func tick(now: TimeInterval) -> NiuNavigationLocalSyncPhase {
+        guard case .running(let scenario, _) = phase, let startedAt else { return phase }
+        let elapsed = max(0, now - startedAt)
+        let limit = scenario == .success ? Self.successInterval : Self.timeoutInterval
+        let milliseconds = Int((elapsed * 1000).rounded())
+        if elapsed >= limit {
+            self.startedAt = nil
+            phase = scenario == .success
+                ? .succeeded(elapsedMilliseconds: milliseconds)
+                : .timedOut(elapsedMilliseconds: milliseconds)
+        } else {
+            phase = .running(scenario: scenario, elapsedMilliseconds: milliseconds)
+        }
+        return phase
+    }
+
+    public mutating func reset() {
+        startedAt = nil
+        phase = .idle
+    }
+}
+
+public struct NiuNavigationStreamMetrics: Equatable, Sendable {
+    public private(set) var capturedFrames = 0
+    public private(set) var acceptedFrames = 0
+    public private(set) var failedFrames = 0
+    public private(set) var droppedFrames = 0
+    public private(set) var completedFrames = 0
+    public private(set) var successfulFrames = 0
+    public private(set) var latencyTotalMilliseconds = 0.0
+    public private(set) var startedAt: TimeInterval?
+    public private(set) var endedAt: TimeInterval?
+
+    public init() {}
+
+    public mutating func begin(at now: TimeInterval) {
+        self = NiuNavigationStreamMetrics()
+        startedAt = now
+    }
+
+    public mutating func end(at now: TimeInterval) {
+        guard let startedAt else { return }
+        endedAt = max(startedAt, now)
+    }
+
+    public mutating func recordCaptured() { capturedFrames += 1 }
+    public mutating func recordAccepted() { acceptedFrames += 1 }
+    public mutating func recordDropped() { droppedFrames += 1 }
+
+    public mutating func recordCompleted(success: Bool, latencyMilliseconds: Double) {
+        completedFrames += 1
+        if success { successfulFrames += 1 } else { failedFrames += 1 }
+        latencyTotalMilliseconds += max(0, latencyMilliseconds)
+    }
+
+    public mutating func reset() { self = NiuNavigationStreamMetrics() }
+
+    public func elapsed(at now: TimeInterval) -> TimeInterval {
+        guard let startedAt else { return 0 }
+        return max(0, (endedAt ?? now) - startedAt)
+    }
+
+    /// Successful share of completed transfers, not of captured frames.
+    public var successPercent: Double? {
+        guard completedFrames > 0 else { return nil }
+        return Double(successfulFrames) / Double(completedFrames) * 100
+    }
+
+    public var meanLatencyMilliseconds: Double? {
+        guard completedFrames > 0 else { return nil }
+        return latencyTotalMilliseconds / Double(completedFrames)
+    }
+
+    public func successfulFPS(at now: TimeInterval) -> Double? {
+        let elapsed = elapsed(at: now)
+        guard elapsed > 0, successfulFrames > 0 else { return nil }
+        return Double(successfulFrames) / elapsed
+    }
+}
+
+public struct NiuNavigationFrame: Equatable, Sendable {
+    public let id: Int
+    public let generation: Int
+    public let cadence: NiuNavigationFrameCadence
+
+    public init(id: Int, generation: Int, cadence: NiuNavigationFrameCadence) {
+        self.id = id
+        self.generation = generation
+        self.cadence = cadence
+    }
+}
+
+public enum NiuNavigationFrameRejection: Int, Equatable, Sendable {
+    case notRunning = 1
+    case staleGeneration = 2
+}
+
+/// Bounded latest-only stream engine: one frame in flight and at most one
+/// pending frame. New frames replace the pending one and count as dropped.
+/// Completions carry a generation and frame ID, so late work after stop or
+/// restart is ignored. The typed return values are the submission/result hooks
+/// an authorized provider can reuse later; only local loopback is wired now.
+public final class NiuNavigationFrameStreamEngine {
+    public enum Submission: Equatable {
+        case started(NiuNavigationFrame)
+        case queued(NiuNavigationFrame, replaced: NiuNavigationFrame?)
+        case rejected(NiuNavigationFrame, reason: NiuNavigationFrameRejection)
+    }
+
+    public enum Completion: Equatable {
+        case startNext(NiuNavigationFrame)
+        case finished(NiuNavigationFrame)
+        case ignored(NiuNavigationFrame)
+    }
+
+    public private(set) var isRunning = false
+    public private(set) var generation = 0
+    public private(set) var inFlight: NiuNavigationFrame?
+    public private(set) var pending: NiuNavigationFrame?
+    public private(set) var metrics = NiuNavigationStreamMetrics()
+
+    private var captureTimes: [Int: TimeInterval] = [:]
+
+    public init() {}
+
+    @discardableResult
+    public func start(now: TimeInterval) -> Int {
+        generation += 1
+        isRunning = true
+        inFlight = nil
+        pending = nil
+        captureTimes.removeAll()
+        metrics.begin(at: now)
+        return generation
+    }
+
+    public func stop(now: TimeInterval) {
+        guard isRunning else { return }
+        if inFlight != nil { metrics.recordDropped() }
+        if pending != nil { metrics.recordDropped() }
+        isRunning = false
+        inFlight = nil
+        pending = nil
+        captureTimes.removeAll()
+        metrics.end(at: now)
+    }
+
+    public func resetMetrics() {
+        guard !isRunning else { return }
+        metrics.reset()
+    }
+
+    @discardableResult
+    public func submit(_ frame: NiuNavigationFrame, now: TimeInterval) -> Submission {
+        guard isRunning, frame.generation == generation else {
+            return .rejected(frame, reason: isRunning ? .staleGeneration : .notRunning)
+        }
+        metrics.recordCaptured()
+        captureTimes[frame.id] = now
+        if inFlight == nil {
+            inFlight = frame
+            metrics.recordAccepted()
+            return .started(frame)
+        }
+        let replaced = pending
+        if let replaced {
+            captureTimes.removeValue(forKey: replaced.id)
+            metrics.recordDropped()
+        }
+        pending = frame
+        return .queued(frame, replaced: replaced)
+    }
+
+    @discardableResult
+    public func complete(_ frame: NiuNavigationFrame,
+                         success: Bool,
+                         now: TimeInterval) -> Completion {
+        guard isRunning,
+              frame.generation == generation,
+              inFlight?.id == frame.id else {
+            return .ignored(frame)
+        }
+        let capturedAt = captureTimes.removeValue(forKey: frame.id) ?? now
+        let latency = max(0, (now - capturedAt) * 1000)
+        metrics.recordCompleted(success: success, latencyMilliseconds: latency)
+        inFlight = nil
+        if let next = pending {
+            pending = nil
+            inFlight = next
+            metrics.recordAccepted()
+            return .startNext(next)
+        }
+        return .finished(frame)
+    }
+}
+
+public enum NiuNavigationStreamLogPhase: Int, Equatable, Sendable {
+    case started = 1
+    case stopped = 2
+    case failed = 3
+    case timedOut = 4
+    case syncConfirmed = 5
+}
+
+/// Sanitized low-frequency summary. It deliberately carries no bytes, frame
+/// IDs, device data or free text.
+public struct NiuNavigationStreamLog: Equatable, Sendable {
+    public let local: Bool
+    public let phase: NiuNavigationStreamLogPhase
+    public let completedFrames: Int
+    public let failureCode: Int
+
+    public init(local: Bool,
+                phase: NiuNavigationStreamLogPhase,
+                completedFrames: Int = 0,
+                failureCode: Int = 0) {
+        self.local = local
+        self.phase = phase
+        self.completedFrames = completedFrames
+        self.failureCode = failureCode
     }
 }

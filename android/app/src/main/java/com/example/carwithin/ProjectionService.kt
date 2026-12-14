@@ -1679,6 +1679,9 @@ class ProjectionService : Service() {
         }
     }
 
+    /** Latest current CarLife output JPEG for the local continuous-navigation test. */
+    internal fun currentPreviewFrame(): Pair<Long, ByteArray>? = preview.browserFrame()
+
     internal fun setVehicleLabel(value: String) {
         val label = value.trim().take(40)
         settings.edit().putString("vehicle_label", label).apply()

@@ -1,3 +1,5 @@
+import CoreImage
+import CoreVideo
 import CoreBluetooth
 import PhotosUI
 import UIKit
@@ -251,6 +253,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var notifyCharacteristic: CBCharacteristic?
     private var transmitCharacteristic: CBCharacteristic?
     private weak var pageProjectionSource: NiuWiFiProjectionInfoSource?
+    /// Optional frame sampling hook for the continuous navigation test page.
+    /// The owning receiver sets it only for a running, displayed local video.
+    var currentProjectionFrameProvider: (() -> CVPixelBuffer?)?
+    var currentProjectionAvailabilityNote: String?
+    private weak var continuousNavigationPage: NiuContinuousNavigationTestViewController?
     private var notificationPhase: NiuBLENotificationPhase = .off
     private var notificationPacketCount = 0
     private var notificationByteCount = 0
@@ -320,6 +327,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var preparedImage: NiuBLEPreparedNavigationImage?
     private var imagePreview: UIImage?
     private let imagePickerButton = UIButton(type: .system)
+    private let imageContinuousButton = UIButton(type: .system)
     private let imageLoopbackButton = UIButton(type: .system)
     private let imageSendButton = UIButton(type: .system)
     private let imageStopButton = UIButton(type: .system)
@@ -751,6 +759,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imagePreviewView.heightAnchor.constraint(equalToConstant: 150).isActive = true
 
         for (button, title) in [(imagePickerButton, CWL("选择导航图片…")),
+                                (imageContinuousButton, CWL("连续导航图片（本地回环）")),
                                 (imageLoopbackButton, CWL("本地回环测试（不发送）")),
                                 (imageSendButton, CWL("通过已授权通道发送（一次）")),
                                 (imageStopButton, CWL("停止图片传输"))] {
@@ -769,6 +778,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageStopButton.isEnabled = false
         imagePickerButton.addAction(UIAction { [weak self] _ in self?.pickNavigationImage() },
                                     for: .touchUpInside)
+        imageContinuousButton.addAction(UIAction { [weak self] _ in
+            self?.presentContinuousNavigationTest()
+        }, for: .touchUpInside)
         imageLoopbackButton.addAction(UIAction { [weak self] _ in self?.runImageLoopback() },
                                       for: .touchUpInside)
         imageSendButton.addAction(UIAction { [weak self] _ in self?.confirmImageSend() },
@@ -779,7 +791,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let note = makePlaceholder(CWL("本地回环只在本机内存中走同一套分片与确认逻辑；未接入已授权适配器时不会写蓝牙特征，也不代表已传到车辆。"))
         return makeSection(title: CWL("图片导航（自适应）"),
                            views: [imagePreviewView, imageStatusLabel, imagePickerButton,
-                                   imageLoopbackButton, imageSendButton, imageStopButton, note])
+                                   imageContinuousButton, imageLoopbackButton, imageSendButton,
+                                   imageStopButton, note])
     }
 
     private func wheelSection() -> UIStackView {
@@ -2098,6 +2111,73 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         present(picker, animated: true)
     }
 
+    /// Opens the bounded continuous local loopback page. It uses no BLE
+    /// permission and never grants vehicle readiness.
+    private func presentContinuousNavigationTest() {
+        let controller = NiuContinuousNavigationTestViewController()
+        controller.profile = imageProfile
+        controller.mtuSize = settings.mtu
+        controller.protocolVersion = previewProtocolResolution().version
+        controller.expectedGeneration = connectionEpoch
+        controller.localCapability = pendingLocalCapability
+        controller.currentProjectionFrameProvider = currentProjectionFrameProvider
+        controller.currentProjectionAvailabilityNote = currentProjectionAvailabilityNote
+        controller.navigationCapabilityProvider = { [weak self] in
+            self?.continuousNavigationCapabilitySnapshot()
+        }
+        controller.requestRateSync = { [weak self] attempt, generation in
+            guard let self else { return }
+            self.requestContinuousNavigationRateSync(attempt: attempt, generation: generation)
+        }
+        controller.onDiagnosticEvent = { [weak self] event in self?.appendDiagnosticLog(event) }
+        continuousNavigationPage = controller
+        if let navigation = navigationController {
+            navigation.pushViewController(controller, animated: true)
+        } else {
+            present(UINavigationController(rootViewController: controller), animated: true)
+        }
+    }
+
+    /// Fresh typed evidence from the optional live adapter. It returns nil when
+    /// no adapter exists; a stale/non-live provider yields no evidence, never
+    /// readiness.
+    private func continuousNavigationCapabilitySnapshot() -> NiuNavigationCapabilitySnapshot? {
+        guard let provider = navigationProvider,
+              let adapter = provider as? NiuNavigationAuthorizedCapabilitySyncAdapter else {
+            return nil
+        }
+        return NiuNavigationCapabilitySnapshot(
+            evidence: isNavigationProviderLive(provider) ? adapter.navigationCapabilityEvidence : nil,
+            expectedGeneration: connectionEpoch
+        )
+    }
+
+    /// Forwards one semantic rate-sync request to the live adapter. There is no
+    /// raw write and no fallback when validation fails.
+    private func requestContinuousNavigationRateSync(attempt: Int, generation: Int) {
+        let epoch = connectionEpoch
+        guard let provider = navigationProvider,
+              let adapter = provider as? NiuNavigationAuthorizedCapabilitySyncAdapter,
+              let page = continuousNavigationPage,
+              isNavigationProviderLive(provider),
+              generation == epoch else { return }
+        adapter.requestNavigationRateSync(attempt: attempt, generation: generation) {
+            [weak self, weak page, weak provider] reply in
+            DispatchQueue.main.async {
+                guard let self,
+                      let page,
+                      let provider,
+                      self.continuousNavigationPage === page,
+                      self.navigationProvider === provider,
+                      self.connectionEpoch == epoch,
+                      self.isNavigationProviderLive(provider),
+                      reply.attempt == attempt,
+                      reply.generation == generation else { return }
+                page.receiveRealRateSyncReply(reply)
+            }
+        }
+    }
+
     private func preparePickedImage(_ data: Data) {
         imageStatusLabel.text = CWL("正在按自适应配置缩放并压缩到 9 KiB 以内…")
         let profile = imageProfile
@@ -2555,6 +2635,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .vehicleAuthorization(let offline, let state, let attempt, let reason):
             let prefix = offline ? CWL("离线车辆认证") : CWL("车辆认证（已授权适配器）")
             return CWL("\(prefix) · \(vehicleAuthorizationStateText(state)) · 尝试 \(attempt) · \(vehicleAuthorizationReasonText(reason))")
+        case .navigationStream(let summary):
+            let channel = summary.local ? CWL("本地回环") : CWL("真实通道")
+            let phase: String
+            switch summary.phase {
+            case .started: phase = CWL("开始")
+            case .stopped: phase = CWL("停止")
+            case .failed: phase = CWL("失败")
+            case .timedOut: phase = CWL("超时")
+            case .syncConfirmed: phase = CWL("速率同步确认")
+            }
+            return CWL("连续导航图片 · \(channel) · \(phase) · 完成帧 \(summary.completedFrames) · 失败码 \(summary.failureCode)")
         }
     }
 
@@ -3610,5 +3701,712 @@ extension NiuBluetoothViewController: PHPickerViewControllerDelegate {
                 }
             }
         }
+    }
+}
+
+// MARK: - Continuous navigation image page
+
+private let niuContinuousNavigationCIContext = CIContext(options: [.cacheIntermediates: false])
+
+/// Dedicated, scrollable local test page for repeated JPEG preparation and the
+/// existing in-memory loopback. It never writes a radio, captures other apps,
+/// persists images or grants vehicle readiness.
+final class NiuContinuousNavigationTestViewController: UIViewController {
+    var profile = NiuAdaptiveNavigationImageProfile.load()
+    var mtuSize = 185
+    var protocolVersion = 21
+    var expectedGeneration = 0
+    var localCapability: NiuLocalCapability = .unknown
+    var currentProjectionFrameProvider: (() -> CVPixelBuffer?)?
+    var currentProjectionAvailabilityNote: String?
+    var navigationCapabilityProvider: (() -> NiuNavigationCapabilitySnapshot?)?
+    var requestRateSync: ((Int, Int) -> Void)?
+    var onDiagnosticEvent: ((NiuBLEDiagnosticLog.Event) -> Void)?
+
+    private enum Payload {
+        case image(UIImage)
+        case pixelBuffer(CVPixelBuffer)
+    }
+
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+    private let sourceControl = UISegmentedControl(items: NiuNavigationImageSource.allCases.map { CWL($0.title) })
+    private let cadenceControl = UISegmentedControl(items: NiuNavigationFrameCadence.allCases.map { CWL($0.title) })
+    private let previewView = UIImageView()
+    private let capabilityLabel = UILabel()
+    private let authorizationLabel = UILabel()
+    private let sourceNoteLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let metricsLabel = UILabel()
+    private let startButton = UIButton(type: .system)
+    private let stopButton = UIButton(type: .system)
+    private let resetButton = UIButton(type: .system)
+    private let syncScenarioControl = UISegmentedControl(items: NiuNavigationLocalScenario.allCases.map { CWL($0.title) })
+    private let syncButton = UIButton(type: .system)
+    private let syncLabel = UILabel()
+    private let realSyncButton = UIButton(type: .system)
+    private let realSyncLabel = UILabel()
+
+    private let coordinator = NiuNavigationSyncCoordinator()
+    private var engine = NiuNavigationFrameStreamEngine()
+    private var payloads: [Int: Payload] = [:]
+    private var frameID = 0
+    private var consecutiveMisses = 0
+    private var didLogFailure = false
+    private var timer: Timer?
+    private var syncTimer: Timer?
+    private var rateSyncTimer: Timer?
+    private var syncSimulation = NiuNavigationLocalSyncSimulation()
+    private var backgroundObserver: NSObjectProtocol?
+    private var hasAppeared = false
+
+    deinit {
+        timer?.invalidate()
+        syncTimer?.invalidate()
+        rateSyncTimer?.invalidate()
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+        }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        title = CWL("连续导航图片")
+        buildUI()
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.enterBackground()
+        }
+        refresh()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        hasAppeared = true
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard hasAppeared else { return }
+        hasAppeared = false
+        previewView.image = nil
+        cancelSyncWork()
+        stop(reason: nil)
+    }
+
+    private func buildUI() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        let warning = makeLabel(CWL("本地模式：只在内存中重复准备 JPEG 并走本机回环；不写蓝牙、不写入车辆，也不代表车辆 ACK。"))
+        warning.textColor = .systemRed
+        warning.font = .preferredFont(forTextStyle: .subheadline)
+
+        capabilityLabel.font = .preferredFont(forTextStyle: .footnote)
+        capabilityLabel.textColor = .secondaryLabel
+        capabilityLabel.numberOfLines = 0
+        authorizationLabel.font = .preferredFont(forTextStyle: .footnote)
+        authorizationLabel.textColor = .systemOrange
+        authorizationLabel.numberOfLines = 0
+
+        sourceControl.selectedSegmentIndex = 0
+        sourceControl.addAction(UIAction { [weak self] _ in self?.sourceChanged() }, for: .valueChanged)
+        cadenceControl.selectedSegmentIndex = 1
+        cadenceControl.addAction(UIAction { [weak self] _ in
+            guard let self, self.engine.isRunning else { return }
+            self.scheduleTimer()
+        }, for: .valueChanged)
+
+        sourceNoteLabel.font = .preferredFont(forTextStyle: .footnote)
+        sourceNoteLabel.textColor = .secondaryLabel
+        sourceNoteLabel.numberOfLines = 0
+
+        previewView.contentMode = .scaleAspectFit
+        previewView.backgroundColor = .black
+        previewView.layer.cornerRadius = 6
+        previewView.clipsToBounds = true
+        previewView.heightAnchor.constraint(equalToConstant: 170).isActive = true
+
+        for (button, title) in [(startButton, CWL("开始连续本地测试")),
+                                (stopButton, CWL("停止")),
+                                (resetButton, CWL("重置统计（停止后）"))] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.numberOfLines = 0
+            button.layer.borderColor = UIColor.systemBlue.cgColor
+            button.layer.borderWidth = 1
+            button.layer.cornerRadius = 8
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        stopButton.setTitleColor(.systemRed, for: .normal)
+        stopButton.layer.borderColor = UIColor.systemRed.cgColor
+        startButton.addAction(UIAction { [weak self] _ in self?.startStream() }, for: .touchUpInside)
+        stopButton.addAction(UIAction { [weak self] _ in self?.stop(reason: nil) }, for: .touchUpInside)
+        resetButton.addAction(UIAction { [weak self] _ in self?.resetMetrics() }, for: .touchUpInside)
+
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.numberOfLines = 0
+        metricsLabel.font = .preferredFont(forTextStyle: .footnote)
+        metricsLabel.textColor = .label
+        metricsLabel.numberOfLines = 0
+
+        syncScenarioControl.selectedSegmentIndex = 0
+        syncButton.setTitle(CWL("本地演练速率同步（不发命令）"), for: .normal)
+        syncButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        syncButton.titleLabel?.numberOfLines = 0
+        syncButton.layer.borderColor = UIColor.systemBlue.cgColor
+        syncButton.layer.borderWidth = 1
+        syncButton.layer.cornerRadius = 8
+        syncButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        syncButton.addAction(UIAction { [weak self] _ in self?.startSyncSimulation() }, for: .touchUpInside)
+        syncLabel.font = .preferredFont(forTextStyle: .footnote)
+        syncLabel.textColor = .secondaryLabel
+        syncLabel.numberOfLines = 0
+
+        realSyncButton.setTitle(CWL("请求真实速率同步（已授权适配器）"), for: .normal)
+        realSyncButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        realSyncButton.titleLabel?.numberOfLines = 0
+        realSyncButton.layer.borderColor = UIColor.systemBlue.cgColor
+        realSyncButton.layer.borderWidth = 1
+        realSyncButton.layer.cornerRadius = 8
+        realSyncButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        realSyncButton.addAction(UIAction { [weak self] _ in self?.requestRealRateSync() },
+                                 for: .touchUpInside)
+        realSyncLabel.font = .preferredFont(forTextStyle: .footnote)
+        realSyncLabel.textColor = .secondaryLabel
+        realSyncLabel.numberOfLines = 0
+
+        stack.addArrangedSubview(warning)
+        stack.addArrangedSubview(section(CWL("本机与真实通道"), views: [capabilityLabel, authorizationLabel]))
+        stack.addArrangedSubview(section(CWL("画面来源"), views: [sourceControl, sourceNoteLabel]))
+        stack.addArrangedSubview(section(CWL("当前 JPEG 预览"), views: [previewView]))
+        stack.addArrangedSubview(section(CWL("节奏与统计"), views: [cadenceControl, metricsLabel]))
+        stack.addArrangedSubview(section(CWL("控制"), views: [startButton, stopButton, resetButton, statusLabel]))
+        stack.addArrangedSubview(section(CWL("真实速率同步（仅已授权适配器）"),
+                                        views: [realSyncLabel, realSyncButton]))
+        stack.addArrangedSubview(section(CWL("授权与速率同步演练（仅本地）"),
+                                        views: [syncScenarioControl, syncButton, syncLabel]))
+        updateSourceNote()
+    }
+
+    private func section(_ title: String, views: [UIView]) -> UIStackView {
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.numberOfLines = 0
+        let body = UIStackView(arrangedSubviews: views)
+        body.axis = .vertical
+        body.spacing = 8
+        let section = UIStackView(arrangedSubviews: [titleLabel, body])
+        section.axis = .vertical
+        section.spacing = 8
+        return section
+    }
+
+    private func makeLabel(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        return label
+    }
+
+    private var selectedSource: NiuNavigationImageSource {
+        let index = sourceControl.selectedSegmentIndex
+        let sources = NiuNavigationImageSource.allCases
+        return sources[max(0, min(index, sources.count - 1))]
+    }
+
+    private var selectedCadence: NiuNavigationFrameCadence {
+        let index = cadenceControl.selectedSegmentIndex
+        let cadences = NiuNavigationFrameCadence.allCases
+        return cadences[max(0, min(index, cadences.count - 1))]
+    }
+
+    private func sourceChanged() {
+        if engine.isRunning {
+            stop(reason: CWL("已切换来源，连续测试已停止。"))
+        }
+        previewView.image = nil
+        updateSourceNote()
+        refresh()
+    }
+
+    private func updateSourceNote() {
+        switch selectedSource {
+        case .sample:
+            sourceNoteLabel.text = CWL("动态样图：每帧重新绘制移动标记与时间戳，JPEG 字节不会复用。")
+        case .currentProjection:
+            if currentProjectionFrameProvider == nil {
+                sourceNoteLabel.text = currentProjectionAvailabilityNote
+                    ?? CWL("当前投屏画面不可用：未在投屏、未显示视频，或系统不支持读取。")
+            } else {
+                sourceNoteLabel.text = CWL("当前投屏画面：只读取本机正在显示的视频；不可用时停止，绝不用样图代替。")
+            }
+        }
+    }
+
+    private func startStream() {
+        guard !engine.isRunning else { return }
+        if selectedSource == .currentProjection, currentProjectionFrameProvider == nil {
+            statusLabel.text = currentProjectionAvailabilityNote
+                ?? CWL("当前投屏画面不可用，未开始；不会用样图代替。")
+            return
+        }
+        frameID = 0
+        payloads.removeAll()
+        consecutiveMisses = 0
+        didLogFailure = false
+        previewView.image = nil
+        _ = engine.start(now: ProcessInfo.processInfo.systemUptime)
+        statusLabel.text = CWL("本地连续测试进行中…")
+        scheduleTimer()
+        log(.started)
+        tick()
+        refresh()
+    }
+
+    private func scheduleTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: selectedCadence.interval, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        guard engine.isRunning else { return }
+        frameID += 1
+        let frame = NiuNavigationFrame(id: frameID,
+                                       generation: engine.generation,
+                                       cadence: selectedCadence)
+        switch selectedSource {
+        case .sample:
+            consecutiveMisses = 0
+            payloads[frame.id] = .image(renderSample(frameID: frame.id))
+            submit(frame)
+        case .currentProjection:
+            guard let provider = currentProjectionFrameProvider, let buffer = provider() else {
+                consecutiveMisses += 1
+                statusLabel.text = currentProjectionAvailabilityNote
+                    ?? CWL("当前投屏画面暂不可用（\(consecutiveMisses)/3）。")
+                if consecutiveMisses >= 3 {
+                    stop(reason: CWL("当前投屏画面已不可用，连续测试已停止；未使用样图代替。"))
+                }
+                return
+            }
+            consecutiveMisses = 0
+            payloads[frame.id] = .pixelBuffer(buffer)
+            submit(frame)
+        }
+    }
+
+    private func submit(_ frame: NiuNavigationFrame) {
+        switch engine.submit(frame, now: ProcessInfo.processInfo.systemUptime) {
+        case .started(let started):
+            begin(started)
+        case .queued(_, let replaced):
+            if let replaced {
+                payloads.removeValue(forKey: replaced.id)
+            } else {
+                statusLabel.text = CWL("本地回环忙：只保留 1 帧最新待处理画面。")
+            }
+        case .rejected(let rejected, _):
+            payloads.removeValue(forKey: rejected.id)
+        }
+        refresh()
+    }
+
+    private func begin(_ frame: NiuNavigationFrame) {
+        guard let payload = payloads.removeValue(forKey: frame.id) else {
+            finish(frame, success: false, jpeg: nil)
+            return
+        }
+        let profile = profile
+        let mtuSize = mtuSize
+        let protocolVersion = protocolVersion
+        let quality = frame.id == 1
+            ? NiuAdaptiveNavigationImageProfile.firstImageQuality
+            : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image: UIImage?
+            switch payload {
+            case .image(let value):
+                image = value
+            case .pixelBuffer(let value):
+                image = Self.image(from: value)
+            }
+            var success = false
+            var jpeg: Data?
+            if let image {
+                do {
+                    let prepared = try NiuAdaptiveNavigationImagePreparer.prepare(
+                        image: image,
+                        profile: profile,
+                        initialQuality: quality
+                    )
+                    let result = NiuBLEProjectionLoopback.run(profile: profile,
+                                                              image: prepared,
+                                                              mtuSize: mtuSize,
+                                                              protocolVersion: protocolVersion)
+                    success = result.completed && result.integrityVerified
+                    jpeg = prepared.jpegData
+                } catch {
+                    success = false
+                }
+            }
+            DispatchQueue.main.async {
+                self?.finish(frame, success: success, jpeg: jpeg)
+            }
+        }
+    }
+
+    private func finish(_ frame: NiuNavigationFrame,
+                        success: Bool,
+                        jpeg: Data?) {
+        guard engine.isRunning, frame.generation == engine.generation else { return }
+        switch engine.complete(frame,
+                               success: success,
+                               now: ProcessInfo.processInfo.systemUptime) {
+        case .startNext(let next):
+            begin(next)
+        case .finished, .ignored:
+            break
+        }
+        if let jpeg, let image = UIImage(data: jpeg) {
+            previewView.image = image
+        }
+        if !success, !didLogFailure {
+            didLogFailure = true
+            log(.failed, failureCode: 1)
+        }
+        statusLabel.text = success
+            ? CWL("最近一帧本地回环成功（未发送）。")
+            : CWL("最近一帧本地回环失败（未发送）。")
+        refresh()
+    }
+
+    private func stop(reason: String?) {
+        guard engine.isRunning else {
+            if let reason { statusLabel.text = reason }
+            return
+        }
+        timer?.invalidate()
+        timer = nil
+        payloads.removeAll()
+        engine.stop(now: ProcessInfo.processInfo.systemUptime)
+        log(.stopped)
+        statusLabel.text = reason ?? CWL("连续测试已停止，统计已冻结。")
+        refresh()
+    }
+
+    private func enterBackground() {
+        previewView.image = nil
+        cancelSyncWork()
+        stop(reason: CWL("已进入后台，连续测试已停止。"))
+    }
+
+    private func cancelSyncWork() {
+        syncTimer?.invalidate()
+        syncTimer = nil
+        rateSyncTimer?.invalidate()
+        rateSyncTimer = nil
+        coordinator.invalidate(.cancelled)
+        syncSimulation.reset()
+        updateSyncLabel()
+    }
+
+    private func resetMetrics() {
+        guard !engine.isRunning else {
+            statusLabel.text = CWL("请先停止，再重置统计。")
+            return
+        }
+        engine.resetMetrics()
+        statusLabel.text = CWL("统计已重置（当前未运行）。")
+        refresh()
+    }
+
+    private func log(_ phase: NiuNavigationStreamLogPhase,
+                     failureCode: Int = 0,
+                     local: Bool = true) {
+        onDiagnosticEvent?(.navigationStream(NiuNavigationStreamLog(
+            local: local,
+            phase: phase,
+            completedFrames: engine.metrics.completedFrames,
+            failureCode: failureCode
+        )))
+    }
+
+    private func requestRealRateSync() {
+        guard let snapshot = navigationCapabilityProvider?(),
+              let evidence = snapshot.evidence,
+              requestRateSync != nil else {
+            refresh()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        _ = coordinator.update(evidence: evidence,
+                               expectedGeneration: snapshot.expectedGeneration)
+        let phase: NiuNavigationSyncPhase
+        if case .failed = coordinator.phase {
+            phase = coordinator.retry(now: now)
+        } else {
+            phase = coordinator.start(now: now)
+        }
+        guard case .pending(_, let attempt, _) = phase else {
+            refresh()
+            return
+        }
+        rateSyncTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            self?.tickRealRateSync()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        rateSyncTimer = timer
+        requestRateSync?(attempt, snapshot.expectedGeneration)
+        refresh()
+    }
+
+    private func tickRealRateSync() {
+        refresh()
+        guard !coordinator.phase.isPending else { return }
+        rateSyncTimer?.invalidate()
+        rateSyncTimer = nil
+        if case .failed(_, _, let reason) = coordinator.phase {
+            log(reason == .timeout ? .timedOut : .failed,
+                failureCode: reason.rawValue,
+                local: false)
+        }
+    }
+
+    func receiveRealRateSyncReply(_ reply: NiuNavigationRateSyncReply) {
+        guard case .pending(let pendingGeneration, let pendingAttempt, _) = coordinator.phase else {
+            refresh()
+            return
+        }
+        guard reply.attempt == pendingAttempt, reply.generation == pendingGeneration else {
+            refresh()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let snapshot = navigationCapabilityProvider?() {
+            _ = coordinator.update(evidence: snapshot.evidence,
+                                   expectedGeneration: snapshot.expectedGeneration)
+        } else {
+            coordinator.invalidate(.revoked)
+        }
+        let accepted = coordinator.receive(reply.outcome,
+                                           attempt: reply.attempt,
+                                           generation: reply.generation,
+                                           now: now)
+        if accepted {
+            switch coordinator.phase {
+            case .confirmed:
+                log(.syncConfirmed, local: false)
+            case .failed(_, _, let reason):
+                log(.failed, failureCode: reason.rawValue, local: false)
+            default:
+                break
+            }
+        }
+        if accepted || !coordinator.phase.isPending {
+            rateSyncTimer?.invalidate()
+            rateSyncTimer = nil
+        }
+        refresh()
+    }
+
+    private func updateRealSyncUI(snapshot: NiuNavigationCapabilitySnapshot?,
+                                  liveState: NiuNavigationAuthorizationState) {
+        guard snapshot != nil else {
+            realSyncLabel.text = CWL("真实速率同步：未接入可提供语义能力与速率同步的已授权适配器。")
+            realSyncButton.isEnabled = false
+            return
+        }
+        guard snapshot?.evidence != nil else {
+            realSyncLabel.text = CWL("真实速率同步不可用：当前没有通过校验的已授权适配器会话。")
+            realSyncButton.isEnabled = false
+            return
+        }
+        switch coordinator.phase {
+        case .pending(_, let attempt, let elapsed):
+            realSyncLabel.text = CWL("真实速率同步：等待适配器确认（第 \(attempt) 次，已 \(elapsed) 毫秒）。")
+            realSyncButton.isEnabled = false
+        case .confirmed:
+            realSyncLabel.text = CWL("真实速率同步：适配器已确认（仅真实通道）。")
+            realSyncButton.isEnabled = false
+        case .failed(_, _, let reason):
+            realSyncLabel.text = CWL("真实速率同步：\(reason.detail)可重试。")
+            realSyncButton.isEnabled = liveState == .rateNotReady && requestRateSync != nil
+        case .unavailable(let state):
+            realSyncLabel.text = CWL("真实速率同步不可用：\(state.detail)")
+            realSyncButton.isEnabled = false
+        case .idle:
+            if liveState == .rateNotReady, requestRateSync != nil {
+                realSyncLabel.text = CWL("真实速率同步：通道已就绪但速率尚未确认。")
+                realSyncButton.isEnabled = true
+            } else {
+                realSyncLabel.text = CWL("真实速率同步不可用：\(liveState.detail)")
+                realSyncButton.isEnabled = false
+            }
+        }
+    }
+
+    private func startSyncSimulation() {
+        guard syncTimer == nil else { return }
+        let scenario = NiuNavigationLocalScenario.allCases[
+            max(0, min(syncScenarioControl.selectedSegmentIndex, 1))
+        ]
+        _ = syncSimulation.start(scenario, now: ProcessInfo.processInfo.systemUptime)
+        updateSyncLabel()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            self?.tickSyncSimulation()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        syncTimer = timer
+    }
+
+    private func tickSyncSimulation() {
+        let phase = syncSimulation.tick(now: ProcessInfo.processInfo.systemUptime)
+        updateSyncLabel()
+        switch phase {
+        case .succeeded:
+            syncTimer?.invalidate()
+            syncTimer = nil
+            log(.syncConfirmed)
+        case .timedOut:
+            syncTimer?.invalidate()
+            syncTimer = nil
+            log(.timedOut)
+        default:
+            break
+        }
+    }
+
+    private func updateSyncLabel() {
+        switch syncSimulation.phase {
+        case .idle:
+            syncLabel.text = CWL("尚未演练。本地演练不使用任何真实授权或速率命令。")
+        case .running(let scenario, let elapsed):
+            syncLabel.text = CWL("本地演练（\(scenario.title)）进行中 · \(elapsed) 毫秒；不发送命令。")
+        case .succeeded(let elapsed):
+            syncLabel.text = CWL("本地演练成功 · \(elapsed) 毫秒（仅本地，不代表真实速率同步）。")
+        case .timedOut(let elapsed):
+            syncLabel.text = CWL("本地演练超时 · \(elapsed) 毫秒（真实计时 5 秒，不代表真实通道）。")
+        }
+    }
+
+    private func refresh() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let snapshot = navigationCapabilityProvider?()
+        if let snapshot {
+            _ = coordinator.update(evidence: snapshot.evidence,
+                                   expectedGeneration: snapshot.expectedGeneration)
+            _ = coordinator.expireIfNeeded(now: now)
+        } else {
+            coordinator.detach()
+        }
+        let liveState = displayedLiveState(
+            evidence: snapshot?.evidence,
+            expectedGeneration: snapshot?.expectedGeneration ?? expectedGeneration
+        )
+        capabilityLabel.text = CWL("本机手动能力（仅提示）：\(localCapability.title) · \(localCapability.guidance)")
+        authorizationLabel.text = CWL("真实通道：\(liveState.detail)")
+        updateRealSyncUI(snapshot: snapshot, liveState: liveState)
+
+        let metrics = engine.metrics
+        let percent = metrics.successPercent.map { String(format: "%.0f%%", $0) } ?? "—"
+        let latency = metrics.meanLatencyMilliseconds.map { String(format: "%.0f ms", $0) } ?? "—"
+        let fps = metrics.successfulFPS(at: now).map { String(format: "%.2f FPS", $0) } ?? "—"
+        metricsLabel.text = CWL("本地回环 · 采集 \(metrics.capturedFrames) · 处理 \(metrics.acceptedFrames) · 失败 \(metrics.failedFrames) · 丢弃 \(metrics.droppedFrames)\n完成 \(metrics.completedFrames) · 成功帧 \(metrics.successfulFrames) · 成功 \(percent) · 平均完成 \(latency) · 成功帧率 \(fps)（本地，不代表车辆 ACK）")
+        startButton.isEnabled = !engine.isRunning
+        stopButton.isEnabled = engine.isRunning
+        resetButton.isEnabled = !engine.isRunning && metrics.capturedFrames > 0
+    }
+
+    /// Confirmation alone is not readiness: the fresh evidence must still be
+    /// structurally valid (session, generation, connection, capability,
+    /// availability and transport), so only `.rateNotReady` can be upgraded.
+    private func displayedLiveState(evidence: NiuNavigationAuthorizationEvidence?,
+                                    expectedGeneration: Int) -> NiuNavigationAuthorizationState {
+        guard let evidence else { return .noSession }
+        let state = evidence.state(expectedGeneration: expectedGeneration)
+        if case .rateNotReady = state,
+           coordinator.phase.isConfirmed,
+           coordinator.evidence == evidence {
+            return .ready(generation: evidence.generation)
+        }
+        return state
+    }
+
+    private func renderSample(frameID: Int) -> UIImage {
+        let width = max(32, profile.width)
+        let height = max(32, profile.height)
+        let size = CGSize(width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(CGRect(origin: .zero, size: size))
+            cg.setStrokeColor(UIColor.systemGreen.cgColor)
+            cg.setLineWidth(max(3, size.width * 0.04))
+            cg.move(to: CGPoint(x: size.width * 0.08, y: size.height * 0.78))
+            cg.addLine(to: CGPoint(x: size.width * 0.5, y: size.height * 0.35))
+            cg.addLine(to: CGPoint(x: size.width * 0.92, y: size.height * 0.62))
+            cg.strokePath()
+            let phase = CGFloat(frameID % 90) / 90
+            let marker = CGPoint(x: size.width * (0.08 + 0.84 * phase),
+                                 y: size.height * 0.5)
+            cg.setFillColor(UIColor.systemBlue.cgColor)
+            cg.fillEllipse(in: CGRect(x: marker.x - 14, y: marker.y - 14, width: 28, height: 28))
+            let stamp = String(format: "%.2f", Date().timeIntervalSince1970)
+            let text = "帧 \(frameID) · \(stamp)" as NSString
+            text.draw(at: CGPoint(x: 10, y: 10), withAttributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: max(10, size.width * 0.045),
+                                                        weight: .semibold),
+                .foregroundColor: UIColor.white
+            ])
+        }
+    }
+
+    private nonisolated static func image(from buffer: CVPixelBuffer) -> UIImage? {
+        let ciImage = CIImage(cvPixelBuffer: buffer)
+        let extent = ciImage.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let limit = CGFloat(NiuAdaptiveNavigationImagePreparer.maximumDecodedPixelSize)
+        let scale = min(1, limit / max(extent.width, extent.height))
+        let bounded = scale < 1
+            ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : ciImage
+        guard let cgImage = niuContinuousNavigationCIContext.createCGImage(bounded,
+                                                                           from: bounded.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 }

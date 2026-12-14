@@ -2026,6 +2026,242 @@ struct NiuBLEProjectionSmoke {
         check(authorizationLog.entries.last?.event == authorizationLogEvent,
               "vehicle authorization log event is recorded")
 
+        // MARK: Continuous navigation image: capability, sync and stream state
+
+        let rateNotReady = NiuNavigationAuthorizationEvidence(generation: 3)
+        check(rateNotReady.state(expectedGeneration: 3) == .rateNotReady,
+              "continuous gating reports rate not ready")
+        check(NiuNavigationAuthorizationEvidence(generation: 3, hasSession: false)
+                .state(expectedGeneration: 3) == .noSession,
+              "continuous gating reports absent session")
+        check(NiuNavigationAuthorizationEvidence(generation: 2)
+                .state(expectedGeneration: 3) == .staleGeneration(current: 2, expected: 3),
+              "continuous gating rejects stale generation")
+        check(NiuNavigationAuthorizationEvidence(generation: 3, busy: true)
+                .state(expectedGeneration: 3) == .busy,
+              "continuous gating reports busy")
+        check(NiuNavigationAuthorizationEvidence(generation: 3, navigationAvailable: false)
+                .state(expectedGeneration: 3) == .navigationUnavailable,
+              "continuous gating reports navigation unavailable")
+        check(NiuNavigationAuthorizationEvidence(generation: 3, connected: false)
+                .state(expectedGeneration: 3) == .disconnected,
+              "continuous gating reports disconnect")
+        check(NiuNavigationAuthorizationEvidence(generation: 3, transportReady: false)
+                .state(expectedGeneration: 3) == .transportNotReady,
+              "continuous gating reports transport not ready")
+        check(NiuNavigationAuthorizationEvidence(generation: 3)
+                .state(expectedGeneration: 3) == .unsupported,
+              "unknown navigation capability is not ready")
+        check(NiuNavigationAuthorizationEvidence(generation: 3,
+                                                 navigationSupported: true,
+                                                 rateReady: true)
+                .state(expectedGeneration: 3) == .ready(generation: 3),
+              "complete evidence is ready")
+
+        let noAdapterSync = NiuNavigationSyncCoordinator()
+        check(noAdapterSync.start(now: 0) == .unavailable(.noSession),
+              "sync without an adapter is clearly unavailable")
+        let staleSync = NiuNavigationSyncCoordinator()
+        _ = staleSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 2),
+                             expectedGeneration: 3)
+        check(staleSync.start(now: 0) == .unavailable(.staleGeneration(current: 2, expected: 3)),
+              "sync refuses stale generation")
+        let deniedSync = NiuNavigationSyncCoordinator()
+        _ = deniedSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5,
+                                                                           busy: true),
+                              expectedGeneration: 5)
+        check(deniedSync.start(now: 0) == .unavailable(.busy),
+              "sync refuses a busy session")
+
+        let sync = NiuNavigationSyncCoordinator()
+        _ = sync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5),
+                        expectedGeneration: 5)
+        check(sync.start(now: 10) == .pending(generation: 5, attempt: 1, elapsedMilliseconds: 0),
+              "sync starts pending on the current generation")
+        check(!sync.expireIfNeeded(now: 14.9), "sync does not time out early")
+        check(sync.expireIfNeeded(now: 15), "sync times out after five seconds")
+        check(sync.phase == .failed(generation: 5, attempt: 1, reason: .timeout),
+              "timeout is recorded")
+        check(!sync.receive(.confirmed, attempt: 1, generation: 5, now: 15.1),
+              "a reply after timeout is rejected")
+        check(sync.retry(now: 16) == .pending(generation: 5, attempt: 2, elapsedMilliseconds: 0),
+              "user retry starts a new attempt")
+        check(!sync.receive(.confirmed, attempt: 1, generation: 5, now: 17),
+              "an old attempt reply after retry is rejected")
+        check(sync.receive(.confirmed, attempt: 2, generation: 5, now: 17),
+              "current attempt confirmation is accepted")
+        check(sync.phase == .confirmed(generation: 5, attempt: 2, elapsedMilliseconds: 1000),
+              "confirmation keeps elapsed time")
+        check(!sync.receive(.confirmed, attempt: 2, generation: 5, now: 18),
+              "duplicate confirmation is rejected")
+
+        let deniedReplySync = NiuNavigationSyncCoordinator()
+        _ = deniedReplySync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 5),
+                                   expectedGeneration: 5)
+        _ = deniedReplySync.start(now: 0)
+        check(deniedReplySync.receive(.failed(.denied), attempt: 1, generation: 5, now: 1),
+              "denial reply is accepted on the current attempt")
+        check(deniedReplySync.phase == .failed(generation: 5, attempt: 1, reason: .denied),
+              "denial is recorded as a failed sync")
+
+        let disconnectSync = NiuNavigationSyncCoordinator()
+        _ = disconnectSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 7),
+                                  expectedGeneration: 7)
+        _ = disconnectSync.start(now: 0)
+        disconnectSync.invalidate(.disconnected)
+        check(disconnectSync.phase == .failed(generation: 7, attempt: 1, reason: .disconnected),
+              "disconnect invalidates pending sync")
+        check(!disconnectSync.receive(.confirmed, attempt: 1, generation: 7, now: 1),
+              "late reply after disconnect is ignored")
+
+        let generationSync = NiuNavigationSyncCoordinator()
+        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 7),
+                                  expectedGeneration: 7)
+        _ = generationSync.start(now: 0)
+        _ = generationSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 8),
+                                  expectedGeneration: 8)
+        check(generationSync.phase == .failed(generation: 7, attempt: 1, reason: .generationChanged),
+              "generation change invalidates sync")
+        check(!generationSync.receive(.confirmed, attempt: 1, generation: 7, now: 1),
+              "old generation reply is ignored")
+
+        let revokeSync = NiuNavigationSyncCoordinator()
+        _ = revokeSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 9),
+                              expectedGeneration: 9)
+        _ = revokeSync.start(now: 0)
+        _ = revokeSync.update(evidence: NiuNavigationAuthorizationEvidence(generation: 9,
+                                                                           hasSession: false),
+                              expectedGeneration: 9)
+        check(revokeSync.phase == .failed(generation: 9, attempt: 1, reason: .revoked),
+              "session revocation invalidates sync")
+
+        var localSync = NiuNavigationLocalSyncSimulation()
+        _ = localSync.start(.success, now: 0)
+        check(localSync.tick(now: 0.25) == .running(scenario: .success, elapsedMilliseconds: 250),
+              "local sync rehearsal advances with real elapsed time")
+        check(localSync.tick(now: 0.5) == .succeeded(elapsedMilliseconds: 500),
+              "local sync rehearsal succeeds locally")
+        _ = localSync.start(.timeout, now: 10)
+        check(localSync.tick(now: 14) == .running(scenario: .timeout, elapsedMilliseconds: 4000),
+              "local timeout rehearsal keeps running before five seconds")
+        check(localSync.tick(now: 15) == .timedOut(elapsedMilliseconds: 5000),
+              "local timeout rehearsal times out at five seconds")
+
+        let stream = NiuNavigationFrameStreamEngine()
+        let firstGeneration = stream.start(now: 100)
+        let frame1 = NiuNavigationFrame(id: 1, generation: firstGeneration, cadence: .two)
+        let frame2 = NiuNavigationFrame(id: 2, generation: firstGeneration, cadence: .two)
+        let frame3 = NiuNavigationFrame(id: 3, generation: firstGeneration, cadence: .two)
+        check(stream.submit(frame1, now: 100) == .started(frame1),
+              "first frame starts immediately")
+        check(stream.submit(frame2, now: 100.5) == .queued(frame2, replaced: nil),
+              "second frame becomes the single pending frame")
+        check(stream.submit(frame3, now: 101) == .queued(frame3, replaced: frame2),
+              "newer frame replaces the pending frame")
+        check(stream.metrics.droppedFrames == 1,
+              "replaced pending frame counts as dropped")
+        check(stream.complete(frame2, success: true, now: 100.5) == .ignored(frame2),
+              "completion for a replaced frame is ignored")
+        check(stream.complete(frame1, success: true, now: 100.25) == .startNext(frame3),
+              "completing in-flight work promotes the latest pending frame")
+        check(stream.complete(frame3, success: false, now: 101.5) == .finished(frame3),
+              "final completion finishes the stream")
+        let completedMetrics = stream.metrics
+        check(completedMetrics.capturedFrames == 3 && completedMetrics.acceptedFrames == 2,
+              "stream metrics count captured and accepted work")
+        check(completedMetrics.completedFrames == 2
+                && completedMetrics.successfulFrames == 1
+                && completedMetrics.failedFrames == 1,
+              "stream metrics count success and failure")
+        check(completedMetrics.successPercent == 50,
+              "success percent uses completed transfers")
+        check(completedMetrics.meanLatencyMilliseconds == 375,
+              "mean latency includes queue time from capture")
+
+        stream.stop(now: 102)
+        check(stream.metrics.successfulFPS(at: 120) == 0.5,
+              "successful FPS freezes at stop over monotonic elapsed time")
+        check(stream.complete(frame3, success: true, now: 102.1) == .ignored(frame3),
+              "late completion after stop is ignored")
+        let afterStop = NiuNavigationFrame(id: 4, generation: firstGeneration, cadence: .two)
+        let frozenAfterStop = stream.metrics
+        check(stream.submit(afterStop, now: 103) == .rejected(afterStop, reason: .notRunning),
+              "submission after stop is rejected")
+        check(stream.metrics == frozenAfterStop,
+              "rejected submission after stop does not mutate metrics")
+
+        let restartedGeneration = stream.start(now: 200)
+        check(restartedGeneration == firstGeneration + 1,
+              "restart advances the stream generation")
+        check(stream.metrics.capturedFrames == 0 && stream.metrics.completedFrames == 0,
+              "restart resets stream metrics")
+        check(stream.complete(frame1, success: true, now: 200.1) == .ignored(frame1),
+              "completion from the previous run is ignored after restart")
+        let staleFrame = NiuNavigationFrame(id: 9, generation: firstGeneration, cadence: .one)
+        let frozenAfterRestart = stream.metrics
+        check(stream.submit(staleFrame, now: 201) == .rejected(staleFrame, reason: .staleGeneration),
+              "frame from the previous generation is rejected")
+        check(stream.metrics == frozenAfterRestart,
+              "rejected stale submission does not mutate metrics")
+
+        let abandon = NiuNavigationFrameStreamEngine()
+        let abandonGeneration = abandon.start(now: 0)
+        let abandon1 = NiuNavigationFrame(id: 1, generation: abandonGeneration, cadence: .two)
+        let abandon2 = NiuNavigationFrame(id: 2, generation: abandonGeneration, cadence: .two)
+        let abandon3 = NiuNavigationFrame(id: 3, generation: abandonGeneration, cadence: .two)
+        _ = abandon.submit(abandon1, now: 0)
+        _ = abandon.submit(abandon2, now: 0.1)
+        _ = abandon.submit(abandon3, now: 0.2)
+        abandon.stop(now: 1)
+        check(abandon.metrics.droppedFrames == 3,
+              "stop counts replaced pending, in-flight and pending as dropped")
+        check(abandon.metrics.completedFrames == 0,
+              "stop does not complete abandoned work")
+        let frozenAbandon = abandon.metrics
+        abandon.stop(now: 2)
+        check(abandon.metrics == frozenAbandon,
+              "repeated stop keeps metrics frozen")
+
+        let capabilityLossSync = NiuNavigationSyncCoordinator()
+        _ = capabilityLossSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 11,
+            navigationSupported: true
+        ), expectedGeneration: 11)
+        _ = capabilityLossSync.start(now: 0)
+        _ = capabilityLossSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 11,
+            navigationSupported: false
+        ), expectedGeneration: 11)
+        check(capabilityLossSync.phase == .failed(generation: 11, attempt: 1, reason: .capabilityLost),
+              "capability loss invalidates a pending sync")
+
+        let transportLossSync = NiuNavigationSyncCoordinator()
+        _ = transportLossSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 12,
+            navigationSupported: true,
+            rateReady: true
+        ), expectedGeneration: 12)
+        check(transportLossSync.start(now: 0) == .confirmed(generation: 12,
+                                                            attempt: 0,
+                                                            elapsedMilliseconds: 0),
+              "ready evidence confirms without an attempt")
+        _ = transportLossSync.update(evidence: NiuNavigationAuthorizationEvidence(
+            generation: 12,
+            navigationSupported: true,
+            transportReady: false
+        ), expectedGeneration: 12)
+        check(transportLossSync.phase == .failed(generation: 12, attempt: 0, reason: .transportLost),
+              "transport loss invalidates a confirmed sync")
+
+        var streamLog = NiuBLEDiagnosticLog(capacity: 8)
+        let streamLogEvent = NiuBLEDiagnosticLog.Event.navigationStream(
+            NiuNavigationStreamLog(local: true, phase: .stopped, completedFrames: 7))
+        streamLog.record(streamLogEvent, at: Date(timeIntervalSince1970: 20))
+        check(streamLog.entries.last?.event == streamLogEvent,
+              "continuous stream summary is recorded")
+        check(streamLog.rxBytes == 0 && streamLog.txWrites == 0,
+              "continuous stream summary produces no RX or TX totals")
+
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")
         } else {

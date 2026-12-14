@@ -6,6 +6,7 @@ import MediaPlayer
 import SwiftUI
 import Combine
 import AVKit
+import AVFoundation
 #if !targetEnvironment(macCatalyst)
 import VisionKit
 #endif
@@ -5462,6 +5463,16 @@ extension ReceiverViewController {
         controller.presentationMode = mode
         controller.onWheelDirection = { [weak self] direction in
             self?.dispatchNiuWheel(direction)
+        }
+        // The continuous test page calls this on the main thread. It only reads
+        // the already displayed local video and never captures other apps.
+        if #available(iOS 17.0, *) {
+            controller.currentProjectionFrameProvider = { [weak self] in
+                guard let self, self.running, self.displayedVideo else { return nil }
+                return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.copyDisplayedPixelBuffer()
+            }
+        } else {
+            controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17，无法读取投屏画面；可用“动态样图”测试本地链路。")
         }
         return controller
     }

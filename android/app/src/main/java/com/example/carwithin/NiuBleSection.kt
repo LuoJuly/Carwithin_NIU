@@ -53,13 +53,17 @@ private data class NiuBlePermissionRequest(
  * dialog, permission request, foreground scan and GATT service viewer.
  */
 @Composable
-internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
+internal fun NiuBleSection(
+    onLog: (String) -> Unit = {},
+    currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val controller = remember { NiuBleController(context.applicationContext) }
     val state by controller.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
+    var streamOpen by remember { mutableStateOf(false) }
     var navTestOpen by remember { mutableStateOf(false) }
     var authTestOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -174,6 +178,12 @@ internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
             Text("蓝牙导航图片测试")
         }
         OutlinedButton(
+            onClick = { streamOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("连续导航图片")
+        }
+        OutlinedButton(
             onClick = { navTestOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -208,6 +218,20 @@ internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
             localVersionForPreview,
             onLog = onLog,
         ) { previewOpen = false }
+    }
+
+    if (streamOpen) {
+        NiuBleStreamDialog(
+            settings = settings,
+            detectedProtocolVersion = state.detectedProtocolVersion,
+            localProfileVersion = localVersionForPreview,
+            localCapability = localProfile
+                ?.takeIf { niuBleCanEditLocalCapability(it, connectedDigest, connectingDigest) }
+                ?.capability,
+            currentPreviewFrame = currentPreviewFrame,
+            onLog = onLog,
+            onDismiss = { streamOpen = false },
+        )
     }
 
     if (settingsOpen) {
