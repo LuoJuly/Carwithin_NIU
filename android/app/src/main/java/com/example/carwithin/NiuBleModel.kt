@@ -205,6 +205,15 @@ internal fun niuBleHex(bytes: ByteArray): String =
 internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int =
     mtu - (if (protocolVersion >= 21) 15 else 8) - (if (mtu > 23) 3 else 0)
 
+/**
+ * Adaptive navigation task contract: the authorized session supplies the task `mtu_size`,
+ * not the OS `maximumWriteValueLength`. Usable bytes are mtu_size - 16 for v1/v2 (10/20)
+ * and mtu_size - 20 for v2.1 (21). No legacy deduction is applied on top, and non-positive
+ * results must be rejected by the caller.
+ */
+internal fun niuBleTaskPayloadBudget(mtuSize: Int, protocolVersion: Int): Int =
+    mtuSize - if (protocolVersion >= 21) 20 else 16
+
 internal fun niuBleChunkCount(byteCount: Int, payloadBudget: Int): Int {
     if (byteCount <= 0 || payloadBudget <= 0) return 0
     return (byteCount + payloadBudget - 1) / payloadBudget
@@ -233,6 +242,81 @@ internal fun niuBleImageIntervalMillis(
     fastMillis: Long = 3_000L,
 ): Long = if (speedKmh != null && speedKmh < 30.0) slowMillis else fastMillis
 
+/** Adaptive navigation profile: a single image must never exceed this many JPEG bytes. */
+internal const val NiuBleAdaptiveMaxImageBytes = 9 * 1024
+internal const val NiuBleAdaptiveFirstQuality = 40
+internal const val NiuBleAdaptiveSubsequentQuality = 60
+internal const val NiuBleAdaptiveMinQuality = 1
+
+internal data class NiuBleAdaptiveJpegResult(
+    val bytes: ByteArray?,
+    val quality: Int?,
+    val attempts: Int,
+    val reason: String? = null,
+) {
+    val success: Boolean get() = bytes != null
+}
+
+/**
+ * Deterministic adaptive JPEG sizing. It starts at [startQuality], then binary-searches
+ * lower qualities and keeps the highest result that fits [maxBytes]. At most 10 search
+ * steps are used; a final minimum-quality attempt is made before failing explicitly.
+ * The encoder is injected so tests never need a hardware codec. Android JPEG quality is an
+ * integer percentage, so the final fallback is the minimum 1% rather than a float step.
+ */
+internal fun niuBleAdaptiveJpeg(
+    maxBytes: Int = NiuBleAdaptiveMaxImageBytes,
+    startQuality: Int = NiuBleAdaptiveFirstQuality,
+    encode: (Int) -> ByteArray?,
+): NiuBleAdaptiveJpegResult {
+    if (maxBytes <= 0) return NiuBleAdaptiveJpegResult(null, null, 0, "图片上限无效")
+    val first = startQuality.coerceIn(NiuBleAdaptiveMinQuality, 100)
+    var attempts = 0
+    fun attempt(quality: Int): ByteArray? {
+        attempts++
+        return try {
+            encode(quality)?.takeIf { it.isNotEmpty() }
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+    val initial = attempt(first)
+        ?: return NiuBleAdaptiveJpegResult(null, null, attempts, "JPEG 编码失败")
+    if (initial.size <= maxBytes) {
+        return NiuBleAdaptiveJpegResult(initial, first, attempts)
+    }
+    var low = NiuBleAdaptiveMinQuality
+    var high = first - 1
+    var best: Pair<ByteArray, Int>? = null
+    var iterations = 0
+    while (low <= high && iterations < 10) {
+        iterations++
+        val mid = (low + high) / 2
+        val candidate = attempt(mid)
+            ?: return NiuBleAdaptiveJpegResult(null, null, attempts, "JPEG 编码失败")
+        if (candidate.size <= maxBytes) {
+            best = candidate to mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    best?.let { return NiuBleAdaptiveJpegResult(it.first, it.second, attempts) }
+    if (first > NiuBleAdaptiveMinQuality) {
+        val fallback = attempt(NiuBleAdaptiveMinQuality)
+            ?: return NiuBleAdaptiveJpegResult(null, null, attempts, "JPEG 编码失败")
+        if (fallback.size <= maxBytes) {
+            return NiuBleAdaptiveJpegResult(fallback, NiuBleAdaptiveMinQuality, attempts)
+        }
+    }
+    return NiuBleAdaptiveJpegResult(
+        null,
+        null,
+        attempts,
+        "最低质量仍超过 ${maxBytes / 1024} KiB，已拒绝发送",
+    )
+}
+
 internal fun niuBleImageSummary(
     jpeg: ByteArray,
     quality: Int,
@@ -243,18 +327,24 @@ internal fun niuBleImageSummary(
     minBytes: Int = NiuBleImageMinBytes,
     manualPayloadLimit: Int = 0,
     ackGroupSize: Int = 30,
+    imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
 ): NiuBleImageSummary {
-    val calculatedBudget = niuBlePayloadBudget(mtu, protocolVersion)
+    val calculatedBudget = if (imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
+        niuBleTaskPayloadBudget(mtu, protocolVersion)
+    } else {
+        niuBlePayloadBudget(mtu, protocolVersion)
+    }
     val effectiveBudget = if (manualPayloadLimit > 0) {
         minOf(manualPayloadLimit, calculatedBudget)
     } else {
         calculatedBudget
     }
     val chunks = niuBleChunkCount(jpeg.size, effectiveBudget)
+    val threshold = if (imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) 0 else minBytes
     return NiuBleImageSummary(
         quality = quality,
         byteCount = jpeg.size,
-        tooSmall = jpeg.size < minBytes,
+        tooSmall = jpeg.size < threshold,
         metadataHex = niuBleHex(niuBleMetadata(width = width, height = height, length = jpeg.size)),
         fileInfoHex = niuBleHex(
             niuBleNavigationFileInfo(width = width, height = height, length = jpeg.size),

@@ -53,13 +53,14 @@ private data class NiuBlePermissionRequest(
  * dialog, permission request, foreground scan and GATT service viewer.
  */
 @Composable
-internal fun NiuBleSection() {
+internal fun NiuBleSection(onLog: (String) -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val controller = remember { NiuBleController(context.applicationContext) }
     val state by controller.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
+    var navTestOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
@@ -169,7 +170,13 @@ internal fun NiuBleSection() {
             onClick = { previewOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("蓝牙导航图片预览（离线）")
+            Text("蓝牙导航图片测试")
+        }
+        OutlinedButton(
+            onClick = { navTestOpen = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("蓝牙导航测试（本地）")
         }
         OutlinedButton(
             onClick = { settingsOpen = true },
@@ -179,11 +186,16 @@ internal fun NiuBleSection() {
         }
     }
 
+    if (navTestOpen) {
+        NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = onLog)
+    }
+
     if (previewOpen) {
         NiuBleImagePreviewDialog(
             settings,
             state.detectedProtocolVersion,
             localVersionForPreview,
+            onLog = onLog,
         ) { previewOpen = false }
     }
 

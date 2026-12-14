@@ -28,6 +28,9 @@ struct NiuDisplaySmoke {
         bluetoothCharacteristicRoles()
         navigationBindingValidator()
         bluetoothSettings()
+        niuWifiLinkSettings()
+        wifiProjectionGate()
+        projectionSessionCoordinator()
         localDashboardProfile()
         spsEditing()
         autoRefreshSchedule()
@@ -921,6 +924,528 @@ struct NiuDisplaySmoke {
         precondition(restored.connectTimeoutSeconds == 12)
         precondition(restored.payloadLimit == 0)
         precondition(restored.protocolVersion == .auto)
+    }
+
+    /// Decoded `db_wifi_projection_info` gate: ready generation, connected
+    /// hotspot, ready TCP, valid non-self address and a matching local subnet.
+    private static func wifiProjectionGate() {
+        let locals = ["192.168.1.20"]
+        let ready = NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50",
+                                          hotspotState: .connected,
+                                          tcpReady: true)
+        precondition(NiuWiFiProjectionGate.validate(info: ready,
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .usable(server: "192.168.1.50"))
+        precondition(NiuWiFiProjectionGate.validate(info: ready,
+                                                    providerReady: true,
+                                                    generation: 8,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.staleGeneration),
+                       "stale vehicle session must be rejected")
+        precondition(NiuWiFiProjectionGate.validate(info: NiuWiFiProjectionInfo(serverIPv4: "192.168.1.20",
+                                                                                hotspotState: .connected,
+                                                                                tcpReady: true),
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.selfAddress))
+        precondition(NiuWiFiProjectionGate.validate(info: NiuWiFiProjectionInfo(serverIPv4: "0.0.0.0",
+                                                                                hotspotState: .connected,
+                                                                                tcpReady: true),
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .joinedNetwork,
+                                                    localAddresses: locals)
+                        == .rejected(.invalidAddress(.unspecified)))
+        precondition(NiuWiFiProjectionGate.validate(info: NiuWiFiProjectionInfo(serverIPv4: "10.9.9.9",
+                                                                                hotspotState: .connected,
+                                                                                tcpReady: true),
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.foreignSubnet(local: ["192.168.1.20"], target: "10.9.9.9")))
+        precondition(NiuWiFiProjectionGate.validate(info: NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50",
+                                                                                hotspotState: .connecting,
+                                                                                tcpReady: true),
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.notConnected(.connecting)),
+                       "a connecting hotspot is not confirmed ready")
+        precondition(NiuWiFiProjectionGate.validate(info: ready,
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .instrumentWiFi,
+                                                    localAddresses: locals)
+                        == .rejected(.modeNotSupported(.instrumentWiFi)))
+        precondition(NiuWiFiProjectionGate.validate(info: ready,
+                                                    providerReady: false,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.providerNotReady))
+        precondition(NiuWiFiProjectionGate.validate(info: nil,
+                                                    providerReady: true,
+                                                    generation: 7,
+                                                    expectedGeneration: 7,
+                                                    mode: .phoneHotspot,
+                                                    localAddresses: locals)
+                        == .rejected(.missingAddress))
+    }
+
+    /// Projection status field decoding, hotspot mapping and the read-only
+    /// coordinator state machine with a local fake provider only.
+    private static func projectionSessionCoordinator() {
+        precondition(NiuHotspotState.decode(0) == .disconnected)
+        precondition(NiuHotspotState.decode(1) == .connecting)
+        precondition(NiuHotspotState.decode(2) == .failed)
+        precondition(NiuHotspotState.decode(3) == .connected)
+        precondition(NiuHotspotState.decode(4) == .unknown)
+        precondition(NiuHotspotState.decode(255) == .unknown)
+
+        // Unordered tags: hotspot first, then address, TCP and one ignored value.
+        let valid = projectionStatusField(address: [192, 168, 1, 50],
+                                          tcp: 9,
+                                          hotspot: 3,
+                                          ignored: [4])
+        guard case .success(let snapshot) = NiuProjectionStatusDecoder.decode(valid) else {
+            preconditionFailure("valid projection status must decode")
+        }
+        precondition(snapshot.serverIPv4 == "192.168.1.50")
+        precondition(snapshot.tcpStatusRaw == 9)
+        precondition(snapshot.hotspotState == .connected)
+        precondition(snapshot.ignoredFieldCount == 1)
+
+        let unordered = projectionStatusField(address: [10, 0, 0, 5],
+                                              tcp: 1,
+                                              hotspot: 3,
+                                              ignored: [5, 6],
+                                              order: [3, 6, 1, 4, 2, 5])
+        precondition((try? NiuProjectionStatusDecoder.decode(unordered).get())?.serverIPv4 == "10.0.0.5",
+                     "tag order must not matter")
+
+        let duplicate = projectionStatusField(address: [192, 168, 1, 50],
+                                              tcp: 9,
+                                              hotspot: 3,
+                                              duplicateTCP: true)
+        precondition(NiuProjectionStatusDecoder.decode(duplicate)
+                        == .failure(.duplicateTag(2)))
+
+        let unknownTag = projectionStatusField(address: [192, 168, 1, 50],
+                                               tcp: 9,
+                                               hotspot: 3,
+                                               extraTag: 7)
+        precondition(NiuProjectionStatusDecoder.decode(unknownTag)
+                        == .failure(.unknownTag(7)))
+
+        var nonzeroPadding = valid
+        nonzeroPadding[39] = 1
+        precondition(NiuProjectionStatusDecoder.decode(nonzeroPadding)
+                        == .failure(.nonzeroPadding))
+
+        let missingAddress = projectionStatusField(address: nil, tcp: 9, hotspot: 3)
+        precondition(NiuProjectionStatusDecoder.decode(missingAddress)
+                        == .failure(.missingRequiredField))
+
+        var shortField = valid
+        shortField.removeLast()
+        precondition(NiuProjectionStatusDecoder.decode(shortField)
+                        == .failure(.invalidLength(39)))
+
+        var badPrefix = valid
+        badPrefix[0] = 0x00
+        precondition(NiuProjectionStatusDecoder.decode(badPrefix)
+                        == .failure(.invalidPrefix))
+
+        let zeroAddress = projectionStatusField(address: [0, 0, 0, 0], tcp: 9, hotspot: 3)
+        precondition(NiuProjectionStatusDecoder.decode(zeroAddress)
+                        == .failure(.invalidAddress))
+
+        let coordinator = NiuProjectionSessionCoordinator()
+        precondition(coordinator.state == .missingProvider)
+        precondition(!coordinator.projectionInfoReady)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil)
+        let infoSource: NiuWiFiProjectionInfoSource = coordinator
+        precondition(infoSource.projectionConnectionGeneration == 0)
+
+        let inactive = FakeProjectionSource(generation: 0, active: false)
+        coordinator.activate(provider: inactive, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        precondition(coordinator.state == .disconnected,
+                     "a zero generation is never a session")
+
+        let source = FakeProjectionSource(generation: 7)
+        coordinator.activate(provider: source, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        precondition(coordinator.state == .waitingForNetwork)
+        precondition(coordinator.projectionConnectionGeneration == 7)
+
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 1))
+        precondition(coordinator.state == .waitingForNetwork, "connecting hotspot is not usable")
+
+        source.tcpReady = false
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForTCP)
+        precondition(!coordinator.projectionInfoReady)
+
+        source.tcpReady = true
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+        precondition(coordinator.projectionInfoReady)
+        precondition(coordinator.currentWiFiProjectionInfo()?.serverIPv4 == "192.168.1.50")
+
+        source.navigationIdle = false
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .busy)
+        precondition(!coordinator.projectionInfoReady)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil)
+
+        source.navigationIdle = true
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+
+        source.projectionSessionGeneration = 8
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .disconnected)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil,
+                     "a stale callback must drop the address")
+
+        let replacement = FakeProjectionSource(generation: 9)
+        coordinator.activate(provider: replacement, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        precondition(coordinator.projectionConnectionGeneration == 9)
+        precondition(source.statusHandler == nil, "replacement unsubscribes the old provider")
+        source.navigationIdle = true
+        source.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForNetwork,
+                     "an old provider callback is ignored after replacement")
+
+        replacement.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+
+        replacement.projectionSessionIsActive = false
+        replacement.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .disconnected)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil)
+
+        let subnetFake = FakeProjectionSource(generation: 12)
+        coordinator.activate(provider: subnetFake, mode: .phoneHotspot,
+                             localAddresses: ["10.1.2.3"])
+        subnetFake.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForNetwork,
+                     "foreign subnet must not become usable")
+
+        let selfFake = FakeProjectionSource(generation: 14)
+        coordinator.activate(provider: selfFake, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.50"])
+        selfFake.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForNetwork,
+                     "the local address must not become the vehicle target")
+
+        let modeFake = FakeProjectionSource(generation: 16)
+        coordinator.activate(provider: modeFake, mode: .instrumentWiFi,
+                             localAddresses: ["192.168.1.20"])
+        modeFake.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForNetwork,
+                     "only hotspot/joined modes can use a projection address")
+
+        // Startup preflight: tethering must work without en0; en0 is never a
+        // hotspot fallback; prefix-aware matching is shared with the output.
+        let bridgeOnly = [NiuLocalLinkCandidate(interface: "bridge100",
+                                                address: "172.20.10.1",
+                                                prefixLength: 28)]
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
+                                               target: "172.20.10.5",
+                                               candidates: bridgeOnly).address == "172.20.10.1",
+                     "bridge100 alone must pass hotspot preflight")
+        let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
+        let bothInterfaces = bridgeOnly + en0Only
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
+                                               target: "172.20.10.5",
+                                               candidates: bothInterfaces).address == "172.20.10.1",
+                     "hotspot preflight must choose bridge100 over en0")
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
+                                               target: "172.20.10.5",
+                                               candidates: en0Only).address == nil,
+                     "en0 alone must not satisfy hotspot preflight")
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
+                                               target: "172.20.10.5",
+                                               candidates: en0Only).problem != nil)
+        let wideInterface = [NiuLocalLinkCandidate(interface: "en0",
+                                                   address: "192.168.2.10",
+                                                   prefixLength: 23)]
+        precondition(NiuLinkPreflight.evaluate(mode: .joinedNetwork,
+                                               target: "192.168.3.20",
+                                               candidates: wideInterface).address == "192.168.2.10",
+                     "a /23 interface must match its whole prefix")
+        precondition(NiuLinkPreflight.evaluate(mode: .joinedNetwork,
+                                               target: "192.168.4.20",
+                                               candidates: wideInterface).address == nil,
+                     "a /23 interface must reject a foreign target")
+        precondition(NiuLinkPreflight.evaluate(mode: .instrumentWiFi,
+                                               target: "",
+                                               candidates: bothInterfaces).address == "192.168.1.20",
+                     "legacy dashboard preflight still prefers en0")
+        precondition(NiuLinkPreflight.evaluate(mode: .wifiDirectP2P,
+                                               target: "10.0.0.5",
+                                               candidates: bothInterfaces).address == nil,
+                     "P2P preflight requires the target interface network")
+        let cellularOnly = [NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3")]
+        precondition(NiuLinkPreflight.evaluate(mode: .joinedNetwork,
+                                               target: "10.1.2.4",
+                                               candidates: cellularOnly).address == nil,
+                     "cellular must never pass preflight")
+
+        // Read-time liveness and activation binding.
+        let liveSource = FakeProjectionSource(generation: 30)
+        coordinator.activate(provider: liveSource, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        liveSource.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+        liveSource.navigationIdle = false
+        precondition(!coordinator.projectionInfoReady,
+                     "busy navigation at read time must drop readiness")
+        precondition(coordinator.state == .busy)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil)
+        liveSource.navigationIdle = true
+        liveSource.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+        liveSource.projectionSessionIsActive = false
+        precondition(!coordinator.projectionInfoReady,
+                     "an inactive provider at read time must drop readiness")
+        precondition(coordinator.state == .disconnected)
+        precondition(coordinator.currentWiFiProjectionInfo() == nil)
+        precondition(coordinator.projectionConnectionGeneration == 0)
+
+        let eager = FakeProjectionSource(generation: 40)
+        eager.emitOnSubscribe = projectionStatusField(address: [192, 168, 1, 50],
+                                                      tcp: 9,
+                                                      hotspot: 3)
+        coordinator.activate(provider: eager, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        precondition(coordinator.state == .usable(server: "192.168.1.50"),
+                     "an immediate provider update must not be overwritten by waiting")
+
+        let tokenSource = FakeProjectionSource(generation: 41)
+        coordinator.activate(provider: tokenSource, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        let oldHandler = tokenSource.statusHandler
+        precondition(oldHandler != nil)
+        coordinator.activate(provider: tokenSource, mode: .phoneHotspot,
+                             localAddresses: ["192.168.1.20"])
+        oldHandler?(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .waitingForNetwork,
+                     "a delayed callback from a prior activation must be rejected")
+        tokenSource.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+
+        // Opt-in registration keeps a strong reference and uninstall is explicit.
+        let installedSource = FakeProjectionSource(generation: 20)
+        let installed = NiuProjectionSessionCoordinator.install(provider: installedSource,
+                                                                mode: .phoneHotspot,
+                                                                localAddresses: ["192.168.1.20"])
+        precondition(NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === installed)
+        precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator === installed)
+        installed.uninstall()
+        precondition(NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil)
+        precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil)
+    }
+
+    private final class FakeProjectionSource: NiuProjectionEventSource {
+        var projectionSessionGeneration: UInt32
+        var projectionSessionIsActive: Bool
+        var navigationIdle = true
+        var tcpReady = true
+        var emitOnSubscribe: Data?
+        private(set) var statusHandler: ((Data) -> Void)?
+
+        init(generation: UInt32, active: Bool = true) {
+            projectionSessionGeneration = generation
+            projectionSessionIsActive = active
+        }
+
+        func isNavigationIdle() -> Bool { navigationIdle }
+        func isTcpReady(rawStatus: UInt8) -> Bool { tcpReady }
+
+        func setProjectionStatusHandler(_ handler: ((Data) -> Void)?) {
+            statusHandler = handler
+            if let emitOnSubscribe, let handler {
+                handler(emitOnSubscribe)
+            }
+        }
+
+        func emit(_ data: Data) {
+            statusHandler?(data)
+        }
+    }
+
+    /// Builds the 40-byte status field with zero padding.
+    private static func projectionStatusField(address: [UInt8]?,
+                                              tcp: UInt8,
+                                              hotspot: UInt8,
+                                              ignored: Set<UInt8> = [],
+                                              order: [UInt8] = [1, 2, 3],
+                                              duplicateTCP: Bool = false,
+                                              extraTag: UInt8? = nil) -> Data {
+        var data = Data([0x4E, 0x57, 0x00])
+        var emitted = Set<UInt8>()
+        func append(_ tag: UInt8) {
+            guard emitted.insert(tag).inserted else { return }
+            switch tag {
+            case 1:
+                if let address {
+                    data.append(tag)
+                    data.append(contentsOf: address)
+                }
+            case 2:
+                data.append(contentsOf: [tag, tcp])
+                if duplicateTCP { data.append(contentsOf: [tag, tcp]) }
+            case 3:
+                data.append(contentsOf: [tag, hotspot])
+            default:
+                data.append(contentsOf: [tag, 0])
+            }
+        }
+        for tag in order { append(tag) }
+        for tag in ignored.sorted() { append(tag) }
+        if let extraTag { data.append(contentsOf: [extraTag, 0]) }
+        if data.count < NiuProjectionStatusDecoder.fieldLength {
+            data.append(contentsOf: [UInt8](repeating: 0,
+                                            count: NiuProjectionStatusDecoder.fieldLength - data.count))
+        } else if data.count > NiuProjectionStatusDecoder.fieldLength {
+            data = Data(data.prefix(NiuProjectionStatusDecoder.fieldLength))
+        }
+        return data
+    }
+
+
+    /// Wi-Fi link modes: legacy default/key preserved, per-mode targets, validation,
+    /// local-interface policy (never cellular/VPN/loopback) and P2P limits.
+    private static func niuWifiLinkSettings() {
+        let suite = "CarWithin.NiuWifiLinkSmoke"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("link defaults") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let defaultLink = NiuWifiLinkSettings.load(defaults: defaults)
+        precondition(defaultLink.mode == .instrumentWiFi, "default mode must stay instrument Wi-Fi")
+        precondition(defaultLink.target(for: .instrumentWiFi) == "192.168.1.1")
+        precondition(defaultLink.validation(for: .instrumentWiFi) == .valid("192.168.1.1"))
+        precondition(defaultLink.validation(for: .phoneHotspot) == .missing)
+
+        defaults.set("192.168.1.77", forKey: NiuWifiLinkSettings.dashboardTargetKey)
+        var link = NiuWifiLinkSettings.load(defaults: defaults)
+        precondition(link.target(for: .instrumentWiFi) == "192.168.1.77")
+
+        link.setTarget("172.20.10.2", for: .phoneHotspot)
+        link.select(mode: .phoneHotspot)
+        link.saveMode(defaults: defaults)
+        link.saveTarget(for: .phoneHotspot, defaults: defaults)
+        // Switching mode must not rewrite the dashboard key.
+        precondition(defaults.string(forKey: NiuWifiLinkSettings.dashboardTargetKey) == "192.168.1.77")
+        link = NiuWifiLinkSettings.load(defaults: defaults)
+        precondition(link.mode == .phoneHotspot)
+        precondition(link.target(for: .phoneHotspot) == "172.20.10.2")
+        precondition(link.target(for: .instrumentWiFi) == "192.168.1.77")
+
+        link.setTarget("10.0.0.5", for: .joinedNetwork)
+        link.saveTarget(for: .joinedNetwork, defaults: defaults)
+        link.setTarget("10.0.0.6", for: .wifiDirectP2P)
+        link.saveTarget(for: .wifiDirectP2P, defaults: defaults)
+        link = NiuWifiLinkSettings.load(defaults: defaults)
+        precondition(link.target(for: .instrumentWiFi) == "192.168.1.77", "dashboard target untouched")
+        precondition(link.target(for: .joinedNetwork) == "10.0.0.5")
+        precondition(link.target(for: .wifiDirectP2P) == "10.0.0.6")
+
+        precondition(NiuIPv4.isValid("192.168.1.1"))
+        precondition(!NiuIPv4.isValid("192.168.1"))
+        precondition(!NiuIPv4.isValid("999.1.1.1"))
+        precondition(!NiuIPv4.isValid("0.0.0.0"))
+        precondition(!NiuIPv4.isValid("127.0.0.1"))
+        precondition(!NiuIPv4.isValid("169.254.1.1"))
+        precondition(!NiuIPv4.isValid("255.255.255.255"))
+        precondition(!NiuIPv4.isValid("224.0.0.1"))
+        precondition(!NiuIPv4.isValid("010.0.0.1"))
+        precondition(NiuIPv4.isValid("", allowEmpty: true))
+        precondition(!NiuIPv4.isValid(""))
+        precondition(NiuIPv4.sameSubnet("192.168.1.20", "192.168.1.50"))
+        precondition(!NiuIPv4.sameSubnet("192.168.2.20", "192.168.1.50"))
+        precondition(NiuIPv4.sameSubnet("10.0.0.20", "10.0.0.50", prefixLength: 16))
+        precondition(!NiuIPv4.sameSubnet("10.1.0.20", "10.0.0.50", prefixLength: 16))
+        precondition(!NiuIPv4.sameSubnet("bad", "192.168.1.50"))
+
+        var validation = NiuWifiLinkSettings()
+        validation.setTarget("300", for: .phoneHotspot)
+        precondition(validation.validation(for: .phoneHotspot) == .invalid(.malformed))
+        validation.setTarget("172.20.10.2", for: .phoneHotspot)
+        precondition(validation.validation(for: .phoneHotspot) == .valid("172.20.10.2"))
+        precondition(validation.resolvedTarget(for: .phoneHotspot, gateway: "192.168.1.1") == "172.20.10.2")
+        precondition(NiuWifiLinkSettings().resolvedTarget(for: .instrumentWiFi, gateway: "192.168.1.1") == "192.168.1.1")
+
+        let candidates = [
+            NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20"),
+            NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3"),
+            NiuLocalLinkCandidate(interface: "utun3", address: "10.8.0.2"),
+            NiuLocalLinkCandidate(interface: "bridge100", address: "172.20.10.1")
+        ]
+        precondition(NiuLocalLinkPolicy.role(forInterface: "en0") == .wifi)
+        precondition(NiuLocalLinkPolicy.role(forInterface: "bridge100") == .tethering)
+        precondition(NiuLocalLinkPolicy.role(forInterface: "pdp_ip0") == .cellular)
+        precondition(NiuLocalLinkPolicy.role(forInterface: "utun3") == .vpn)
+        precondition(NiuLocalLinkPolicy.role(forInterface: "lo0") == .loopback)
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .instrumentWiFi, target: "")
+                        == .selected(NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")))
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .phoneHotspot, target: "172.20.10.2")
+                        == .selected(NiuLocalLinkCandidate(interface: "bridge100", address: "172.20.10.1")))
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .phoneHotspot, target: "")
+                        == .missingTarget(.phoneHotspot))
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .joinedNetwork, target: "192.168.1.50")
+                        == .selected(NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")))
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .wifiDirectP2P, target: "192.168.1.50")
+                        == .selected(NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")))
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .phoneHotspot, target: "10.5.5.5")
+                        == .subnetMismatch(.phoneHotspot, target: "10.5.5.5",
+                                           local: ["172.20.10.1"]),
+                       "hotspot target must match the tethering interface network")
+        let wideCandidates = [NiuLocalLinkCandidate(interface: "en0",
+                                                     address: "10.1.2.3",
+                                                     prefixLength: 16)]
+        precondition(NiuLocalLinkPolicy.select(wideCandidates, for: .joinedNetwork, target: "10.1.9.9")
+                        == .selected(NiuLocalLinkCandidate(interface: "en0",
+                                                           address: "10.1.2.3",
+                                                           prefixLength: 16)),
+                       "joined network matches with the interface prefix length")
+        if case .subnetMismatch(let mode, let target, let local) =
+            NiuLocalLinkPolicy.select(candidates, for: .wifiDirectP2P, target: "10.9.9.9") {
+            precondition(mode == .wifiDirectP2P && target == "10.9.9.9" && local == ["192.168.1.20"])
+        } else {
+            preconditionFailure("P2P must reject a foreign subnet")
+        }
+        if case .unsupported(let mode) =
+            NiuLocalLinkPolicy.select(candidates, for: .wifiDirectP2P, target: "") {
+            precondition(mode == .wifiDirectP2P)
+        } else {
+            preconditionFailure("P2P must not invent an address")
+        }
+        precondition(NiuLocalLinkPolicy.select([NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3")],
+                                               for: .joinedNetwork, target: "10.1.2.4")
+                        == .missingLocalAddress(.joinedNetwork),
+                       "cellular must never be selected")
     }
 
     /// One local dashboard: hashed exact identity, persistence, replace/forget and version fallback.

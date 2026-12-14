@@ -6,6 +6,21 @@ import android.content.Context
  * Independent, persisted NIU Bluetooth settings. Connection changes apply to the next
  * scan/connect; image and transport values only affect the offline preview.
  */
+internal enum class NiuBleImageProfile(val title: String, val note: String) {
+    LEGACY(
+        "原有兼容",
+        "保留已有 345×255、JPEG 50/70、2048 字节最小长度和原有载荷公式。",
+    ),
+    ADAPTIVE_NAVIGATION(
+        "导航图片（自适应）",
+        "默认 345×255、居中裁剪填满；单图上限 9 KiB，首帧/单次从质量 40 起、后续 60 起，按质量二分收缩。" +
+            "任务 MTU 减 16（v1/v2）或减 20（v2.1），不强制 2048 字节。",
+    ),
+}
+
+internal fun niuBleImageProfile(raw: String?): NiuBleImageProfile =
+    NiuBleImageProfile.entries.firstOrNull { it.name == raw } ?: NiuBleImageProfile.LEGACY
+
 internal data class NiuBleSettings(
     val scanSeconds: Int = 12,
     val connectTimeoutSeconds: Int = 12,
@@ -23,6 +38,7 @@ internal data class NiuBleSettings(
     val mtu: Int = 100,
     val payloadLimit: Int = 0,
     val ackGroupSize: Int = 30,
+    val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
 ) {
     fun validationMessage(): String? =
         NiuBleField.entries.firstNotNullOfOrNull { field ->
@@ -44,11 +60,23 @@ internal data class NiuBleSettings(
         if (protocolVersion != 0) protocolVersion
         else detectedVersion ?: NiuBleExampleProtocolVersion
 
+    /** Protocol budget for this profile: legacy keeps the old formula; iOS uses the task MTU. */
+    fun payloadBudgetFor(mtuSize: Int, version: Int): Int =
+        if (imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
+            niuBleTaskPayloadBudget(mtuSize, version)
+        } else {
+            niuBlePayloadBudget(mtuSize, version)
+        }
+
     /** Manual payload limit is never rewritten; effective budget is the smaller value. */
     fun effectivePayloadBudget(detectedVersion: Int?): Int {
-        val calculated = niuBlePayloadBudget(mtu, effectiveProtocolVersion(detectedVersion))
+        val calculated = payloadBudgetFor(mtu, effectiveProtocolVersion(detectedVersion))
         return if (payloadLimit > 0) minOf(payloadLimit, calculated) else calculated
     }
+
+    /** The adaptive navigation profile never enforces the legacy 2048-byte minimum. */
+    fun effectiveMinImageBytes(): Int =
+        if (imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) 0 else minImageBytes
 
     fun imageSummary(
         jpeg: ByteArray,
@@ -62,9 +90,10 @@ internal data class NiuBleSettings(
         protocolVersion = niuBlePreviewVersion(this, detectedVersion, localProfileVersion).version,
         width = imageWidth,
         height = imageHeight,
-        minBytes = minImageBytes,
+        minBytes = effectiveMinImageBytes(),
         manualPayloadLimit = payloadLimit,
         ackGroupSize = ackGroupSize,
+        imageProfile = imageProfile,
     )
 
     fun intervalMillis(speedKmh: Double?): Long =
@@ -175,8 +204,13 @@ internal object NiuBleSettingsCodec {
     fun encode(settings: NiuBleSettings): Map<String, Int> =
         NiuBleField.entries.associate { it.key to it.read(settings) }
 
-    fun decode(values: Map<String, Int?>): NiuBleSettings {
-        var settings = NiuBleSettings()
+    fun encodeProfile(settings: NiuBleSettings): String = settings.imageProfile.name
+
+    fun decode(
+        values: Map<String, Int?>,
+        imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
+    ): NiuBleSettings {
+        var settings = NiuBleSettings(imageProfile = imageProfile)
         for (field in NiuBleField.entries) {
             val stored = values[field.key]
             val value = stored?.takeIf(field::accepts) ?: field.defaultValue
@@ -188,6 +222,7 @@ internal object NiuBleSettingsCodec {
 
 internal object NiuBleSettingsStore {
     private const val PREFERENCES = "niu_ble_settings"
+    private const val PROFILE_KEY = "image_profile"
 
     fun load(context: Context): NiuBleSettings {
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -200,7 +235,10 @@ internal object NiuBleSettingsStore {
                 }
             }.getOrNull()
         }
-        return NiuBleSettingsCodec.decode(values)
+        val profile = niuBleImageProfile(
+            runCatching { preferences.getString(PROFILE_KEY, null) }.getOrNull(),
+        )
+        return NiuBleSettingsCodec.decode(values, profile)
     }
 
     fun save(context: Context, settings: NiuBleSettings) {
@@ -208,6 +246,7 @@ internal object NiuBleSettingsStore {
         val safe = settings.sanitized()
         val editor = preferences.edit()
         for (field in NiuBleField.entries) editor.putInt(field.key, field.read(safe))
+        editor.putString(PROFILE_KEY, NiuBleSettingsCodec.encodeProfile(safe))
         editor.apply()
     }
 }

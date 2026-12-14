@@ -57,6 +57,10 @@ struct ReceiverConfiguration {
     var tailingSevenAddress: String?
     /// 小牛 NX 风速 Pro 5 寸：TCP 11119；空串表示连接当前网段网关（通常 192.168.1.1）。
     var niuAddress: String?
+    /// 保存的小牛投屏连接方式；默认保持原有「仪表 Wi-Fi」流程。
+    var niuLinkMode: NiuWifiLinkMode = .instrumentWiFi
+    /// 所选连接方式自己的目标 IPv4；为空时由 NiuOutput 明确提示，不会回退。
+    var niuLinkTarget: String?
     var zxmotoAddress: String?
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
@@ -174,6 +178,39 @@ struct ReceiverConfiguration {
         return result
     }
 
+    /// 每个已启用、非回环接口的 IPv4、接口名与前缀长度；由调用方按连接方式决定能否使用。
+    /// 仅供本机地址选择，不做扫描、不联网。
+    static func localIPv4Interfaces() -> [(name: String, address: String, prefixLength: Int)] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return [] }
+        defer { freeifaddrs(first) }
+        var result: [(name: String, address: String, prefixLength: Int)] = []
+        var current = first
+        while let entry = current {
+            defer { current = entry.pointee.ifa_next }
+            let name = String(cString: entry.pointee.ifa_name)
+            guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
+                  entry.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host,
+                           socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let value = String(cString: host)
+                if value.hasPrefix("0.") || value.hasPrefix("169.254.") { continue }
+                var prefixLength = 24
+                if let mask = entry.pointee.ifa_netmask,
+                   mask.pointee.sa_family == UInt8(AF_INET) {
+                    let bits = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                        UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+                    }.nonzeroBitCount
+                    if (8...30).contains(bits) { prefixLength = bits }
+                }
+                result.append((name: name, address: value, prefixLength: prefixLength))
+            }
+        }
+        return result
+    }
+
     static func persistentDeviceID() -> String {
         if let existing = UserDefaults.standard.string(forKey: "receiverDeviceID") { return existing }
         var random = [UInt8](repeating: 0, count: 6)
@@ -203,6 +240,18 @@ struct ReceiverConfiguration {
             var parsedCarLife = in_addr()
             guard inet_pton(AF_INET, carLifeAddress, &parsedCarLife) == 1 else {
                 throw ConfigurationError(CWL("CarLife 车机 IP 地址无效，请填写 IPv4 地址或留空。"))
+            }
+        }
+        // Only the selected NIU link mode's target is validated here; a saved
+        // dashboard address is not checked while another mode is active.
+        if let niuTarget = niuLinkTarget {
+            let trimmed = niuTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if niuLinkMode.requiresExplicitTarget {
+                    throw ConfigurationError(CWL("请填写所选连接方式下的仪表 IPv4 地址。"))
+                }
+            } else if !NiuIPv4.isValid(trimmed) || trimmed == address {
+                throw ConfigurationError(CWL("仪表 IPv4 地址无效，请检查所选连接方式。"))
             }
         }
         if let zeehoAddress, !zeehoAutomaticAddress {

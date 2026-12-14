@@ -35,19 +35,36 @@ import VideoToolbox
 /// 1. 静止画面去重，不再按固定帧率重复编码/发送同一张图（按关键帧间隔补关键帧）；
 /// 2. 解码队列积压时整条解码链复位并等待 IDR，避免丢帧后参考帧错位造成的花屏；
 /// 3. 帧率、分辨率、码率、关键帧、SPS 声明和校验可在输出设置里独立调整。
+/// 启动前检查保存的连接方式与仪表地址；只给出提示，不猜测设备、不回退到其他方式。
+enum NiuWifiLinkStartup {
+    static func targetProblem(mode: NiuWifiLinkMode, target: String) -> String? {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return mode.requiresExplicitTarget
+                ? NiuLocalAddressSelection.missingTarget(mode).message
+                : nil
+        }
+        if let issue = NiuIPv4.issue(trimmed, allowEmpty: false) {
+            return NiuLocalAddressSelection.invalidTarget(mode, issue).message
+        }
+        return nil
+    }
+}
+
 final class NiuOutput: @unchecked Sendable {
     /// 解码队列上限；超过后丢弃到下一个关键帧并重连解码器，保证不破坏参考链。
     static let maximumQueuedFrames = 10
-
     private let queue = DispatchQueue(label: "CarWithin.niu", qos: .userInitiated)
     private var session: Session?
 
     deinit { stop() }
 
-    func start(localAddress: String, targetAddress: String, onState: @escaping (String) -> Void,
+    func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
+               onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
+                           linkMode: linkMode,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            requestKeyframe: requestKeyframe)
         session = next
@@ -81,6 +98,8 @@ final class NiuOutput: @unchecked Sendable {
         let queue: DispatchQueue
         let localAddress: String
         let targetAddress: String
+        /// 保存的连接方式；每次重连都按它重新选择本机地址，不会回退到其他方式。
+        let linkMode: NiuWifiLinkMode
         let settings: NiuVideoSettings
         let onState: (String) -> Void
         let onLog: (String) -> Void
@@ -137,11 +156,13 @@ final class NiuOutput: @unchecked Sendable {
         private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String,
+             linkMode: NiuWifiLinkMode,
              settings: NiuVideoSettings, onState: @escaping (String) -> Void,
              onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
+            self.linkMode = linkMode
             self.settings = settings
             self.onState = onState
             self.onLog = onLog
@@ -149,20 +170,30 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         func start() {
+            // 缺少或非法仪表地址时直接给出可执行提示，不启动连接、不猜测设备。
+            if let problem = NiuWifiLinkStartup.targetProblem(mode: linkMode, target: targetAddress) {
+                report(problem)
+                onLog("小牛投屏：\(problem)")
+                return
+            }
             report("正在连接小牛仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var lastProblem: String?
                 while active {
-                    // Wi-Fi 可能在启动过程中切换/重新拿地址，每次重试都取当前 en0 地址。
-                    guard let local = currentLocalAddress() else {
-                        let message = "请先加入仪表 Wi-Fi（未获得 IPv4 地址）"
+                    // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
+                    // 蜂窝 / VPN / 回环地址永远不会被选中。
+                    let local: String
+                    switch resolveLocalAddress() {
+                    case .address(let address):
+                        local = address
+                    case .failure(let message):
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)"); lastProblem = message }
                         if active { Thread.sleep(forTimeInterval: 1.5) }
                         continue
                     }
                     guard sameSubnet(local, targetAddress) else {
-                        let message = "当前 Wi-Fi（\(local)）不在仪表网段，请连接小牛仪表热点或同一局域网"
+                        let message = mismatchMessage(local: local)
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)；仪表 \(targetAddress):\(NiuProtocol.port)"); lastProblem = message }
                         if active { Thread.sleep(forTimeInterval: 2) }
@@ -219,21 +250,56 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        /// 优先使用当前 Wi-Fi 地址；只有配置过的地址仍可用时才回退到它。
-        private func currentLocalAddress() -> String? {
-            if let live = ReceiverConfiguration.wifiIPv4Address(), ReceiverConfiguration.isBindable(live) {
-                return live
-            }
-            return ReceiverConfiguration.isBindable(localAddress) ? localAddress : nil
+        /// 按保存的连接方式取本机地址；Wi-Fi、系统暴露的热点接口之外一律不用。
+        private enum LocalAddressResolution {
+            case address(String)
+            case failure(String)
         }
 
-        /// 192.168.x 网段不同就一定是连错 Wi-Fi；其他地址（自定义路由）交给 TCP 自己判断。
+        private func resolveLocalAddress() -> LocalAddressResolution {
+            let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
+                NiuLocalLinkCandidate(interface: $0.name,
+                                      address: $0.address,
+                                      prefixLength: $0.prefixLength)
+            }
+            let selection = NiuLocalLinkPolicy.select(candidates, for: linkMode, target: targetAddress)
+            if let address = selection.address {
+                if ReceiverConfiguration.isBindable(address) { return .address(address) }
+                return .failure(CWL("本机地址 {1} 当前不可用（网络正在切换），请稍后重试。", [address]))
+            }
+            // 原有仪表 Wi-Fi 模式保留旧回退：配置过且仍可用的地址。
+            if linkMode == .instrumentWiFi, ReceiverConfiguration.isBindable(localAddress) {
+                return .address(localAddress)
+            }
+            return .failure(selection.message)
+        }
+
+        /// 原有模式只对 192.168.x 做网段检查；其他方式已在选择本机接口时按实际前缀匹配。
         private func sameSubnet(_ local: String, _ target: String) -> Bool {
+            guard linkMode == .instrumentWiFi else { return true }
             let localParts = local.split(separator: ".")
             let targetParts = target.split(separator: ".")
             guard local.hasPrefix("192.168."), target.hasPrefix("192.168."),
                   localParts.count == 4, targetParts.count == 4 else { return true }
             return localParts[0] == targetParts[0] && localParts[1] == targetParts[1] && localParts[2] == targetParts[2]
+        }
+
+        private func mismatchMessage(local: String) -> String {
+            if linkMode == .wifiDirectP2P {
+                return NiuLocalAddressSelection.subnetMismatch(linkMode, target: targetAddress,
+                                                               local: [local]).message
+            }
+            switch linkMode {
+            case .phoneHotspot:
+                return CWL("手机热点（{1}）与仪表 {2} 不在同一网段；请确认仪表已加入手机热点。", [local, targetAddress])
+            case .joinedNetwork:
+                return CWL("已配置网络（{1}）与仪表 {2} 不在同一网段；请确认 iPhone 已加入该网络。", [local, targetAddress])
+            case .instrumentWiFi:
+                return CWL("当前 Wi-Fi（{1}）不在仪表网段，请连接小牛仪表热点或同一局域网。", [local])
+            case .wifiDirectP2P:
+                return NiuLocalAddressSelection.subnetMismatch(linkMode, target: targetAddress,
+                                                               local: [local]).message
+            }
         }
 
         private var active: Bool { lock.withLock { !cancelled } }

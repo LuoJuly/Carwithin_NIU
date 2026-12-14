@@ -25,12 +25,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -51,8 +53,12 @@ internal fun NiuSettingsDialog(
     var widthText by remember(model) { mutableStateOf(initial.width.toString()) }
     var heightText by remember(model) { mutableStateOf(initial.height.toString()) }
     var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
+    var hotspotText by remember(model) { mutableStateOf(initial.hotspotIpOverride) }
+    var configuredText by remember(model) { mutableStateOf(initial.configuredIpOverride) }
+    val addressStatus by service.niuVehicleAddressStatus.collectAsState()
     var resetArea by remember(model) { mutableStateOf(false) }
     var error by remember(model) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     var fpsExpanded by remember { mutableStateOf(false) }
     var bitrateExpanded by remember { mutableStateOf(false) }
     var qualityExpanded by remember { mutableStateOf(false) }
@@ -77,6 +83,8 @@ internal fun NiuSettingsDialog(
         width = parsedWidth ?: draft.width,
         height = parsedHeight ?: draft.height,
         ipOverride = ipText.trim(),
+        hotspotIpOverride = hotspotText.trim(),
+        configuredIpOverride = configuredText.trim(),
     )
     val validation = sizeProblem ?: preview.validationMessage(model)
     val timestampOffsetFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP
@@ -439,21 +447,143 @@ internal fun NiuSettingsDialog(
                 }
 
                 NiuSectionTitle("仪表网络")
-                OutlinedTextField(
-                    value = ipText,
-                    onValueChange = { value ->
-                        ipText = value.filter { it.isDigit() || it == '.' }.take(15)
-                        touched()
-                    },
-                    label = { Text("仪表 IPv4（留空使用当前网关）") },
-                    placeholder = { Text("例如 192.168.1.1") },
-                    singleLine = true,
-                    enabled = !locked,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("要求本机 Wi-Fi 为单播地址，仪表 IP 与本机同网段；拒绝 0.0.0.0、回环、组播和广播地址。不做 DNS。",
+                NiuConnectionMode.entries.forEach { mode ->
+                    NiuChoiceRow(
+                        title = mode.title,
+                        subtitle = mode.summary,
+                        selected = draft.connectionMode == mode,
+                        enabled = !locked,
+                        onClick = {
+                            draft = draft.copy(connectionMode = mode)
+                            touched()
+                        },
+                    )
+                }
+                when (draft.connectionMode) {
+                    NiuConnectionMode.DASHBOARD_WIFI -> OutlinedTextField(
+                        value = ipText,
+                        onValueChange = { value ->
+                            ipText = value.filter { it.isDigit() || it == '.' }.take(15)
+                            touched()
+                        },
+                        label = { Text("仪表 Wi-Fi 目标 IPv4（留空使用当前网关）") },
+                        placeholder = { Text("例如 192.168.1.1") },
+                        singleLine = true,
+                        enabled = !locked,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    NiuConnectionMode.PHONE_HOTSPOT -> {
+                        OutlinedTextField(
+                            value = hotspotText,
+                            onValueChange = { value ->
+                                hotspotText = value.filter { it.isDigit() || it == '.' }.take(15)
+                                touched()
+                            },
+                            label = { Text("手机热点中的仪表 IPv4（必填）") },
+                            placeholder = { Text("例如 192.168.43.2") },
+                            singleLine = true,
+                            enabled = !locked,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent("android.settings.TETHER_SETTINGS"),
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS),
+                                    )
+                                }
+                            }
+                        }) { Text("打开系统个人热点设置") }
+                        Text("请先用官方 App 连接并配置仪表；本应用只连接，不向车辆下发热点名称或密码。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    NiuConnectionMode.CONFIGURED_NETWORK -> OutlinedTextField(
+                        value = configuredText,
+                        onValueChange = { value ->
+                            configuredText = value.filter { it.isDigit() || it == '.' }.take(15)
+                            touched()
+                        },
+                        label = { Text("已连接网络中的仪表 IPv4（必填）") },
+                        placeholder = { Text("例如 192.168.1.23") },
+                        singleLine = true,
+                        enabled = !locked,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    NiuConnectionMode.WIFI_DIRECT_P2P -> Text(
+                        "P2P 模式不使用手动 IPv4：请在“连接设置”扫描并选择自己的仪表，系统 P2P 组主地址会作为目标。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text("三种手动目标分别保存，切换模式不会覆盖其他模式；目标需与本机对应接口同网段。拒绝 0.0.0.0、回环、组播、广播和本机地址。不做 DNS。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ||
+                    draft.connectionMode == NiuConnectionMode.CONFIGURED_NETWORK
+                ) {
+                    val draftManual = when (draft.connectionMode) {
+                        NiuConnectionMode.PHONE_HOTSPOT -> hotspotText.trim()
+                        NiuConnectionMode.CONFIGURED_NETWORK -> configuredText.trim()
+                        else -> ""
+                    }
+                    OutlinedButton(
+                        onClick = { service.requestNiuVehicleAddressForUi() },
+                        enabled = !locked &&
+                            !addressStatus.busy &&
+                            draft.connectionMode == initial.connectionMode &&
+                            draftManual.isEmpty(),
+                    ) { Text(if (addressStatus.busy) "正在读取…" else "从车辆读取地址") }
+                    if (draft.connectionMode != initial.connectionMode) {
+                        Text("请先保存连接方式，再读取车辆地址。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                    } else if (draftManual.isNotEmpty()) {
+                        Text("手动 IPv4 优先；清除手动值并保存后才从车辆读取。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(
+                        "读取的是车辆已解码的投影信息（TCP IPv4、热点状态、TCP 就绪）；需要项目注入已就绪的车辆蓝牙会话。" +
+                            "手动 IPv4 优先，读取到的地址只在本次运行使用、不写入偏好，也不会静默改用网关。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        addressStatus.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (addressStatus.busy) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                NiuSectionTitle("魔术轮（实验）")
+                NiuSwitchRow(
+                    "启用旋转缩放",
+                    "默认关闭；仅处理 DB_PNG_V3/V4 解码后的旋转命令 1 缩小 / 2 放大，忽略按压与长按。",
+                    checked = draft.wheelZoomEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(wheelZoomEnabled = it)
+                    touched()
+                }
+                NiuSwitchRow(
+                    "反转放大与缩小",
+                    "只交换旋转方向；仍不注入系统手势，也不控制第三方地图。",
+                    checked = draft.wheelInvert,
+                    enabled = !locked && draft.wheelZoomEnabled,
+                ) {
+                    draft = draft.copy(wheelInvert = it)
+                    touched()
+                }
+                Text("Android 为镜像输出，缩放只作用于本机发往小牛仪表的画面；停止投屏即恢复 1×。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
                 Text("传输：TCP 11119 · 4096 字节分片 · ${
                     when {
                         timestampOffsetFormat -> "时间戳＋字节偏移（无校验字段）"

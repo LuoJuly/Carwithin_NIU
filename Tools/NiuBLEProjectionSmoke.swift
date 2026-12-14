@@ -193,6 +193,19 @@ struct NiuBLEProjectionSmoke {
             }
         }
 
+        func expectNavigationError(_ name: String,
+                                   _ expected: NiuNavigationAssemblyError,
+                                   _ body: () throws -> Void) {
+            do {
+                try body()
+                check(false, "\(name): expected \(expected)")
+            } catch let error as NiuNavigationAssemblyError {
+                check(error == expected, "\(name): got \(error), expected \(expected)")
+            } catch {
+                check(false, "\(name): unexpected non-navigation error \(error)")
+            }
+        }
+
         func hex(_ data: Data) -> String {
             return data.map { String(format: "%02X", $0) }.joined(separator: " ")
         }
@@ -1182,6 +1195,348 @@ struct NiuBLEProjectionSmoke {
               "diagnostic log clears entries and totals")
         check(diagnosticLog.elapsed(at: logStart.addingTimeInterval(12)) == 2,
               "diagnostic log restarts elapsed time after clear")
+
+        // MARK: Magic wheel typed rotation routing
+
+        let wheelSuite = "CarWithin.NiuWheelSmoke"
+        if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
+            wheelDefaults.removePersistentDomain(forName: wheelSuite)
+            NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
+            check(NiuWheelSettings.load(defaults: wheelDefaults, output: 63).enabled == false,
+                  "magic wheel is off by default")
+            NiuWheelSettings(enabled: true, invert: true).save(defaults: wheelDefaults, output: 63)
+            let storedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
+            check(storedWheel.enabled && storedWheel.invert,
+                  "wheel enable/invert persist per output")
+            check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
+                  "wheel settings are per output")
+            check(NiuWheelSettings.upActionTitle(inverted: false) != NiuWheelSettings.upActionTitle(inverted: true),
+                  "custom up label reflects invert")
+            wheelDefaults.removePersistentDomain(forName: wheelSuite)
+        } else {
+            check(false, "wheel defaults suite")
+        }
+
+        let wheel = NiuWheelRouter(settings: NiuWheelSettings(enabled: true))
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) == .noBusinessSession,
+              "wheel distinguishes a missing business session")
+        wheel.bindBusinessSession()
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV4, appCommand: 2))
+                == .rotated(direction: .next, source: .vehicle),
+              "db_app_cmd 2 rotates up (zoom in)")
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 1))
+                == .rotated(direction: .previous, source: .vehicle),
+              "db_app_cmd 1 rotates down (zoom out)")
+        for ignored in [0, 3, 4, 5, 255, -1] {
+            check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: ignored))
+                    == .ignoredNonRotation,
+                  "wheel ignores non-rotation value \(ignored)")
+        }
+        wheel.update(settings: NiuWheelSettings(enabled: true, invert: true))
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2))
+                == .rotated(direction: .previous, source: .vehicle),
+              "invert swaps the zoom-in direction")
+        check(wheel.handleLocalTest(.next) == .rotated(direction: .previous, source: .localTest),
+              "local wheel test uses the same inverted mapping")
+        wheel.update(settings: NiuWheelSettings(enabled: false, invert: true))
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) == .disabled,
+              "disabled magic wheel ignores rotation")
+        wheel.unbindBusinessSession()
+        wheel.update(settings: NiuWheelSettings(enabled: true, invert: false))
+        check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 1)) == .noBusinessSession,
+              "unbound wheel keeps rejecting rotations")
+        check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
+        check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
+
+        // MARK: Adaptive navigation image profile
+
+        let imageProfile = NiuAdaptiveNavigationImageProfile()
+        check(imageProfile.width == 345 && imageProfile.height == 255
+                && imageProfile.centerCrop && imageProfile.chunkGroupSize == 30
+                && imageProfile.maximumFileBytes == NiuAdaptiveNavigationImageProfile.maximumImageBytes,
+              "adaptive navigation image profile defaults")
+        check(NiuAdaptiveNavigationImageProfile.maximumImageBytes == 9 * 1024,
+              "adaptive navigation image cap is 9 KiB")
+        check(NiuAdaptiveNavigationImageProfile.firstImageQuality == 0.40
+                && NiuAdaptiveNavigationImageProfile.subsequentImageQuality == 0.60,
+              "adaptive navigation image quality starts")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 10) == 231,
+              "task MTU 247 v10 -> 231 usable bytes")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 20) == 231,
+              "task MTU 247 v20 -> 231 usable bytes")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 21) == 227,
+              "task MTU 247 v2.1 -> 227 usable bytes")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 21, userLimit: 100) == 100,
+              "user payload limit caps the task budget")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 20, protocolVersion: 21) == nil,
+              "nonpositive usable bytes are rejected")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 20, userLimit: -1) == nil,
+              "negative user limit is rejected")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 30) == nil,
+              "unsupported protocol is rejected")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 21) == 497,
+              "frame cap still applies")
+        check(imageProfile.acknowledgementGroupCount(chunkCount: 61) == 3,
+              "grouping is 30 chunks plus the last partial group")
+        check(imageProfile.acknowledgementGroupCount(chunkCount: 30) == 1
+                && imageProfile.acknowledgementGroupCount(chunkCount: 31) == 2,
+              "group boundary checks")
+        check(imageProfile.chunkCount(byteLength: 5000, mtuSize: 247, protocolVersion: 21) == 23,
+              "profile chunk count uses the 227-byte payload")
+        check((try? imageProfile.configuration(mtuSize: 247, protocolVersion: 21))?.explicitPayloadBudget == 227,
+              "profile configuration passes the exact budget once")
+        do {
+            _ = try imageProfile.configuration(mtuSize: 10, protocolVersion: 21)
+            check(false, "profile configuration rejects a nonpositive budget")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .invalidTransport, "profile configuration rejects a nonpositive budget")
+        } catch {
+            check(false, "profile configuration unexpected error")
+        }
+
+        let profileSuite = "CarWithin.NiuImageProfileSmoke"
+        if let profileDefaults = UserDefaults(suiteName: profileSuite) {
+            profileDefaults.removePersistentDomain(forName: profileSuite)
+            var customizedProfile = imageProfile
+            customizedProfile.userPayloadLimit = 120
+            customizedProfile.chunkGroupSize = 12
+            customizedProfile.save(defaults: profileDefaults)
+            check(NiuAdaptiveNavigationImageProfile.load(defaults: profileDefaults) == customizedProfile,
+                  "image profile persists")
+            profileDefaults.removePersistentDomain(forName: profileSuite)
+        } else {
+            check(false, "image profile defaults suite")
+        }
+
+        // MARK: Deterministic adaptive JPEG quality search (injected encoder)
+
+        let immediate = NiuAdaptiveNavigationJPEG.encode(maximumBytes: 9 * 1024,
+                                                         initialQuality: 0.40) { quality in
+            Data(repeating: 0x11, count: Int((quality * 20_000).rounded()))
+        }
+        if case .encoded(let data, let quality, let iterations) = immediate {
+            check(data.count <= 9 * 1024 && abs(quality - 0.40) < 0.0001 && iterations == 1,
+                  "adaptive JPEG keeps the initial quality when it fits")
+        } else {
+            check(false, "adaptive JPEG keeps the initial quality when it fits")
+        }
+
+        let searched = NiuAdaptiveNavigationJPEG.encode(maximumBytes: 9 * 1024,
+                                                        initialQuality: 0.60) { quality in
+            Data(repeating: 0x22, count: Int((quality * 30_000).rounded()))
+        }
+        if case .encoded(let data, let quality, let iterations) = searched {
+            check(data.count <= 9 * 1024,
+                  "adaptive JPEG never returns an oversized result")
+            check(quality > 0.01 && quality < 0.60,
+                  "adaptive JPEG shrinks below the starting quality")
+            check(abs(quality - (9.0 * 1024.0 / 30_000.0)) < 0.03,
+                  "adaptive JPEG retains the highest fitting quality")
+            check(iterations <= NiuAdaptiveNavigationImageProfile.maximumQualityIterations,
+                  "adaptive JPEG search respects the iteration cap")
+        } else {
+            check(false, "adaptive JPEG search succeeds within the cap")
+        }
+
+        let fallback = NiuAdaptiveNavigationJPEG.encode(maximumBytes: 300,
+                                                        initialQuality: 0.60) { quality in
+            Data(repeating: 0x33, count: Int((quality * 30_000).rounded()))
+        }
+        if case .encoded(let data, let quality, _) = fallback {
+            check(data.count <= 300 && abs(quality - 0.01) < 1e-9,
+                  "adaptive JPEG uses the minimum-quality final fallback")
+        } else {
+            check(false, "adaptive JPEG uses the minimum-quality final fallback")
+        }
+
+        let impossible = NiuAdaptiveNavigationJPEG.encode(maximumBytes: 50,
+                                                          initialQuality: 0.40) { quality in
+            Data(repeating: 0x44, count: Int((quality * 30_000).rounded()) + 100)
+        }
+        if case .failed(let iterations, let lastBytes) = impossible {
+            check(iterations <= NiuAdaptiveNavigationImageProfile.maximumQualityIterations + 1,
+                  "adaptive JPEG failure respects the iteration cap plus fallback")
+            check(lastBytes > 50, "adaptive JPEG failure reports the oversized attempt")
+        } else {
+            check(false, "adaptive JPEG fails explicitly when even 0.01 is too large")
+        }
+
+        let nilEncoder = NiuAdaptiveNavigationJPEG.encode(maximumBytes: 9 * 1024,
+                                                          initialQuality: 0.40) { _ in nil }
+        if case .failed = nilEncoder {
+            check(true, "adaptive JPEG fails explicitly when the encoder returns nil")
+        } else {
+            check(false, "adaptive JPEG fails explicitly when the encoder returns nil")
+        }
+
+        // MARK: Injected mock integration (image + wheel, no vehicle)
+
+        let integrationPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let integration = NiuBLEAuthorizedIntegration(
+            wheelRouter: NiuWheelRouter(settings: NiuWheelSettings(enabled: true)),
+            transportProvider: { integrationPeer }
+        )
+        check(integration.imageReadiness(imageProfile) == .ready(usableBytes: 227),
+              "mock integration readiness uses the task MTU")
+        integration.setBusinessSessionBound(true)
+        check(integration.handleDecodedWheelCommand(source: .dbPngV3, appCommand: 2)
+                == .rotated(direction: .next, source: .vehicle),
+              "mock integration routes a decoded wheel command")
+        integration.setBusinessSessionBound(false)
+        check(integration.handleDecodedWheelCommand(source: .dbPngV3, appCommand: 2)
+                == .noBusinessSession,
+              "mock integration gates the wheel on the business session")
+
+        let preparedJPEG = Data([0xFF, 0xD8]) + Data(repeating: 0x22, count: 5000) + Data([0xFF, 0xD9])
+        let preparedImage = NiuBLEPreparedNavigationImage(jpegData: preparedJPEG,
+                                                          width: 345,
+                                                          height: 255)
+        check(preparedImage.isValid, "prepared image validates SOI/EOI and bounds")
+        try! integration.sendImage(preparedImage,
+                                   profile: imageProfile,
+                                   acknowledgementTimeout: 1,
+                                   now: 0)
+        var integrationNow: TimeInterval = 1
+        var integrationSteps = 0
+        while integration.isTransferActive, integrationSteps < 200 {
+            if let ack = integrationPeer.acknowledgements.first {
+                integrationPeer.acknowledgements.removeFirst()
+                try! integration.receive(ack, now: integrationNow)
+            } else {
+                integrationNow += 1
+                _ = integration.tick(now: integrationNow)
+            }
+            integrationSteps += 1
+        }
+        check(integration.lastResult?.completed == true,
+              "mock integration completes the image transfer")
+        check(integration.lastResult?.payloadBudget == 227,
+              "mock integration uses the 227-byte payload")
+        check(integration.lastResult?.chunkCount == 23,
+              "mock integration reports 23 chunks")
+        check(integrationPeer.protocolViolation == nil,
+              "mock integration keeps the sender contract")
+
+        let staleAckPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let staleIntegration = NiuBLEAuthorizedIntegration(transportProvider: { staleAckPeer })
+        try! staleIntegration.sendImage(preparedImage, profile: imageProfile, now: 0)
+        do {
+            try staleIntegration.receive(NiuBLEProjectionAcknowledgement(
+                sessionToken: staleAckPeer.sessionToken &+ 1,
+                confirmedThroughIndex: 0), now: 1)
+            check(false, "mock integration rejects a stale session acknowledgement")
+        } catch let error as NiuBLEIntegrationError {
+            check(error == .rejectedAcknowledgement,
+                  "mock integration rejects a stale session acknowledgement")
+        } catch {
+            check(false, "integration stale ack unexpected error")
+        }
+        staleIntegration.stop()
+        check(staleIntegration.lastResult?.cancelled == true, "mock integration stop cancels")
+        check(!staleIntegration.isTransferActive, "mock integration stop clears the active transfer")
+
+        let noProviderIntegration = NiuBLEAuthorizedIntegration()
+        check(noProviderIntegration.imageReadiness(imageProfile) == .noAuthorizedSession,
+              "mock integration reports the missing authorized session")
+        do {
+            try noProviderIntegration.sendImage(preparedImage, profile: imageProfile, now: 0)
+            check(false, "mock integration refuses an image without a session")
+        } catch let error as NiuBLEIntegrationError {
+            check(error == .notReady(.noAuthorizedSession),
+                  "mock integration refuses an image without a session")
+        } catch {
+            check(false, "integration no-session unexpected error")
+        }
+
+        // MARK: Navigation field assembly (families, 2/6 fields, unicode)
+
+        let navigationStep = NiuNavigationStep(maneuverCode: 2,
+                                               remainingMetres: 300,
+                                               tripProgressPercent: 42,
+                                               remainingDecametres: 1250,
+                                               etaHour: 14,
+                                               etaMinute: 5,
+                                               nextRoad: "人民大道")
+        let compactV3 = try! NiuNavigationAssembler.assemble(step: navigationStep,
+                                                             family: .dbPngV3,
+                                                             capability: .compact)
+        check(compactV3.fields.count == 2,
+              "compact navigation sends exactly two fields")
+        check(compactV3.fields["db_navigation_text_turn_information"] == "2"
+                && compactV3.fields["db_navigation_distance"] == "300",
+              "compact V3 field keys and values")
+        check(compactV3.fields["db_navigation_name"] == nil,
+              "compact navigation omits the road name")
+
+        let fullK = try! NiuNavigationAssembler.assemble(step: navigationStep,
+                                                         family: .dbKPngV3,
+                                                         capability: .full)
+        check(fullK.fields.count == 6, "full navigation sends six fields")
+        check(fullK.fields["db_k_navigation_text_turn_information"] == "2")
+        check(fullK.fields["db_k_navigation_distance"] == "300")
+        check(fullK.fields["db_navigation_rate"] == "42", "K keeps the V3 rate key")
+        check(fullK.fields["db_k_navigation_remain_mileage"] == "1250")
+        check(fullK.fields["db_k_navigation_remain_min"] == String(14 << 8 | 5),
+              "ETA packs hour<<8|minute")
+        check(fullK.fields["db_navigation_name"] == "人民大道", "K keeps the V3 name key")
+
+        let fullV4 = try! NiuNavigationAssembler.assemble(step: navigationStep,
+                                                          family: .ecuPngV4,
+                                                          capability: .full)
+        check(fullV4.fields["ecu_db_navigation_text_turn_information"] == "2")
+        check(fullV4.fields["ecu_db_navigation_distance"] == "300")
+        check(fullV4.fields["ecu_db_navigation_rate"] == "42")
+        check(fullV4.fields["ecu_db_navigation_remain_mileage"] == "1250")
+        check(fullV4.fields["ecu_db_navigation_remain_min"] == String(14 << 8 | 5))
+        check(fullV4.fields["db_navigation_name"] == "人民大道", "V4 keeps the unprefixed name key")
+
+        let longRoad = String(repeating: "路", count: 20)
+        let truncatedRoad = NiuNavigationAssembler.truncatedRoad(longRoad)
+        check(truncatedRoad.utf8.count == 30 && truncatedRoad.utf8.count <= 32,
+              "unicode road truncation stays within 32 bytes without splitting")
+        check(longRoad.hasPrefix(truncatedRoad), "unicode truncation keeps a prefix")
+        let longASCII = String(repeating: "a", count: 40)
+        check(NiuNavigationAssembler.truncatedRoad(longASCII).utf8.count == 32,
+              "ASCII road truncation uses the full 32 bytes")
+        let truncatedAssembly = try! NiuNavigationAssembler.assemble(
+            step: NiuNavigationStep(maneuverCode: 3, remainingMetres: 10, nextRoad: longRoad),
+            family: .dbPngV3,
+            capability: .full)
+        check(truncatedAssembly.roadWasTruncated,
+              "assembly reports a truncated road")
+        check(truncatedAssembly.fields["db_navigation_name"]?.utf8.count == 30,
+              "assembly writes the truncated road")
+
+        expectNavigationError("navigation rejects maneuver 4", .invalidManeuver(4)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 4, remainingMetres: 10),
+                family: .dbPngV3, capability: .compact)
+        }
+        expectNavigationError("navigation rejects negative distance", .invalidDistance(-1)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 1, remainingMetres: -1),
+                family: .dbPngV3, capability: .compact)
+        }
+        expectNavigationError("navigation rejects progress 101", .invalidProgress(101)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 1, remainingMetres: 10, tripProgressPercent: 101),
+                family: .dbPngV3, capability: .full)
+        }
+        expectNavigationError("navigation rejects negative remaining", .invalidRemaining(-1)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 1, remainingMetres: 10, remainingDecametres: -1),
+                family: .dbPngV3, capability: .full)
+        }
+        expectNavigationError("navigation rejects ETA 24:00", .invalidETA(hour: 24, minute: 0)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 1, remainingMetres: 10, etaHour: 24),
+                family: .dbPngV3, capability: .full)
+        }
+        expectNavigationError("navigation rejects ETA minute 60", .invalidETA(hour: 1, minute: 60)) {
+            _ = try NiuNavigationAssembler.assemble(
+                step: NiuNavigationStep(maneuverCode: 1, remainingMetres: 10, etaHour: 1, etaMinute: 60),
+                family: .dbPngV3, capability: .full)
+        }
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

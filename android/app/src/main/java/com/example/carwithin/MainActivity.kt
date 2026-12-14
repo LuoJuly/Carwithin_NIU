@@ -1251,6 +1251,8 @@ class MainActivity : ComponentActivity() {
         var editingArea by remember(state.model) { mutableStateOf(false) }
         var editingNiu by remember(state.model) { mutableStateOf(false) }
         var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
+        val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
+        val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
         if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
         Group("输出设置") {
             ModelSelector(service, state)
@@ -1279,35 +1281,45 @@ class MainActivity : ComponentActivity() {
                     service.connectRc401(address)
                 }
             } else if (!state.connected && !state.connecting && !state.model.usesEasyConnBle) {
-                if (state.model.usesWifiApOnly) {
-                    Text("小牛 Wi-Fi 投屏使用手机已加入的 NIU Link+ 热点；Wi-Fi 投屏与蓝牙连接互不影响。",
+                if (state.model.usesWifiApOnly && !niuP2p) {
+                    val modeHint = when (niu?.connectionMode) {
+                        NiuConnectionMode.PHONE_HOTSPOT ->
+                            "手机热点模式：先在官方 App 连接并配置仪表，再填写仪表在热点中的 IPv4；本应用不会下发热点设置。"
+                        NiuConnectionMode.CONFIGURED_NETWORK ->
+                            "已配置网络模式：填写仪表在当前 Wi-Fi/以太网中的 IPv4，只连接同网段网络。"
+                        else ->
+                            "仪表 Wi-Fi（原有）：先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+；留空目标时使用当前网关。"
+                    }
+                    Text(modeHint,
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
+                }
+                if (!state.model.usesWifiApOnly || niuP2p) {
                     Rule()
                     Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
                     Rule()
                     Setting(Icons.Outlined.Settings, Gray, "显示全部 P2P 设备", trailing = {
                         Switch(state.showAllP2pDevices, onCheckedChange = service::setShowAllP2pDevices)
                     })
-                    if (state.showAllP2pDevices) {
-                        Text("请核对设备名称和 MAC 地址，再选择与当前输出型号对应的仪表。",
+                    if (state.showAllP2pDevices || niuP2p) {
+                        Text("请核对设备名称和 MAC 地址，再选择与当前输出型号对应的仪表；不会自动连接或猜测设备。",
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (state.model.supportsAp) {
+                if (state.model.supportsAp && !niuP2p) {
                     Rule()
-                    Setting(Icons.Outlined.Share, Indigo, "使用当前 Wi-Fi 热点（AP）") {
+                    Setting(Icons.Outlined.Share, Indigo,
+                        niu?.connectionMode?.title?.let { "连接：$it" } ?: "使用当前 Wi-Fi 热点（AP）") {
                         if (state.model.usesNamedAp &&
                             checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                             instrumentHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
                         } else service.connectInstrumentAp()
                     }
                 }
-                if (!state.model.usesWifiApOnly && wifiPermissionDenied) {
+                if ((!state.model.usesWifiApOnly || niuP2p) && wifiPermissionDenied) {
                     Text("请在应用权限中允许附近 Wi-Fi 设备或精确位置，然后重新扫描。",
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         color = MaterialTheme.colorScheme.error)
@@ -1315,8 +1327,9 @@ class MainActivity : ComponentActivity() {
                         open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("打开应用权限设置") }
                 }
-                if (!state.model.usesWifiApOnly) {
-                    state.peers.filter { state.model.matchesP2p(it.deviceName, state.showAllP2pDevices) }
+                if (!state.model.usesWifiApOnly || niuP2p) {
+                    state.peers
+                        .filter { niuP2p || state.model.matchesP2p(it.deviceName, state.showAllP2pDevices) }
                         .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
                             Rule()
                             Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
@@ -1354,8 +1367,27 @@ class MainActivity : ComponentActivity() {
                 Setting(Icons.Outlined.Settings, Orange, "重连仪表（深度刷新）",
                     "重新查找当前 Wi-Fi、重新绑定 TCP，保留 CarLife 或测试图",
                     enabled = state.outputRunning) { service.reconnectNiuOutput() }
+                val wheel by service.niuWheelStatus.collectAsState()
                 Rule()
-                NiuBleSection()
+                Setting(Icons.Outlined.Settings, Orange, "魔术轮（实验）",
+                    wheel.message + " · " + wheel.scaleLabel)
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = wheel.active && wheel.enabled,
+                        onClick = { service.testNiuWheel(NiuWheelDirection.ZOOM_IN) },
+                    ) { Text("本地测试：放大") }
+                    TextButton(
+                        enabled = wheel.active && wheel.enabled,
+                        onClick = { service.testNiuWheel(NiuWheelDirection.ZOOM_OUT) },
+                    ) { Text("本地测试：缩小") }
+                }
+                Text("仅本地缩放当前小牛投屏画面，不注入系统手势、不控制第三方地图；车辆旋转仍需授权业务会话。",
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Rule()
+                NiuBleSection(onLog = service::record)
             }
         }
         if (editingArea) {

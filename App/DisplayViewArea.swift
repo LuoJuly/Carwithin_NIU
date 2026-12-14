@@ -97,9 +97,10 @@ struct DisplayViewArea: Equatable {
 /// 小牛 Wi-Fi 投屏（TCP 11119）的画面尺寸。
 ///
 /// 800×260 是小牛 NXT Hyper 2024 5 寸的 iOS 车型预设；800×336 / 800×480 / 480×192 /
-/// 1024×600 来自 Android 5.20.8 的官方 Wi-Fi 投屏选择逻辑，本 App 的四个 Android 标准预设
+/// 1024×600 是本 App 的 Wi-Fi 投屏标准预设，四个 Android 标准预设
 /// 默认 60 FPS / 固定 6 Mbps；800×336 和 480×192 也分别作为 NXT 大师 2025 / U3 2026
-/// 试配车型的建议尺寸（可改），只有 800×480 有实车记录，其他尺寸和机型都未实车验证。
+/// 试配车型的建议尺寸（可改）。800×480 与 U MAX 换装 NXT Hyper 的 800×260 有实车记录，
+/// 其他尺寸和机型仍未实车验证。
 struct NiuResolution: Equatable, Sendable {
     let width: Int
     let height: Int
@@ -117,7 +118,7 @@ struct NiuResolution: Equatable, Sendable {
     static let w360 = NiuResolution(width: 360, height: 360)
     static let w320 = NiuResolution(width: 320, height: 240)
 
-    /// 800×480 是唯一有项目实车记录的尺寸。
+    /// 800×480 是项目早期实车记录的尺寸。
     static let verified = w800
     /// 四个标准 Wi-Fi 投屏尺寸，设置里按此顺序一键套用本 App 的 60 FPS / 6 Mbps。
     static let androidPresets: [NiuResolution] = [w336, w800, w192, w1024]
@@ -238,7 +239,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     var detail: String {
         switch self {
-        case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图")
         case .nxtHyper336: return CWL("官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
@@ -298,7 +299,7 @@ enum NiuFragmentFormatStore {
     }
 }
 
-/// 官方 NIU Android 5.20.8 通过精确服务 UUID 推断协议版本。
+/// 通过精确服务 UUID 推断协议版本。
 struct NiuBluetoothServiceMatch: Equatable, Sendable {
     let serviceUUID: String
     let protocolVersion: Int
@@ -680,7 +681,7 @@ enum NiuPacketBuilder {
         return result
     }
 
-    /// Android 5.20.8 Li3/h.b 使用的 CRC16：初值 0xFFFF，低位优先，多项式 0xE32A，无最终异或。
+    /// CRC16：初值 0xFFFF，低位优先，多项式 0xE32A，无最终异或。
     static func crc16(_ data: Data) -> UInt16 {
         var crc: UInt16 = 0xFFFF
         for byte in data {
@@ -997,6 +998,903 @@ struct NiuHeartbeatState: Equatable, Sendable {
 
     /// 时间被回拨或尚未启动时不会误判超时。
     var hasStarted: Bool { startedAt != nil }
+}
+
+// MARK: - 小牛 Wi-Fi 投屏连接方式
+
+/// 小牛 Wi-Fi 投屏的连接方式。顺序与设置页分段控件一致；第一项保持原有流程不变。
+enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
+    case instrumentWiFi = 0
+    case phoneHotspot = 1
+    case joinedNetwork = 2
+    case wifiDirectP2P = 3
+
+    var title: String {
+        switch self {
+        case .instrumentWiFi: return CWL("仪表 Wi-Fi（原有）")
+        case .phoneHotspot: return CWL("手机热点")
+        case .joinedNetwork: return CWL("已配置网络")
+        case .wifiDirectP2P: return CWL("Wi-Fi 直连（P2P）")
+        }
+    }
+
+    /// 分段控件上的短标题。
+    var shortTitle: String {
+        switch self {
+        case .instrumentWiFi: return CWL("仪表 Wi-Fi")
+        case .phoneHotspot: return CWL("手机热点")
+        case .joinedNetwork: return CWL("已配置网络")
+        case .wifiDirectP2P: return CWL("直连 P2P")
+        }
+    }
+
+    /// iOS 没有创建 Wi-Fi Direct/P2P 群组的公开 API；P2P 只能手动填写已连接的直连对端。
+    var isSupportedOnIOS: Bool { self != .wifiDirectP2P }
+
+    /// 只有原有模式保留「留空使用网关」的旧回退；其他模式必须填写仪表地址，绝不猜测。
+    var requiresExplicitTarget: Bool { self != .instrumentWiFi }
+
+    /// 允许使用的本机接口角色；蜂窝、VPN、回环永远不会被选中。
+    var localLinkRole: NiuLocalLinkRole {
+        switch self {
+        case .instrumentWiFi, .joinedNetwork, .wifiDirectP2P: return .wifi
+        case .phoneHotspot: return .tethering
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .instrumentWiFi:
+            return CWL("原有流程：iPhone 加入仪表自身热点（如 NIU Link+）或与仪表同一局域网。仪表 IP 留空时仍按原有逻辑尝试当前网关，默认行为不变。")
+        case .phoneHotspot:
+            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi），然后填写仪表在热点网段中的 IPv4。已接入已授权适配器时，可点设置里的「从车辆读取地址」手动查询一次（仅本次生效，不会自动保存）；启动时不会自动查询。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
+        case .joinedNetwork:
+            return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；启动时不会自动查询。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
+        case .wifiDirectP2P:
+            return CWL("iOS 没有公开 API 创建或加入 Android 式 Wi-Fi Direct/P2P 群组，所以这里不是 Wi-Fi Direct。仅当你已在前台连接仪表提供的直连网络时，才可填写该网络中仪表的 IPv4；本机地址必须与它同网段，否则明确失败。")
+        }
+    }
+}
+
+/// 纯文本 IPv4 检查；不解析 DNS、不联网，供设置校验和启动前检查共用。
+enum NiuIPv4Issue: Equatable, Sendable {
+    case empty
+    case malformed
+    case unspecified
+    case loopback
+    case linkLocal
+    case broadcast
+    case multicast
+
+    var message: String {
+        switch self {
+        case .empty: return CWL("请填写 IPv4 地址。")
+        case .malformed: return CWL("IPv4 格式无效，请按 192.168.1.1 的形式填写四段十进制数字。")
+        case .unspecified: return CWL("0.x.x.x 不是可用地址，请填写仪表实际的 IPv4。")
+        case .loopback: return CWL("本机回环地址不能作为仪表地址。")
+        case .linkLocal: return CWL("169.254.x.x 是链路本地地址，请先让仪表拿到正常 IPv4。")
+        case .broadcast: return CWL("广播地址不能作为仪表地址。")
+        case .multicast: return CWL("多播地址不能作为仪表地址。")
+        }
+    }
+}
+
+enum NiuIPv4 {
+    static func octets(_ text: String) -> [Int]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var result: [Int] = []
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3,
+                  part.allSatisfy({ $0.isNumber }),
+                  !(part.count > 1 && part.first == "0"),
+                  let value = Int(part), (0...255).contains(value) else { return nil }
+            result.append(value)
+        }
+        return result
+    }
+
+    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空表示沿用旧网关回退。
+    static func issue(_ text: String, allowEmpty: Bool) -> NiuIPv4Issue? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return allowEmpty ? nil : .empty }
+        guard let octets = octets(trimmed) else { return .malformed }
+        if octets.allSatisfy({ $0 == 255 }) { return .broadcast }
+        if octets[0] == 0 { return .unspecified }
+        if octets[0] == 127 { return .loopback }
+        if octets[0] == 169 && octets[1] == 254 { return .linkLocal }
+        if octets[0] >= 224 { return .multicast }
+        return nil
+    }
+
+    static func isValid(_ text: String, allowEmpty: Bool = false) -> Bool {
+        issue(text, allowEmpty: allowEmpty) == nil
+    }
+
+    /// 按前缀长度比较两个 IPv4 是否同网段；默认 /24，用于 P2P/热点/已配置网络。
+    static func sameSubnet(_ lhs: String, _ rhs: String, prefixLength: Int = 24) -> Bool {
+        guard let left = octets(lhs), let right = octets(rhs),
+              (8...30).contains(prefixLength) else { return false }
+        let fullBytes = prefixLength / 8
+        for index in 0..<fullBytes where left[index] != right[index] { return false }
+        let remainder = prefixLength % 8
+        if remainder > 0 {
+            let mask = (0xFF << (8 - remainder)) & 0xFF
+            if (left[fullBytes] & mask) != (right[fullBytes] & mask) { return false }
+        }
+        return true
+    }
+}
+
+enum NiuLocalLinkRole: Equatable, Sendable {
+    case wifi
+    case tethering
+    case cellular
+    case vpn
+    case loopback
+    case other
+
+    /// 只有 Wi-Fi 与系统暴露的热点接口可用；蜂窝、VPN、回环和 awdl 等一律排除。
+    var isEligibleForProjection: Bool {
+        self == .wifi || self == .tethering
+    }
+}
+
+struct NiuLocalLinkCandidate: Equatable, Sendable {
+    let interface: String
+    let address: String
+    /// Interface prefix length when known; /24 is the conservative default.
+    let prefixLength: Int
+
+    init(interface: String, address: String, prefixLength: Int = 24) {
+        self.interface = interface
+        self.address = address
+        self.prefixLength = (8...30).contains(prefixLength) ? prefixLength : 24
+    }
+}
+
+/// 本机地址选择结果；每种失败都带可执行的提示，绝不回退到其他连接方式。
+enum NiuLocalAddressSelection: Equatable, Sendable {
+    case selected(NiuLocalLinkCandidate)
+    case missingTarget(NiuWifiLinkMode)
+    case invalidTarget(NiuWifiLinkMode, NiuIPv4Issue)
+    case missingLocalAddress(NiuWifiLinkMode)
+    case subnetMismatch(NiuWifiLinkMode, target: String, local: [String])
+    case unsupported(NiuWifiLinkMode)
+
+    var address: String? {
+        if case .selected(let candidate) = self { return candidate.address }
+        return nil
+    }
+
+    var message: String {
+        switch self {
+        case .selected(let candidate):
+            return CWL("已选择本机地址 {1}（{2}）。", [candidate.address, candidate.interface])
+        case .missingTarget(let mode):
+            return CWL("{1}：尚未填写仪表 IPv4。请先在设置中填写该网络中仪表的地址，不会猜测设备。", [mode.title])
+        case .invalidTarget(let mode, let issue):
+            return CWL("{1}：{2}", [mode.title, issue.message])
+        case .missingLocalAddress(let mode):
+            switch mode {
+            case .phoneHotspot:
+                return CWL("手机热点：系统未暴露热点接口的 IPv4。请先在系统设置开启「个人热点」，让仪表加入该热点后再启动；不会改用仪表 Wi-Fi。")
+            case .instrumentWiFi:
+                return CWL("仪表 Wi-Fi：未获得 Wi-Fi 的 IPv4。请先加入仪表热点或同一局域网。")
+            case .joinedNetwork:
+                return CWL("已配置网络：未获得已加入网络的 IPv4。请先加入该网络。")
+            case .wifiDirectP2P:
+                return CWL("Wi-Fi 直连（P2P）：未获得可用的本机 IPv4。iOS 不能创建 Wi-Fi Direct，请先在系统设置连接仪表的直连网络后重试。")
+            }
+        case .subnetMismatch(let mode, let target, let local):
+            let localText = local.isEmpty ? CWL("无") : local.joined(separator: "、")
+            switch mode {
+            case .phoneHotspot:
+                return CWL("手机热点：仪表 {2} 与本机热点地址（{3}）不在同一网段。请确认仪表已加入该热点，或改用已配置网络。",
+                           [mode.title, target, localText])
+            case .joinedNetwork:
+                return CWL("已配置网络：仪表 {2} 与本机已加入网络（{3}）不在同一网段。请确认 iPhone 已加入该网络，或改用手机热点。",
+                           [mode.title, target, localText])
+            case .instrumentWiFi, .wifiDirectP2P:
+                return CWL("{1}：仪表 {2} 与本机地址（{3}）不在同一网段。iOS 不能创建 Wi-Fi Direct/P2P，请先连接该直连网络，或改用手机热点/已配置网络。",
+                           [mode.title, target, localText])
+            }
+        case .unsupported(let mode):
+            return CWL("{1}：iOS 不提供创建 Wi-Fi Direct/P2P 的公开 API，也不会模拟该能力。", [mode.title])
+        }
+    }
+}
+
+/// 纯策略：按接口角色和目标地址挑本机 IPv4。真实接口枚举在 ReceiverConfiguration 中。
+enum NiuLocalLinkPolicy {
+    static func role(forInterface name: String) -> NiuLocalLinkRole {
+        let lower = name.lowercased()
+        if lower == "lo0" { return .loopback }
+        if lower.hasPrefix("bridge") { return .tethering }
+        if lower.hasPrefix("pdp_ip") { return .cellular }
+        if lower.hasPrefix("utun") || lower.hasPrefix("ipsec") || lower.hasPrefix("tun")
+            || lower.hasPrefix("tap") || lower.hasPrefix("ppp") { return .vpn }
+        if lower == "en0" || lower.hasPrefix("en") { return .wifi }
+        return .other
+    }
+
+    static func isUsable(_ candidate: NiuLocalLinkCandidate) -> Bool {
+        role(forInterface: candidate.interface).isEligibleForProjection
+            && NiuIPv4.isValid(candidate.address)
+    }
+
+    /// en0 优先，其余按接口名稳定排序；不会返回蜂窝/VPN/回环地址。
+    static func eligibleCandidates(_ candidates: [NiuLocalLinkCandidate]) -> [NiuLocalLinkCandidate] {
+        candidates.filter(isUsable).sorted { lhs, rhs in
+            let left = lhs.interface.lowercased(), right = rhs.interface.lowercased()
+            if left == right { return lhs.address < rhs.address }
+            if left == "en0" { return true }
+            if right == "en0" { return false }
+            return left < right
+        }
+    }
+
+    static func select(_ candidates: [NiuLocalLinkCandidate],
+                       for mode: NiuWifiLinkMode,
+                       target: String) -> NiuLocalAddressSelection {
+        let all = eligibleCandidates(candidates)
+        let eligible = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetIsEmpty = trimmedTarget.isEmpty
+        func matches(_ candidate: NiuLocalLinkCandidate) -> Bool {
+            NiuIPv4.sameSubnet(candidate.address, trimmedTarget,
+                               prefixLength: candidate.prefixLength)
+        }
+        switch mode {
+        case .instrumentWiFi:
+            // 留空保持旧的网关回退，地址仍必须是 Wi-Fi 接口。
+            if targetIsEmpty {
+                return eligible.first.map { .selected($0) } ?? .missingLocalAddress(mode)
+            }
+            guard NiuIPv4.isValid(trimmedTarget) else {
+                return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
+            }
+            return eligible.first.map { .selected($0) } ?? .missingLocalAddress(mode)
+        case .phoneHotspot, .joinedNetwork:
+            if targetIsEmpty { return .missingTarget(mode) }
+            guard NiuIPv4.isValid(trimmedTarget) else {
+                return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
+            }
+            guard !eligible.isEmpty else { return .missingLocalAddress(mode) }
+            if let matched = eligible.first(where: matches) { return .selected(matched) }
+            return .subnetMismatch(mode, target: trimmedTarget,
+                                   local: eligible.map(\.address))
+        case .wifiDirectP2P:
+            if targetIsEmpty { return .unsupported(mode) }
+            guard NiuIPv4.isValid(trimmedTarget) else {
+                return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
+            }
+            guard !eligible.isEmpty else { return .unsupported(mode) }
+            if let match = eligible.first(where: matches) {
+                return .selected(match)
+            }
+            return .subnetMismatch(mode, target: trimmedTarget,
+                                   local: eligible.map(\.address))
+        }
+    }
+}
+
+/// Pure startup preflight: which saved mode can use which local interface now.
+/// It reuses the same policy as the running output so startup cannot wait on en0
+/// while a tethering interface is the only eligible one.
+enum NiuLinkPreflight {
+    struct Result: Equatable, Sendable {
+        let mode: NiuWifiLinkMode
+        let selection: NiuLocalAddressSelection
+
+        var address: String? { selection.address }
+        var isReady: Bool { address != nil }
+        var problem: String? { address == nil ? selection.message : nil }
+    }
+
+    static func evaluate(mode: NiuWifiLinkMode,
+                         target: String,
+                         candidates: [NiuLocalLinkCandidate]) -> Result {
+        Result(mode: mode,
+               selection: NiuLocalLinkPolicy.select(candidates, for: mode, target: target))
+    }
+}
+
+/// 保存的连接方式与每种方式各自的目标 IPv4。
+///
+/// 原有「仪表 Wi-Fi」沿用已有键 `niuAddress`，切换其他方式不会写入该键，
+/// 因此升级后已保存的仪表地址不会被覆盖。
+struct NiuWifiLinkSettings: Equatable, Sendable {
+    static let modeKey = "niuVideo.link.mode"
+    /// 原有键；只能由「仪表 Wi-Fi」方式写入。
+    static let dashboardTargetKey = "niuAddress"
+    static let defaultDashboardTarget = "192.168.1.1"
+
+    static func targetKey(for mode: NiuWifiLinkMode) -> String {
+        switch mode {
+        case .instrumentWiFi: return dashboardTargetKey
+        case .phoneHotspot: return "niuVideo.link.phoneHotspot.target"
+        case .joinedNetwork: return "niuVideo.link.joinedNetwork.target"
+        case .wifiDirectP2P: return "niuVideo.link.p2p.target"
+        }
+    }
+
+    private(set) var mode: NiuWifiLinkMode
+    private var targets: [NiuWifiLinkMode: String]
+
+    init(mode: NiuWifiLinkMode = .instrumentWiFi,
+         targets: [NiuWifiLinkMode: String] = [:]) {
+        self.mode = mode
+        self.targets = targets
+    }
+
+    func target(for mode: NiuWifiLinkMode) -> String {
+        if let stored = targets[mode] { return stored }
+        return mode == .instrumentWiFi ? Self.defaultDashboardTarget : ""
+    }
+
+    mutating func setTarget(_ target: String, for mode: NiuWifiLinkMode) {
+        targets[mode] = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    mutating func select(mode: NiuWifiLinkMode) {
+        self.mode = mode
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> NiuWifiLinkSettings {
+        let raw = (defaults.object(forKey: modeKey) as? NSNumber)?.intValue
+        let mode = raw.flatMap(NiuWifiLinkMode.init(rawValue:)) ?? .instrumentWiFi
+        var settings = NiuWifiLinkSettings(mode: mode)
+        for linkMode in NiuWifiLinkMode.allCases {
+            if let stored = defaults.string(forKey: targetKey(for: linkMode)) {
+                settings.setTarget(stored, for: linkMode)
+            }
+        }
+        return settings
+    }
+
+    func saveMode(defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: Self.modeKey)
+    }
+
+    /// 只写该方式自己的键；跨方式切换时不会互相覆盖。
+    func saveTarget(for mode: NiuWifiLinkMode, defaults: UserDefaults = .standard) {
+        defaults.set(target(for: mode), forKey: Self.targetKey(for: mode))
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        saveMode(defaults: defaults)
+        saveTarget(for: mode, defaults: defaults)
+    }
+
+    func validation(for mode: NiuWifiLinkMode) -> NiuWifiTargetValidation {
+        let value = target(for: mode).trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty {
+            return mode.requiresExplicitTarget ? .missing : .optionalAndEmpty
+        }
+        if let issue = NiuIPv4.issue(value, allowEmpty: false) {
+            return .invalid(issue)
+        }
+        return .valid(value)
+    }
+
+    /// 原有模式留空时回退调用方提供的网关；其他方式返回 nil，由调用方明确失败。
+    func resolvedTarget(for mode: NiuWifiLinkMode, gateway: String?) -> String? {
+        switch validation(for: mode) {
+        case .valid(let value): return value
+        case .optionalAndEmpty: return gateway
+        case .missing, .invalid: return nil
+        }
+    }
+}
+
+enum NiuWifiTargetValidation: Equatable, Sendable {
+    case valid(String)
+    /// 原有仪表 Wi-Fi 模式允许留空，由旧逻辑尝试当前网关。
+    case optionalAndEmpty
+    case missing
+    case invalid(NiuIPv4Issue)
+
+    var isUsable: Bool {
+        switch self {
+        case .valid, .optionalAndEmpty: return true
+        case .missing, .invalid: return false
+        }
+    }
+
+    var message: String? {
+        switch self {
+        case .valid, .optionalAndEmpty: return nil
+        case .missing:
+            return CWL("尚未填写该连接方式下的仪表 IPv4；不会猜测设备或回退到其他方式。")
+        case .invalid(let issue):
+            return issue.message
+        }
+    }
+}
+
+// MARK: - 车辆上报的 Wi-Fi 投屏状态（只读）
+
+/// Decoded `db_wifi_projection_info` status. The provider decodes the fields;
+/// this type only carries them and never parses GATT bytes.
+enum NiuHotspotState: String, Equatable, Sendable {
+    case unknown
+    case disconnected
+    case connecting
+    case failed
+    case connected
+
+    /// 0 disconnected, 1 connecting, 2 failed, 3 connected; anything else unknown.
+    static func decode(_ rawStatus: Int) -> NiuHotspotState {
+        switch rawStatus {
+        case 0: return .disconnected
+        case 1: return .connecting
+        case 2: return .failed
+        case 3: return .connected
+        default: return .unknown
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .unknown: return CWL("未知")
+        case .disconnected: return CWL("未连接")
+        case .connecting: return CWL("连接中")
+        case .failed: return CWL("失败")
+        case .connected: return CWL("已连接")
+        }
+    }
+}
+
+struct NiuWiFiProjectionInfo: Equatable, Sendable {
+    let serverIPv4: String?
+    let hotspotState: NiuHotspotState
+    let tcpReady: Bool
+
+    init(serverIPv4: String?, hotspotState: NiuHotspotState, tcpReady: Bool) {
+        self.serverIPv4 = serverIPv4
+        self.hotspotState = hotspotState
+        self.tcpReady = tcpReady
+    }
+}
+
+/// Explicitly injected, already-authorized read-only projection status source.
+protocol NiuWiFiProjectionInfoSource: AnyObject {
+    var projectionConnectionGeneration: UInt32 { get }
+    var projectionInfoReady: Bool { get }
+    /// Latest decoded `db_wifi_projection_info`; nil when the vehicle has not reported one.
+    func currentWiFiProjectionInfo() -> NiuWiFiProjectionInfo?
+}
+
+enum NiuWiFiProjectionRejection: Equatable, Sendable {
+    case noProvider
+    case providerNotReady
+    case staleGeneration
+    case modeNotSupported(NiuWifiLinkMode)
+    case notConnected(NiuHotspotState)
+    case tcpNotReady
+    case missingAddress
+    case invalidAddress(NiuIPv4Issue)
+    case selfAddress
+    case foreignSubnet(local: [String], target: String)
+
+    var message: String {
+        switch self {
+        case .noProvider:
+            return CWL("未接入已授权车辆适配器，无法读取仪表地址；请手动填写仪表 IPv4。")
+        case .providerNotReady:
+            return CWL("已授权适配器未就绪，无法读取仪表地址；请手动填写。")
+        case .staleGeneration:
+            return CWL("车辆会话已变化，已丢弃本次读到的地址；请重试或手动填写。")
+        case .modeNotSupported(let mode):
+            return CWL("{1} 不使用车辆读取的 hotspot 地址；请手动填写。", [mode.title])
+        case .notConnected(let state):
+            return CWL("车辆热点状态为「{1}」，未确认已连接；不会使用该地址。", [state.title])
+        case .tcpNotReady:
+            return CWL("车辆报告 TCP 未就绪；不会使用该地址。")
+        case .missingAddress:
+            return CWL("车辆没有上报 TCP 服务器 IPv4；请手动填写。")
+        case .invalidAddress(let issue):
+            return issue.message
+        case .selfAddress:
+            return CWL("车辆上报的地址与本机地址相同，已拒绝。")
+        case .foreignSubnet(let local, let target):
+            let text = local.isEmpty ? CWL("无") : local.joined(separator: "、")
+            return CWL("车辆地址 {1} 与本机（{2}）不在同一网段，已拒绝。", [target, text])
+        }
+    }
+}
+
+enum NiuWiFiProjectionApplyResult: Equatable, Sendable {
+    case usable(server: String)
+    case rejected(NiuWiFiProjectionRejection)
+
+    var server: String? {
+        if case .usable(let server) = self { return server }
+        return nil
+    }
+}
+
+enum NiuWiFiProjectionGate {
+    /// Pure validation of a vehicle-reported address. Requires a ready provider,
+    /// the same active generation, a supported non-dashboard mode, a confirmed
+    /// connected hotspot with ready TCP, a valid non-self address and a local
+    /// interface in the same /24.
+    static func validate(info: NiuWiFiProjectionInfo?,
+                                providerReady: Bool,
+                                generation: UInt32,
+                                expectedGeneration: UInt32,
+                                mode: NiuWifiLinkMode,
+                                localAddresses: [String]) -> NiuWiFiProjectionApplyResult {
+        switch mode {
+        case .phoneHotspot, .joinedNetwork:
+            break
+        case .instrumentWiFi, .wifiDirectP2P:
+            return .rejected(.modeNotSupported(mode))
+        }
+        guard providerReady else { return .rejected(.providerNotReady) }
+        guard generation == expectedGeneration else { return .rejected(.staleGeneration) }
+        guard let info else { return .rejected(.missingAddress) }
+        guard info.hotspotState == .connected else {
+            return .rejected(.notConnected(info.hotspotState))
+        }
+        guard info.tcpReady else { return .rejected(.tcpNotReady) }
+        guard let raw = info.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return .rejected(.missingAddress)
+        }
+        if let issue = NiuIPv4.issue(raw, allowEmpty: false) {
+            return .rejected(.invalidAddress(issue))
+        }
+        if localAddresses.contains(raw) { return .rejected(.selfAddress) }
+        let eligible = localAddresses.filter { NiuIPv4.isValid($0) }
+        guard !eligible.isEmpty else {
+            return .rejected(.foreignSubnet(local: localAddresses, target: raw))
+        }
+        guard eligible.contains(where: { NiuIPv4.sameSubnet($0, raw) }) else {
+            return .rejected(.foreignSubnet(local: eligible, target: raw))
+        }
+        return .usable(server: raw)
+    }
+}
+
+/// Process-wide, explicitly populated in-process registry for the authorized
+/// vehicle adapter. It has no default implementation and grants no authorization.
+final class NiuAuthorizedVehicleAdapterRegistry {
+    static let shared = NiuAuthorizedVehicleAdapterRegistry()
+    weak var projectionInfoSource: NiuWiFiProjectionInfoSource?
+    /// Strongly retained coordinator installed by an opt-in integration.
+    var installedProjectionCoordinator: NiuProjectionSessionCoordinator?
+
+    private init() {}
+}
+
+// MARK: - Projection status field (read-only)
+
+enum NiuProjectionStatusDecodeError: Error, Equatable, CustomStringConvertible {
+    case invalidLength(Int)
+    case invalidPrefix
+    case malformedTagSequence
+    case duplicateTag(Int)
+    case unknownTag(Int)
+    case missingRequiredField
+    case nonzeroPadding
+    case invalidAddress
+
+    var description: String {
+        switch self {
+        case .invalidLength(let count): return "投影状态字段长度 \(count) 无效（应为 40）"
+        case .invalidPrefix: return "投影状态字段前缀不是 NW"
+        case .malformedTagSequence: return "投影状态字段标签长度越界"
+        case .duplicateTag(let tag): return "投影状态字段重复标签 \(tag)"
+        case .unknownTag(let tag): return "投影状态字段未知标签 \(tag)"
+        case .missingRequiredField: return "投影状态字段缺少地址、TCP 或热点状态"
+        case .nonzeroPadding: return "投影状态字段填充区非零"
+        case .invalidAddress: return "投影状态字段地址无效"
+        }
+    }
+}
+
+struct NiuProjectionStatusSnapshot: Equatable, Sendable {
+    let serverIPv4: String
+    let tcpStatusRaw: UInt8
+    let hotspotState: NiuHotspotState
+    let ignoredFieldCount: Int
+}
+
+/// Decodes only the already-authorized 40-byte projection status field:
+/// "NW" + one reserved byte, then unordered (tag, fixed-length value) pairs from
+/// byte 3, with zero padding at the end. TCP readiness is not guessed here; the
+/// event source interprets that byte through its own callback.
+enum NiuProjectionStatusDecoder {
+    static let fieldLength = 40
+
+    static func decode(_ data: Data) -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
+        let bytes = [UInt8](data)
+        guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
+        guard bytes[0] == 0x4E, bytes[1] == 0x57 else { return .failure(.invalidPrefix) }
+
+        var index = 3
+        var address: [UInt8]?
+        var tcpStatus: UInt8?
+        var hotspotStatus: UInt8?
+        var seen = Set<Int>()
+        var ignoredFieldCount = 0
+
+        while index < fieldLength {
+            let tag = Int(bytes[index])
+            if tag == 0 {
+                guard bytes[index..<fieldLength].allSatisfy({ $0 == 0 }) else {
+                    return .failure(.nonzeroPadding)
+                }
+                break
+            }
+            guard let length = valueLength(forTag: tag) else {
+                return .failure(.unknownTag(tag))
+            }
+            guard !seen.contains(tag) else { return .failure(.duplicateTag(tag)) }
+            guard index + 1 + length <= fieldLength else {
+                return .failure(.malformedTagSequence)
+            }
+            seen.insert(tag)
+            let start = index + 1
+            switch tag {
+            case 1:
+                address = Array(bytes[start..<(start + length)])
+            case 2:
+                tcpStatus = bytes[start]
+            case 3:
+                hotspotStatus = bytes[start]
+            default:
+                ignoredFieldCount += 1
+            }
+            index = start + length
+        }
+
+        guard let address, let tcpStatus, let hotspotStatus else {
+            return .failure(.missingRequiredField)
+        }
+        let server = address.map(String.init).joined(separator: ".")
+        guard NiuIPv4.isValid(server) else { return .failure(.invalidAddress) }
+        return .success(NiuProjectionStatusSnapshot(serverIPv4: server,
+                                                   tcpStatusRaw: tcpStatus,
+                                                   hotspotState: NiuHotspotState.decode(Int(hotspotStatus)),
+                                                   ignoredFieldCount: ignoredFieldCount))
+    }
+
+    private static func valueLength(forTag tag: Int) -> Int? {
+        switch tag {
+        case 1: return 4
+        case 2, 3, 4, 5, 6: return 1
+        default: return nil
+        }
+    }
+}
+
+/// Already-authorized, in-process upstream event source. There is no default
+/// implementation: without an explicit injection the coordinator stays
+/// unavailable and never claims a vehicle session.
+protocol NiuProjectionEventSource: AnyObject {
+    /// Positive for one live authorized session.
+    var projectionSessionGeneration: UInt32 { get }
+    var projectionSessionIsActive: Bool { get }
+    /// Explicit navigation-slot availability from the authorized reply.
+    func isNavigationIdle() -> Bool
+    /// Provider-owned interpretation of the raw TCP status byte.
+    func isTcpReady(rawStatus: UInt8) -> Bool
+    /// Subscribe or unsubscribe; the provider delivers only its own authorized field.
+    func setProjectionStatusHandler(_ handler: ((Data) -> Void)?)
+}
+
+/// Compact read-only coordinator for one injected projection provider. It binds
+/// provider identity plus a positive generation, rejects stale callbacks, maps the
+/// verified field through the existing target validation and exposes an explicit
+/// state. It never sends, pairs, authenticates or reads raw Bluetooth traffic.
+final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
+    enum State: Equatable, Sendable {
+        case missingProvider
+        case busy
+        case waitingForNetwork
+        case waitingForTCP
+        case usable(server: String)
+        case disconnected
+
+        var title: String {
+            switch self {
+            case .missingProvider: return "未接入已授权投影来源"
+            case .busy: return "车辆导航忙，暂不可用"
+            case .waitingForNetwork: return "等待车辆热点"
+            case .waitingForTCP: return "热点已连接，等待 TCP 就绪"
+            case .usable(let server): return "可用：\(server)"
+            case .disconnected: return "会话已断开"
+            }
+        }
+    }
+
+    private(set) var state: State = .missingProvider
+    private(set) var lastDecodeError: NiuProjectionStatusDecodeError?
+    private(set) var generation: UInt32 = 0
+
+    private weak var provider: NiuProjectionEventSource?
+    private var providerIdentity: ObjectIdentifier?
+    private var activationToken: UInt64 = 0
+    private var mode: NiuWifiLinkMode = .phoneHotspot
+    private var localAddresses: [String] = []
+    private var snapshot: NiuProjectionStatusSnapshot?
+
+    var projectionConnectionGeneration: UInt32 {
+        refreshLiveness()
+        return isLiveProvider ? generation : 0
+    }
+
+    var projectionInfoReady: Bool {
+        refreshLiveness()
+        guard isLiveProvider, snapshot != nil else { return false }
+        if case .usable = state { return true }
+        return false
+    }
+
+    func currentWiFiProjectionInfo() -> NiuWiFiProjectionInfo? {
+        refreshLiveness()
+        guard isLiveProvider, snapshot != nil,
+              case .usable(let server) = state else { return nil }
+        return NiuWiFiProjectionInfo(serverIPv4: server,
+                                     hotspotState: .connected,
+                                     tcpReady: true)
+    }
+
+    func activate(provider: NiuProjectionEventSource,
+                  mode: NiuWifiLinkMode,
+                  localAddresses: [String]) {
+        deactivate()
+        self.mode = mode
+        self.localAddresses = localAddresses
+        guard provider.projectionSessionGeneration > 0,
+              provider.projectionSessionIsActive else {
+            state = .disconnected
+            return
+        }
+        self.provider = provider
+        self.providerIdentity = ObjectIdentifier(provider as AnyObject)
+        self.generation = provider.projectionSessionGeneration
+        activationToken &+= 1
+        let token = activationToken
+        // Waiting state is set before subscribing so an immediate update from the
+        // provider cannot be overwritten by the initial state.
+        state = .waitingForNetwork
+        provider.setProjectionStatusHandler { [weak self] data in
+            self?.receive(data, token: token)
+        }
+    }
+
+    func deactivate() {
+        activationToken &+= 1
+        provider?.setProjectionStatusHandler(nil)
+        provider = nil
+        providerIdentity = nil
+        generation = 0
+        snapshot = nil
+        lastDecodeError = nil
+        state = .missingProvider
+    }
+
+    /// Re-evaluate the cached field after a mode or local-network change.
+    func updateContext(mode: NiuWifiLinkMode, localAddresses: [String]) {
+        self.mode = mode
+        self.localAddresses = localAddresses
+        refreshLiveness()
+        guard let provider = self.provider, isLiveProvider, let snapshot else { return }
+        evaluate(snapshot, provider: provider)
+    }
+
+    func receive(_ data: Data, token: UInt64) {
+        guard token == activationToken else { return }
+        guard let provider, let identity = providerIdentity,
+              ObjectIdentifier(provider as AnyObject) == identity,
+              provider.projectionSessionIsActive,
+              generation > 0, provider.projectionSessionGeneration == generation else {
+            markDisconnected()
+            return
+        }
+        guard provider.isNavigationIdle() else {
+            snapshot = nil
+            state = .busy
+            return
+        }
+        switch NiuProjectionStatusDecoder.decode(data) {
+        case .success(let decoded):
+            lastDecodeError = nil
+            snapshot = decoded
+            evaluate(decoded, provider: provider)
+        case .failure(let error):
+            lastDecodeError = error
+            snapshot = nil
+            state = .waitingForNetwork
+        }
+    }
+
+    private var isLiveProvider: Bool {
+        guard let provider, let identity = providerIdentity,
+              ObjectIdentifier(provider as AnyObject) == identity,
+              provider.projectionSessionIsActive,
+              generation > 0, provider.projectionSessionGeneration == generation,
+              provider.isNavigationIdle() else { return false }
+        return true
+    }
+
+    /// Read-time verification: an inactive session or a busy navigation slot
+    /// must drop the previous usable address even without another event.
+    private func refreshLiveness() {
+        guard let provider else { return }
+        if !isLiveProvider {
+            if provider.projectionSessionIsActive,
+               provider.projectionSessionGeneration == generation,
+               !provider.isNavigationIdle() {
+                snapshot = nil
+                state = .busy
+            } else {
+                markDisconnected()
+            }
+        }
+    }
+
+    /// Opt-in production registration into the existing authorized projection
+    /// source API. The caller must own the already-authorized provider; this
+    /// installs no default provider and grants no authorization by itself.
+    @discardableResult
+    static func install(provider: NiuProjectionEventSource,
+                        mode: NiuWifiLinkMode,
+                        localAddresses: [String]) -> NiuProjectionSessionCoordinator {
+        let coordinator = NiuProjectionSessionCoordinator()
+        coordinator.activate(provider: provider, mode: mode, localAddresses: localAddresses)
+        let registry = NiuAuthorizedVehicleAdapterRegistry.shared
+        registry.installedProjectionCoordinator?.deactivate()
+        registry.installedProjectionCoordinator = coordinator
+        registry.projectionInfoSource = coordinator
+        return coordinator
+    }
+
+    func uninstall() {
+        let registry = NiuAuthorizedVehicleAdapterRegistry.shared
+        if registry.installedProjectionCoordinator === self {
+            registry.installedProjectionCoordinator = nil
+        }
+        if registry.projectionInfoSource === self {
+            registry.projectionInfoSource = nil
+        }
+        deactivate()
+    }
+
+    private func evaluate(_ snapshot: NiuProjectionStatusSnapshot,
+                          provider: NiuProjectionEventSource) {
+        let info = NiuWiFiProjectionInfo(serverIPv4: snapshot.serverIPv4,
+                                         hotspotState: snapshot.hotspotState,
+                                         tcpReady: provider.isTcpReady(rawStatus: snapshot.tcpStatusRaw))
+        switch NiuWiFiProjectionGate.validate(info: info,
+                                             providerReady: true,
+                                             generation: generation,
+                                             expectedGeneration: generation,
+                                             mode: mode,
+                                             localAddresses: localAddresses) {
+        case .usable(let server):
+            state = .usable(server: server)
+        case .rejected(let rejection):
+            switch rejection {
+            case .tcpNotReady:
+                state = .waitingForTCP
+            case .staleGeneration:
+                markDisconnected()
+            default:
+                state = .waitingForNetwork
+            }
+        }
+    }
+
+    private func markDisconnected() {
+        snapshot = nil
+        state = .disconnected
+    }
 }
 
 enum NiuPresetStore {

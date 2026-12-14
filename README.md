@@ -17,7 +17,7 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
 | Android | [Android 1.1.4（10）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.4-niu.3) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
-> **首次设置**　新版测试包在全新安装时默认选择小牛 Wi-Fi 投屏。升级保留已选输出和已有设置。请根据实际安装的仪表选择车型。NXT Hyper 2024 的 800×260 仍待实车验证，也可以试用标准尺寸 800×336。
+> **首次设置**　新版测试包在全新安装时默认选择小牛 Wi-Fi 投屏。升级保留已选输出和已有设置。请根据实际安装的仪表选择车型。U MAX 换装 2024 款 NXT Hyper 5 寸仪表时，iPhone Wi-Fi 投屏的 800×260 已实车出图，也可以试用标准尺寸 800×336。
 
 ## GitHub Actions 构建产物
 
@@ -38,7 +38,7 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 2. 在 [Android 端](android/README.md) 选择小牛和对应仪表，使用当前 Wi-Fi 热点（AP），启动本机 CarLife 投屏。通过仪表网关连接 TCP 11119。
 3. 选择分辨率后，打开小牛投屏设置。输出帧率与 CarLife 源帧率分开设置。要试 60 FPS，请把源帧率也设为 60 FPS。
 
-两端都需要仪表提供兼容的视频接收服务。仅支持蓝牙导航的仪表尚不能使用此功能。[蓝牙图片模块](docs/小牛蓝牙图片本地验证.md)只做离线验证。
+以上是仪表热点的连接步骤。手机热点、已配置网络和直连的使用条件见[连接方式](docs/小牛GO投屏与仪表适配.md#连接方式)。两端都需要仪表提供兼容的视频接收服务。仅支持蓝牙导航的仪表尚不能使用此功能。[蓝牙图片模块](docs/小牛蓝牙图片本地验证.md)只做离线验证。
 
 ## 小牛蓝牙连接
 
@@ -76,7 +76,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 | 车型 | 建议起始尺寸 | 发送设置 |
 | --- | --- | --- |
-| NXT Hyper 2024 · 5 寸 | 800×260 | 60 FPS，6 Mbps，标准倒计数 |
+| NXT Hyper 2024 · 5 寸（U MAX 换装） | 800×260，iPhone Wi-Fi 已实车出图 | 默认 60 FPS，6 Mbps，标准倒计数（非实测） |
 | NX 风速 Pro 2026 · 5 寸 | 800×480 | 60 FPS，6 Mbps，标准倒计数 |
 | NXT 大师 2025 · 5 寸 | 800×336，待验证 | 15 FPS，1 Mbps，时间戳＋倒计数 |
 | U3 全系 2026 · 4.3 寸 | 480×192，待验证 | 15 FPS，1 Mbps，时间戳＋倒计数 |
@@ -114,7 +114,7 @@ iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数�
 
 ## iOS 功能
 
-- 本机 CarPlay 画面投到小牛 Wi-Fi 仪表。NX 风速 Pro 5 寸有实车记录，2024 NXT Hyper 5 寸等仍待实车验证。[车型与投屏能力清单](docs/小牛GO投屏与仪表适配.md)
+- 本机 CarPlay 画面投到小牛 Wi-Fi 仪表。NX 风速 Pro 5 寸与 U MAX 换装的 2024 NXT Hyper 5 寸有实车记录，NXT 大师 2025 和 U3 2026 的试配尺寸待验证。[车型与投屏能力清单](docs/小牛GO投屏与仪表适配.md)
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
 - H.264 High，无 B 帧，关键帧携带 SPS/PPS
 - 四个标准尺寸和 2024 NXT Hyper 的 800×260 均可一键套用
@@ -307,11 +307,11 @@ errno 49 = `EADDRNOTAVAIL`，当前 Wi-Fi 地址不可用或不是仪表热点�
 
 ## 文档
 
-- [小牛 Wi-Fi 与蓝牙适配依据](docs/小牛GO投屏与仪表适配.md)
+- [小牛仪表与投屏设置](docs/小牛GO投屏与仪表适配.md)
 - [上游说明（中文）](README.upstream.md) · [Upstream guide (English)](README.upstream.en.md)
 - [1.5.31 历史使用说明](docs/使用说明.md)
 - [开发记录与版本历史](docs/小牛5寸仪表适配-开发记录与版本历史.md)
-- [协议抓包与压测报告](docs/小牛5寸仪表适配-调研报告-20261210.md)
+- [历史协议与性能测试记录](docs/小牛5寸仪表适配-调研报告-20261210.md)
 - 上游 CarWithin 文档：`README.upstream.md`
 
 ## 历史版本 1.5.31
@@ -335,7 +335,7 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 
 - 本项目基于 CarWithin（AGPL-3.0）修改，遵循 AGPL-3.0；
 - 原始版权与第三方声明见 `LICENSE`、`LICENSES/`、`THIRD_PARTY_NOTICES.txt`；
-- 协议逆向仅用于设备互操作与个人使用。
+- 投屏协议实现仅用于设备互操作与个人使用。
 
 ## 免责声明
 

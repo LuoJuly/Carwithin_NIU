@@ -140,6 +140,32 @@ internal object NiuSourceFrameRateResolver {
     }
 }
 
+/**
+ * How the phone reaches the dashboard's TCP 11119 endpoint. The first entry is the
+ * historical dashboard-AP route and stays the default for every saved install.
+ */
+internal enum class NiuConnectionMode(val title: String, val summary: String) {
+    DASHBOARD_WIFI(
+        "仪表 Wi-Fi（原有）",
+        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空目标时使用当前网关。",
+    ),
+    PHONE_HOTSPOT(
+        "手机热点",
+        "仪表加入手机个人热点；先在官方 App 完成连接与配置，本应用不会下发热点设置。",
+    ),
+    CONFIGURED_NETWORK(
+        "已配置网络",
+        "使用当前已连接的 Wi-Fi/以太网，并连接保存的仪表 IPv4；不回退到其他网络。",
+    ),
+    WIFI_DIRECT_P2P(
+        "Wi-Fi 直连（P2P）",
+        "扫描并选择仪表，使用系统 P2P 组主地址；不使用手动 IPv4。",
+    ),
+}
+
+internal fun niuConnectionMode(raw: String?, fallback: NiuConnectionMode) =
+    NiuConnectionMode.entries.firstOrNull { it.name == raw } ?: fallback
+
 internal data class NiuSettings(
     val width: Int = 800,
     val height: Int = 480,
@@ -157,6 +183,11 @@ internal data class NiuSettings(
     val spsLevel: Int = 0,
     val packetFormat: NiuPacketFormat = NiuPacketFormat.COUNTDOWN,
     val ipOverride: String = "",
+    val connectionMode: NiuConnectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+    val hotspotIpOverride: String = "",
+    val configuredIpOverride: String = "",
+    val wheelZoomEnabled: Boolean = false,
+    val wheelInvert: Boolean = false,
     val strictNavigation: Boolean = false,
     val heartbeatEnabled: Boolean = true,
     val heartbeatIntervalSeconds: Int = 2,
@@ -200,8 +231,30 @@ internal data class NiuSettings(
 
     fun shortSummary(model: InstrumentModel): String {
         val bitrate = if (autoBitrate) "自动 ${effectiveBitrate / 1000} kbps" else "$fixedMbps Mbps"
-        return "${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fpsLabel · $bitrate"
+        return "${connectionMode.title} · ${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fpsLabel · $bitrate"
     }
+
+    /** Each mode keeps an independent target; changing mode never rewrites the others. */
+    fun targetOverride(mode: NiuConnectionMode = connectionMode): String = when (mode) {
+        NiuConnectionMode.DASHBOARD_WIFI -> ipOverride
+        NiuConnectionMode.PHONE_HOTSPOT -> hotspotIpOverride
+        NiuConnectionMode.CONFIGURED_NETWORK -> configuredIpOverride
+        NiuConnectionMode.WIFI_DIRECT_P2P -> ""
+    }
+
+    fun withTargetOverride(mode: NiuConnectionMode, value: String): NiuSettings = when (mode) {
+        NiuConnectionMode.DASHBOARD_WIFI -> copy(ipOverride = value)
+        NiuConnectionMode.PHONE_HOTSPOT -> copy(hotspotIpOverride = value)
+        NiuConnectionMode.CONFIGURED_NETWORK -> copy(configuredIpOverride = value)
+        NiuConnectionMode.WIFI_DIRECT_P2P -> this
+    }
+
+    /** True when a save would invalidate the currently bound route. */
+    fun connectionRouteChanged(previous: NiuSettings): Boolean =
+        connectionMode != previous.connectionMode ||
+            ipOverride != previous.ipOverride ||
+            hotspotIpOverride != previous.hotspotIpOverride ||
+            configuredIpOverride != previous.configuredIpOverride
 
     fun detailSummary(model: InstrumentModel, sourceFps: Int): String {
         val transport = when (packetFormat) {
@@ -238,6 +291,12 @@ internal data class NiuSettings(
         if (heartbeatIntervalSeconds !in niuHeartbeatIntervals) return "心跳发送间隔不在可选范围内。"
         if (heartbeatTimeoutSeconds !in niuHeartbeatTimeouts) return "心跳超时检测不在可选范围内。"
         if (ipOverride.isNotBlank() && NiuIpv4.parse(ipOverride) == null) return "仪表 IP 地址格式无效。"
+        if (hotspotIpOverride.isNotBlank() && NiuIpv4.parse(hotspotIpOverride) == null) {
+            return "手机热点中的仪表 IP 地址格式无效。"
+        }
+        if (configuredIpOverride.isNotBlank() && NiuIpv4.parse(configuredIpOverride) == null) {
+            return "已配置网络中的仪表 IP 地址格式无效。"
+        }
         return null
     }
 
@@ -268,6 +327,12 @@ internal data class NiuSettings(
             heartbeatTimeoutSeconds = next.heartbeatTimeoutSeconds
                 .takeIf { it in niuHeartbeatTimeouts } ?: 0,
             ipOverride = next.ipOverride.trim().let {
+                if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
+            },
+            hotspotIpOverride = next.hotspotIpOverride.trim().let {
+                if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
+            },
+            configuredIpOverride = next.configuredIpOverride.trim().let {
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
         )
@@ -333,7 +398,14 @@ internal data class NiuSettings(
         }
 
         fun standardFor(model: InstrumentModel, current: NiuSettings): NiuSettings =
-            defaultFor(model).copy(ipOverride = current.ipOverride)
+            defaultFor(model).copy(
+                ipOverride = current.ipOverride,
+                connectionMode = current.connectionMode,
+                hotspotIpOverride = current.hotspotIpOverride,
+                configuredIpOverride = current.configuredIpOverride,
+                wheelZoomEnabled = current.wheelZoomEnabled,
+                wheelInvert = current.wheelInvert,
+            )
 
         fun customFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings =
             current.copy(
@@ -365,6 +437,11 @@ internal object NiuSettingsCodec {
         put("level", settings.spsLevel)
         put("format", settings.packetFormat.name)
         put("ip", settings.ipOverride)
+        put("mode", settings.connectionMode.name)
+        put("hotspotIp", settings.hotspotIpOverride)
+        put("configuredIp", settings.configuredIpOverride)
+        put("wheel", settings.wheelZoomEnabled)
+        put("wheelInvert", settings.wheelInvert)
         put("strict", settings.strictNavigation)
         put("beat", settings.heartbeatEnabled)
         put("beatInt", settings.heartbeatIntervalSeconds)
@@ -428,6 +505,11 @@ internal object NiuSettingsCodec {
             spsLevel = json.optInt("level", fallback.spsLevel),
             packetFormat = enumValue(json.optString("format"), fallback.packetFormat),
             ipOverride = json.optString("ip", fallback.ipOverride),
+            connectionMode = niuConnectionMode(json.optString("mode"), fallback.connectionMode),
+            hotspotIpOverride = json.optString("hotspotIp", fallback.hotspotIpOverride),
+            configuredIpOverride = json.optString("configuredIp", fallback.configuredIpOverride),
+            wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
+            wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),
             heartbeatIntervalSeconds = json.optInt("beatInt", fallback.heartbeatIntervalSeconds),
@@ -554,4 +636,36 @@ internal fun niuAddressProblem(local: NiuIpv4, remote: NiuIpv4, prefixLength: In
         return "仪表 IP ${remote} 与本机 ${local} 不在同一网段（/$prefix）。"
     }
     return null
+}
+
+/** One local IPv4 interface candidate; the name is used only for diagnostics and binding. */
+internal data class NiuSubnetInterface(
+    val name: String,
+    val local: NiuIpv4,
+    val prefixLength: Int,
+)
+
+internal sealed interface NiuSubnetChoice {
+    data class Selected(val candidate: NiuSubnetInterface) : NiuSubnetChoice
+    data object NoMatch : NiuSubnetChoice
+    data object Ambiguous : NiuSubnetChoice
+}
+
+/**
+ * Picks the single local interface whose actual prefix contains [target]. It never returns
+ * the first LAN peer: zero or multiple matching interfaces fail closed and the caller must
+ * show an actionable message instead of guessing.
+ */
+internal fun niuChooseSubnetInterface(
+    interfaces: List<NiuSubnetInterface>,
+    target: NiuIpv4,
+): NiuSubnetChoice {
+    val matches = interfaces.filter {
+        niuAddressProblem(it.local, target, it.prefixLength) == null
+    }
+    return when (matches.size) {
+        0 -> NiuSubnetChoice.NoMatch
+        1 -> NiuSubnetChoice.Selected(matches.single())
+        else -> NiuSubnetChoice.Ambiguous
+    }
 }

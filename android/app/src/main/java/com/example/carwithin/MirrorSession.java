@@ -67,6 +67,7 @@ public final class MirrorSession {
     private volatile ThinkerRideConnection thinkerRide;
     private volatile ShouquConnection shouqu;
     private volatile NiuConnection niu;
+    private volatile NiuWheelZoomState niuWheelZoom;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this(context, route, capture, repeatKey, profile, source, listener, null, null);
@@ -91,6 +92,11 @@ public final class MirrorSession {
     /** UI/service asks the active NIU output for a new IDR without dropping the socket. */
     void requestNiuRefresh() {
         niuRefreshPending.set(true);
+    }
+
+    /** Optional local wheel zoom for the outgoing NIU mirror only. */
+    void setNiuWheelZoom(NiuWheelZoomState zoom) {
+        niuWheelZoom = zoom;
     }
     public void stop() {
         stopped=true;
@@ -328,7 +334,21 @@ public final class MirrorSession {
                     boolean staticKeepAlive=!sourceFresh;
                     if(!niuFrame && now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
                     long drawStartedNs=SystemClock.elapsedRealtimeNanos();
-                    int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
+                    NiuWheelZoomState wheelZoom=niuFrame?niuWheelZoom:null;
+                    float wheelScale=wheelZoom!=null&&wheelZoom.getEnabled()?wheelZoom.getScale():1f;
+                    boolean wheelZoomActive=wheelScale>1.0001f;
+                    int input;
+                    if (wheelZoomActive) {
+                        canvas.save();
+                        try {
+                            canvas.scale(wheelScale,wheelScale,width/2f,height/2f);
+                            input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
+                        } finally {
+                            canvas.restore();
+                        }
+                    } else {
+                        input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
+                    }
                     if(input>=0) {
                         if(niuFrame && (niuForce || staticKeepAlive || now>=nextSync)) {
                             // Consume UI and refresh requests only when this frame actually reaches the codec.

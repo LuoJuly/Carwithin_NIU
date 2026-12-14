@@ -15,10 +15,10 @@ import UIKit
 //
 // Only the navigation-image file-info/metadata bytes, the zero-indexed JPEG
 // chunk payloads, and the verified INNER ACK data-field codec are asserted by
-// the static analysis. The other enum cases are semantic messages for a future
+// the local reference vectors. The other enum cases are semantic messages for a future
 // authorized transport; they are not invented wire commands.
 
-public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible {
+public enum NiuBLEProjectionError: Error, Equatable, CustomStringConvertible, Sendable {
     case notConnected
     case disconnected
     case busy
@@ -807,6 +807,11 @@ public struct NiuBLEProjectionConfiguration {
     public var checksum: NiuBLEProjectionChecksum
     /// Optional local semantic cap; nil preserves the transport-derived budget.
     public var maxPayloadBudget: Int?
+    /// Exact payload budget already computed from the authorized task MTU
+    /// (for example by `NiuAdaptiveNavigationImageProfile.usableBytes`). When set it
+    /// replaces the legacy framing deduction instead of being capped by it, so
+    /// the same overhead is never subtracted twice.
+    public var explicitPayloadBudget: Int?
 
     public init(minimumFileBytes: Int = 2048,
                 maximumFileBytes: Int = 256 * 1024,
@@ -814,7 +819,8 @@ public struct NiuBLEProjectionConfiguration {
                 maxRetriesPerGroup: Int = 3,
                 acknowledgementTimeout: TimeInterval = 5,
                 checksum: NiuBLEProjectionChecksum = .sum16,
-                maxPayloadBudget: Int? = nil) {
+                maxPayloadBudget: Int? = nil,
+                explicitPayloadBudget: Int? = nil) {
         self.minimumFileBytes = minimumFileBytes
         self.maximumFileBytes = maximumFileBytes
         self.chunkGroupSize = chunkGroupSize
@@ -822,6 +828,7 @@ public struct NiuBLEProjectionConfiguration {
         self.acknowledgementTimeout = acknowledgementTimeout
         self.checksum = checksum
         self.maxPayloadBudget = maxPayloadBudget
+        self.explicitPayloadBudget = explicitPayloadBudget
     }
 }
 
@@ -859,7 +866,8 @@ public final class NiuBLEProjectionSender {
               configuration.maxRetriesPerGroup >= 0,
               configuration.acknowledgementTimeout > 0,
               configuration.acknowledgementTimeout.isFinite,
-              (configuration.maxPayloadBudget ?? 1) > 0 else {
+              (configuration.maxPayloadBudget ?? 1) > 0,
+              (configuration.explicitPayloadBudget ?? 1) > 0 else {
             throw NiuBLEProjectionError.invalidConfiguration
         }
         self.transport = transport
@@ -903,9 +911,16 @@ public final class NiuBLEProjectionSender {
         let metadata = try NiuBLEProjectionMetadata(width: width,
                                                     height: height,
                                                     byteLength: UInt32(byteCount))
-        let transportBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
-                                                                    protocolVersion: transport.protocolVersion)
-        let budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
+        let budget: Int
+        if let explicit = configuration.explicitPayloadBudget {
+            // The caller already subtracted the authorized task-MTU overhead once.
+            guard explicit > 0 else { throw NiuBLEProjectionError.invalidTransport }
+            budget = explicit
+        } else {
+            let transportBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
+                                                                        protocolVersion: transport.protocolVersion)
+            budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
+        }
         guard budget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
         }
@@ -1475,6 +1490,59 @@ public enum NiuBLEProjectionLoopback {
             acknowledgementTimeout: max(0.1, busyTimeout),
             maxPayloadBudget: payloadLimit.flatMap { $0 > 0 ? $0 : nil }
         )
+        return execute(peer: peer,
+                       configuration: configuration,
+                       fileData: fileData,
+                       width: width,
+                       height: height,
+                       busyTimeout: busyTimeout)
+    }
+
+    /// Offline loopback with the adaptive navigation profile: the same prepared JPEG,
+    /// the same task-MTU-derived payload budget, 30-chunk groups plus the last
+    /// partial group, and the existing ACK/missing-chunk handling.
+    public static func run(profile: NiuAdaptiveNavigationImageProfile,
+                           image: NiuBLEPreparedNavigationImage,
+                           mtuSize: Int,
+                           protocolVersion: Int,
+                           simulateDropAt: UInt16? = nil) -> NiuBLEProjectionLoopbackResult {
+        guard profile.isValid, image.isValid,
+              let usable = profile.usableBytes(mtuSize: mtuSize, protocolVersion: protocolVersion),
+              let width = UInt16(exactly: image.width),
+              let height = UInt16(exactly: image.height) else {
+            return NiuBLEProjectionLoopbackResult(
+                completed: false, integrityVerified: false, byteCount: image.byteCount,
+                chunkCount: 0, ackGroupCount: 0, retransmissionCount: 0,
+                simulatedDropIndex: nil, payloadBudget: 0, error: .invalidTransport
+            )
+        }
+        let peer = NiuBLEProjectionLoopbackPeer(mtu: mtuSize,
+                                                protocolVersion: protocolVersion,
+                                                expectedData: image.jpegData,
+                                                simulateDropAt: simulateDropAt)
+        let configuration = NiuBLEProjectionConfiguration(
+            minimumFileBytes: 0,
+            maximumFileBytes: max(maximumFileBytes, image.byteCount),
+            chunkGroupSize: profile.chunkGroupSize,
+            maxRetriesPerGroup: 3,
+            acknowledgementTimeout: 5,
+            maxPayloadBudget: nil,
+            explicitPayloadBudget: usable
+        )
+        return execute(peer: peer,
+                       configuration: configuration,
+                       fileData: image.jpegData,
+                       width: width,
+                       height: height,
+                       busyTimeout: 5)
+    }
+
+    private static func execute(peer: NiuBLEProjectionLoopbackPeer,
+                                configuration: NiuBLEProjectionConfiguration,
+                                fileData: Data,
+                                width: UInt16,
+                                height: UInt16,
+                                busyTimeout: TimeInterval) -> NiuBLEProjectionLoopbackResult {
         var loopbackError: NiuBLEProjectionError?
         let sender: NiuBLEProjectionSender
         do {
@@ -1548,6 +1616,899 @@ public enum NiuBLEProjectionLoopback {
     }
 }
 
+/// Saved adaptive navigation-image transfer profile.
+///
+/// The payload budget comes from the authorized session's negotiated task MTU,
+/// not from `maximumWriteValueLength` and not from the legacy framing estimate:
+/// v10/v20 subtract 16, v2.1 subtracts 20. The old notification deduction must
+/// not be applied a second time, so a profile-built sender receives the exact
+/// budget through `explicitPayloadBudget`.
+public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
+    public static let defaultWidth = 345
+    public static let defaultHeight = 255
+    /// First or one-shot image starts here; later images start at .60.
+    public static let firstImageQuality = 0.40
+    public static let subsequentImageQuality = 0.60
+    /// Hard cap for one prepared navigation image.
+    public static let maximumImageBytes = 9 * 1024
+    public static let minimumImageQuality = 0.01
+    public static let maximumQualityIterations = 10
+    public static let defaultChunkGroupSize = 30
+    public static let defaultMaximumFileBytes = maximumImageBytes
+    public static let supportedProtocolVersions = [10, 20, 21]
+    /// Task-MTU overhead for the legacy v10/v20 JPEG chunk frame.
+    public static let legacyOverhead = 16
+    /// Task-MTU overhead for the v2.1 JPEG chunk envelope.
+    public static let v21Overhead = 20
+    /// Frame-size caps so a user limit can never build an oversized frame.
+    public static let legacyMaximumPayload = 504
+    public static let v21MaximumPayload = 497
+    public static let minimumSide = 32
+    public static let maximumSide = 1024
+
+    public var width: Int
+    public var height: Int
+    public var centerCrop: Bool
+    public var chunkGroupSize: Int
+    public var maximumFileBytes: Int
+    /// 0 keeps the task-MTU budget; a positive value caps it; negative is invalid.
+    public var userPayloadLimit: Int
+
+    public init(width: Int = NiuAdaptiveNavigationImageProfile.defaultWidth,
+                height: Int = NiuAdaptiveNavigationImageProfile.defaultHeight,
+                centerCrop: Bool = true,
+                chunkGroupSize: Int = NiuAdaptiveNavigationImageProfile.defaultChunkGroupSize,
+                maximumFileBytes: Int = NiuAdaptiveNavigationImageProfile.defaultMaximumFileBytes,
+                userPayloadLimit: Int = 0) {
+        self.width = width
+        self.height = height
+        self.centerCrop = centerCrop
+        self.chunkGroupSize = chunkGroupSize
+        self.maximumFileBytes = maximumFileBytes
+        self.userPayloadLimit = userPayloadLimit
+    }
+
+    public var isValid: Bool {
+        (Self.minimumSide...Self.maximumSide).contains(width)
+            && (Self.minimumSide...Self.maximumSide).contains(height)
+            && (1...255).contains(chunkGroupSize)
+            && maximumFileBytes > 0
+            && maximumFileBytes <= Self.maximumImageBytes
+            && userPayloadLimit >= 0
+    }
+
+    private static let widthKey = "niuAdaptiveNavigation.image.width"
+    private static let heightKey = "niuAdaptiveNavigation.image.height"
+    private static let centerCropKey = "niuAdaptiveNavigation.image.centerCrop"
+    private static let groupSizeKey = "niuAdaptiveNavigation.image.groupSize"
+    private static let maximumFileBytesKey = "niuAdaptiveNavigation.image.maximumFileBytes"
+    private static let userPayloadLimitKey = "niuAdaptiveNavigation.image.userPayloadLimit"
+
+    public static func load(defaults: UserDefaults = .standard) -> NiuAdaptiveNavigationImageProfile {
+        var profile = NiuAdaptiveNavigationImageProfile()
+        if let value = (defaults.object(forKey: widthKey) as? NSNumber)?.intValue { profile.width = value }
+        if let value = (defaults.object(forKey: heightKey) as? NSNumber)?.intValue { profile.height = value }
+        if defaults.object(forKey: centerCropKey) != nil {
+            profile.centerCrop = defaults.bool(forKey: centerCropKey)
+        }
+        if let value = (defaults.object(forKey: groupSizeKey) as? NSNumber)?.intValue { profile.chunkGroupSize = value }
+        if let value = (defaults.object(forKey: maximumFileBytesKey) as? NSNumber)?.intValue {
+            profile.maximumFileBytes = value
+        }
+        if let value = (defaults.object(forKey: userPayloadLimitKey) as? NSNumber)?.intValue {
+            profile.userPayloadLimit = max(0, value)
+        }
+        guard profile.isValid else {
+            clear(defaults: defaults)
+            return NiuAdaptiveNavigationImageProfile()
+        }
+        return profile
+    }
+
+    public func save(defaults: UserDefaults = .standard) {
+        defaults.set(width, forKey: Self.widthKey)
+        defaults.set(height, forKey: Self.heightKey)
+        defaults.set(centerCrop, forKey: Self.centerCropKey)
+        defaults.set(chunkGroupSize, forKey: Self.groupSizeKey)
+        defaults.set(maximumFileBytes, forKey: Self.maximumFileBytesKey)
+        defaults.set(userPayloadLimit, forKey: Self.userPayloadLimitKey)
+    }
+
+    public static func clear(defaults: UserDefaults = .standard) {
+        for key in [widthKey, heightKey, centerCropKey, groupSizeKey,
+                    maximumFileBytesKey, userPayloadLimitKey] {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Exact usable JPEG bytes per chunk. Returns nil for a nonpositive budget or
+    /// an unsupported protocol, so callers fail closed instead of sending.
+    public static func usableBytes(mtuSize: Int,
+                                   protocolVersion: Int,
+                                   userLimit: Int = 0) -> Int? {
+        guard mtuSize > 0, supportedProtocolVersions.contains(protocolVersion) else { return nil }
+        let overhead = protocolVersion >= 21 ? v21Overhead : legacyOverhead
+        let frameCap = protocolVersion >= 21 ? v21MaximumPayload : legacyMaximumPayload
+        let budget = min(mtuSize - overhead, frameCap)
+        guard budget > 0 else { return nil }
+        if userLimit < 0 { return nil }
+        if userLimit > 0 { return min(userLimit, budget) }
+        return budget
+    }
+
+    public func usableBytes(mtuSize: Int, protocolVersion: Int) -> Int? {
+        Self.usableBytes(mtuSize: mtuSize,
+                         protocolVersion: protocolVersion,
+                         userLimit: userPayloadLimit)
+    }
+
+    public func chunkCount(byteLength: Int, mtuSize: Int, protocolVersion: Int) -> Int? {
+        guard byteLength > 0,
+              let budget = usableBytes(mtuSize: mtuSize, protocolVersion: protocolVersion) else {
+            return nil
+        }
+        return NiuBLEProjectionFraming.chunkCount(byteLength: byteLength, payloadBudget: budget)
+    }
+
+    /// 30 chunks per group plus the final partial group.
+    public func acknowledgementGroupCount(chunkCount: Int) -> Int {
+        guard chunkCount > 0, chunkGroupSize > 0 else { return 0 }
+        return (chunkCount + chunkGroupSize - 1) / chunkGroupSize
+    }
+
+    public func configuration(mtuSize: Int,
+                              protocolVersion: Int,
+                              acknowledgementTimeout: TimeInterval = 5) throws -> NiuBLEProjectionConfiguration {
+        guard isValid,
+              let usable = usableBytes(mtuSize: mtuSize, protocolVersion: protocolVersion) else {
+            throw NiuBLEProjectionError.invalidTransport
+        }
+        return NiuBLEProjectionConfiguration(
+            minimumFileBytes: 0,
+            maximumFileBytes: max(1, maximumFileBytes),
+            chunkGroupSize: chunkGroupSize,
+            maxRetriesPerGroup: 3,
+            acknowledgementTimeout: max(0.2, acknowledgementTimeout),
+            checksum: .sum16,
+            maxPayloadBudget: nil,
+            explicitPayloadBudget: usable
+        )
+    }
+}
+
+/// Deterministic JPEG quality search for the adaptive navigation profile.
+///
+/// The encoder is injected so tests can verify the search without a device or
+/// UIKit. The highest fitting quality is retained; at most `maximumIterations`
+/// attempts are made, then one explicit minimum-quality fallback decides
+/// between success and a typed failure. No oversized JPEG is returned.
+public enum NiuAdaptiveJPEGEncodeResult: Equatable, Sendable {
+    case encoded(Data, quality: Double, iterations: Int)
+    case failed(iterations: Int, lastBytes: Int)
+}
+
+public enum NiuAdaptiveNavigationJPEG {
+    public static func encode(maximumBytes: Int,
+                              initialQuality: Double,
+                              maximumIterations: Int = NiuAdaptiveNavigationImageProfile.maximumQualityIterations,
+                              minimumQuality: Double = NiuAdaptiveNavigationImageProfile.minimumImageQuality,
+                              encoder: (Double) -> Data?) -> NiuAdaptiveJPEGEncodeResult {
+        guard maximumBytes > 0, maximumIterations > 0 else {
+            return .failed(iterations: 0, lastBytes: 0)
+        }
+        let floor = min(max(minimumQuality, 0.01), 1)
+        var high = min(max(initialQuality, floor), 1.0)
+        var low = floor
+        var best: (data: Data, quality: Double)?
+        var lastBytes = 0
+        var iterations = 0
+
+        func attempt(_ quality: Double) -> Bool {
+            iterations += 1
+            guard let data = encoder(quality) else { return false }
+            lastBytes = data.count
+            guard data.count <= maximumBytes else { return false }
+            if best == nil || quality > (best?.quality ?? 0) {
+                best = (data, quality)
+            }
+            return true
+        }
+
+        // The initial quality is the preferred "highest" candidate.
+        if !attempt(high) {
+            while iterations < maximumIterations {
+                let gap = high - low
+                guard gap > 0.005 else { break }
+                let mid = (low + high) / 2
+                if attempt(mid) {
+                    low = mid
+                } else {
+                    high = mid
+                }
+            }
+        }
+
+        if best == nil {
+            // Explicit final fallback at the documented minimum quality.
+            _ = attempt(floor)
+        }
+
+        if let best {
+            return .encoded(best.data, quality: best.quality, iterations: iterations)
+        }
+        return .failed(iterations: iterations, lastBytes: lastBytes)
+    }
+}
+
+/// Typed, already-decoded `db_app_cmd` values for the NIU magic wheel.
+///
+/// Only a provider that owns the authorized vehicle session may decode the
+/// command; this module never parses raw packets, GATT bytes or offsets.
+public enum NiuWheelProtocol: String, Equatable, Sendable {
+    case dbPngV3 = "DB_PNG_V3"
+    case dbPngV4 = "DB_PNG_V4"
+
+    public var title: String { rawValue }
+}
+
+public struct NiuWheelDecodedCommand: Equatable, Sendable {
+    public let source: NiuWheelProtocol
+    /// Semantically decoded `db_app_cmd`: 1 = zoom out (缩小), 2 = zoom in (放大).
+    public let appCommand: Int
+
+    public init(source: NiuWheelProtocol, appCommand: Int) {
+        self.source = source
+        self.appCommand = appCommand
+    }
+}
+
+public enum NiuWheelRotation: Int, Equatable, Sendable {
+    case zoomOut = 1
+    case zoomIn = 2
+
+    public var title: String {
+        switch self {
+        case .zoomOut: return "缩小"
+        case .zoomIn: return "放大"
+        }
+    }
+}
+
+/// Neutral navigation direction; the app maps it to CarPlay knobPrevious/knobNext.
+public enum NiuWheelDirection: Equatable, Sendable {
+    case previous
+    case next
+
+    public var title: String {
+        switch self {
+        case .previous: return "上一项"
+        case .next: return "下一项"
+        }
+    }
+}
+
+public enum NiuWheelDispatchSource: Equatable, Sendable {
+    case vehicle
+    /// Explicitly labelled manual control on this device; never a vehicle event.
+    case localTest
+}
+
+public enum NiuWheelHandling: Equatable, Sendable {
+    case disabled
+    case noBusinessSession
+    /// Press/hold and every other command value are ignored.
+    case ignoredNonRotation
+    case rotated(direction: NiuWheelDirection, source: NiuWheelDispatchSource)
+}
+
+public struct NiuWheelSettings: Equatable, Sendable {
+    /// NIU head-unit output menu id; the wheel switch is stored per output and
+    /// shared with the existing handlebar key page.
+    public static let niuOutputIdentifier = 63
+
+    /// Keys used by the existing 车把按键（实验） page for the same NIU output.
+    public static func enabledKey(output: Int = niuOutputIdentifier) -> String {
+        "handlebarBluetooth.\(output).wheel"
+    }
+
+    public static func invertKey(output: Int = niuOutputIdentifier) -> String {
+        "handlebarBluetooth.\(output).wheelInvert"
+    }
+
+    public var enabled: Bool
+    public var invert: Bool
+
+    public init(enabled: Bool = false, invert: Bool = false) {
+        self.enabled = enabled
+        self.invert = invert
+    }
+
+    public static func load(defaults: UserDefaults = .standard,
+                            output: Int = niuOutputIdentifier) -> NiuWheelSettings {
+        var settings = NiuWheelSettings()
+        if defaults.object(forKey: enabledKey(output: output)) != nil {
+            settings.enabled = defaults.bool(forKey: enabledKey(output: output))
+        }
+        if defaults.object(forKey: invertKey(output: output)) != nil {
+            settings.invert = defaults.bool(forKey: invertKey(output: output))
+        }
+        return settings
+    }
+
+    public func save(defaults: UserDefaults = .standard,
+                     output: Int = niuOutputIdentifier) {
+        defaults.set(enabled, forKey: Self.enabledKey(output: output))
+        defaults.set(invert, forKey: Self.invertKey(output: output))
+    }
+
+    /// Custom-row label for the shared single up/down actions; reflects invert.
+    public static func upActionTitle(inverted: Bool) -> String {
+        inverted ? "音量＋ / 旋钮缩小" : "音量＋ / 旋钮放大"
+    }
+
+    public static func downActionTitle(inverted: Bool) -> String {
+        inverted ? "音量－ / 旋钮放大" : "音量－ / 旋钮缩小"
+    }
+}
+
+public enum NiuWheelDecoder {
+    public static let zoomOutCommand = 1
+    public static let zoomInCommand = 2
+
+    /// Rotation only: 1 shrinks, 2 enlarges; press/hold/anything else is ignored.
+    public static func decode(_ command: NiuWheelDecodedCommand) -> NiuWheelRotation? {
+        switch command.appCommand {
+        case zoomOutCommand: return .zoomOut
+        case zoomInCommand: return .zoomIn
+        default: return nil
+        }
+    }
+}
+
+public struct NiuWheelCounters: Equatable, Sendable {
+    public var zoomInCommands = 0
+    public var zoomOutCommands = 0
+    public var ignoredCommands = 0
+    public var rejectedWhileDisabled = 0
+    public var rejectedWithoutSession = 0
+    public var localTestDispatches = 0
+    public var dispatchedDirections = 0
+
+    public init() {}
+}
+
+/// Pure typed wheel router. It distinguishes "feature off", "no bound business
+/// session" and "rotating"; it never fabricates presses and never writes GATT.
+public final class NiuWheelRouter {
+    public private(set) var settings: NiuWheelSettings
+    public private(set) var isBusinessSessionBound = false
+    public private(set) var counters = NiuWheelCounters()
+
+    public init(settings: NiuWheelSettings = NiuWheelSettings()) {
+        self.settings = settings
+    }
+
+    public func update(settings: NiuWheelSettings) {
+        self.settings = settings
+    }
+
+    public func bindBusinessSession() {
+        isBusinessSessionBound = true
+    }
+
+    public func unbindBusinessSession() {
+        isBusinessSessionBound = false
+    }
+
+    public func handle(_ command: NiuWheelDecodedCommand) -> NiuWheelHandling {
+        guard settings.enabled else {
+            counters.rejectedWhileDisabled += 1
+            return .disabled
+        }
+        guard let rotation = NiuWheelDecoder.decode(command) else {
+            counters.ignoredCommands += 1
+            return .ignoredNonRotation
+        }
+        guard isBusinessSessionBound else {
+            counters.rejectedWithoutSession += 1
+            return .noBusinessSession
+        }
+        switch rotation {
+        case .zoomIn: counters.zoomInCommands += 1
+        case .zoomOut: counters.zoomOutCommands += 1
+        }
+        counters.dispatchedDirections += 1
+        return .rotated(direction: direction(for: rotation), source: .vehicle)
+    }
+
+    /// Manual local test: same direction mapping (including invert), but counted
+    /// separately and never treated as a vehicle rotation.
+    public func handleLocalTest(_ direction: NiuWheelDirection) -> NiuWheelHandling {
+        counters.localTestDispatches += 1
+        counters.dispatchedDirections += 1
+        return .rotated(direction: settings.invert ? inverted(direction) : direction,
+                        source: .localTest)
+    }
+
+    private func direction(for rotation: NiuWheelRotation) -> NiuWheelDirection {
+        let base: NiuWheelDirection = rotation == .zoomIn ? .next : .previous
+        return settings.invert ? inverted(base) : base
+    }
+
+    private func inverted(_ direction: NiuWheelDirection) -> NiuWheelDirection {
+        direction == .next ? .previous : .next
+    }
+}
+
+/// A JPEG prepared with the saved profile: bounded decode, center-crop fill and
+/// 0.70 quality. The bytes are exactly what the existing file sender transmits.
+public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
+    public let jpegData: Data
+    public let width: Int
+    public let height: Int
+    /// Actual quality retained by the adaptive search (0 when caller-supplied).
+    public let quality: Double
+    public let searchIterations: Int
+
+    public init(jpegData: Data,
+                width: Int,
+                height: Int,
+                quality: Double = 0,
+                searchIterations: Int = 0) {
+        self.jpegData = jpegData
+        self.width = width
+        self.height = height
+        self.quality = quality
+        self.searchIterations = searchIterations
+    }
+
+    public var byteCount: Int { jpegData.count }
+
+    public var isValid: Bool {
+        !jpegData.isEmpty
+            && width >= NiuAdaptiveNavigationImageProfile.minimumSide
+            && width <= NiuAdaptiveNavigationImageProfile.maximumSide
+            && height >= NiuAdaptiveNavigationImageProfile.minimumSide
+            && height <= NiuAdaptiveNavigationImageProfile.maximumSide
+            && jpegData.first == 0xFF && jpegData.last == 0xD9
+    }
+}
+
+public enum NiuBLEIntegrationReadiness: Equatable, Sendable {
+    case ready(usableBytes: Int)
+    case noAuthorizedSession
+    case sessionNotReady
+    case unsupportedProtocol(Int)
+    case invalidBudget(mtu: Int, protocolVersion: Int)
+    case invalidProfile
+
+    public var usableBytes: Int? {
+        if case .ready(let bytes) = self { return bytes }
+        return nil
+    }
+
+    public var detail: String {
+        switch self {
+        case .ready(let bytes):
+            return "已授权通道就绪：每片有效载荷 \(bytes) 字节（来自会话协商 MTU）"
+        case .noAuthorizedSession:
+            return "未接入已授权导航适配器：不会写入任何特征。"
+        case .sessionNotReady:
+            return "已授权会话未就绪或已断开：停止发送。"
+        case .unsupportedProtocol(let version):
+            return "协议 \(version) 不在自适应图片配置支持范围（10/20/21）。"
+        case .invalidBudget(let mtu, let version):
+            return "会话 MTU \(mtu) 减去协议 \(version) 开销后没有可用载荷，已拒绝发送。"
+        case .invalidProfile:
+            return "图片传输配置无效，已拒绝发送。"
+        }
+    }
+}
+
+public enum NiuBLEIntegrationError: Error, Equatable, CustomStringConvertible {
+    case notReady(NiuBLEIntegrationReadiness)
+    case busy
+    case invalidImage
+    case noActiveTransfer
+    case rejectedAcknowledgement
+    case projection(NiuBLEProjectionError)
+
+    public var description: String {
+        switch self {
+        case .notReady(let readiness): return readiness.detail
+        case .busy: return "已有图片传输在进行"
+        case .invalidImage: return "准备好的导航图片无效"
+        case .noActiveTransfer: return "当前没有进行中的图片传输"
+        case .rejectedAcknowledgement: return "确认不属于当前会话或分组"
+        case .projection(let error): return String(describing: error)
+        }
+    }
+}
+
+public struct NiuBLETransferResult: Equatable, Sendable {
+    public let completed: Bool
+    public let cancelled: Bool
+    public let byteCount: Int
+    public let chunkCount: Int
+    public let payloadBudget: Int
+    public let error: NiuBLEProjectionError?
+
+    public init(completed: Bool,
+                cancelled: Bool = false,
+                byteCount: Int,
+                chunkCount: Int,
+                payloadBudget: Int,
+                error: NiuBLEProjectionError?) {
+        self.completed = completed
+        self.cancelled = cancelled
+        self.byteCount = byteCount
+        self.chunkCount = chunkCount
+        self.payloadBudget = payloadBudget
+        self.error = error
+    }
+}
+
+/// Narrowly typed in-process integration for an explicitly injected authorized
+/// session. It owns the wheel router and one image transfer at a time, gates
+/// readiness from the injected transport, and stops/cancels without touching a
+/// radio itself. There is no default provider and no raw GATT write API.
+public final class NiuBLEAuthorizedIntegration {
+    public let wheelRouter: NiuWheelRouter
+
+    private let transportProvider: () -> NiuBLEProjectionTransport?
+    private let directionSink: (NiuWheelDirection) -> Void
+    private var activeSender: NiuBLEProjectionSender?
+    private var activeTransport: NiuBLEProjectionTransport?
+    private var activeByteCount = 0
+
+    public private(set) var lastResult: NiuBLETransferResult?
+
+    public init(wheelRouter: NiuWheelRouter = NiuWheelRouter(),
+                transportProvider: @escaping () -> NiuBLEProjectionTransport? = { nil },
+                directionSink: @escaping (NiuWheelDirection) -> Void = { _ in }) {
+        self.wheelRouter = wheelRouter
+        self.transportProvider = transportProvider
+        self.directionSink = directionSink
+    }
+
+    public var isTransferActive: Bool { activeSender?.isActive ?? false }
+
+    public var activeSenderState: NiuBLEProjectionSenderState? { activeSender?.state }
+
+    public func setBusinessSessionBound(_ bound: Bool) {
+        if bound {
+            wheelRouter.bindBusinessSession()
+        } else {
+            wheelRouter.unbindBusinessSession()
+        }
+    }
+
+    @discardableResult
+    public func handleDecodedWheelCommand(source: NiuWheelProtocol,
+                                          appCommand: Int) -> NiuWheelHandling {
+        deliver(wheelRouter.handle(NiuWheelDecodedCommand(source: source, appCommand: appCommand)))
+    }
+
+    @discardableResult
+    public func handleLocalWheelTest(_ direction: NiuWheelDirection) -> NiuWheelHandling {
+        deliver(wheelRouter.handleLocalTest(direction))
+    }
+
+    public static func readiness(profile: NiuAdaptiveNavigationImageProfile,
+                                 transport: NiuBLEProjectionTransport?) -> NiuBLEIntegrationReadiness {
+        guard let transport else { return .noAuthorizedSession }
+        guard transport.isConnected else { return .sessionNotReady }
+        guard profile.isValid else { return .invalidProfile }
+        guard NiuAdaptiveNavigationImageProfile.supportedProtocolVersions.contains(transport.protocolVersion) else {
+            return .unsupportedProtocol(transport.protocolVersion)
+        }
+        guard let usable = profile.usableBytes(mtuSize: transport.mtu,
+                                               protocolVersion: transport.protocolVersion) else {
+            return .invalidBudget(mtu: transport.mtu, protocolVersion: transport.protocolVersion)
+        }
+        return .ready(usableBytes: usable)
+    }
+
+    public func imageReadiness(_ profile: NiuAdaptiveNavigationImageProfile) -> NiuBLEIntegrationReadiness {
+        Self.readiness(profile: profile, transport: transportProvider())
+    }
+
+    public func sendImage(_ image: NiuBLEPreparedNavigationImage,
+                          profile: NiuAdaptiveNavigationImageProfile,
+                          acknowledgementTimeout: TimeInterval = 5,
+                          now: TimeInterval) throws {
+        guard activeSender == nil else { throw NiuBLEIntegrationError.busy }
+        guard image.isValid, image.width == profile.width, image.height == profile.height,
+              image.byteCount <= profile.maximumFileBytes else {
+            throw NiuBLEIntegrationError.invalidImage
+        }
+        guard let transport = transportProvider() else {
+            throw NiuBLEIntegrationError.notReady(.noAuthorizedSession)
+        }
+        let readiness = Self.readiness(profile: profile, transport: transport)
+        guard case .ready(let usable) = readiness else {
+            throw NiuBLEIntegrationError.notReady(readiness)
+        }
+        let configuration: NiuBLEProjectionConfiguration
+        do {
+            configuration = try profile.configuration(mtuSize: transport.mtu,
+                                                      protocolVersion: transport.protocolVersion,
+                                                      acknowledgementTimeout: acknowledgementTimeout)
+        } catch let error as NiuBLEProjectionError {
+            throw NiuBLEIntegrationError.projection(error)
+        }
+        guard configuration.explicitPayloadBudget == usable else {
+            throw NiuBLEIntegrationError.projection(.invalidTransport)
+        }
+        let sender: NiuBLEProjectionSender
+        do {
+            sender = try NiuBLEProjectionSender(transport: transport, configuration: configuration)
+            try sender.begin(fileData: image.jpegData,
+                             width: UInt16(image.width),
+                             height: UInt16(image.height),
+                             speedKmh: nil,
+                             now: now)
+        } catch let error as NiuBLEProjectionError {
+            throw NiuBLEIntegrationError.projection(error)
+        }
+        activeSender = sender
+        activeTransport = transport
+        activeByteCount = image.byteCount
+        lastResult = nil
+    }
+
+    public func receive(_ acknowledgement: NiuBLEProjectionAcknowledgement,
+                        now: TimeInterval) throws {
+        guard let sender = activeSender, let transport = activeTransport else {
+            throw NiuBLEIntegrationError.noActiveTransfer
+        }
+        guard NiuBLEProjectionAckGate.accepts(
+            acknowledgement,
+            sessionToken: transport.sessionToken,
+            chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0
+        ) else {
+            throw NiuBLEIntegrationError.rejectedAcknowledgement
+        }
+        do {
+            try sender.receive(acknowledgement, now: now)
+        } catch let error as NiuBLEProjectionError {
+            finishIfDone(sender)
+            throw NiuBLEIntegrationError.projection(error)
+        }
+        finishIfDone(sender)
+    }
+
+    public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState? {
+        guard let sender = activeSender else { return nil }
+        let state = sender.tick(now: now)
+        finishIfDone(sender)
+        return state
+    }
+
+    public func stop() {
+        guard let sender = activeSender else { return }
+        lastResult = NiuBLETransferResult(completed: false,
+                                          cancelled: true,
+                                          byteCount: activeByteCount,
+                                          chunkCount: Int(sender.lastTransferDescriptor?.chunkCount ?? 0),
+                                          payloadBudget: sender.lastTransferDescriptor?.payloadBudget ?? 0,
+                                          error: nil)
+        activeSender = nil
+        activeTransport = nil
+        activeByteCount = 0
+    }
+
+    private func deliver(_ handling: NiuWheelHandling) {
+        if case .rotated(let direction, _) = handling {
+            directionSink(direction)
+        }
+    }
+
+    private func finishIfDone(_ sender: NiuBLEProjectionSender) {
+        guard sender === activeSender, !sender.isActive else { return }
+        let error: NiuBLEProjectionError?
+        if case .failed(let known) = sender.state {
+            error = known
+        } else if sender.state == .completed {
+            error = nil
+        } else {
+            error = .disconnected
+        }
+        lastResult = NiuBLETransferResult(
+            completed: sender.state == .completed,
+            byteCount: activeByteCount,
+            chunkCount: Int(sender.lastTransferDescriptor?.chunkCount ?? 0),
+            payloadBudget: sender.lastTransferDescriptor?.payloadBudget ?? 0,
+            error: error
+        )
+        activeSender = nil
+        activeTransport = nil
+        activeByteCount = 0
+    }
+}
+
+/// NIU navigation field families. Values are semantic fields only; no raw
+/// command or packet is built here.
+public enum NiuNavigationFamily: String, CaseIterable, Equatable, Sendable {
+    case dbPngV3 = "DB_PNG_V3"
+    case dbKPngV3 = "DB_K_PNG_V3"
+    case ecuPngV4 = "ECU_PNG_V4"
+
+    public var title: String { rawValue }
+
+    public var fieldPrefix: String {
+        switch self {
+        case .dbPngV3: return "db_navigation_"
+        case .dbKPngV3: return "db_k_navigation_"
+        case .ecuPngV4: return "ecu_db_navigation_"
+        }
+    }
+
+    /// K keeps the V3 rate/name keys; V4 keeps the unprefixed name.
+    public var rateField: String {
+        self == .ecuPngV4 ? "ecu_db_navigation_rate" : "db_navigation_rate"
+    }
+
+    public var nameField: String { "db_navigation_name" }
+
+    public var turnField: String { fieldPrefix + "text_turn_information" }
+    public var distanceField: String { fieldPrefix + "distance" }
+    public var remainingField: String { fieldPrefix + "remain_mileage" }
+    public var etaField: String { fieldPrefix + "remain_min" }
+}
+
+public enum NiuNavigationCapability: String, CaseIterable, Equatable, Sendable {
+    /// Two fields: turn code + step remaining metres.
+    case compact
+    /// Six fields: compact plus progress, remain mileage, ETA and next road.
+    case full
+
+    public var title: String {
+        switch self {
+        case .compact: return "精简转向"
+        case .full: return "完整转向"
+        }
+    }
+}
+
+public struct NiuNavigationStep: Equatable, Sendable {
+    /// 1 straight, 2 left, 3 right.
+    public let maneuverCode: Int
+    public let remainingMetres: Int
+    public let tripProgressPercent: Int
+    public let remainingDecametres: Int
+    public let etaHour: Int
+    public let etaMinute: Int
+    public let nextRoad: String
+
+    public init(maneuverCode: Int,
+                remainingMetres: Int,
+                tripProgressPercent: Int = 0,
+                remainingDecametres: Int = 0,
+                etaHour: Int = 0,
+                etaMinute: Int = 0,
+                nextRoad: String = "") {
+        self.maneuverCode = maneuverCode
+        self.remainingMetres = remainingMetres
+        self.tripProgressPercent = tripProgressPercent
+        self.remainingDecametres = remainingDecametres
+        self.etaHour = etaHour
+        self.etaMinute = etaMinute
+        self.nextRoad = nextRoad
+    }
+
+    /// `hour << 8 | minute`.
+    public var packedETA: Int { (etaHour << 8) | etaMinute }
+}
+
+public enum NiuNavigationAssemblyError: Error, Equatable, CustomStringConvertible {
+    case invalidManeuver(Int)
+    case invalidDistance(Int)
+    case invalidProgress(Int)
+    case invalidRemaining(Int)
+    case invalidETA(hour: Int, minute: Int)
+    case invalidUTF8Bytes(Int)
+
+    public var description: String {
+        switch self {
+        case .invalidManeuver(let code):
+            return "转向码 \(code) 无效（1 直行 / 2 左转 / 3 右转）。"
+        case .invalidDistance(let metres):
+            return "剩余米数 \(metres) 超出 0–99999。"
+        case .invalidProgress(let percent):
+            return "行程进度 \(percent) 超出 0–100。"
+        case .invalidRemaining(let decametres):
+            return "剩余距离 \(decametres) 十米超出 0–999999。"
+        case .invalidETA(let hour, let minute):
+            return "ETA \(hour):\(minute) 无效（小时 0–23，分钟 0–59）。"
+        case .invalidUTF8Bytes(let bytes):
+            return "下一道路名 \(bytes) 字节，超过上限 32 字节。"
+        }
+    }
+}
+
+public struct NiuNavigationAssembly: Equatable, Sendable {
+    public let family: NiuNavigationFamily
+    public let capability: NiuNavigationCapability
+    public let fields: [String: String]
+    public let roadWasTruncated: Bool
+
+    /// Human-readable local preview; never raw vehicle bytes.
+    public var summary: String {
+        let maneuver: String
+        switch fields[family.turnField] {
+        case "1": maneuver = "直行"
+        case "2": maneuver = "左转"
+        case "3": maneuver = "右转"
+        default: maneuver = "未知"
+        }
+        var text = "\(capability.title) · \(maneuver) · 剩余 \(fields[family.distanceField] ?? "—") 米"
+        if capability == .full {
+            text += " · 进度 \(fields[family.rateField] ?? "0")% · 全程剩余 \(fields[family.remainingField] ?? "0") 十米 · ETA \(Self.etaText(fields[family.etaField] ?? "0")) · \(fields[family.nameField] ?? "")"
+            if roadWasTruncated { text += "（道路名已按 32 字节截断）" }
+        }
+        return text
+    }
+
+    private static func etaText(_ packed: String) -> String {
+        guard let value = Int(packed) else { return packed }
+        return String(format: "%02d:%02d", (value >> 8) & 0xFF, value & 0xFF)
+    }
+}
+
+public enum NiuNavigationAssembler {
+    public static let maximumRoadBytes = 32
+
+    /// Validates the semantic fields and builds the family's field dictionary.
+    /// `compact` sends only turn + distance; `full` sends all six fields.
+    public static func assemble(step: NiuNavigationStep,
+                                family: NiuNavigationFamily,
+                                capability: NiuNavigationCapability) throws -> NiuNavigationAssembly {
+        guard (1...3).contains(step.maneuverCode) else {
+            throw NiuNavigationAssemblyError.invalidManeuver(step.maneuverCode)
+        }
+        guard (0...99_999).contains(step.remainingMetres) else {
+            throw NiuNavigationAssemblyError.invalidDistance(step.remainingMetres)
+        }
+        guard (0...100).contains(step.tripProgressPercent) else {
+            throw NiuNavigationAssemblyError.invalidProgress(step.tripProgressPercent)
+        }
+        guard (0...999_999).contains(step.remainingDecametres) else {
+            throw NiuNavigationAssemblyError.invalidRemaining(step.remainingDecametres)
+        }
+        guard (0...23).contains(step.etaHour), (0...59).contains(step.etaMinute) else {
+            throw NiuNavigationAssemblyError.invalidETA(hour: step.etaHour, minute: step.etaMinute)
+        }
+        let road = truncatedRoad(step.nextRoad)
+        var fields: [String: String] = [
+            family.turnField: String(step.maneuverCode),
+            family.distanceField: String(step.remainingMetres)
+        ]
+        if capability == .full {
+            fields[family.rateField] = String(step.tripProgressPercent)
+            fields[family.remainingField] = String(step.remainingDecametres)
+            fields[family.etaField] = String(step.packedETA)
+            fields[family.nameField] = road
+        }
+        return NiuNavigationAssembly(family: family,
+                                     capability: capability,
+                                     fields: fields,
+                                     roadWasTruncated: road.utf8.count != step.nextRoad.utf8.count)
+    }
+
+    /// Cuts on Character boundaries so a multi-byte code point is never split.
+    public static func truncatedRoad(_ text: String) -> String {
+        guard text.utf8.count > maximumRoadBytes else { return text }
+        var result = ""
+        for character in text {
+            let candidate = result + String(character)
+            if candidate.utf8.count > maximumRoadBytes { break }
+            result = candidate
+        }
+        return result
+    }
+}
+
 #if canImport(UIKit)
 public enum NiuBLEProjectionImageRenderer {
     public static let canvasWidth = 345
@@ -1557,9 +2518,14 @@ public enum NiuBLEProjectionImageRenderer {
     // UIImage.size is already orientation-adjusted; UIImage.draw applies the
     // source orientation exactly once.
     public static func render(_ image: UIImage) -> UIImage? {
-        let target = CGSize(width: canvasWidth, height: canvasHeight)
+        render(image, width: canvasWidth, height: canvasHeight)
+    }
+
+    /// Aspect-fit onto a width×height black matte with renderer scale 1.
+    public static func render(_ image: UIImage, width: Int, height: Int) -> UIImage? {
+        let target = CGSize(width: width, height: height)
         let size = image.size
-        guard size.width > 0, size.height > 0 else { return nil }
+        guard width > 0, height > 0, size.width > 0, size.height > 0 else { return nil }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -1569,11 +2535,10 @@ public enum NiuBLEProjectionImageRenderer {
             context.cgContext.setFillColor(UIColor.black.cgColor)
             context.cgContext.fill(CGRect(origin: .zero, size: target))
 
-            let scale = min(CGFloat(canvasWidth) / size.width,
-                            CGFloat(canvasHeight) / size.height)
+            let scale = min(target.width / size.width, target.height / size.height)
             let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
-            let rect = CGRect(x: (CGFloat(canvasWidth) - drawSize.width) / 2,
-                              y: (CGFloat(canvasHeight) - drawSize.height) / 2,
+            let rect = CGRect(x: (target.width - drawSize.width) / 2,
+                              y: (target.height - drawSize.height) / 2,
                               width: drawSize.width,
                               height: drawSize.height)
             image.draw(in: rect)
@@ -1585,9 +2550,114 @@ public enum NiuBLEProjectionImageRenderer {
         return jpegData(from: rendered, quality: quality)
     }
 
+    /// Center-crop to fill the profile canvas: scale by the larger ratio so the
+    /// whole canvas is covered, cropped equally on both overflowing sides.
+    public static func renderCenterCropped(_ image: UIImage, width: Int, height: Int) -> UIImage? {
+        guard width > 0, height > 0 else { return nil }
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let target = CGSize(width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        return renderer.image { context in
+            context.cgContext.setFillColor(UIColor.black.cgColor)
+            context.cgContext.fill(CGRect(origin: .zero, size: target))
+            let scale = max(target.width / size.width, target.height / size.height)
+            let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let rect = CGRect(x: (target.width - drawSize.width) / 2,
+                              y: (target.height - drawSize.height) / 2,
+                              width: drawSize.width,
+                              height: drawSize.height)
+            image.draw(in: rect)
+        }
+    }
+
     public static func jpegData(from image: UIImage, quality: Double) -> Data? {
         let clamped = min(max(quality, 0), 1)
         return image.jpegData(compressionQuality: CGFloat(clamped))
+    }
+}
+
+public enum NiuBLEImagePreparationError: Error, Equatable, CustomStringConvertible {
+    case unreadableSource
+    case decodeFailed
+    case invalidProfile
+    case encodeFailed
+    case tooLarge(Int)
+
+    public var description: String {
+        switch self {
+        case .unreadableSource: return "无法读取所选图片"
+        case .decodeFailed: return "无法解码所选图片"
+        case .invalidProfile: return "图片传输配置无效"
+        case .encodeFailed: return "无法生成 JPEG"
+        case .tooLarge(let bytes): return "JPEG \(bytes) 字节超过 9216 字节上限；即使最低质量仍过大，请换一张更简单的图片。"
+        }
+    }
+}
+
+/// Bounded decode + center-crop + JPEG for the saved adaptive navigation profile.
+/// It only reads image bytes the user picked and never touches a session.
+public enum NiuAdaptiveNavigationImagePreparer {
+    /// Downsample bound before rendering; keeps memory predictable for photos.
+    public static let maximumDecodedPixelSize = 1024
+
+    public static func prepare(data: Data,
+                               profile: NiuAdaptiveNavigationImageProfile,
+                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
+        guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            throw NiuBLEImagePreparationError.unreadableSource
+        }
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumDecodedPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) else {
+            throw NiuBLEImagePreparationError.decodeFailed
+        }
+        return try prepare(image: UIImage(cgImage: thumbnail),
+                           profile: profile,
+                           initialQuality: initialQuality)
+    }
+
+    public static func prepare(image: UIImage,
+                               profile: NiuAdaptiveNavigationImageProfile,
+                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
+        guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
+        let rendered: UIImage?
+        if profile.centerCrop {
+            rendered = NiuBLEProjectionImageRenderer.renderCenterCropped(image,
+                                                                         width: profile.width,
+                                                                         height: profile.height)
+        } else {
+            rendered = NiuBLEProjectionImageRenderer.render(image,
+                                                           width: profile.width,
+                                                           height: profile.height)
+        }
+        guard let rendered else {
+            throw NiuBLEImagePreparationError.decodeFailed
+        }
+        let result = NiuAdaptiveNavigationJPEG.encode(
+            maximumBytes: profile.maximumFileBytes,
+            initialQuality: initialQuality,
+            encoder: { quality in
+                NiuBLEProjectionImageRenderer.jpegData(from: rendered, quality: quality)
+            }
+        )
+        switch result {
+        case .encoded(let jpeg, let quality, let iterations):
+            return NiuBLEPreparedNavigationImage(jpegData: jpeg,
+                                                 width: profile.width,
+                                                 height: profile.height,
+                                                 quality: quality,
+                                                 searchIterations: iterations)
+        case .failed(_, let lastBytes):
+            throw NiuBLEImagePreparationError.tooLarge(lastBytes)
+        }
     }
 }
 #endif
@@ -1619,6 +2689,9 @@ public struct NiuBLEDiagnosticLog {
     public enum TestKind: Int, Equatable {
         case notificationConfiguration = 1
         case sampleWrite = 2
+        case navigationCompact = 3
+        case navigationFull = 4
+        case navigationImage = 5
     }
 
     public enum TestState: Int, Equatable {

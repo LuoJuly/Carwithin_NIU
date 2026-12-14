@@ -29,7 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
  * CarLife 车机端（HU）协议栈：连接本机 127.0.0.1 上的 7 个端口，完成 CarLife 2.0 握手
  * （版本协商 → 手机身份证明 → 内容加密协商 RSA/AES → 视频初始化 → 视频流 → 反向触控）。
  *
- * <p>协议依据：OPPO CarLife+ 组件 8.6.8 反编译 + OcarPlay 车载端实现。
+ * <p>协议依据：OPPO CarLife+ 组件与 OcarPlay 车载端实现。
  * 关键点：
  * <ul>
  *   <li>七个通道 = 七个 TCP 端口，本端是客户端（车机），手机端（Car+ 内的 CarLife 组件）监听；</li>

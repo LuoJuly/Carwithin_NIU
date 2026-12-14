@@ -199,14 +199,15 @@ internal object NiuBleFileTransfer {
         val sessionVersion = session.protocolVersion
         if (sessionMtu !in 23..517) return failure("会话 MTU 无效")
         if (sessionVersion !in setOf(10, 20, 21)) return failure("会话协议版本无效")
-        if (file.size < settings.minImageBytes) {
-            return failure("低于最小图片长度 ${settings.minImageBytes} 字节，已跳过", skipped = true)
+        val minImageBytes = settings.effectiveMinImageBytes()
+        if (file.size < minImageBytes) {
+            return failure("低于最小图片长度 $minImageBytes 字节，已跳过", skipped = true)
         }
         if (!session.ready) return failure("文件会话未就绪")
         val connectionId = session.connectionId
         val mtu = sessionMtu
         val version = sessionVersion
-        val calculated = niuBlePayloadBudget(mtu, version)
+        val calculated = settings.payloadBudgetFor(mtu, version)
         val budget = if (settings.payloadLimit > 0) {
             minOf(settings.payloadLimit, calculated)
         } else {

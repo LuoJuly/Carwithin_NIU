@@ -1,5 +1,7 @@
 import CoreBluetooth
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 private enum NiuBLENotificationPhase: Equatable {
     case off
@@ -31,6 +33,15 @@ protocol NiuBLEAuthorizedNavigationProvider: AnyObject {
 protocol NiuBLEAuthorizedNavigationAckSource: AnyObject {
     func parseNavigationAcknowledgement(_ data: Data,
                                         sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement?
+}
+
+/// Optional, opt-in navigation-field capability. The provider owns the family,
+/// the compact/full capability and the only authorized field encoder. The app
+/// supplies validated semantic fields and never builds raw commands.
+protocol NiuBLEAuthorizedNavigationFieldSource: AnyObject {
+    var navigationFamily: NiuNavigationFamily { get }
+    var navigationCapability: NiuNavigationCapability { get }
+    func submitNavigationFields(_ fields: [String: String]) throws
 }
 
 enum NiuBLEAuthorizedNavigationError: Error, Equatable {
@@ -239,6 +250,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var roleResolution: NiuBLECharacteristicRoleResolution = .notChecked
     private var notifyCharacteristic: CBCharacteristic?
     private var transmitCharacteristic: CBCharacteristic?
+    private weak var pageProjectionSource: NiuWiFiProjectionInfoSource?
     private var notificationPhase: NiuBLENotificationPhase = .off
     private var notificationPacketCount = 0
     private var notificationByteCount = 0
@@ -300,6 +312,55 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var sampleWriteChunkCount = 0
     private var sampleWriteByteCount = 0
 
+    // MARK: - Adaptive image profile, magic wheel and navigation tests
+    // Everything here stays local unless an explicitly injected authorized
+    // adapter is ready; no default provider exists in this app.
+
+    private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
+    private var preparedImage: NiuBLEPreparedNavigationImage?
+    private var imagePreview: UIImage?
+    private let imagePickerButton = UIButton(type: .system)
+    private let imageLoopbackButton = UIButton(type: .system)
+    private let imageSendButton = UIButton(type: .system)
+    private let imageStopButton = UIButton(type: .system)
+    private let imageStatusLabel = UILabel()
+    private let imagePreviewView = UIImageView()
+    private var imageTransferTimer: DispatchWorkItem?
+    private var imageTransferGeneration = 0
+    private var isLocalLoopbackRunning = false
+    private var preparedImageCount = 0
+
+    /// CarPlay knob sink for the same wheel direction handler; the owning
+    /// receiver gates it to a running NIU output.
+    var onWheelDirection: ((NiuWheelDirection) -> Void)?
+
+    private lazy var authorizedIntegration = NiuBLEAuthorizedIntegration(
+        wheelRouter: NiuWheelRouter(settings: NiuWheelSettings.load()),
+        transportProvider: { [weak self] in self?.liveAuthorizedTransport() },
+        directionSink: { [weak self] direction in self?.onWheelDirection?(direction) })
+
+    private let wheelStatusLabel = UILabel()
+    private let wheelPreviousButton = UIButton(type: .system)
+    private let wheelNextButton = UIButton(type: .system)
+
+    private let navigationTestStatusLabel = UILabel()
+    private let navigationFamilyControl = UISegmentedControl(
+        items: NiuNavigationFamily.allCases.map { $0.title })
+    private let navigationCapabilityControl = UISegmentedControl(
+        items: NiuNavigationCapability.allCases.map { $0.title })
+    private let navigationFixtureControl = UISegmentedControl(
+        items: [CWL("成功"), CWL("失败"), CWL("超时")])
+    private let navigationCodeField = UITextField()
+    private let navigationMetersField = UITextField()
+    private let navigationProgressField = UITextField()
+    private let navigationRemainingField = UITextField()
+    private let navigationHourField = UITextField()
+    private let navigationMinuteField = UITextField()
+    private let navigationRoadField = UITextField()
+    private let navigationPreviewLabel = UILabel()
+    private var navigationAssembly: NiuNavigationAssembly?
+    private var navigationExtendedRows: [UIView] = []
+
     /// Bounded, in-memory only. It deliberately survives disconnects and is never
     /// written to disk, uploaded or shared without an explicit user action.
     private var diagnosticLog = NiuBLEDiagnosticLog()
@@ -331,12 +392,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.suspendForBackground()
         }
         setStatus(CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
+        reloadAuthorizedIntegrationSettings()
         refreshDiagnosticLogUI()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reloadSettingsAfterSettingsPage()
+        reloadAuthorizedIntegrationSettings()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -352,6 +415,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             settings = loaded
             buildOfflinePreview()
         }
+        reloadAuthorizedIntegrationSettings()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -570,12 +634,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         niuSummaryLabel.text = CWL("未识别到小牛服务。")
 
         let previewSection = makeSection(title: CWL("蓝牙导航图片 · 仅离线预览"), views: [previewStack])
+        let imageSection = imageTransferSection()
+        let magicWheelSection = wheelSection()
+        let navigationSection = navigationTestSection()
 
         stack.addArrangedSubview(noticeLabel)
         if presentationMode == .projectionExperiment {
             // The experiment entry is only the offline preview plus its parameter page; scanning,
             // connecting and notifications stay in 蓝牙连接与调试.
             stack.addArrangedSubview(previewSection)
+            stack.addArrangedSubview(imageSection)
+            stack.addArrangedSubview(magicWheelSection)
+            stack.addArrangedSubview(navigationSection)
             stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [settingsButton]))
             return
         }
@@ -597,6 +667,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(makeSection(title: CWL("BLE 诊断日志"), views: [
             logTextView, logStatusLabel, logButtons
         ]))
+        stack.addArrangedSubview(imageSection)
+        stack.addArrangedSubview(magicWheelSection)
+        stack.addArrangedSubview(navigationSection)
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(previewSection)
 
@@ -649,6 +722,163 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         button.layer.cornerRadius = 8
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return button
+    }
+
+    // MARK: - Adaptive image / wheel / navigation test sections
+
+    private func imageTransferSection() -> UIStackView {
+        imageStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        imageStatusLabel.textColor = .secondaryLabel
+        imageStatusLabel.numberOfLines = 0
+        imageStatusLabel.text = CWL("图片导航：尚未选择图片。默认 345×255、居中裁切填满、单张不超过 9 KiB（首张从 40% 起、后续从 60% 起自动调质），每 30 片一组；图片通道需要已授权会话。")
+
+        imagePreviewView.contentMode = .scaleAspectFit
+        imagePreviewView.backgroundColor = .black
+        imagePreviewView.layer.cornerRadius = 6
+        imagePreviewView.clipsToBounds = true
+        imagePreviewView.isHidden = true
+        imagePreviewView.heightAnchor.constraint(equalToConstant: 150).isActive = true
+
+        for (button, title) in [(imagePickerButton, CWL("选择导航图片…")),
+                                (imageLoopbackButton, CWL("本地回环测试（不发送）")),
+                                (imageSendButton, CWL("通过已授权通道发送（一次）")),
+                                (imageStopButton, CWL("停止图片传输"))] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.numberOfLines = 0
+            button.layer.borderColor = UIColor.systemBlue.cgColor
+            button.layer.borderWidth = 1
+            button.layer.cornerRadius = 8
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        imageStopButton.setTitleColor(.systemRed, for: .normal)
+        imageStopButton.layer.borderColor = UIColor.systemRed.cgColor
+        imageLoopbackButton.isEnabled = false
+        imageSendButton.isEnabled = false
+        imageStopButton.isEnabled = false
+        imagePickerButton.addAction(UIAction { [weak self] _ in self?.pickNavigationImage() },
+                                    for: .touchUpInside)
+        imageLoopbackButton.addAction(UIAction { [weak self] _ in self?.runImageLoopback() },
+                                      for: .touchUpInside)
+        imageSendButton.addAction(UIAction { [weak self] _ in self?.confirmImageSend() },
+                                  for: .touchUpInside)
+        imageStopButton.addAction(UIAction { [weak self] _ in self?.stopImageTransfer() },
+                                  for: .touchUpInside)
+
+        let note = makePlaceholder(CWL("本地回环只在本机内存中走同一套分片与确认逻辑；未接入已授权适配器时不会写蓝牙特征，也不代表已传到车辆。"))
+        return makeSection(title: CWL("图片导航（自适应）"),
+                           views: [imagePreviewView, imageStatusLabel, imagePickerButton,
+                                   imageLoopbackButton, imageSendButton, imageStopButton, note])
+    }
+
+    private func wheelSection() -> UIStackView {
+        wheelStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        wheelStatusLabel.textColor = .secondaryLabel
+        wheelStatusLabel.numberOfLines = 0
+        wheelStatusLabel.text = CWL("魔术轮：默认关闭，仅旋转生效；在「车把按键（实验）」页开关，并沿用同一组上下键动作。")
+        for (button, title) in [(wheelPreviousButton, CWL("本地测试：上一项（缩小）")),
+                                (wheelNextButton, CWL("本地测试：下一项（放大）"))] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.numberOfLines = 0
+            button.layer.borderColor = UIColor.systemBlue.cgColor
+            button.layer.borderWidth = 1
+            button.layer.cornerRadius = 8
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        wheelPreviousButton.addAction(UIAction { [weak self] _ in
+            self?.runLocalWheelTest(.previous)
+        }, for: .touchUpInside)
+        wheelNextButton.addAction(UIAction { [weak self] _ in
+            self?.runLocalWheelTest(.next)
+        }, for: .touchUpInside)
+        let note = makePlaceholder(CWL("旋转只发送 CarPlay 旋钮“上一项 / 下一项”，不保证第三方地图会缩放；双击仍只属于音量键。两个按钮是本机测试，不写入车辆。"))
+        return makeSection(title: CWL("魔术轮（实验）"),
+                           views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton, note])
+    }
+
+    private func navigationTestSection() -> UIStackView {
+        navigationTestStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        navigationTestStatusLabel.textColor = .secondaryLabel
+        navigationTestStatusLabel.numberOfLines = 0
+        navigationTestStatusLabel.text = CWL("导航测试：本地组装并校验语义字段。未接入已授权适配器时只做本地预览，不产生 TX。")
+
+        navigationFamilyControl.selectedSegmentIndex = 0
+        navigationCapabilityControl.selectedSegmentIndex = 1
+        navigationFixtureControl.selectedSegmentIndex = 0
+        for control in [navigationFamilyControl, navigationCapabilityControl, navigationFixtureControl] {
+            control.addAction(UIAction { [weak self] _ in self?.navigationInputChanged() },
+                              for: .valueChanged)
+        }
+
+        let digits = [navigationCodeField, navigationMetersField, navigationProgressField,
+                      navigationRemainingField, navigationHourField, navigationMinuteField]
+        for field in digits {
+            field.keyboardType = .numberPad
+            field.borderStyle = .roundedRect
+            field.textAlignment = .right
+            field.widthAnchor.constraint(equalToConstant: 84).isActive = true
+            field.addAction(UIAction { [weak self] _ in self?.navigationInputChanged() },
+                            for: .editingChanged)
+        }
+        navigationRoadField.borderStyle = .roundedRect
+        navigationRoadField.autocorrectionType = .no
+        navigationRoadField.addAction(UIAction { [weak self] _ in self?.navigationInputChanged() },
+                                      for: .editingChanged)
+        navigationCodeField.text = "2"
+        navigationMetersField.text = "300"
+        navigationProgressField.text = "42"
+        navigationRemainingField.text = "1250"
+        navigationHourField.text = "14"
+        navigationMinuteField.text = "5"
+        navigationRoadField.text = CWL("示例道路名称")
+
+        navigationPreviewLabel.font = .preferredFont(forTextStyle: .footnote)
+        navigationPreviewLabel.textColor = .secondaryLabel
+        navigationPreviewLabel.numberOfLines = 0
+
+        let runButton = makeRowButton(CWL("本地组装/校验（不发送）"))
+        runButton.addAction(UIAction { [weak self] _ in self?.runLocalNavigationAssembly() },
+                            for: .touchUpInside)
+        let fixtureButton = makeRowButton(CWL("本地结果演练（成功/失败/超时）"))
+        fixtureButton.addAction(UIAction { [weak self] _ in self?.runLocalNavigationFixture() },
+                                for: .touchUpInside)
+        let sendButton = makeRowButton(CWL("通过已授权通道发送一次"))
+        sendButton.addAction(UIAction { [weak self] _ in self?.confirmNavigationSend() },
+                             for: .touchUpInside)
+
+        let fields = UIStackView(arrangedSubviews: [
+            labeledField(CWL("转向码（1 直行 / 2 左转 / 3 右转）"), navigationCodeField),
+            labeledField(CWL("当前步剩余米数"), navigationMetersField),
+            labeledField(CWL("全程进度 %"), navigationProgressField),
+            labeledField(CWL("全程剩余（十米）"), navigationRemainingField),
+            labeledField(CWL("ETA 小时"), navigationHourField),
+            labeledField(CWL("ETA 分钟"), navigationMinuteField),
+            labeledField(CWL("下一道路名（UTF-8 ≤32 字节）"), navigationRoadField)
+        ])
+        fields.axis = .vertical
+        fields.spacing = 8
+        navigationExtendedRows = Array(fields.arrangedSubviews.dropFirst(2))
+        navigationInputChanged()
+
+        let note = makePlaceholder(CWL("本地测试可自选 DB_PNG_V3 / DB_K_PNG_V3 / ECU_PNG_V4 只用于预览；已授权会话按其自身家族与精简/完整能力执行。不会自动发送，也不编码原始指令。"))
+        return makeSection(title: CWL("蓝牙导航测试"),
+                           views: [navigationTestStatusLabel, navigationFamilyControl,
+                                   navigationCapabilityControl, fields, navigationFixtureControl,
+                                   runButton, fixtureButton, sendButton,
+                                   navigationPreviewLabel, note])
+    }
+
+    private func labeledField(_ title: String, _ field: UITextField) -> UIStackView {
+        let label = UILabel()
+        label.text = title
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.numberOfLines = 0
+        let row = UIStackView(arrangedSubviews: [label, field])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.alignment = .center
+        return row
     }
 
     private func setStatus(_ text: String) {
@@ -1588,6 +1818,474 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             && notificationTestPhase == .idle
     }
 
+    // MARK: - Adaptive image transfer, magic wheel and navigation tests
+
+    private func reloadAuthorizedIntegrationSettings() {
+        let wheel = NiuWheelSettings.load()
+        authorizedIntegration.wheelRouter.update(settings: wheel)
+        refreshAuthorizedSessionBinding()
+        updateImageTransferControls()
+        updateWheelStatus()
+    }
+
+    private func refreshAuthorizedSessionBinding() {
+        guard !isDisposed, notificationPhase == .listening,
+              let provider = navigationProvider, isNavigationProviderLive(provider) else {
+            authorizedIntegration.setBusinessSessionBound(false)
+            clearPageProjectionSourceIfOwned()
+            return
+        }
+        authorizedIntegration.setBusinessSessionBound(true)
+        if let source = provider as? NiuWiFiProjectionInfoSource {
+            // An installed production coordinator owns the projection source;
+            // the debug page must not replace it while it is open or on close.
+            guard NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil else {
+                return
+            }
+            pageProjectionSource = source
+            NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource = source
+        } else {
+            clearPageProjectionSourceIfOwned()
+        }
+    }
+
+    /// Never remove a coordinator installed by an independent integration.
+    private func clearPageProjectionSourceIfOwned() {
+        guard let pageProjectionSource else { return }
+        if NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === pageProjectionSource {
+            NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource = nil
+        }
+        self.pageProjectionSource = nil
+    }
+
+    private func liveAuthorizedTransport() -> NiuBLEProjectionTransport? {
+        guard !isDisposed, notificationPhase == .listening,
+              let provider = navigationProvider, isNavigationProviderLive(provider) else {
+            return nil
+        }
+        return navigationTransport
+    }
+
+    private func runLocalWheelTest(_ direction: NiuWheelDirection) {
+        let handling = authorizedIntegration.handleLocalWheelTest(direction)
+        updateWheelStatus(last: handling)
+    }
+
+    private func updateWheelStatus(last: NiuWheelHandling? = nil) {
+        guard isViewLoaded else { return }
+        let router = authorizedIntegration.wheelRouter
+        let wheel = router.settings
+        var text = wheel.enabled
+            ? CWL("魔术轮：已开启（{1}）· 在「车把按键（实验）」中修改", [wheel.invert ? CWL("方向反转") : CWL("方向正常")])
+            : CWL("魔术轮：已关闭（在「车把按键（实验）」中开启，默认关闭）")
+        text += "\n" + CWL("业务会话：{1}", [router.isBusinessSessionBound ? CWL("已绑定（仅已授权适配器）") : CWL("未绑定：旋转会被忽略")])
+        text += "\n" + CWL("计数：放大 {1} · 缩小 {2} · 忽略 {3} · 未绑定拒绝 {4} · 本地测试 {5}",
+                           [String(router.counters.zoomInCommands), String(router.counters.zoomOutCommands),
+                            String(router.counters.ignoredCommands), String(router.counters.rejectedWithoutSession),
+                            String(router.counters.localTestDispatches)])
+        if let last {
+            switch last {
+            case .rotated(let direction, let source):
+                text += "\n" + CWL("最近：{1} · {2}", [direction.title,
+                    source == .vehicle ? CWL("车辆旋转") : CWL("本机测试（未写入车辆）")])
+            case .disabled:
+                text += "\n" + CWL("最近：功能关闭，已忽略")
+            case .noBusinessSession:
+                text += "\n" + CWL("最近：未绑定业务会话，已忽略")
+            case .ignoredNonRotation:
+                text += "\n" + CWL("最近：按键/长按或未知值，已忽略")
+            }
+        }
+        wheelStatusLabel.text = text
+    }
+
+    /// Typed in-process injection: an authorized provider passes an already
+    /// decoded `db_app_cmd`. Raw notification bytes never reach this method.
+    func deliverDecodedWheelCommand(_ command: NiuWheelDecodedCommand) {
+        precondition(Thread.isMainThread)
+        guard !isDisposed, notificationPhase == .listening,
+              let provider = navigationProvider, isNavigationProviderLive(provider) else {
+            wheelStatusLabel.text = CWL("魔术轮：未绑定业务会话，已忽略本次旋转。")
+            return
+        }
+        authorizedIntegration.setBusinessSessionBound(true)
+        let handling = authorizedIntegration.handleDecodedWheelCommand(source: command.source,
+                                                                        appCommand: command.appCommand)
+        updateWheelStatus(last: handling)
+    }
+
+    // MARK: Image picker and transfer
+
+    private func pickNavigationImage() {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    private func preparePickedImage(_ data: Data) {
+        imageStatusLabel.text = CWL("正在按自适应配置缩放并压缩到 9 KiB 以内…")
+        let profile = imageProfile
+        let initialQuality = preparedImageCount == 0
+            ? NiuAdaptiveNavigationImageProfile.firstImageQuality
+            : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result {
+                try NiuAdaptiveNavigationImagePreparer.prepare(data: data,
+                                                               profile: profile,
+                                                               initialQuality: initialQuality)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let image):
+                    self.preparedImage = image
+                    self.preparedImageCount += 1
+                    self.imagePreview = UIImage(data: image.jpegData)
+                    self.imagePreviewView.image = self.imagePreview
+                    self.imagePreviewView.isHidden = false
+                    self.imageLoopbackButton.isEnabled = true
+                    self.updateImageTransferControls()
+                case .failure(let error):
+                    self.preparedImage = nil
+                    self.imagePreview = nil
+                    self.imagePreviewView.isHidden = true
+                    self.imageLoopbackButton.isEnabled = false
+                    self.imageStatusLabel.text = CWL("图片准备失败：{1}", [String(describing: error)])
+                    self.updateImageTransferControls(preserveStatus: true)
+                }
+            }
+        }
+    }
+
+    private func imageSizeSummary(_ image: NiuBLEPreparedNavigationImage) -> String {
+        let qualityText = image.quality > 0
+            ? CWL("质量 \(Int((image.quality * 100).rounded()))%（\(image.searchIterations) 次）")
+            : CWL("质量由调用方提供")
+        var parts = [CWL("\(image.width)×\(image.height) · JPEG \(image.byteCount) 字节 · \(qualityText) · 每 30 片一组")]
+        for version in NiuAdaptiveNavigationImageProfile.supportedProtocolVersions {
+            guard let usable = imageProfile.usableBytes(mtuSize: settings.mtu,
+                                                        protocolVersion: version) else {
+                parts.append(CWL("v\(version)：无有效载荷"))
+                continue
+            }
+            let chunks = NiuBLEProjectionFraming.chunkCount(byteLength: image.byteCount,
+                                                            payloadBudget: usable)
+            let groups = imageProfile.acknowledgementGroupCount(chunkCount: chunks)
+            parts.append(CWL("v\(version)：载荷 \(usable) · 分片 \(chunks) · 确认 \(groups) 组"))
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private func updateImageTransferControls(preserveStatus: Bool = false) {
+        guard isViewLoaded else { return }
+        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        let hasImage = preparedImage != nil
+        imageSendButton.isEnabled = hasImage && readiness.usableBytes != nil
+            && !authorizedIntegration.isTransferActive && !isLocalLoopbackRunning
+        imageLoopbackButton.isEnabled = hasImage && !isLocalLoopbackRunning
+        imageStopButton.isEnabled = authorizedIntegration.isTransferActive
+        guard !preserveStatus else { return }
+        var text: String
+        if let image = preparedImage {
+            text = CWL("已准备图片：") + "\n" + imageSizeSummary(image)
+        } else {
+            text = CWL("尚未选择图片。")
+        }
+        text += "\n" + CWL("发送通道：{1}", [readiness.detail])
+        if authorizedIntegration.isTransferActive {
+            text += "\n" + CWL("图片传输进行中…")
+        }
+        imageStatusLabel.text = text
+    }
+
+    private func runImageLoopback() {
+        guard !isLocalLoopbackRunning, let image = preparedImage else { return }
+        let profile = imageProfile
+        let mtuSize = settings.mtu
+        let version = previewProtocolResolution().version
+        isLocalLoopbackRunning = true
+        imageStatusLabel.text = CWL("本地回环：正在按 v\(version)/MTU \(mtuSize) 传输 \(image.byteCount) 字节…（模拟 1 片丢失，不发送）")
+        updateImageTransferControls(preserveStatus: true)
+        appendDiagnosticLog(.test(kind: .navigationImage, state: .started, packets: 0,
+                                  bytes: image.byteCount))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = NiuBLEProjectionLoopback.run(profile: profile,
+                                                      image: image,
+                                                      mtuSize: mtuSize,
+                                                      protocolVersion: version,
+                                                      simulateDropAt: 0)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isLocalLoopbackRunning = false
+                let drop = result.simulatedDropIndex.map { CWL(" · 模拟丢失 #\($0) 已重传") } ?? ""
+                if result.completed, result.integrityVerified {
+                    self.imageStatusLabel.text = CWL("本地回环成功（未发送）：\(result.byteCount) 字节 · 载荷 \(result.payloadBudget) · 分片 \(result.chunkCount) · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致\(drop)")
+                } else {
+                    let reason = result.error.map { String(describing: $0) } ?? CWL("未完成或完整性不一致")
+                    self.imageStatusLabel.text = CWL("本地回环失败（未发送）：\(result.byteCount) 字节 · 分片 \(result.chunkCount) · \(reason)\(drop)")
+                }
+                self.appendDiagnosticLog(.test(kind: .navigationImage,
+                                               state: result.completed && result.integrityVerified ? .succeeded : .failed,
+                                               packets: result.chunkCount,
+                                               bytes: result.byteCount))
+                self.updateImageTransferControls(preserveStatus: true)
+            }
+        }
+    }
+
+    private func confirmImageSend() {
+        guard let image = preparedImage else { return }
+        guard authorizedIntegration.imageReadiness(imageProfile).usableBytes != nil else {
+            imageStatusLabel.text = CWL("图片发送不可用：{1}", [authorizedIntegration.imageReadiness(imageProfile).detail])
+            return
+        }
+        let alert = UIAlertController(
+            title: CWL("确认安全停车"),
+            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.width)×\(image.height)）。仅发送这一次，不会自动重复。"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
+            self?.sendPreparedImageOnce()
+        })
+        present(alert, animated: true)
+    }
+
+    private func sendPreparedImageOnce() {
+        guard let image = preparedImage else { return }
+        do {
+            try authorizedIntegration.sendImage(image,
+                                                profile: imageProfile,
+                                                acknowledgementTimeout: max(0.2, TimeInterval(settings.busyTimeoutMilliseconds) / 1000),
+                                                now: ProcessInfo.processInfo.systemUptime)
+        } catch {
+            imageStatusLabel.text = CWL("图片发送未开始：{1}", [String(describing: error)])
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
+                                      bytes: image.byteCount))
+            updateImageTransferControls(preserveStatus: true)
+            return
+        }
+        appendDiagnosticLog(.test(kind: .navigationImage, state: .started, packets: 0,
+                                  bytes: image.byteCount))
+        imageTransferGeneration += 1
+        scheduleImageTransferTick(generation: imageTransferGeneration)
+        updateImageTransferControls()
+    }
+
+    private func scheduleImageTransferTick(generation: Int) {
+        imageTransferTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.imageTransferGeneration == generation else { return }
+            guard self.authorizedIntegration.isTransferActive else {
+                self.finishImageTransfer()
+                return
+            }
+            _ = self.authorizedIntegration.tick(now: ProcessInfo.processInfo.systemUptime)
+            if self.authorizedIntegration.isTransferActive {
+                self.imageStatusLabel.text = CWL("图片传输中… 等待仪表确认。")
+                self.scheduleImageTransferTick(generation: generation)
+            } else {
+                self.finishImageTransfer()
+            }
+        }
+        imageTransferTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func finishImageTransfer() {
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        guard let result = authorizedIntegration.lastResult else {
+            updateImageTransferControls()
+            return
+        }
+        if result.cancelled {
+            imageStatusLabel.text = CWL("图片传输已取消：\(result.byteCount) 字节已停止，未继续写入。")
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .cancelled,
+                                      packets: result.chunkCount, bytes: result.byteCount))
+        } else if result.completed {
+            imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节。")
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .succeeded,
+                                      packets: result.chunkCount, bytes: result.byteCount))
+        } else {
+            let reason = result.error.map { String(describing: $0) } ?? CWL("未获得全部确认")
+            imageStatusLabel.text = CWL("图片传输失败：\(reason) · \(result.chunkCount) 分片 / \(result.byteCount) 字节。已停止。")
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
+                                      packets: result.chunkCount, bytes: result.byteCount))
+        }
+        updateImageTransferControls(preserveStatus: true)
+    }
+
+    private func stopImageTransfer() {
+        guard authorizedIntegration.isTransferActive else { return }
+        authorizedIntegration.stop()
+        finishImageTransfer()
+    }
+
+    private func handleIntegrationNotification(_ data: Data,
+                                               from provider: NiuBLEAuthorizedNavigationProvider) {
+        guard authorizedIntegration.isTransferActive,
+              let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource,
+              let transport = navigationTransport,
+              let acknowledgement = ackSource.parseNavigationAcknowledgement(
+                data, sessionToken: transport.sessionToken) else { return }
+        do {
+            try authorizedIntegration.receive(acknowledgement,
+                                              now: ProcessInfo.processInfo.systemUptime)
+            appendDiagnosticLog(.acknowledgement(group: Int(acknowledgement.confirmedThroughIndex),
+                                                 missing: acknowledgement.missingIndices.count))
+        } catch {
+            // The integration fails closed; the outcome is reported below.
+        }
+        if !authorizedIntegration.isTransferActive {
+            finishImageTransfer()
+        }
+    }
+
+    // MARK: Navigation field tests
+
+    private func navigationInputChanged() {
+        navigationAssembly = nil
+        navigationPreviewLabel.text = nil
+        let compact = localNavigationCapability == .compact
+        navigationExtendedRows.forEach { $0.isHidden = compact }
+    }
+
+    private func currentNavigationStep() -> NiuNavigationStep? {
+        func number(_ field: UITextField) -> Int? {
+            let text = field.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty, let value = Int(text) else { return nil }
+            return value
+        }
+        guard let code = number(navigationCodeField),
+              let metres = number(navigationMetersField) else { return nil }
+        return NiuNavigationStep(
+            maneuverCode: code,
+            remainingMetres: metres,
+            tripProgressPercent: number(navigationProgressField) ?? 0,
+            remainingDecametres: number(navigationRemainingField) ?? 0,
+            etaHour: number(navigationHourField) ?? 0,
+            etaMinute: number(navigationMinuteField) ?? 0,
+            nextRoad: navigationRoadField.text ?? "")
+    }
+
+    private var localNavigationFamily: NiuNavigationFamily {
+        let families = NiuNavigationFamily.allCases
+        let index = max(0, min(navigationFamilyControl.selectedSegmentIndex, families.count - 1))
+        return families[index]
+    }
+
+    private var localNavigationCapability: NiuNavigationCapability {
+        navigationCapabilityControl.selectedSegmentIndex == 0 ? .compact : .full
+    }
+
+    private func assembleLocalNavigation() -> NiuNavigationAssembly? {
+        guard let step = currentNavigationStep() else {
+            navigationTestStatusLabel.text = CWL("请输入数字：转向码与剩余米数为必填，其余留空按 0 处理。")
+            return nil
+        }
+        do {
+            let assembly = try NiuNavigationAssembler.assemble(step: step,
+                                                               family: localNavigationFamily,
+                                                               capability: localNavigationCapability)
+            navigationAssembly = assembly
+            navigationPreviewLabel.text = assembly.summary
+            return assembly
+        } catch {
+            navigationAssembly = nil
+            navigationPreviewLabel.text = nil
+            navigationTestStatusLabel.text = CWL("本地校验失败：{1}", [String(describing: error)])
+            return nil
+        }
+    }
+
+    private func runLocalNavigationAssembly() {
+        guard let assembly = assembleLocalNavigation() else { return }
+        let bytes = assembly.fields.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
+        navigationTestStatusLabel.text = CWL("本地组装成功：\(assembly.family.title) · \(assembly.capability.title) · \(assembly.fields.count) 字段 · \(bytes) 字节（仅预览，未发送）")
+        appendDiagnosticLog(.test(kind: assembly.capability == .compact ? .navigationCompact : .navigationFull,
+                                  state: .succeeded,
+                                  packets: assembly.fields.count,
+                                  bytes: bytes))
+    }
+
+    private func runLocalNavigationFixture() {
+        guard let assembly = assembleLocalNavigation() else { return }
+        let state: NiuBLEDiagnosticLog.TestState
+        let label: String
+        switch navigationFixtureControl.selectedSegmentIndex {
+        case 1: state = .failed; label = CWL("失败")
+        case 2: state = .failed; label = CWL("超时")
+        default: state = .succeeded; label = CWL("成功")
+        }
+        let bytes = assembly.fields.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
+        navigationTestStatusLabel.text = CWL("本地结果演练：{1}（本机模拟，不代表车辆） · {2} · {3} 字段 · {4} 字节",
+                                             [label, assembly.family.title,
+                                              String(assembly.fields.count), String(bytes)])
+        appendDiagnosticLog(.test(kind: assembly.capability == .compact ? .navigationCompact : .navigationFull,
+                                  state: state,
+                                  packets: assembly.fields.count,
+                                  bytes: bytes))
+    }
+
+    private func confirmNavigationSend() {
+        guard let step = currentNavigationStep() else {
+            navigationTestStatusLabel.text = CWL("请输入有效的转向码、剩余米数和扩展字段。")
+            return
+        }
+        guard let provider = navigationProvider,
+              let fieldSource = provider as? NiuBLEAuthorizedNavigationFieldSource else {
+            navigationTestStatusLabel.text = CWL("未接入已授权车辆适配器：不会发送导航字段。上面的本地组装与演练仍可用。")
+            appendDiagnosticLog(.test(kind: .navigationCompact, state: .unavailable, packets: 0, bytes: 0))
+            return
+        }
+        guard !isDisposed, notificationPhase == .listening, isNavigationProviderLive(provider) else {
+            navigationTestStatusLabel.text = CWL("已授权适配器未就绪或会话已断开：不会发送。")
+            return
+        }
+        let assembly: NiuNavigationAssembly
+        do {
+            assembly = try NiuNavigationAssembler.assemble(step: step,
+                                                           family: fieldSource.navigationFamily,
+                                                           capability: fieldSource.navigationCapability)
+        } catch {
+            navigationTestStatusLabel.text = CWL("会话能力下的组装失败：{1}", [String(describing: error)])
+            return
+        }
+        let bytes = assembly.fields.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
+        let alert = UIAlertController(
+            title: CWL("确认安全停车"),
+            message: CWL("将通过已授权适配器发送一次导航字段（\(assembly.family.title) · \(assembly.capability.title) · \(assembly.fields.count) 字段 / \(bytes) 字节）。仅发送一次。"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
+            guard let self, self.navigationProvider === provider,
+                  self.isNavigationProviderLive(provider) else {
+                self?.navigationTestStatusLabel.text = CWL("发送前会话已变化，已取消。")
+                return
+            }
+            do {
+                try fieldSource.submitNavigationFields(assembly.fields)
+                self.navigationTestStatusLabel.text = CWL("已提交一次导航字段（{1} · {2} 字段）；等待适配器自身的确认，本页不解析原始回包。",
+                                                          [assembly.family.title,
+                                                           String(assembly.fields.count)])
+                self.appendDiagnosticLog(.test(kind: assembly.capability == .compact ? .navigationCompact : .navigationFull,
+                                               state: .started,
+                                               packets: assembly.fields.count,
+                                               bytes: bytes))
+            } catch {
+                self.navigationTestStatusLabel.text = CWL("发送失败：{1}", [String(describing: error)])
+                self.appendDiagnosticLog(.test(kind: assembly.capability == .compact ? .navigationCompact : .navigationFull,
+                                               state: .failed,
+                                               packets: assembly.fields.count,
+                                               bytes: bytes))
+            }
+        })
+        present(alert, animated: true)
+    }
+
     // MARK: - BLE diagnostic log
 
     private func appendDiagnosticLog(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
@@ -1664,7 +2362,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .acknowledgement(let group, let missing):
             return CWL("业务 ACK 已确认 · 分片组 \(group) · 缺失 \(missing)")
         case .test(let kind, let state, let packets, let bytes):
-            let name = kind == .sampleWrite ? CWL("仪表写入测试") : CWL("仪表通知配置测试")
+            let name: String
+            switch kind {
+            case .sampleWrite: name = CWL("仪表写入测试")
+            case .notificationConfiguration: name = CWL("仪表通知配置测试")
+            case .navigationCompact: name = CWL("导航测试 · 精简转向（本地/已授权）")
+            case .navigationFull: name = CWL("导航测试 · 完整转向（本地/已授权）")
+            case .navigationImage: name = CWL("导航测试 · 图片导航（本地/已授权）")
+            }
             let stateText: String
             switch state {
             case .started: stateText = CWL("开始")
@@ -1727,6 +2432,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         precondition(Thread.isMainThread)
         navigationProvider = provider
         rebuildNavigationTransport()
+        refreshAuthorizedSessionBinding()
+        updateWheelStatus()
+        updateImageTransferControls()
     }
 
     func refreshAuthorizedNavigationBinding() {
@@ -1872,6 +2580,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               isNavigationProviderLive(provider) else { return }
         provider.receiveNavigationNotification(data)
         handleSampleWriteNotification(data, from: provider)
+        handleIntegrationNotification(data, from: provider)
     }
 
     /// Only a verified, session-bound ACK supplied by an opt-in provider may reach
@@ -2347,7 +3056,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.notificationConfirmed(enable: true,
                                                        elapsedMilliseconds: elapsed))
             notificationPhase = .listening
-            setStatus(CWL("通知已开启，仅显示包数与字节数；不写入，业务会话未接入。"))
+            refreshAuthorizedSessionBinding()
+            updateWheelStatus()
+            setStatus(CWL("通知已开启，仅显示包数与字节数；业务会话未接入。"))
             if notificationTestPhase == .subscribing {
                 notificationTestPhase = .observing
                 scheduleNotificationTestObservation(epoch: connectionEpoch)
@@ -2393,6 +3104,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if notificationPhase == .listening {
             rebuildNavigationTransport()
         }
+        refreshAuthorizedSessionBinding()
+        updateWheelStatus()
+        updateImageTransferControls()
     }
 
     func peripheral(_ peripheral: CBPeripheral,
@@ -2505,6 +3219,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         isScanning = false
         resetNotificationState(disable: true)
         navigationProvider = nil
+        authorizedIntegration.setBusinessSessionBound(false)
+        clearPageProjectionSourceIfOwned()
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             peripheral.delegate = nil
             central?.cancelPeripheralConnection(peripheral)
@@ -2690,6 +3409,30 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 .foregroundColor: UIColor.white
             ])
             context.cgContext.restoreGState()
+        }
+    }
+}
+
+extension NiuBluetoothViewController: PHPickerViewControllerDelegate {
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        guard let provider = results.first?.itemProvider,
+              provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            picker.dismiss(animated: true)
+            return
+        }
+        picker.dismiss(animated: true) { [weak self] in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                guard let self else { return }
+                guard let data else {
+                    DispatchQueue.main.async {
+                        self.imageStatusLabel.text = CWL("无法读取所选图片，请换一张再试。")
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.preparePickedImage(data)
+                }
+            }
         }
     }
 }

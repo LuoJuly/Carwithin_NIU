@@ -19,7 +19,7 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key. The iOS download link opens Releases. Use the Actions artifacts for the new profiles, dynamic pacing and dashboard diagnostics. In-app update checks and history use this repository’s published releases for each platform. Releases without an update manifest link to GitHub for manual download and do not trigger automatic upgrade prompts. Both builds include `SHA256SUMS.txt`.
 
-New installations of the Actions builds default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. The 800×260 NXT Hyper setting still needs a road test. The 800×336 standard size remains available.
+New installations of the Actions builds default to NIU Wi-Fi projection. Upgrades keep the saved output and settings. Match the profile to your installed dashboard. On a U MAX fitted with the 2024 NXT Hyper 5-inch dashboard, the iPhone Wi-Fi 800×260 setting has produced video on a real vehicle. The 800×336 standard size remains available.
 
 ## Quick start
 
@@ -34,6 +34,8 @@ For local CarPlay on a protected network, enter the password once even when alre
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 
+For a phone hotspot or a shared network, connect the dashboard first and enter its IPv4 address. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
+
 ## NIU video settings
 
 ### NXT Master and U3 trial profiles
@@ -42,7 +44,7 @@ These options are available in the latest Actions builds. Park first and confirm
 
 | Model | Suggested video area | Output |
 | --- | --- | --- |
-| NXT Hyper 2024 · 5-inch | 800×260 | 60 FPS, 6 Mbps, countdown |
+| NXT Hyper 2024 · 5-inch (U MAX retrofit) | 800×260, iPhone Wi-Fi video confirmed on a real vehicle | 60 FPS, 6 Mbps, countdown (defaults, not measured) |
 | NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS, 6 Mbps, countdown |
 | NXT Master 2025 · 5-inch | 800×336, unverified | 15 FPS, 1 Mbps, timestamp and countdown |
 | U3 series 2026 · 4.3-inch | 480×192, unverified | 15 FPS, 1 Mbps, timestamp and countdown |

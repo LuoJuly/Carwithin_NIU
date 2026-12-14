@@ -364,11 +364,14 @@ final class NativeReceiver {
                 }, log: { [weak self] in self?.log($0) },
                 requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
             }
-            if let address = configuration.niuAddress {
-                let target = address.isEmpty
+            if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
+                // 原有「仪表 Wi-Fi」模式留空时沿用网关回退；其他方式保留空串，
+                // 由 NiuOutput 给出可执行提示，不会悄悄回退到仪表 Wi-Fi。
+                let target = targetText.isEmpty && configuration.niuLinkMode == .instrumentWiFi
                     ? (PxcConnection.gateway(for: configuration.address) ?? "192.168.1.1")
-                    : address
+                    : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
+                    linkMode: configuration.niuLinkMode,
                     onState: { [weak self] in self?.onNiuState?($0) },
                     onLog: { [weak self] in self?.log($0) },
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "小牛仪表解码恢复") })

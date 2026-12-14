@@ -58,6 +58,7 @@ internal fun NiuBleSettingsDialog(
 ) {
     var values by remember(initial) { mutableStateOf(niuBleFieldValues(initial)) }
     var errors by remember { mutableStateOf(emptyMap<NiuBleField, String>()) }
+    var profile by remember(initial) { mutableStateOf(initial.imageProfile) }
 
     fun update(field: NiuBleField, value: String) {
         if (value.length <= 6 && value.all { it.isDigit() }) {
@@ -92,14 +93,37 @@ internal fun NiuBleSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NiuBleSettingsGroup("蓝牙导航图片 · 仅离线预览")
+                NiuBleSettingsGroup("蓝牙导航图片")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NiuBleImageProfile.entries.forEach { candidate ->
+                        FilterChip(
+                            selected = profile == candidate,
+                            onClick = {
+                                profile = candidate
+                                if (candidate == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
+                                    values = values + mapOf(
+                                        NiuBleField.IMAGE_WIDTH to "345",
+                                        NiuBleField.IMAGE_HEIGHT to "255",
+                                        NiuBleField.FIRST_QUALITY to "40",
+                                        NiuBleField.SUBSEQUENT_QUALITY to "60",
+                                        NiuBleField.ACK_GROUP_SIZE to "30",
+                                    )
+                                }
+                            },
+                            label = { Text(candidate.title) },
+                        )
+                    }
+                }
+                Text(profile.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 niuBleImageFields.forEach { field ->
                     NiuBleNumberField(field, values[field].orEmpty(), errors[field]) {
                         update(field, it)
                     }
                 }
                 Text(
-                    "图片会按保存的宽高重新生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。不读取 GPS 或速度。",
+                    "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255、居中裁剪填满，单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -128,13 +152,14 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "估算版本优先级：手动版本 > 实时检测 > 离线本地档案 > 示例 21。本地档案只会在没有已连接或正在连接的设备时用于离线预览/回环；实时连接期间不读取缓存版本。手动版本与手动载荷上限只影响估算，不会修改 GATT 检测、真实 MTU 或车辆协议。分片有效载荷上限为 0 时自动取协议预算；手动值不会因切换版本被覆盖，实际取手动值与协议预算的较小值。",
+                    "估算版本优先级：手动版本 > 实时检测 > 离线本地档案 > 示例 21。导航图片（自适应）的可用字节 = 授权会话提供的任务 mtu_size − 16（10/20）或 − 20（21），不叠加旧的 8/15/3 扣减；该输入不是系统 maximumWriteValueLength。分片有效载荷上限为 0 时自动取协议预算；手动值不会因切换版本被覆盖，实际取手动值与协议预算的较小值。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 TextButton(onClick = {
                     values = niuBleFieldValues(NiuBleSettings())
+                    profile = NiuBleImageProfile.LEGACY
                     errors = emptyMap()
                 }) {
                     Text("恢复默认草稿")
@@ -148,7 +173,7 @@ internal fun NiuBleSettingsDialog(
                 if (settings == null) {
                     errors = parsed.errors
                 } else {
-                    onSave(settings)
+                    onSave(settings.copy(imageProfile = profile))
                 }
             }) {
                 Text("保存")

@@ -171,6 +171,13 @@ internal class VideoPreview {
         browserJpeg = null
     }
 
+    /** Forces the encoder source to redraw the cached frame, e.g. after a local zoom step. */
+    @Synchronized
+    fun requestRedraw() {
+        serial++
+        frameObserver?.run()
+    }
+
     fun browserFrame(): Pair<Long, ByteArray>? = synchronized(browserEncoder) {
         val (snapshot, frameSerial, generation) = synchronized(this) {
             val frame = bitmap ?: return null
@@ -254,6 +261,7 @@ internal class InstrumentOutput(
     onTransportLost: (String) -> Unit,
     onLinkReady: () -> Unit = {},
     niuOptions: NiuStreamOptions? = null,
+    niuWheelZoom: NiuWheelZoomState? = null,
 ) {
     private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
         override fun log(message: String) {
@@ -269,6 +277,10 @@ internal class InstrumentOutput(
         override fun transportLost(reason: String) = onTransportLost(reason)
         override fun linkReady() = onLinkReady()
     }, thinkerRideBle, niuOptions)
+
+    init {
+        session.setNiuWheelZoom(niuWheelZoom)
+    }
 
     fun run() = session.run()
     fun stop() = session.stop()
