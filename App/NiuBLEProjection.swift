@@ -2298,10 +2298,11 @@ public final class NiuBLEAuthorizedIntegration {
         activeByteCount = 0
     }
 
-    private func deliver(_ handling: NiuWheelHandling) {
+    private func deliver(_ handling: NiuWheelHandling) -> NiuWheelHandling {
         if case .rotated(let direction, _) = handling {
             directionSink(direction)
         }
+        return handling
     }
 
     private func finishIfDone(_ sender: NiuBLEProjectionSender) {
