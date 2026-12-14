@@ -1472,10 +1472,13 @@ struct NiuBLEProjectionSmoke {
                                                          family: .dbKPngV3,
                                                          capability: .full)
         check(fullK.fields.count == 6, "full navigation sends six fields")
-        check(fullK.fields["db_k_navigation_text_turn_information"] == "2")
-        check(fullK.fields["db_k_navigation_distance"] == "300")
+        check(fullK.fields["db_k_navigation_text_turn_information"] == "2",
+              "K turn field carries the maneuver code")
+        check(fullK.fields["db_k_navigation_distance"] == "300",
+              "K distance field carries the step metres")
         check(fullK.fields["db_navigation_rate"] == "42", "K keeps the V3 rate key")
-        check(fullK.fields["db_k_navigation_remain_mileage"] == "1250")
+        check(fullK.fields["db_k_navigation_remain_mileage"] == "1250",
+              "K remaining field carries the trip decametres")
         check(fullK.fields["db_k_navigation_remain_min"] == String(14 << 8 | 5),
               "ETA packs hour<<8|minute")
         check(fullK.fields["db_navigation_name"] == "人民大道", "K keeps the V3 name key")
@@ -1483,11 +1486,16 @@ struct NiuBLEProjectionSmoke {
         let fullV4 = try! NiuNavigationAssembler.assemble(step: navigationStep,
                                                           family: .ecuPngV4,
                                                           capability: .full)
-        check(fullV4.fields["ecu_db_navigation_text_turn_information"] == "2")
-        check(fullV4.fields["ecu_db_navigation_distance"] == "300")
-        check(fullV4.fields["ecu_db_navigation_rate"] == "42")
-        check(fullV4.fields["ecu_db_navigation_remain_mileage"] == "1250")
-        check(fullV4.fields["ecu_db_navigation_remain_min"] == String(14 << 8 | 5))
+        check(fullV4.fields["ecu_db_navigation_text_turn_information"] == "2",
+              "V4 turn field uses the navigation prefix")
+        check(fullV4.fields["ecu_db_navigation_distance"] == "300",
+              "V4 distance field uses the navigation prefix")
+        check(fullV4.fields["ecu_db_navigation_rate"] == "42",
+              "V4 rate field uses the navigation prefix")
+        check(fullV4.fields["ecu_db_navigation_remain_mileage"] == "1250",
+              "V4 remaining field uses the navigation prefix")
+        check(fullV4.fields["ecu_db_navigation_remain_min"] == String(14 << 8 | 5),
+              "V4 ETA field packs hour<<8|minute")
         check(fullV4.fields["db_navigation_name"] == "人民大道", "V4 keeps the unprefixed name key")
 
         let longRoad = String(repeating: "路", count: 20)
