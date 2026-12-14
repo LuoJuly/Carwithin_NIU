@@ -154,11 +154,75 @@ internal data class NiuBlePreparedImage(
     val sourceBytes: Int,
     val maxBytes: Int,
     val attempts: Int,
+    val inspection: NiuBleJpegInspection,
+    val formatNote: String? = null,
 )
 
 internal sealed interface NiuBleImagePreparation {
     data class Ready(val image: NiuBlePreparedImage) : NiuBleImagePreparation
     data class Failed(val reason: String) : NiuBleImagePreparation
+}
+
+/**
+ * Validates the actual encoded bytes before they can reach a session. Malformed headers and
+ * a header size that differs from the rendered target fail preparation; a standard-size
+ * non-4:2:0 header gets one bounded lower-quality retry and otherwise stays visible but is
+ * blocked by the preview preflight.
+ */
+private fun niuBleFinalizePreparedImage(
+    jpeg: ByteArray,
+    quality: Int,
+    attempts: Int,
+    targetWidth: Int,
+    targetHeight: Int,
+    sourceBytes: Int,
+    maxBytes: Int,
+    encode: (Int) -> ByteArray?,
+): NiuBleImagePreparation {
+    val initial = niuBleInspectJpeg(jpeg)
+    if (!initial.valid) {
+        return NiuBleImagePreparation.Failed("JPEG 头无法解析：${initial.error ?: "未知错误"}")
+    }
+    if (initial.width != targetWidth || initial.height != targetHeight) {
+        return NiuBleImagePreparation.Failed(
+            "JPEG 尺寸不符：文件 ${initial.width}×${initial.height}，设置 ${targetWidth}×$targetHeight",
+        )
+    }
+    var finalJpeg = jpeg
+    var finalQuality = quality
+    var finalAttempts = attempts
+    var finalInspection = initial
+    var formatNote: String? = null
+    if (initial.standardDimensions && !initial.standardCompatible) {
+        val retry = niuBleRetryStandardJpeg(
+            jpeg = jpeg,
+            quality = quality,
+            maxBytes = maxBytes,
+            encode = encode,
+        )
+        finalAttempts += retry.attempts
+        if (retry.adopted) {
+            finalJpeg = retry.jpeg
+            finalQuality = retry.quality
+            finalInspection = retry.inspection
+            formatNote = "Q${retry.quality} 得到 4:2:0（${jpeg.size}→${finalJpeg.size} 字节）"
+        } else {
+            formatNote = "Q${retry.retryQuality ?: "-"} 未得到 4:2:0，已保留原图"
+        }
+    }
+    return NiuBleImagePreparation.Ready(
+        NiuBlePreparedImage(
+            jpeg = finalJpeg,
+            width = targetWidth,
+            height = targetHeight,
+            quality = finalQuality,
+            sourceBytes = sourceBytes,
+            maxBytes = maxBytes,
+            attempts = finalAttempts,
+            inspection = finalInspection,
+            formatNote = formatNote,
+        ),
+    )
 }
 
 internal fun niuBlePrepareNavigationImage(
@@ -221,16 +285,23 @@ internal fun niuBlePrepareNavigationImage(
             }
             val jpeg = sized.bytes
                 ?: return NiuBleImagePreparation.Failed(sized.reason ?: "JPEG 编码失败")
-            return NiuBleImagePreparation.Ready(
-                NiuBlePreparedImage(
-                    jpeg = jpeg,
-                    width = targetWidth,
-                    height = targetHeight,
-                    quality = sized.quality ?: NiuBleAdaptiveFirstQuality,
-                    sourceBytes = raw.size,
-                    maxBytes = NiuBleAdaptiveMaxImageBytes,
-                    attempts = sized.attempts,
-                ),
+            return niuBleFinalizePreparedImage(
+                jpeg = jpeg,
+                quality = sized.quality ?: NiuBleAdaptiveFirstQuality,
+                attempts = sized.attempts,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                sourceBytes = raw.size,
+                maxBytes = NiuBleAdaptiveMaxImageBytes,
+                encode = { retryQuality ->
+                    ByteArrayOutputStream().use { stream ->
+                        if (output.compress(Bitmap.CompressFormat.JPEG, retryQuality, stream)) {
+                            stream.toByteArray()
+                        } else {
+                            null
+                        }
+                    }
+                },
             )
         }
         val quality = settings.subsequentQuality.coerceIn(1, 100)
@@ -238,16 +309,23 @@ internal fun niuBlePrepareNavigationImage(
             if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) stream.toByteArray()
             else null
         } ?: return NiuBleImagePreparation.Failed("JPEG 编码失败")
-        return NiuBleImagePreparation.Ready(
-            NiuBlePreparedImage(
-                jpeg = jpeg,
-                width = targetWidth,
-                height = targetHeight,
-                quality = quality,
-                sourceBytes = raw.size,
-                maxBytes = 0,
-                attempts = 1,
-            ),
+        return niuBleFinalizePreparedImage(
+            jpeg = jpeg,
+            quality = quality,
+            attempts = 1,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            sourceBytes = raw.size,
+            maxBytes = 0,
+            encode = { retryQuality ->
+                ByteArrayOutputStream().use { stream ->
+                    if (output.compress(Bitmap.CompressFormat.JPEG, retryQuality, stream)) {
+                        stream.toByteArray()
+                    } else {
+                        null
+                    }
+                }
+            },
         )
     } finally {
         decoded.recycle()
@@ -267,6 +345,19 @@ internal fun niuBleAdaptiveSampleRouteJpeg(
     niuBleSampleRouteJpeg(quality, width, height)
 }
 
+private fun niuBleRetrySampleJpeg(
+    result: NiuBleAdaptiveJpegResult,
+    width: Int,
+    height: Int,
+    maxBytes: Int,
+): NiuBleJpegRetryResult? {
+    val bytes = result.bytes ?: return null
+    val quality = result.quality ?: return null
+    return niuBleRetryStandardJpeg(bytes, quality, maxBytes) { retryQuality ->
+        niuBleSampleRouteJpeg(retryQuality, width, height)
+    }
+}
+
 @Composable
 internal fun NiuBleImagePreviewDialog(
     settings: NiuBleSettings,
@@ -278,6 +369,7 @@ internal fun NiuBleImagePreviewDialog(
     val adaptive = settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION
     val firstQuality = if (adaptive) NiuBleAdaptiveFirstQuality else settings.firstQuality
     val subsequentQuality = if (adaptive) NiuBleAdaptiveSubsequentQuality else settings.subsequentQuality
+    var prepared by remember { mutableStateOf<NiuBlePreparedImage?>(null) }
     val firstResult = remember(
         settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
     ) {
@@ -306,11 +398,52 @@ internal fun NiuBleImagePreviewDialog(
     }
     var firstFrame by remember { mutableStateOf(true) }
     val sampleResult = if (firstFrame) firstResult else subsequentResult
-    val sampleJpeg = sampleResult.bytes ?: ByteArray(0)
-    val sampleQuality = sampleResult.quality ?: if (firstFrame) firstQuality else subsequentQuality
+    val sampleMaxBytes = if (adaptive) NiuBleAdaptiveMaxImageBytes else 0
+    val firstSampleRetry = remember(
+        firstResult, settings.imageWidth, settings.imageHeight, sampleMaxBytes, prepared == null,
+    ) {
+        if (prepared != null) {
+            null
+        } else {
+            niuBleRetrySampleJpeg(
+                firstResult,
+                settings.imageWidth,
+                settings.imageHeight,
+                sampleMaxBytes,
+            )
+        }
+    }
+    val subsequentSampleRetry = remember(
+        subsequentResult, settings.imageWidth, settings.imageHeight, sampleMaxBytes, prepared == null,
+    ) {
+        if (prepared != null) {
+            null
+        } else {
+            niuBleRetrySampleJpeg(
+                subsequentResult,
+                settings.imageWidth,
+                settings.imageHeight,
+                sampleMaxBytes,
+            )
+        }
+    }
+    val sampleRetry = if (firstFrame) firstSampleRetry else subsequentSampleRetry
+    val sampleJpeg = sampleRetry?.jpeg ?: sampleResult.bytes ?: ByteArray(0)
+    val sampleQuality = sampleRetry?.quality
+        ?: sampleResult.quality
+        ?: if (firstFrame) firstQuality else subsequentQuality
+    val sampleFormatNote = sampleRetry?.takeIf { it.retryQuality != null }?.let { retry ->
+        if (retry.adopted) {
+            "Q${retry.quality} 得到 4:2:0（${retry.originalBytes}→${retry.jpeg.size} 字节）"
+        } else {
+            "Q${retry.retryQuality ?: "-"} 未得到 4:2:0，保留原图"
+        }
+    }
+    val firstSampleBytes = firstSampleRetry?.jpeg?.size ?: firstResult.bytes?.size ?: 0
+    val subsequentSampleBytes =
+        subsequentSampleRetry?.jpeg?.size ?: subsequentResult.bytes?.size ?: 0
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var prepared by remember { mutableStateOf<NiuBlePreparedImage?>(null) }
     var prepareFailure by remember { mutableStateOf<String?>(null) }
     var pickStatus by remember { mutableStateOf<String?>(null) }
     var transferBusy by remember { mutableStateOf(false) }
@@ -343,7 +476,8 @@ internal fun NiuBleImagePreviewDialog(
                         (if (image.maxBytes > 0) " · 上限 ${image.maxBytes} 字节" else "")
                     onLog(
                         "蓝牙图片准备：成功 · 源 ${raw.size} 字节 · JPEG ${image.jpeg.size} 字节 · " +
-                            "Q${image.quality} · ${image.attempts} 次 · ${settings.imageProfile.title}",
+                            "Q${image.quality} · ${image.attempts} 次 · ${settings.imageProfile.title} · " +
+                            image.inspection.detail,
                     )
                 }
                 is NiuBleImagePreparation.Failed -> {
@@ -389,6 +523,27 @@ internal fun NiuBleImagePreviewDialog(
         cancelRequested = false
     }
     val availability = NiuAuthorizedIntegration.imageAvailability()
+    val imageMaxBytes = prepared?.maxBytes ?: sampleMaxBytes
+    val inspection = remember(jpeg, prepared, sampleRetry) {
+        prepared?.inspection ?: sampleRetry?.inspection ?: niuBleInspectJpeg(jpeg)
+    }
+    val jpegPreflight = remember(inspection, settings.imageWidth, settings.imageHeight, summary.byteCount, imageMaxBytes) {
+        niuBleJpegPreflight(
+            inspection = inspection,
+            expectedWidth = settings.imageWidth,
+            expectedHeight = settings.imageHeight,
+            byteCount = summary.byteCount,
+            maxBytes = imageMaxBytes,
+        )
+    }
+    val preflightText = remember(jpegPreflight, availability, prepared?.formatNote, sampleFormatNote) {
+        niuBleJpegPreflightText(
+            preflight = jpegPreflight,
+            channelAvailable = availability.available,
+            channelReason = availability.reason,
+            formatNote = prepared?.formatNote ?: sampleFormatNote,
+        )
+    }
     val overAdaptiveLimit = prepared?.let { it.maxBytes > 0 && it.jpeg.size > it.maxBytes } == true
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -420,7 +575,7 @@ internal fun NiuBleImagePreviewDialog(
                     )
                 }
                 Text(
-                    "首帧 ${firstResult.bytes?.size ?: 0} 字节 · 后续 ${subsequentResult.bytes?.size ?: 0} 字节" +
+                    "首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节" +
                         if (prepared != null) " · 当前使用自定义图片" else " · 当前使用示例图",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -491,6 +646,16 @@ internal fun NiuBleImagePreviewDialog(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    preflightText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (jpegPreflight.sendable) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -573,8 +738,14 @@ internal fun NiuBleImagePreviewDialog(
                 OutlinedButton(
                     onClick = {
                         if (transferBusy) return@OutlinedButton
-                        if (jpeg.isEmpty() || overAdaptiveLimit) {
-                            transferStatus = "没有可发送的合规 JPEG，已拒绝。"
+                        prepareFailure?.let {
+                            transferStatus = "已拒绝真实发送：自定义图片准备失败（$it）"
+                            return@OutlinedButton
+                        }
+                        if (jpeg.isEmpty() || overAdaptiveLimit || summary.tooSmall ||
+                            !jpegPreflight.sendable
+                        ) {
+                            transferStatus = "已拒绝真实发送：${jpegPreflight.blockReason ?: "没有可发送的合规 JPEG"}"
                             return@OutlinedButton
                         }
                         val live = NiuAuthorizedIntegration.imageAvailability()
@@ -611,15 +782,28 @@ internal fun NiuBleImagePreviewDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !transferBusy && availability.available && !summary.tooSmall &&
-                        jpeg.isNotEmpty() && !overAdaptiveLimit,
+                        jpeg.isNotEmpty() && !overAdaptiveLimit && jpegPreflight.sendable &&
+                        prepareFailure == null,
                 ) {
-                    Text(if (availability.available) "通过已授权适配器发送" else "真实发送不可用")
+                    Text(
+                        when {
+                            prepareFailure != null -> "自定义图片准备失败"
+                            !jpegPreflight.sendable -> "格式预检未通过"
+                            availability.available -> "通过已授权适配器发送"
+                            else -> "真实发送不可用"
+                        },
+                    )
                 }
                 Text(
-                    if (availability.available) {
-                        "已绑定并确认就绪的授权适配器；发送仍走现有语义分片、ACK 和缺片重传。"
-                    } else {
-                        "真实发送不可用：${availability.reason} 未绑定适配器时不会声称已发送到车辆。"
+                    when {
+                        prepareFailure != null ->
+                            "自定义图片准备失败，真实发送已禁用；可清除后重试，本地回环仍可诊断。"
+                        availability.available && jpegPreflight.sendable ->
+                            "已绑定并确认就绪的授权适配器；发送仍走现有语义分片、ACK 和缺片重传。"
+                        availability.available ->
+                            "授权通道已就绪，但当前图片格式未通过预检，真实发送已禁用；本地回环仍可离线诊断。"
+                        else ->
+                            "真实发送不可用：${availability.reason} 未绑定适配器时不会声称已发送到车辆。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
