@@ -61,6 +61,7 @@ internal class NiuBleMixedWriteSession(
         val frame: ByteArray,
         val mode: NiuBleWriteMode,
         val isTail: Boolean,
+        val isTargetedRetry: Boolean = false,
     ) {
         fun navigationWrite() = NiuBleNavigationWrite(frame.copyOf(), mode)
     }
@@ -80,12 +81,21 @@ internal class NiuBleMixedWriteSession(
     private var ackDeadline = -1L
     private var earlyAck: NiuBleFileAck? = null
     private var deliveredAck: NiuBleFileAck? = null
+    private var retryExpectedIndex = -1
+    private var retryExpectedCommand = 0
+    private var retryInFlight = false
+    private var retryCompleted = false
+    private var retryDeadline = -1L
+    private var retryEarlyAck: NiuBleFileAck? = null
+    private var retryDeliveredAck: NiuBleFileAck? = null
     private var lastError: String? = null
 
     override val connectionId: Long get() = provider.connectionId
     override val mtu: Int get() = provider.mtu
     override val protocolVersion: Int get() = provider.protocolVersion
     override val supportsMixedLegacyWrites: Boolean get() = true
+    override val supportsMixedLegacyRetransmitAcks: Boolean
+        get() = protocolVersion in setOf(10, 20)
 
     override val ready: Boolean
         get() = synchronized(lock) {
@@ -109,6 +119,14 @@ internal class NiuBleMixedWriteSession(
     /** True only after the acknowledged tail write callback succeeded. */
     internal val isTailCompleted: Boolean
         get() = synchronized(lock) { tailCompleted }
+
+    /** True only while a matching command-05 reply arrived before its write callback. */
+    internal val hasBufferedEarlyRetryAck: Boolean
+        get() = synchronized(lock) { retryEarlyAck != null }
+
+    /** True only after the acknowledged targeted retry write callback succeeded. */
+    internal val isRetryCompleted: Boolean
+        get() = synchronized(lock) { retryCompleted }
 
     /** One already-authorized legacy transfer at a time; a completed transfer may restart. */
     override fun send(event: NiuBleFileEvent): Boolean = when (event) {
@@ -140,6 +158,7 @@ internal class NiuBleMixedWriteSession(
             ackDeadline = -1L
             earlyAck = null
             deliveredAck = null
+            clearRetryLocked()
             lastError = null
         }
         val accepted = try {
@@ -155,11 +174,14 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun enqueue(chunk: NiuBleFileEvent.DataChunk): Boolean {
+        val targetedRetry = synchronized(lock) { chunk.index in sentIndexes }
+        if (targetedRetry) return enqueueTargetedRetry(chunk)
         var isTail = false
         var enqueued = false
         var failure: String? = null
         synchronized(lock) {
             if (state != State.ACTIVE || !providerReadyLocked()) return false
+            if (retryExpectedIndex >= 0 || retryInFlight || retryCompleted) return false
             if (chunk.index !in 0 until totalChunks) return false
             if (chunk.payload.isEmpty() || chunk.payload.size > payloadBudget) return false
             if (chunk.payload.size > NiuBleLegacyMaxPayload) return false
@@ -175,6 +197,7 @@ internal class NiuBleMixedWriteSession(
                 ackDeadline = -1L
                 earlyAck = null
                 deliveredAck = null
+                clearRetryLocked()
             }
             val retransmit = !sentIndexes.add(chunk.index)
             val frame = NiuBleImageFrame.chunk(
@@ -240,11 +263,105 @@ internal class NiuBleMixedWriteSession(
         }
     }
 
+    /**
+     * Serializes one receiver-reported missing JPEG chunk: emit exactly one acknowledged
+     * command-05 frame, wait for its link completion, then leave the matching 05 reply
+     * expected until [receiveAck] consumes and resets it.
+     */
+    private fun enqueueTargetedRetry(chunk: NiuBleFileEvent.DataChunk): Boolean {
+        synchronized(lock) {
+            if (state != State.ACTIVE || !providerReadyLocked()) return false
+            if (protocolVersion !in setOf(10, 20)) return false
+            if (chunk.index !in 0 until totalChunks) return false
+            if (chunk.payload.isEmpty() || chunk.payload.size > payloadBudget) return false
+            if (chunk.payload.size > NiuBleLegacyMaxPayload) return false
+            if (chunk.index !in sentIndexes) return false
+            if (retryExpectedIndex >= 0 || retryInFlight || retryCompleted ||
+                retryEarlyAck != null || retryDeliveredAck != null
+            ) {
+                return false
+            }
+            if (inFlight != null || queue.isNotEmpty()) return false
+            val frame = NiuBleImageFrame.chunk(
+                version = protocolVersion,
+                target = provider.target,
+                index = chunk.index,
+                retransmit = true,
+                payload = chunk.payload,
+            ) ?: return false
+            if (!niuBleIsValidatedLegacyChunk(frame)) return false
+            if (niuBleIsValidatedLegacyJpegChunk(frame)) return false
+            if ((frame[0].toInt() and 0xFF) != NiuBleLegacyRetransmitAckCommand) return false
+            val mode = niuBleAuthorizedWriteMode(
+                requested = NiuBleWriteMode.ACKNOWLEDGED,
+                protocolVersion = protocolVersion,
+                supportsNoResponse = true,
+                frame = frame,
+            )
+            if (mode != NiuBleWriteMode.ACKNOWLEDGED) return false
+            // A retry reply must never be confused with the normal 04 tail expectation.
+            expectedTailIndex = -1
+            tailInFlight = false
+            tailCompleted = false
+            ackDeadline = -1L
+            earlyAck = null
+            deliveredAck = null
+            retryExpectedIndex = chunk.index
+            retryExpectedCommand = NiuBleLegacyRetransmitAckCommand
+            retryInFlight = false
+            retryCompleted = false
+            retryDeadline = clockMillis() + writeCompletionTimeoutMillis
+            retryEarlyAck = null
+            retryDeliveredAck = null
+            queue.addLast(
+                PendingWrite(
+                    index = chunk.index,
+                    frame = frame,
+                    mode = mode,
+                    isTail = false,
+                    isTargetedRetry = true,
+                ),
+            )
+        }
+        runCatching { provider.wake() }
+        val completed = awaitRetryWriteCompletion()
+        if (!completed) {
+            val reason = synchronized(lock) { lastError } ?: "重传写入失败"
+            runCatching { provider.abortTransfer(reason) }
+        }
+        return completed
+    }
+
+    private fun awaitRetryWriteCompletion(): Boolean {
+        synchronized(lock) {
+            val deadline = clockMillis() + writeCompletionTimeoutMillis
+            while (state == State.ACTIVE && !retryCompleted) {
+                val remaining = deadline - clockMillis()
+                if (remaining <= 0L) {
+                    failLocked("重传写入超时")
+                    return false
+                }
+                waitLocked(remaining)
+            }
+            return state == State.ACTIVE && retryCompleted
+        }
+    }
+
     override fun nextWrite(): NiuBleNavigationWrite? = synchronized(lock) {
         if (state != State.ACTIVE || !providerReadyLocked() || inFlight != null) return null
         val next = queue.pollFirst() ?: return null
         inFlight = next
-        if (next.isTail) {
+        if (next.isTargetedRetry) {
+            if (next.index != retryExpectedIndex ||
+                retryExpectedCommand != NiuBleLegacyRetransmitAckCommand
+            ) {
+                failLocked("重传状态不一致")
+                return null
+            }
+            retryInFlight = true
+            retryCompleted = false
+            retryDeadline = clockMillis() + writeCompletionTimeoutMillis
+        } else if (next.isTail) {
             tailInFlight = true
             tailCompleted = false
             ackDeadline = -1L
@@ -269,6 +386,19 @@ internal class NiuBleMixedWriteSession(
             if (!success) {
                 failure = "写入失败"
                 failLocked("写入失败")
+            } else if (current.isTargetedRetry) {
+                if (current.index != retryExpectedIndex) {
+                    failure = "重传状态不一致"
+                    failLocked(failure)
+                } else {
+                    retryInFlight = false
+                    retryCompleted = true
+                    retryDeadline = clockMillis() + ackTimeoutMillis
+                    retryEarlyAck?.let {
+                        retryEarlyAck = null
+                        retryDeliveredAck = it
+                    }
+                }
             } else if (current.isTail) {
                 tailInFlight = false
                 tailCompleted = true
@@ -294,12 +424,14 @@ internal class NiuBleMixedWriteSession(
     /**
      * Returns true only for a structurally valid, matching legacy chunk ACK from the live
      * generation. Early notifications are buffered only while the tail write is in flight;
-     * after completion they are delivered within the armed deadline.
+     * after completion they are delivered within the armed deadline. While a targeted
+     * missing-chunk retry is active, only its strict 20-byte command-05 reply is accepted.
      */
     internal fun onNotificationForGeneration(payload: ByteArray, generation: Long): Boolean {
         synchronized(lock) {
             if (generation != connectionId || state != State.ACTIVE) return false
             if (!providerReadyLocked()) return false
+            if (retryExpectedIndex >= 0) return onRetryNotificationLocked(payload)
             val expected = expectedTailIndex
             if (expected < 0 || groupSize <= 0) return false
             if (!tailInFlight && !tailCompleted) return false
@@ -329,13 +461,55 @@ internal class NiuBleMixedWriteSession(
         }
     }
 
+    private fun onRetryNotificationLocked(payload: ByteArray): Boolean {
+        val expected = retryExpectedIndex
+        if (expected < 0 || expected !in 0 until totalChunks) return false
+        if (retryExpectedCommand != NiuBleLegacyRetransmitAckCommand) return false
+        if (!retryInFlight && !retryCompleted) {
+            lastError = "重传写入尚未在途"
+            return false
+        }
+        val now = clockMillis()
+        if (retryDeadline < 0L || now > retryDeadline) {
+            lastError = "重传确认超时"
+            return false
+        }
+        if (retryInFlight && retryEarlyAck != null) return false
+        if (retryCompleted && retryDeliveredAck != null) return false
+        return when (val decoded = niuBleDecodeLegacyRetransmitAck(
+            frame = payload,
+            connectionId = connectionId,
+            expectedIndex = expected,
+        )) {
+            is NiuBleInnerAckResult.Rejected -> {
+                lastError = decoded.reason
+                false
+            }
+            is NiuBleInnerAckResult.Accepted -> {
+                if (retryCompleted) {
+                    retryDeliveredAck = decoded.ack
+                } else {
+                    retryEarlyAck = decoded.ack
+                }
+                lock.notifyAll()
+                true
+            }
+        }
+    }
+
     override fun receiveAck(timeoutMillis: Long): NiuBleFileAck? {
         synchronized(lock) {
+            retryDeliveredAck?.let {
+                retryDeliveredAck = null
+                clearRetryLocked()
+                return it
+            }
             deliveredAck?.let {
                 deliveredAck = null
                 return it
             }
             if (state != State.ACTIVE) return null
+            if (retryExpectedIndex >= 0) return receiveRetryAckLocked(timeoutMillis)
             if (!tailCompleted) {
                 val deadline = clockMillis() + writeCompletionTimeoutMillis
                 while (state == State.ACTIVE && !tailCompleted) {
@@ -369,6 +543,52 @@ internal class NiuBleMixedWriteSession(
         }
     }
 
+    private fun receiveRetryAckLocked(timeoutMillis: Long): NiuBleFileAck? {
+        if (!retryCompleted) {
+            val deadline = clockMillis() + writeCompletionTimeoutMillis
+            while (state == State.ACTIVE && !retryCompleted) {
+                val remaining = deadline - clockMillis()
+                if (remaining <= 0L) {
+                    failLocked("重传写入超时")
+                    return null
+                }
+                waitLocked(remaining)
+            }
+        }
+        if (state != State.ACTIVE || !retryCompleted) return null
+        retryDeliveredAck?.let {
+            clearRetryLocked()
+            return it
+        }
+        val start = clockMillis()
+        val completionDeadline = start + timeoutMillis.coerceAtLeast(0L)
+        val armedDeadline = if (retryDeadline >= 0L) retryDeadline else completionDeadline
+        val deadline = minOf(completionDeadline, armedDeadline)
+        while (state == State.ACTIVE) {
+            retryDeliveredAck?.let {
+                clearRetryLocked()
+                return it
+            }
+            val remaining = deadline - clockMillis()
+            if (remaining <= 0L) break
+            waitLocked(remaining)
+        }
+        val stillActive = state == State.ACTIVE
+        clearRetryLocked()
+        if (stillActive) lastError = "确认超时"
+        return null
+    }
+
+    private fun clearRetryLocked() {
+        retryExpectedIndex = -1
+        retryExpectedCommand = 0
+        retryInFlight = false
+        retryCompleted = false
+        retryDeadline = -1L
+        retryEarlyAck = null
+        retryDeliveredAck = null
+    }
+
     override fun isBoundTo(connectionGeneration: Long): Boolean =
         connectionGeneration == connectionId && ready
 
@@ -386,6 +606,7 @@ internal class NiuBleMixedWriteSession(
             ackDeadline = -1L
             earlyAck = null
             deliveredAck = null
+            clearRetryLocked()
             lastError = reason
             lock.notifyAll()
         }
@@ -408,6 +629,7 @@ internal class NiuBleMixedWriteSession(
         ackDeadline = -1L
         earlyAck = null
         deliveredAck = null
+        clearRetryLocked()
         lock.notifyAll()
     }
 

@@ -75,7 +75,7 @@ class NiuBleMixedWriteTest {
             Boolean,
             Int,
         ) -> Unit = { current, write, index, tail, _ ->
-            if (tail) current.onNotification(niuBleEncodeLegacyChunkAck(index))
+            if (tail) current.receiveNotification(niuBleEncodeLegacyChunkAck(index))
             current.onWriteCompleted(write.mode, true)
         },
     ): NiuBleTransferResult? {
@@ -107,6 +107,57 @@ class NiuBleMixedWriteTest {
         val budget = settings.payloadBudgetFor(517, 20)
         return niuBleChunkCount(file.size, budget)
     }
+
+    private data class RecordedWrite(
+        val index: Int,
+        val command: Int,
+        val mode: NiuBleWriteMode,
+        val frame: ByteArray,
+    )
+
+    private fun runMixedRecovery(
+        file: ByteArray,
+        settings: NiuBleSettings,
+        session: NiuBleMixedWriteSession,
+        onWrite: (
+            NiuBleMixedWriteSession,
+            NiuBleNavigationWrite,
+            Int,
+            Int,
+            NiuBleTransferResult?,
+        ) -> Unit,
+    ): Pair<NiuBleTransferResult?, List<RecordedWrite>> {
+        val result = AtomicReference<NiuBleTransferResult?>()
+        val writes = mutableListOf<RecordedWrite>()
+        val worker = Thread {
+            result.set(NiuBleFileTransfer.transfer(file, settings, session))
+        }
+        worker.start()
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (worker.isAlive && System.currentTimeMillis() < deadline) {
+            val write = session.nextWrite()
+            if (write == null) {
+                Thread.sleep(1L)
+                continue
+            }
+            val index = frameIndex(write.frame)
+            val command = write.frame[0].toInt() and 0xFF
+            writes += RecordedWrite(index, command, write.mode, write.frame.copyOf())
+            onWrite(session, write, index, command, result.get())
+        }
+        if (worker.isAlive) session.cancel("测试超时")
+        worker.join(2_000L)
+        assertFalse("transfer worker did not finish", worker.isAlive)
+        return result.get() to writes
+    }
+
+    private fun framePayload(frame: ByteArray): ByteArray {
+        val length = ((frame[5].toInt() and 0xFF) shl 8) or (frame[6].toInt() and 0xFF)
+        return frame.copyOfRange(7, 7 + length)
+    }
+
+    private fun NiuBleMixedWriteSession.receiveNotification(payload: ByteArray): Boolean =
+        onNotificationForGeneration(payload, connectionId)
 
     @Test fun earlyTailAckIsBufferedAndCannotCompleteBeforeTailCallback() {
         val provider = FakeProvider()
@@ -290,9 +341,297 @@ class NiuBleMixedWriteTest {
         )
     }
 
+    @Test fun mixedRecoveryForTwoMissingChunksThrough16Serializes05WritesAndReplies() {
+        val provider = FakeProvider()
+        val session = newSession(provider, ackTimeoutMillis = 500L)
+        val file = ByteArray(8_116) { (it * 17 + 3).toByte() }
+        val transferSettings = settings(groupSize = 30)
+        val budget = transferSettings.payloadBudgetFor(provider.mtu, provider.protocolVersion)
+        assertEquals(17, niuBleChunkCount(file.size, budget))
+
+        val (result, writes) = runMixedRecovery(file, transferSettings, session) {
+                current, write, index, command, resultNow ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(4, 8))))
+            } else if (command == 0x05) {
+                if (index == 4) {
+                    current.onWriteCompleted(write.mode, true)
+                    assertNull(resultNow)
+                    assertNull(current.nextWrite())
+                    assertTrue(current.receiveNotification(niuBleEncodeLegacyRetransmitAck(4)))
+                } else {
+                    assertEquals(8, index)
+                    current.onWriteCompleted(write.mode, true)
+                    assertNull(resultNow)
+                    assertNull(current.nextWrite())
+                    assertTrue(current.receiveNotification(niuBleEncodeLegacyRetransmitAck(8)))
+                }
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+
+        assertTrue(result?.reason ?: "success", result?.success == true)
+        assertEquals(17, result!!.chunks)
+        assertEquals(1, result.ackGroups)
+        assertEquals(2, result.retransmits)
+        assertEquals(0, provider.aborts)
+        assertEquals(19, writes.size)
+        assertEquals((0..16) + listOf(4, 8), writes.map { it.index })
+        assertEquals(List(17) { 0x04 } + listOf(0x05, 0x05), writes.map { it.command })
+        assertEquals(
+            List(16) { NiuBleWriteMode.NO_RESPONSE } + List(3) { NiuBleWriteMode.ACKNOWLEDGED },
+            writes.map { it.mode },
+        )
+        val expected4 = NiuBleImageFrame.chunk(
+            20,
+            provider.target,
+            4,
+            true,
+            file.copyOfRange(4 * budget, 5 * budget),
+        )!!
+        val expected8 = NiuBleImageFrame.chunk(
+            20,
+            provider.target,
+            8,
+            true,
+            file.copyOfRange(8 * budget, 9 * budget),
+        )!!
+        assertTrue(expected4.contentEquals(writes[17].frame))
+        assertTrue(expected8.contentEquals(writes[18].frame))
+        assertTrue(framePayload(writes[17].frame).contentEquals(file.copyOfRange(4 * budget, 5 * budget)))
+        assertTrue(framePayload(writes[18].frame).contentEquals(file.copyOfRange(8 * budget, 9 * budget)))
+        assertTrue(niuBleIsValidatedLegacyChunk(writes[17].frame))
+        assertTrue(niuBleIsValidatedLegacyChunk(writes[18].frame))
+        assertFalse(niuBleIsValidatedLegacyJpegChunk(writes[17].frame))
+        assertNull(session.nextWrite())
+        assertFalse(session.receiveNotification(niuBleEncodeLegacyRetransmitAck(8)))
+    }
+
+    @Test fun singleMissingTailChunkUsesOne05ReplyWithoutTailResendOrFinal04() {
+        val provider = FakeProvider()
+        val session = newSession(provider, ackTimeoutMillis = 500L)
+        val file = ByteArray(8_116) { (it * 5 + 1).toByte() }
+        val transferSettings = settings(groupSize = 30)
+        val budget = transferSettings.payloadBudgetFor(provider.mtu, provider.protocolVersion)
+
+        val (result, writes) = runMixedRecovery(file, transferSettings, session) {
+                current, write, index, command, _ ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(16))))
+            } else if (command == 0x05) {
+                assertEquals(16, index)
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyRetransmitAck(16)))
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+
+        assertTrue(result?.reason ?: "success", result?.success == true)
+        assertEquals(17, result!!.chunks)
+        assertEquals(1, result.ackGroups)
+        assertEquals(1, result.retransmits)
+        assertEquals(18, writes.size)
+        assertEquals((0..16) + 16, writes.map { it.index })
+        assertEquals(List(17) { 0x04 } + 0x05, writes.map { it.command })
+        assertEquals(
+            List(16) { NiuBleWriteMode.NO_RESPONSE } + List(2) { NiuBleWriteMode.ACKNOWLEDGED },
+            writes.map { it.mode },
+        )
+        val expected = NiuBleImageFrame.chunk(
+            20,
+            provider.target,
+            16,
+            true,
+            file.copyOfRange(16 * budget, file.size),
+        )!!
+        assertTrue(expected.contentEquals(writes[17].frame))
+    }
+
+    @Test fun singleMissingInteriorChunkRetryUsesOne05Reply() {
+        val provider = FakeProvider()
+        val session = newSession(provider, ackTimeoutMillis = 500L)
+        val file = ByteArray(8_116) { (it * 7 + 2).toByte() }
+        val transferSettings = settings(groupSize = 30)
+        val budget = transferSettings.payloadBudgetFor(provider.mtu, provider.protocolVersion)
+
+        val (result, writes) = runMixedRecovery(file, transferSettings, session) {
+                current, write, index, command, _ ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(14))))
+            } else if (command == 0x05) {
+                assertEquals(14, index)
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyRetransmitAck(14)))
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+
+        assertTrue(result?.reason ?: "success", result?.success == true)
+        assertEquals(1, result!!.retransmits)
+        assertEquals(18, writes.size)
+        assertEquals((0..16) + 14, writes.map { it.index })
+        val expected = NiuBleImageFrame.chunk(
+            20,
+            provider.target,
+            14,
+            true,
+            file.copyOfRange(14 * budget, 15 * budget),
+        )!!
+        assertTrue(expected.contentEquals(writes[17].frame))
+    }
+
+    @Test fun retryReplyRejectsMalformedWrongCommandIndexStatusChecksumGenerationAndStale() {
+        val provider = FakeProvider()
+        val session = newSession(provider, ackTimeoutMillis = 500L)
+        val file = ByteArray(8_116) { (it * 9 + 4).toByte() }
+        val transferSettings = settings(groupSize = 30)
+        val valid = niuBleEncodeLegacyRetransmitAck(14)
+        var tested = false
+
+        val (result, writes) = runMixedRecovery(file, transferSettings, session) {
+                current, write, index, command, resultNow ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(14))))
+            } else if (command == 0x05) {
+                assertEquals(14, index)
+                assertFalse(
+                    current.onNotificationForGeneration(valid, provider.connectionId + 1L),
+                )
+                assertFalse(current.receiveNotification(niuBleEncodeLegacyChunkAck(14)))
+                assertTrue(current.lastAckError!!.contains("命令"))
+                assertFalse(current.receiveNotification(niuBleEncodeLegacyRetransmitAck(15)))
+                assertTrue(current.lastAckError!!.contains("索引"))
+                assertFalse(current.receiveNotification(valid.copyOf(19)))
+                assertTrue(current.lastAckError!!.contains("长度"))
+                val badChecksum = valid.copyOf().also { it[19] = (it[19] + 1).toByte() }
+                assertFalse(current.receiveNotification(badChecksum))
+                assertTrue(current.lastAckError!!.contains("校验和"))
+                val badStatus = valid.copyOf().also {
+                    it[5] = 1
+                    it[19] = niuBleAdditiveChecksum(it, 19)
+                }
+                assertFalse(current.receiveNotification(badStatus))
+                assertTrue(current.lastAckError!!.contains("保留"))
+                val badReserved = valid.copyOf().also {
+                    it[18] = 1
+                    it[19] = niuBleAdditiveChecksum(it, 19)
+                }
+                assertFalse(current.receiveNotification(badReserved))
+                assertFalse(current.hasBufferedEarlyRetryAck)
+                assertFalse(current.isRetryCompleted)
+                assertNull(resultNow)
+                // A valid early 05 is buffered but cannot complete before the write callback.
+                assertTrue(current.receiveNotification(valid))
+                assertTrue(current.hasBufferedEarlyRetryAck)
+                assertFalse(current.isRetryCompleted)
+                assertNull(resultNow)
+                assertNull(current.nextWrite())
+                assertFalse(current.receiveNotification(valid))
+                current.onWriteCompleted(write.mode, true)
+                tested = true
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+
+        assertTrue(result?.reason ?: "success", result?.success == true)
+        assertTrue(tested)
+        assertEquals(1, result!!.retransmits)
+        assertEquals(18, writes.size)
+        assertEquals((0..16) + 14, writes.map { it.index })
+        assertFalse(session.receiveNotification(valid))
+        assertNull(session.nextWrite())
+    }
+
+    @Test fun retryTimeoutAndWriteFailureStopBeforeNextMissingAndNeverSucceed() {
+        val file = ByteArray(8_116) { (it * 11 + 5).toByte() }
+        val transferSettings = settings(groupSize = 30)
+
+        val timeoutProvider = FakeProvider()
+        val timeoutSession = newSession(
+            timeoutProvider,
+            ackTimeoutMillis = 25L,
+            writeTimeoutMillis = 200L,
+        )
+        val (timeoutResult, timeoutWrites) = runMixedRecovery(
+            file,
+            transferSettings,
+            timeoutSession,
+        ) { current, write, index, command, _ ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(4, 8))))
+            } else if (command == 0x05) {
+                assertEquals(4, index)
+                current.onWriteCompleted(write.mode, true)
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+        assertNotNull(timeoutResult)
+        assertFalse(timeoutResult!!.success)
+        assertTrue(timeoutResult.reason!!.contains("超时"))
+        assertEquals((0..16) + 4, timeoutWrites.map { it.index })
+        assertTrue(timeoutSession.lastAckError!!.contains("超时"))
+
+        val failProvider = FakeProvider()
+        val failSession = newSession(failProvider)
+        val (failResult, failWrites) = runMixedRecovery(file, transferSettings, failSession) {
+                current, write, index, command, _ ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(4, 8))))
+            } else if (command == 0x05) {
+                assertEquals(4, index)
+                current.onWriteCompleted(write.mode, false)
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+        assertNotNull(failResult)
+        assertFalse(failResult!!.success)
+        assertEquals((0..16) + 4, failWrites.map { it.index })
+        assertTrue(failProvider.aborts >= 1)
+        assertFalse(failSession.ready)
+    }
+
+    @Test fun cancellationDuringRetryWaitFailsClosedAndDropsPending() {
+        val provider = FakeProvider()
+        val session = newSession(provider, ackTimeoutMillis = 1_000L)
+        val file = ByteArray(8_116) { it.toByte() }
+        val transferSettings = settings(groupSize = 30)
+        val (result, writes) = runMixedRecovery(file, transferSettings, session) {
+                current, write, index, command, _ ->
+            if (command == 0x04 && index == 16) {
+                current.onWriteCompleted(write.mode, true)
+                assertTrue(current.receiveNotification(niuBleEncodeLegacyChunkAck(16, listOf(4, 8))))
+            } else if (command == 0x05) {
+                assertEquals(4, index)
+                current.onWriteCompleted(write.mode, true)
+                current.cancel("测试取消")
+            } else {
+                current.onWriteCompleted(write.mode, true)
+            }
+        }
+        assertNotNull(result)
+        assertFalse(result!!.success)
+        assertEquals((0..16) + 4, writes.map { it.index })
+        assertFalse(session.ready)
+        assertTrue(provider.aborts >= 1)
+    }
+
     @Test fun providerControlsRemainAcknowledgedAndVersion21KeepsOldPath() {
+        assertTrue(newSession(FakeProvider()).supportsMixedLegacyRetransmitAcks)
         val provider = FakeProvider(protocolVersion = 21)
         val session = newSession(provider)
+        assertFalse(session.supportsMixedLegacyRetransmitAcks)
         val result = NiuBleFileTransfer.transfer(
             ByteArray(100),
             settings().copy(protocolVersion = 21),

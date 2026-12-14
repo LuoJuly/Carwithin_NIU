@@ -592,6 +592,56 @@ class NiuBleFileTransferTest {
         )
     }
 
+    @Test fun legacyRetransmitReplyDecoderRequiresExactLayoutZeroFieldsAndChecksum() {
+        val reply = niuBleEncodeLegacyRetransmitAck(23)
+        assertEquals(20, reply.size)
+        assertEquals(0x05, reply[0].toInt() and 0xFF)
+        assertEquals(23L, niuBleBeU32(reply, 1))
+        assertTrue(reply.copyOfRange(5, 19).all { it.toInt() == 0 })
+        val accepted = niuBleDecodeLegacyRetransmitAck(reply, connectionId = 9, expectedIndex = 23)
+        assertTrue(accepted is NiuBleInnerAckResult.Accepted)
+        accepted as NiuBleInnerAckResult.Accepted
+        assertEquals(9L, accepted.ack.connectionId)
+        assertEquals(23, accepted.ack.throughIndex)
+        assertTrue(accepted.ack.missing.isEmpty())
+
+        for (offset in 5..18) {
+            val nonzero = reply.copyOf().also {
+                it[offset] = 1
+                it[19] = niuBleAdditiveChecksum(it, 19)
+            }
+            assertRejected("保留", niuBleDecodeLegacyRetransmitAck(nonzero, 9, 23))
+        }
+        assertRejected("长度", niuBleDecodeLegacyRetransmitAck(reply.copyOf(19), 9, 23))
+        assertRejected(
+            "命令",
+            niuBleDecodeLegacyRetransmitAck(niuBleEncodeLegacyChunkAck(23), 9, 23),
+        )
+        assertRejected(
+            "索引",
+            niuBleDecodeLegacyRetransmitAck(reply, 9, 22),
+        )
+        assertRejected(
+            "校验和",
+            niuBleDecodeLegacyRetransmitAck(
+                reply.copyOf().also { it[19] = (it[19] + 1).toByte() },
+                9,
+                23,
+            ),
+        )
+    }
+
+    @Test fun retransmitAckVerificationIsOptInAndV21StaysAcknowledgedOnly() {
+        val loopback = NiuBleLocalLoopbackSession(
+            mtu = 512,
+            protocolVersion = 20,
+            mixedLegacy = true,
+        )
+        assertFalse(loopback.supportsMixedLegacyRetransmitAcks)
+        val recording = MixedRecordingSession(mtu = 512, protocolVersion = 20)
+        assertFalse(recording.supportsMixedLegacyRetransmitAcks)
+    }
+
     @Test fun mixedTailAckWaitsForTailWriteAndEarlyAckIsBuffered() {
         val file = ByteArray(6_468) { (it * 3).toByte() }
         val early = MixedRecordingSession(

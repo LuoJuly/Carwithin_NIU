@@ -181,6 +181,63 @@ internal fun niuBleEncodeLegacyChunkAck(
     return frame
 }
 
+internal const val NiuBleLegacyRetransmitAckCommand = 0x05
+
+/**
+ * Canonical 20-byte legacy 10/20 retransmit reply: command 05, big-endian UInt32 echoed
+ * index, 14 zero bytes and an additive checksum. Test/injected-provider helper only.
+ */
+internal fun niuBleEncodeLegacyRetransmitAck(index: Int): ByteArray {
+    require(index in 0..NiuBleImageFrame.MAX_INDEX)
+    val frame = ByteArray(NiuBleLegacyChunkAckLength)
+    frame[0] = NiuBleLegacyRetransmitAckCommand.toByte()
+    frame[1] = (index ushr 24).toByte()
+    frame[2] = (index ushr 16).toByte()
+    frame[3] = (index ushr 8).toByte()
+    frame[4] = index.toByte()
+    frame[NiuBleLegacyChunkAckLength - 1] = niuBleAdditiveChecksum(
+        frame,
+        NiuBleLegacyChunkAckLength - 1,
+    )
+    return frame
+}
+
+/**
+ * Strict decoder for the verified legacy 10/20 command-05 retransmit reply. It requires
+ * exact length, command, echoed index, checksum and all 14 trailing bytes zero.
+ */
+internal fun niuBleDecodeLegacyRetransmitAck(
+    frame: ByteArray,
+    connectionId: Long,
+    expectedIndex: Int,
+): NiuBleInnerAckResult {
+    if (expectedIndex !in 0..NiuBleImageFrame.MAX_INDEX) {
+        return NiuBleInnerAckResult.Rejected("确认索引无效")
+    }
+    if (frame.size != NiuBleLegacyChunkAckLength) {
+        return NiuBleInnerAckResult.Rejected("确认数据长度无效")
+    }
+    if ((frame[0].toInt() and 0xFF) != NiuBleLegacyRetransmitAckCommand) {
+        return NiuBleInnerAckResult.Rejected("确认命令无效")
+    }
+    if (niuBleBeU32(frame, 1) != expectedIndex.toLong()) {
+        return NiuBleInnerAckResult.Rejected("确认索引不匹配（过期或错误）")
+    }
+    val actual = niuBleAdditiveChecksum(frame, NiuBleLegacyChunkAckLength - 1)
+    if (actual != frame[NiuBleLegacyChunkAckLength - 1]) {
+        return NiuBleInnerAckResult.Rejected("确认校验和无效")
+    }
+    for (offset in 5 until NiuBleLegacyChunkAckLength - 1) {
+        if (frame[offset].toInt() != 0) {
+            return NiuBleInnerAckResult.Rejected("重传确认保留字段无效")
+        }
+    }
+    return NiuBleInnerAckResult.Accepted(
+        NiuBleFileAck(connectionId, expectedIndex, emptyList()),
+        NiuBleAckStatusSuccess,
+    )
+}
+
 /**
  * Decodes only the 20-byte legacy business ACK named by [expectedThroughIndex]. A wrong
  * index, command, checksum or missing window fails closed; the caller still checks the
@@ -240,6 +297,14 @@ internal interface NiuBleFileSession {
      * acknowledged. The default preserves the existing acknowledged-only behavior.
      */
     val supportsMixedLegacyWrites: Boolean get() = false
+
+    /**
+     * True only for the legacy 10/20 mixed path that confirms each receiver-reported
+     * missing JPEG chunk with its own acknowledged command-05 rewrite and matching
+     * 20-byte command-05 reply before sending the next. The default preserves the prior
+     * loopback/retransmission semantics.
+     */
+    val supportsMixedLegacyRetransmitAcks: Boolean get() = false
 
     fun send(event: NiuBleFileEvent): Boolean
 
@@ -348,6 +413,7 @@ internal object NiuBleFileTransfer {
             session.supportsMixedLegacyWrites &&
             budget + 8 <= NiuBleImageFrame.MAX_FRAME_BYTES &&
             budget + 8 <= mtu - 3
+        val targetedRetransmit = mixedLegacy && session.supportsMixedLegacyRetransmitAcks
 
         fun chunkMode(part: Int, groupEnd: Int): NiuBleWriteMode =
             if (mixedLegacy && part != groupEnd) {
@@ -414,6 +480,35 @@ internal object NiuBleFileTransfer {
             ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
             var missing = ack.missing
             var rounds = 0
+            if (missing.isNotEmpty() && targetedRetransmit) {
+                // Verified legacy 05 recovery: confirm each requested missing index in the
+                // listed order, waiting for its own write completion and matching reply
+                // before sending the next. The original group completes once all are
+                // confirmed; no synthetic tail or final 04 is sent.
+                for (part in missing) {
+                    if (isCancelled()) return failure("传输已取消")
+                    if (!valid()) return failure("文件会话已断开或身份变化")
+                    if (!session.send(
+                            NiuBleFileEvent.DataChunk(
+                                index = part,
+                                payload = payload(part),
+                                writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+                            ),
+                        )
+                    ) {
+                        return failure("重传分片失败")
+                    }
+                    retransmits++
+                    if (isCancelled()) return failure("传输已取消")
+                    if (!valid()) return failure("文件会话已断开或身份变化")
+                    val retryAck = awaitBusinessAck(part) ?: return failure("重传确认超时")
+                    if (isCancelled()) return failure("传输已取消")
+                    if (!valid()) return failure("文件会话已断开或身份变化")
+                    ackError(retryAck, connectionId, part, part, part)
+                        ?.let { return failure(it) }
+                }
+                missing = emptyList()
+            }
             while (missing.isNotEmpty()) {
                 if (rounds++ >= MAX_RETRANSMIT_ROUNDS) return failure("重传后仍有缺片")
                 for (part in missing) {
