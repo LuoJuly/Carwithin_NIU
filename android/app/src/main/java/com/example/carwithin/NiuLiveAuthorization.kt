@@ -3,11 +3,12 @@ package com.example.carwithin
 /**
  * Typed host seam for an independently authorized NIU SDK adapter.
  *
- * This repository deliberately ships no factory and no authorization implementation. External
- * in-process code must install a [NiuAuthorizedSdkFactory] explicitly; without one the live
- * path stays absent and there is no offline or manual fallback. A factory receives the exact
- * live BLE context (peer, connection generation and matched protocol version) and may only
- * return a session bound to that same context.
+ * This repository ships no authorization algorithm or offline fallback of its own. The
+ * optional Kqi credential adapter is installed in-process by the BLE screen when the user
+ * supplies vehicle credentials; any other adapter must install a [NiuAuthorizedSdkFactory]
+ * explicitly. Without a matching factory/session the live path stays absent. A factory
+ * receives the exact live BLE context (peer, connection generation and matched protocol
+ * version) and may only return a session bound to that same context.
  */
 internal data class NiuLiveConnectionContext(
     val peer: String,
@@ -132,6 +133,7 @@ internal class NiuLiveAuthorizationHost(
     private var boundFactory: NiuAuthorizedSdkFactory? = null
     private var boundContext: NiuLiveConnectionContext? = null
     private var attached = false
+    private var authorizationConfirmed = false
     private var disposed = false
 
     private var ownedProjection: NiuAuthorizedProjectionEventSource? = null
@@ -178,7 +180,7 @@ internal class NiuLiveAuthorizationHost(
         if (created == null) {
             publish(
                 NiuLiveAuthorizationStatus.UNAVAILABLE,
-                "厂家 SDK 未提供匹配的授权会话；没有离线回退。",
+                "厂家 SDK 未提供匹配的授权会话（可能未载入车辆凭据）；没有离线回退。",
                 context = null,
                 snapshot = null,
             )
@@ -194,11 +196,11 @@ internal class NiuLiveAuthorizationHost(
             )
             return false
         }
-        if (!sessionLive(created, connection)) {
+        if (!sessionReadyForStart(created, connection)) {
             created.closeQuietly()
             publish(
                 NiuLiveAuthorizationStatus.UNAVAILABLE,
-                "厂家 SDK 会话未授权或连接代次不匹配。",
+                "厂家 SDK 会话既未授权，也未声明可对当前代次开始首次握手。",
                 context = null,
                 snapshot = null,
             )
@@ -208,6 +210,7 @@ internal class NiuLiveAuthorizationHost(
         session = created
         boundFactory = factory
         boundContext = connection
+        authorizationConfirmed = runCatching { created.isAuthorized() }.getOrDefault(false)
         val provider = SerializedAuthProvider(created, dispatch) { afterProviderEvent() }
         val authEngine = NiuVehicleAuthEngine(provider)
         engine = authEngine
@@ -311,11 +314,12 @@ internal class NiuLiveAuthorizationHost(
 
     private fun afterProviderEvent() {
         if (disposed || engine == null) return
-        if (!liveMatches()) {
-            expire("车辆授权会话已失效；应答已丢弃。")
-            return
-        }
+        // Let the engine classify this exact reply first (a rejection legitimately carries
+        // authorized=false), then invalidate any still-active flow whose live session is gone.
         syncFromEngine()
+        if (engine != null && !liveMatches()) {
+            expire("车辆授权会话已失效；应答已丢弃。")
+        }
     }
 
     private fun syncFromEngine() {
@@ -412,9 +416,28 @@ internal class NiuLiveAuthorizationHost(
     }
 
     private fun finalizeAuthorized(snapshot: NiuVehicleAuthSnapshot) {
+        val current = session ?: run {
+            expire("车辆授权会话已失效；成功结果已丢弃。")
+            return
+        }
+        val bound = boundContext ?: run {
+            expire("车辆授权会话已失效；成功结果已丢弃。")
+            return
+        }
+        // Independent full-authorization check at the successful response, before any
+        // capability or authorized state is published. Readiness alone is never enough.
+        if (!liveAuthorized(current, bound)) {
+            expire("车辆授权未通过独立校验；成功结果已丢弃。")
+            return
+        }
+        authorizationConfirmed = true
         if (!attached) {
-            val capabilities = runCatching { session?.capabilities() }
+            val capabilities = runCatching { current.capabilities() }
                 .getOrNull() ?: NiuAuthorizedSdkCapabilities()
+            if (!liveMatches()) {
+                expire("车辆授权会话已失效；能力未绑定。")
+                return
+            }
             attachCapabilities(capabilities)
             attached = true
         }
@@ -425,7 +448,7 @@ internal class NiuLiveAuthorizationHost(
         }
         publish(
             NiuLiveAuthorizationStatus.AUTHORIZED,
-            "车辆授权会话已建立；仅附加厂家适配器确认的能力。",
+            authorizedReason(),
             context = boundContext,
             snapshot = snapshot,
             projection = projectionState,
@@ -434,11 +457,27 @@ internal class NiuLiveAuthorizationHost(
         )
     }
 
+    private fun authorizedReason(): String {
+        val missing = buildList {
+            if (projectionState != NiuLiveCapabilityState.BOUND) add("投影")
+            if (imageState != NiuLiveCapabilityState.BOUND) add("蓝牙图片")
+            if (navigationState != NiuLiveCapabilityState.BOUND) add("导航")
+        }
+        return if (missing.isEmpty()) {
+            "车辆授权会话已建立；仅附加厂家适配器确认的能力。"
+        } else {
+            "车辆已通过授权，但厂家适配器未提供${missing.joinToString("、")}能力；" +
+                "相关功能保持不可用。"
+        }
+    }
+
     private fun attachCapabilities(capabilities: NiuAuthorizedSdkCapabilities) {
         projectionState = NiuLiveCapabilityState.NOT_APPLICABLE
         imageState = NiuLiveCapabilityState.NOT_APPLICABLE
         navigationState = NiuLiveCapabilityState.NOT_APPLICABLE
         val bound = boundContext ?: return
+        val current = session ?: return
+        if (!liveAuthorized(current, bound)) return
 
         val projection = capabilities.projection
         projectionState = when {
@@ -528,7 +567,7 @@ internal class NiuLiveAuthorizationHost(
         ) {
             publish(
                 NiuLiveAuthorizationStatus.AUTHORIZED,
-                "车辆授权仍有效；已撤销失效或代次不匹配的能力。",
+                authorizedReason() + "已撤销失效或代次不匹配的能力。",
                 context = boundContext,
                 projection = projectionState,
                 image = imageState,
@@ -614,6 +653,7 @@ internal class NiuLiveAuthorizationHost(
         releaseImage()
         releaseNavigation()
         attached = false
+        authorizationConfirmed = false
         projectionState = NiuLiveCapabilityState.NOT_APPLICABLE
         imageState = NiuLiveCapabilityState.NOT_APPLICABLE
         navigationState = NiuLiveCapabilityState.NOT_APPLICABLE
@@ -625,15 +665,32 @@ internal class NiuLiveAuthorizationHost(
         val factory = boundFactory ?: return false
         val installed = runCatching { factoryLookup() }.getOrNull()
         if (installed !== factory) return false
-        return sessionLive(current, bound)
+        return if (authorizationConfirmed) {
+            liveAuthorized(current, bound)
+        } else {
+            livePending(current, bound)
+        }
     }
 
-    private fun sessionLive(
+    /** Same-generation session that has explicitly started (or can still start) its handshake. */
+    private fun livePending(
         candidate: NiuAuthorizedSdkSession,
         connection: NiuLiveConnectionContext,
     ): Boolean = candidate.context.sameAs(connection) &&
-        runCatching { candidate.isAuthorized() }.getOrDefault(false) &&
-        runCatching { candidate.generation() }.getOrDefault(-1L) == connection.generation
+        candidate.canStartLiveHandshake(connection.generation)
+
+    /** Full independent authorization; readiness alone never satisfies this check. */
+    private fun liveAuthorized(
+        candidate: NiuAuthorizedSdkSession,
+        connection: NiuLiveConnectionContext,
+    ): Boolean = candidate.context.sameAs(connection) &&
+        candidate.fullyAuthorizedFor(connection.generation)
+
+    private fun sessionReadyForStart(
+        candidate: NiuAuthorizedSdkSession,
+        connection: NiuLiveConnectionContext,
+    ): Boolean = candidate.context.sameAs(connection) &&
+        candidate.canStartLiveHandshake(connection.generation)
 
     private fun complete(
         status: NiuLiveAuthorizationStatus,
@@ -729,10 +786,15 @@ private class SerializedAuthProvider(
     private val delegate: NiuVehicleAuthProvider,
     private val dispatch: ((() -> Unit) -> Unit),
     private val onEvent: () -> Unit,
-) : NiuVehicleAuthProvider {
+) : NiuVehicleAuthProvider, NiuVehicleAuthReadiness {
     override fun isAuthorized(): Boolean = delegate.isAuthorized()
 
     override fun generation(): Long = delegate.generation()
+
+    override fun readyToAuthenticate(generation: Long): Boolean =
+        (delegate as? NiuVehicleAuthReadiness)
+            ?.let { runCatching { it.readyToAuthenticate(generation) }.getOrDefault(false) }
+            ?: false
 
     override fun submit(
         request: NiuVehicleAuthRequest,

@@ -14,7 +14,8 @@ class NiuVehicleAuthTest {
         var authorized: Boolean = true,
         var activeGeneration: Long = 5L,
         var acceptSubmit: Boolean = true,
-    ) : NiuVehicleAuthProvider {
+        var readyForHandshake: Boolean = false,
+    ) : NiuVehicleAuthProvider, NiuVehicleAuthReadiness {
         var submits = 0
         var cancels = 0
         var lastRequest: NiuVehicleAuthRequest? = null
@@ -23,6 +24,8 @@ class NiuVehicleAuthTest {
 
         override fun isAuthorized(): Boolean = authorized
         override fun generation(): Long = activeGeneration
+        override fun readyToAuthenticate(generation: Long): Boolean =
+            readyForHandshake && !authorized && generation == activeGeneration
         override fun submit(
             request: NiuVehicleAuthRequest,
             onResponse: (NiuVehicleAuthResponse) -> Unit,
@@ -189,6 +192,36 @@ class NiuVehicleAuthTest {
         assertEquals(NiuVehicleAuthOrigin.AUTHORIZED_ADAPTER, request!!.origin)
         assertEquals(1, provider.submits)
         assertEquals(request.attemptId, provider.lastRequest!!.attemptId)
+    }
+
+    @Test
+    fun readinessProviderStartsHandshakeButAcceptanceRequiresIndependentAuthorization() {
+        val provider = FakeProvider(authorized = false, readyForHandshake = true)
+        val engine = NiuVehicleAuthEngine(provider)
+        val request = engine.startAuthorized(5L)
+        assertNotNull(request)
+        assertEquals(1, provider.submits)
+
+        provider.emit(request!!.accepted())
+        assertEquals(NiuVehicleAuthPhase.DISCONNECTED, engine.snapshot().phase)
+        assertNull(engine.snapshot().outcome)
+
+        val accepted = FakeProvider(authorized = false, readyForHandshake = true)
+        val acceptedEngine = NiuVehicleAuthEngine(accepted)
+        val acceptedRequest = acceptedEngine.startAuthorized(5L)!!
+        accepted.authorized = true
+        accepted.emit(acceptedRequest.accepted())
+        assertTrue(acceptedEngine.snapshot().outcome is NiuVehicleAuthOutcome.LiveAuthorized)
+    }
+
+    @Test
+    fun readinessProviderStillRequiresTheExactGeneration() {
+        val provider = FakeProvider(authorized = false, readyForHandshake = true)
+        val engine = NiuVehicleAuthEngine(provider)
+        provider.activeGeneration = 6L
+        assertNull(engine.startAuthorized(5L))
+        assertEquals(NiuVehicleAuthPhase.UNAVAILABLE, engine.snapshot().phase)
+        assertEquals(0, provider.submits)
     }
 
     @Test

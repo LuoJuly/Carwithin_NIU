@@ -92,6 +92,7 @@ internal fun NiuLiveAuthorizationDialog(
     val authorized = auth.authorized
     val projectionBound = auth.projection == NiuLiveCapabilityState.BOUND
     val imageBound = auth.image == NiuLiveCapabilityState.BOUND
+    val navigationBound = auth.navigation == NiuLiveCapabilityState.BOUND
     val projectedKind = when (projectedRoute) {
         NiuConnectionMode.PHONE_HOTSPOT -> NiuLiveRouteKind.PHONE_HOTSPOT
         NiuConnectionMode.CONFIGURED_NETWORK -> NiuLiveRouteKind.CONFIGURED_NETWORK
@@ -207,6 +208,18 @@ internal fun NiuLiveAuthorizationDialog(
                 CapabilityLine("投影地址", auth.projection)
                 CapabilityLine("蓝牙图片", auth.image)
                 CapabilityLine("导航字段", auth.navigation)
+                if (authorized && (!imageBound || !navigationBound)) {
+                    val missing = buildList {
+                        if (!imageBound) add("蓝牙图片")
+                        if (!navigationBound) add("导航")
+                    }
+                    Text(
+                        "车辆已通过授权，但当前适配器未提供${missing.joinToString("、")}能力；" +
+                            "相关功能保持不可用，授权成功不代表投屏或导航可用。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Text(
                     "能力为“已绑定”只表示适配器已就绪；投影地址、BLE 会话和仪表实际显示是三件事，本页不声称屏幕成功。",
                     style = MaterialTheme.typography.bodySmall,

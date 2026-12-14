@@ -85,6 +85,35 @@ internal interface NiuVehicleAuthProvider {
     fun cancel(request: NiuVehicleAuthRequest) = Unit
 }
 
+/**
+ * Narrow, explicit opt-in contract for a live provider that performs authorization during
+ * its first handshake. Providers that do not implement it keep the existing rule: the engine
+ * submits nothing until [NiuVehicleAuthProvider.isAuthorized] is already true for the exact
+ * generation.
+ *
+ * Implementations must report readiness only for the live generation they can authenticate
+ * now, and must stop reporting it once the session is closed or revoked. Reporting readiness
+ * never marks the session authorized.
+ */
+internal interface NiuVehicleAuthReadiness {
+    fun readyToAuthenticate(generation: Long): Boolean
+}
+
+/** True only for the same generation when the provider is authorized or explicitly ready. */
+internal fun NiuVehicleAuthProvider.canStartLiveHandshake(generation: Long): Boolean {
+    if (generation <= 0L) return false
+    if (runCatching { this.generation() }.getOrDefault(-1L) != generation) return false
+    if (runCatching { isAuthorized() }.getOrDefault(false)) return true
+    val readiness = this as? NiuVehicleAuthReadiness ?: return false
+    return runCatching { readiness.readyToAuthenticate(generation) }.getOrDefault(false)
+}
+
+/** Full authorization for the exact generation; never satisfied by readiness alone. */
+internal fun NiuVehicleAuthProvider.fullyAuthorizedFor(generation: Long): Boolean =
+    generation > 0L &&
+        runCatching { isAuthorized() }.getOrDefault(false) &&
+        runCatching { this.generation() }.getOrDefault(-1L) == generation
+
 internal data class NiuVehicleAuthAvailability(
     val available: Boolean,
     val generation: Long = 0L,
@@ -230,12 +259,6 @@ internal class NiuVehicleAuthEngine(
             reason = "未绑定已授权车辆适配器（无车辆授权会话）。",
         )
         val authorized = runCatching { bound.isAuthorized() }.getOrDefault(false)
-        if (!authorized) {
-            return NiuVehicleAuthAvailability(
-                available = false,
-                reason = "已授权车辆适配器未就绪。",
-            )
-        }
         val activeGeneration = runCatching { bound.generation() }.getOrDefault(-1L)
         if (activeGeneration <= 0L) {
             return NiuVehicleAuthAvailability(
@@ -243,10 +266,26 @@ internal class NiuVehicleAuthEngine(
                 reason = "已授权车辆适配器未提供有效连接代次。",
             )
         }
+        if (authorized) {
+            return NiuVehicleAuthAvailability(
+                available = true,
+                generation = activeGeneration,
+                reason = "已绑定已授权车辆适配器。",
+            )
+        }
+        val readiness = bound as? NiuVehicleAuthReadiness
+        if (readiness != null &&
+            runCatching { readiness.readyToAuthenticate(activeGeneration) }.getOrDefault(false)
+        ) {
+            return NiuVehicleAuthAvailability(
+                available = true,
+                generation = activeGeneration,
+                reason = "车辆适配器已就绪，等待首次授权握手。",
+            )
+        }
         return NiuVehicleAuthAvailability(
-            available = true,
-            generation = activeGeneration,
-            reason = "已绑定已授权车辆适配器。",
+            available = false,
+            reason = "已授权车辆适配器未就绪。",
         )
     }
 
@@ -504,11 +543,7 @@ internal class NiuVehicleAuthEngine(
 
     private fun submitAuthorized(started: NiuVehicleAuthRequest): Boolean {
         val bound = provider
-        val authorized = bound != null && runCatching { bound.isAuthorized() }.getOrDefault(false)
-        val activeGeneration = if (bound == null) -1L else {
-            runCatching { bound.generation() }.getOrDefault(-1L)
-        }
-        if (!authorized || activeGeneration != started.generation) {
+        if (bound == null || !bound.canStartLiveHandshake(started.generation)) {
             request = null
             activeFlow = false
             resumeAfterReconnect = false
@@ -594,17 +629,13 @@ internal class NiuVehicleAuthEngine(
     ): Boolean = when (response) {
         is NiuVehicleAuthResponse.Accepted -> {
             val bound = provider
-            val authorized = bound != null && runCatching { bound.isAuthorized() }.getOrDefault(false)
-            val activeGeneration = if (bound == null) -1L else {
-                runCatching { bound.generation() }.getOrDefault(-1L)
-            }
-            if (!authorized || activeGeneration != current.generation) {
+            if (bound == null || !bound.fullyAuthorizedFor(current.generation)) {
                 request = null
                 activeFlow = false
                 resumeAfterReconnect = false
                 outcome = null
                 phase = NiuVehicleAuthPhase.DISCONNECTED
-                record("授权会话已变化，应答已丢弃")
+                record("授权会话未通过独立授权校验，应答已丢弃")
                 false
             } else {
                 request = null

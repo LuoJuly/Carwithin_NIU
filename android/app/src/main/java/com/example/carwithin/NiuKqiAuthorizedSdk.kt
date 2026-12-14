@@ -3,9 +3,8 @@ package com.example.carwithin
 /**
  * Live NIU authorization provider backed by the KQi/Link BLE handshake.
  *
- * It is installed by the host ([NiuBleSection]) only when the user has supplied
- * credentials for their own vehicle. Without credentials [connect] returns null,
- * which keeps the existing "no factory" behaviour.
+ * The BLE screen installs this factory in-process. Without supplied credentials
+ * [connect] returns null, so the live path stays unavailable and no fallback is used.
  *
  * Scope note: this adapter proves the vehicle authorized this phone. It does not
  * invent projection, image or navigation capabilities; those stay optional and
@@ -48,14 +47,31 @@ internal object NiuKqiCredentialVault {
     }
 }
 
+/**
+ * Trusted, optional post-authorization integration point for business capabilities.
+ *
+ * It is invoked only after the Kqi handshake succeeded, with the exact live connection
+ * context. Implementations must return capability objects already bound to that context
+ * (using the existing semantic interfaces); they must never fabricate a provider or expose
+ * the raw GATT link. The default returns no capabilities.
+ */
+internal fun interface NiuKqiCapabilityProvider {
+    fun capabilitiesFor(context: NiuLiveConnectionContext): NiuAuthorizedSdkCapabilities
+}
+
+private val NIU_KQI_NO_CAPABILITIES = NiuKqiCapabilityProvider {
+    NiuAuthorizedSdkCapabilities()
+}
+
 internal class NiuKqiAuthorizedSdkFactory(
     private val host: NiuKqiAuthHost,
+    private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (context.generation <= 0L) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
-        return NiuKqiAuthorizedSdkSession(context, credentials, host)
+        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider)
     }
 }
 
@@ -63,75 +79,139 @@ internal class NiuKqiAuthorizedSdkSession(
     override val context: NiuLiveConnectionContext,
     private val credentials: NiuKqiCredentials,
     private val host: NiuKqiAuthHost,
-) : NiuAuthorizedSdkSession {
+    private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
+) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
+    private val lock = Any()
     @Volatile private var authorized = false
     @Volatile private var closed = false
-    @Volatile private var inFlight = false
+    private var nextSubmissionToken = 0L
+    private var activeToken = 0L
+    private var activeRequest: NiuVehicleAuthRequest? = null
 
-    override fun isAuthorized(): Boolean = !closed && authorized
+    override fun isAuthorized(): Boolean = synchronized(lock) { !closed && authorized }
 
     override fun generation(): Long = if (closed) 0L else context.generation
 
-    override fun capabilities(): NiuAuthorizedSdkCapabilities = NiuAuthorizedSdkCapabilities()
+    /**
+     * The first handshake may start while this exact session is still unauthenticated.
+     * Readiness is never authorization and disappears after success, rejection or close.
+     */
+    override fun readyToAuthenticate(generation: Long): Boolean = synchronized(lock) {
+        !closed &&
+            !authorized &&
+            generation == context.generation &&
+            context.generation > 0L
+    }
+
+    override fun capabilities(): NiuAuthorizedSdkCapabilities {
+        if (!isAuthorized()) return NiuAuthorizedSdkCapabilities()
+        return runCatching { capabilityProvider.capabilitiesFor(context) }
+            .getOrDefault(NiuAuthorizedSdkCapabilities())
+    }
 
     override fun submit(
         request: NiuVehicleAuthRequest,
         onResponse: (NiuVehicleAuthResponse) -> Unit,
     ): Boolean {
-        if (closed || inFlight) return false
         if (request.generation != context.generation) return false
         if (request.simulated) return false
-        inFlight = true
+        val token = synchronized(lock) {
+            if (closed || activeToken != 0L) return false
+            nextSubmissionToken = if (nextSubmissionToken == Long.MAX_VALUE) {
+                1L
+            } else {
+                nextSubmissionToken + 1L
+            }
+            activeToken = nextSubmissionToken
+            activeRequest = request
+            nextSubmissionToken
+        }
         val accepted = runCatching {
             host.authenticate(credentials, context.generation) { result ->
-                inFlight = false
-                if (closed) return@authenticate
-                when (result) {
-                    is NiuKqiAuthResult.Authorized -> {
-                        authorized = true
-                        onResponse(
-                            NiuVehicleAuthResponse.Accepted(
-                                request.runId,
-                                request.attemptId,
-                                context.generation,
-                            ),
-                        )
-                    }
-                    is NiuKqiAuthResult.Rejected -> {
-                        authorized = false
-                        onResponse(
-                            NiuVehicleAuthResponse.Rejected(
-                                request.runId,
-                                request.attemptId,
-                                context.generation,
-                            ),
-                        )
-                    }
-                    is NiuKqiAuthResult.Failed -> {
-                        authorized = false
-                        onResponse(
-                            NiuVehicleAuthResponse.TransientFailure(
-                                request.runId,
-                                request.attemptId,
-                                context.generation,
-                            ),
-                        )
-                    }
-                }
+                deliverResult(token, request, result, onResponse)
             }
         }.getOrDefault(false)
-        if (!accepted) inFlight = false
+        if (!accepted) {
+            synchronized(lock) {
+                if (activeToken == token && sameAttempt(activeRequest, request)) {
+                    activeToken = 0L
+                    activeRequest = null
+                }
+            }
+        }
         return accepted
     }
 
+    /** Consumes one active attempt only; late, duplicate or foreign callbacks are inert. */
+    private fun deliverResult(
+        token: Long,
+        request: NiuVehicleAuthRequest,
+        result: NiuKqiAuthResult,
+        onResponse: (NiuVehicleAuthResponse) -> Unit,
+    ) {
+        val current = synchronized(lock) {
+            if (closed ||
+                activeToken != token ||
+                !sameAttempt(activeRequest, request) ||
+                request.generation != context.generation
+            ) {
+                false
+            } else {
+                activeToken = 0L
+                activeRequest = null
+                authorized = result is NiuKqiAuthResult.Authorized
+                true
+            }
+        }
+        if (!current) return
+        when (result) {
+            is NiuKqiAuthResult.Authorized -> onResponse(
+                NiuVehicleAuthResponse.Accepted(
+                    request.runId,
+                    request.attemptId,
+                    request.generation,
+                ),
+            )
+            is NiuKqiAuthResult.Rejected -> onResponse(
+                NiuVehicleAuthResponse.Rejected(
+                    request.runId,
+                    request.attemptId,
+                    request.generation,
+                ),
+            )
+            is NiuKqiAuthResult.Failed -> onResponse(
+                NiuVehicleAuthResponse.TransientFailure(
+                    request.runId,
+                    request.attemptId,
+                    request.generation,
+                ),
+            )
+        }
+    }
+
     override fun cancel(request: NiuVehicleAuthRequest) {
-        // The BLE write itself cannot be recalled; stop publishing a result.
-        inFlight = false
+        // The BLE write itself cannot be recalled; only this exact attempt stops publishing.
+        synchronized(lock) {
+            if (!sameAttempt(activeRequest, request)) return
+            activeToken = 0L
+            activeRequest = null
+        }
     }
 
     override fun close() {
-        closed = true
-        authorized = false
-        inFlight = false
+        synchronized(lock) {
+            closed = true
+            authorized = false
+            activeToken = 0L
+            activeRequest = null
+        }
     }
+
+    private fun sameAttempt(
+        active: NiuVehicleAuthRequest?,
+        request: NiuVehicleAuthRequest,
+    ): Boolean = active != null &&
+        active.runId == request.runId &&
+        active.attemptId == request.attemptId &&
+        active.generation == request.generation
 }

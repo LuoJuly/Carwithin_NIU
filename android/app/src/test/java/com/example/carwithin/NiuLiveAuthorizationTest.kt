@@ -10,11 +10,13 @@ import org.junit.Test
 class NiuLiveAuthorizationTest {
     private class FakeSession(
         override val context: NiuLiveConnectionContext,
-        val capabilitiesValue: NiuAuthorizedSdkCapabilities,
+        var capabilitiesValue: NiuAuthorizedSdkCapabilities,
         var authorized: Boolean = true,
         var activeGeneration: Long = context.generation,
         var acceptSubmit: Boolean = true,
-    ) : NiuAuthorizedSdkSession {
+        var readyForHandshake: Boolean = false,
+        var authorizeOnAccept: Boolean = true,
+    ) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
         var submits = 0
         var closes = 0
         var lastRequest: NiuVehicleAuthRequest? = null
@@ -22,6 +24,8 @@ class NiuLiveAuthorizationTest {
 
         override fun isAuthorized(): Boolean = authorized
         override fun generation(): Long = activeGeneration
+        override fun readyToAuthenticate(generation: Long): Boolean =
+            readyForHandshake && !authorized && generation == context.generation
         override fun submit(
             request: NiuVehicleAuthRequest,
             onResponse: (NiuVehicleAuthResponse) -> Unit,
@@ -35,6 +39,7 @@ class NiuLiveAuthorizationTest {
         override fun close() { closes += 1 }
 
         fun accept() {
+            if (authorizeOnAccept) authorized = true
             val request = lastRequest ?: return
             callback?.invoke(
                 NiuVehicleAuthResponse.Accepted(request.runId, request.attemptId, request.generation),
@@ -42,9 +47,22 @@ class NiuLiveAuthorizationTest {
         }
 
         fun reject() {
+            authorized = false
             val request = lastRequest ?: return
             callback?.invoke(
                 NiuVehicleAuthResponse.Rejected(request.runId, request.attemptId, request.generation),
+            )
+        }
+
+        fun transientFailure() {
+            authorized = false
+            val request = lastRequest ?: return
+            callback?.invoke(
+                NiuVehicleAuthResponse.TransientFailure(
+                    request.runId,
+                    request.attemptId,
+                    request.generation,
+                ),
             )
         }
     }
@@ -275,6 +293,183 @@ class NiuLiveAuthorizationTest {
             // A late provider callback after stop/disposal must not resurrect capabilities.
             session.accept()
             assertEquals(NiuLiveAuthorizationStatus.CANCELLED, host.state.status)
+            assertIntegrationsUnavailable()
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+    }
+
+    @Test
+    fun initiallyUnauthenticatedSessionStartsHandshakeAndAuthorizesOnlyAfterSuccess() {
+        val connection = context()
+        val session = FakeSession(
+            connection,
+            NiuAuthorizedSdkCapabilities(),
+            authorized = false,
+            readyForHandshake = true,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            assertEquals(1, session.submits)
+            assertFalse(session.isAuthorized())
+            assertIntegrationsUnavailable()
+
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.AUTHORIZED, host.state.status)
+            assertTrue(session.isAuthorized())
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+    }
+
+    @Test
+    fun acceptedEnvelopeWithoutIndependentAuthorizationIsDiscarded() {
+        val connection = context()
+        val (capabilities, _, _) = capabilitiesFor(connection)
+        val session = FakeSession(
+            connection,
+            capabilities,
+            authorized = false,
+            readyForHandshake = true,
+            authorizeOnAccept = false,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.DISCONNECTED, host.state.status)
+            assertFalse(session.isAuthorized())
+            assertIntegrationsUnavailable()
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+    }
+
+    @Test
+    fun authorizationOnlySessionStaysAuthorizedWithMissingBusinessCapabilities() {
+        val connection = context()
+        val session = FakeSession(
+            connection,
+            NiuAuthorizedSdkCapabilities(),
+            authorized = false,
+            readyForHandshake = true,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.AUTHORIZED, host.state.status)
+            assertEquals(NiuLiveCapabilityState.MISSING, host.state.projection)
+            assertEquals(NiuLiveCapabilityState.MISSING, host.state.image)
+            assertEquals(NiuLiveCapabilityState.MISSING, host.state.navigation)
+            assertTrue(host.state.reason.contains("未提供"))
+            assertTrue(host.state.reason.contains("不可用"))
+            assertIntegrationsUnavailable()
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+    }
+
+    @Test
+    fun capabilitiesDiscoveredAfterAuthorizationAreBoundAtSuccess() {
+        val connection = context()
+        val (capabilities, _, _) = capabilitiesFor(connection)
+        val session = FakeSession(
+            connection,
+            NiuAuthorizedSdkCapabilities(),
+            authorized = false,
+            readyForHandshake = true,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            assertIntegrationsUnavailable()
+
+            // Capabilities become available only after the trusted handshake succeeds.
+            session.capabilitiesValue = capabilities
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.AUTHORIZED, host.state.status)
+            assertEquals(NiuLiveCapabilityState.BOUND, host.state.projection)
+            assertEquals(NiuLiveCapabilityState.BOUND, host.state.image)
+            assertEquals(NiuLiveCapabilityState.BOUND, host.state.navigation)
+            assertTrue(NiuAuthorizedIntegration.projectionAvailability().available)
+            assertTrue(NiuAuthorizedIntegration.imageAvailability().available)
+            assertTrue(NiuAuthorizedIntegration.navigationAvailability().available)
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+        assertIntegrationsUnavailable()
+    }
+
+    @Test
+    fun transientFailureRetriesThePreAuthorizationHandshake() {
+        val connection = context()
+        val session = FakeSession(
+            connection,
+            NiuAuthorizedSdkCapabilities(),
+            authorized = false,
+            readyForHandshake = true,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            session.transientFailure()
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            assertEquals(1, session.submits)
+
+            host.tick(NIU_VEHICLE_AUTH_BACKOFF_BASE_MILLIS)
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            assertEquals(2, session.submits)
+
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.AUTHORIZED, host.state.status)
+        } finally {
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+        }
+    }
+
+    @Test
+    fun lateAcceptAfterConnectionLossNeverResurrectsAuthorization() {
+        val connection = context()
+        val (capabilities, _, _) = capabilitiesFor(connection)
+        val session = FakeSession(
+            connection,
+            capabilities,
+            authorized = false,
+            readyForHandshake = true,
+        )
+        val factory = FakeFactory(session)
+        assertTrue(NiuAuthorizedSdkRegistry.install(factory))
+        val host = NiuLiveAuthorizationHost()
+        try {
+            assertTrue(host.start(connection))
+            assertEquals(NiuLiveAuthorizationStatus.PENDING, host.state.status)
+            host.onConnectionLost()
+            assertEquals(NiuLiveAuthorizationStatus.DISCONNECTED, host.state.status)
+
+            session.accept()
+            assertEquals(NiuLiveAuthorizationStatus.DISCONNECTED, host.state.status)
+            assertNull(host.state.context)
             assertIntegrationsUnavailable()
         } finally {
             host.dispose()
