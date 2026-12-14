@@ -99,6 +99,38 @@ class NiuBleJpegTest {
         assertTrue(inspection.error!!.contains("SOS 段长度无效"))
     }
 
+    @Test fun incompleteBaselineSosSelectorFailsClosed() {
+        val inspection = niuBleInspectJpeg(
+            jpeg(sosPayload = byteArrayOf(1, 1, 0, 0, 63, 0)),
+        )
+        assertFalse(inspection.valid)
+        assertTrue(inspection.error!!.contains("基线扫描未包含全部分量"))
+    }
+
+    @Test fun duplicateSosSelectorsFailClosed() {
+        val inspection = niuBleInspectJpeg(
+            jpeg(sosPayload = byteArrayOf(3, 1, 0, 1, 0, 3, 0, 0, 63, 0)),
+        )
+        assertFalse(inspection.valid)
+        assertTrue(inspection.error!!.contains("SOS 分量重复"))
+    }
+
+    @Test fun unknownSosComponentFailsClosed() {
+        val inspection = niuBleInspectJpeg(
+            jpeg(sosPayload = byteArrayOf(3, 1, 0, 2, 0, 9, 0, 0, 63, 0)),
+        )
+        assertFalse(inspection.valid)
+        assertTrue(inspection.error!!.contains("SOS 分量不在 SOF 中"))
+    }
+
+    @Test fun invalidBaselineSpectralFieldsFailClosed() {
+        val inspection = niuBleInspectJpeg(
+            jpeg(sosPayload = byteArrayOf(3, 1, 0, 2, 0, 3, 0, 1, 63, 0)),
+        )
+        assertFalse(inspection.valid)
+        assertTrue(inspection.error!!.contains("基线扫描参数无效"))
+    }
+
     @Test fun emptyBaselineScanImmediatelyFollowedByEoiIsRejected() {
         val inspection = niuBleInspectJpeg(jpeg(entropy = ByteArray(0)))
         assertFalse(inspection.valid)
@@ -302,6 +334,7 @@ private fun jpeg(
     entropy: ByteArray = byteArrayOf(
         0x11, 0x22, 0xFF.toByte(), 0x00, 0x33, 0xFF.toByte(), 0xD0.toByte(), 0x44,
     ),
+    sosPayload: ByteArray? = null,
     sosLengthDelta: Int = 0,
     appPayload: ByteArray = byteArrayOf(
         'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(),
@@ -323,7 +356,7 @@ private fun jpeg(
     )
     output.write(segment(sofMarker, sof))
     if (includeSos) {
-        val sos = byteArrayOf(3, 1, 0, 2, 0, 3, 0, 0, 63, 0)
+        val sos = sosPayload ?: byteArrayOf(3, 1, 0, 2, 0, 3, 0, 0, 63, 0)
         output.write(segment(0xDA, sos, sos.size + 2 + sosLengthDelta))
         output.write(entropy)
     }
