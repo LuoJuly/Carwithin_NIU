@@ -95,17 +95,31 @@ internal fun NiuKqiCredentialDialog(
             failed = true
             return
         }
-        if (serial.isBlank()) {
-            message = "请输入车辆 SN"
-            failed = true
-            return
-        }
         busy = true
         message = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 NiuKqiCloud.login(account.trim(), password, region).fold(
-                    onSuccess = { session -> NiuKqiCloud.fetchBySerial(session, serial.trim()) },
+                    onSuccess = { session ->
+                        // 官方 App 只凭账号密码就能显示车型并开始蓝牙投屏；
+                        // SN 留空时从绑定列表自动取第一辆。
+                        val trimmed = serial.trim()
+                        if (trimmed.isEmpty()) {
+                            NiuKqiCloud.fetchBoundVehicles(session).fold(
+                                onSuccess = { vehicles ->
+                                    val first = vehicles.firstOrNull()
+                                    if (first == null) {
+                                        Result.failure(NiuKqiCloudError("该账号没有可用的绑定车辆"))
+                                    } else {
+                                        NiuKqiCloud.fetchBySerial(session, first.sn)
+                                    }
+                                },
+                                onFailure = { Result.failure(it) },
+                            )
+                        } else {
+                            NiuKqiCloud.fetchBySerial(session, trimmed)
+                        }
+                    },
                     onFailure = { Result.failure(it) },
                 )
             }
@@ -182,7 +196,7 @@ internal fun NiuKqiCredentialDialog(
                     OutlinedTextField(
                         value = serial,
                         onValueChange = { serial = it },
-                        label = { Text("车辆 SN") },
+                        label = { Text("车辆 SN（可留空，自动选择绑定车辆）") },
                         singleLine = true,
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),

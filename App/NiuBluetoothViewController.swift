@@ -1579,20 +1579,32 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             $0.placeholder = CWL("密码")
             $0.isSecureTextEntry = true
         }
-        alert.addTextField { $0.placeholder = CWL("车辆 SN") }
+        alert.addTextField { $0.placeholder = CWL("车辆 SN（可留空，自动选择绑定车辆）") }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("获取并载入"), style: .default) { [weak self, weak alert] _ in
             guard let self, let fields = alert?.textFields, fields.count == 3 else { return }
             let account = fields[0].text ?? ""
             let password = fields[1].text ?? ""
-            let serial = fields[2].text ?? ""
+            let serial = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     let session = try await NiuKqiCloud.login(
                         account: account, password: password, region: .domestic
                     )
-                    let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: serial)
+                    // 官方 App 只凭账号密码即可显示车辆并投屏；SN 留空时从绑定列表取。
+                    let resolvedSerial: String
+                    if serial.isEmpty {
+                        let vehicles = try await NiuKqiCloud.fetchBoundVehicles(session)
+                        guard let vehicle = vehicles.first else {
+                            throw NiuKqiError.message("该账号没有可用的绑定车辆")
+                        }
+                        resolvedSerial = vehicle.sn
+                        self.setStatus(CWL("已识别车辆：\(vehicle.displayName)"))
+                    } else {
+                        resolvedSerial = serial
+                    }
+                    let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: resolvedSerial)
                     NiuKqiCredentialVault.shared.store(credentials)
                     self.updateCredentialButtonTitle()
                     self.setStatus(CWL("车辆凭据已载入：\(credentials.maskedMac)"))

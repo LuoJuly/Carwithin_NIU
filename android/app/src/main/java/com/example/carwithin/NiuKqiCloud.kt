@@ -32,6 +32,15 @@ internal data class NiuKqiCloudSession(
     val appId: String,
 )
 
+/** 账号绑定的一辆车，用于在未填 SN 时自动选择。 */
+internal data class NiuKqiBoundVehicle(
+    val sn: String,
+    val name: String,
+    val model: String,
+) {
+    val displayName: String get() = if (model.isBlank()) name else "$name · $model"
+}
+
 internal object NiuKqiCloud {
     private const val USER_AGENT =
         "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
@@ -113,6 +122,54 @@ internal object NiuKqiCloud {
         } catch (error: RuntimeException) {
             Result.failure(NiuKqiCloudError(error.message ?: "读取车辆凭据失败"))
         }
+    }
+
+    /**
+     * 账号绑定的车辆列表。官方 App 只凭账号密码就能显示车型并开始蓝牙投屏，
+     * 所以 SSN 留空时用这个列表自动解析 SN。
+     */
+    fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
+        return try {
+            val data = request(
+                method = "GET",
+                url = session.region.apiHost + "v5/users_bind/bind_list",
+                token = session.token,
+            )
+            val vehicles = firstArray(data).mapNotNull { item ->
+                val sn = item.optString("sn").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = firstString(item, "vehicleName", "nickName", "name", "vehicleNickName")
+                    ?: "车辆"
+                val model = firstString(item, "model", "vehicleModel", "skuName", "vehicleType", "seriesName")
+                    ?: ""
+                NiuKqiBoundVehicle(sn = sn, name = name, model = model)
+            }
+            Result.success(vehicles)
+        } catch (error: NiuKqiCloudError) {
+            Result.failure(error)
+        } catch (error: RuntimeException) {
+            Result.failure(NiuKqiCloudError(error.message ?: "读取车辆列表失败"))
+        }
+    }
+
+    private fun firstArray(data: JSONObject): List<JSONObject> {
+        for (key in listOf("data", "items", "list", "vehicles", "bindList")) {
+            data.optJSONArray(key)?.let { array ->
+                return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+            }
+            data.optJSONObject(key)?.let { nested ->
+                val array = firstArray(nested)
+                if (array.isNotEmpty()) return array
+            }
+        }
+        return emptyList()
+    }
+
+    private fun firstString(item: JSONObject, vararg keys: String): String? {
+        for (key in keys) {
+            val value = item.optString(key)
+            if (value.isNotBlank()) return value
+        }
+        return null
     }
 
     private fun parseCredentials(data: JSONObject, fallbackMac: String?): Result<NiuKqiCredentials> {

@@ -6775,6 +6775,17 @@ struct NiuKqiCloudSession: Sendable {
     let appId: String
 }
 
+/// One vehicle bound to the logged-in account.
+struct NiuKqiBoundVehicle: Sendable, Equatable {
+    let sn: String
+    let name: String
+    let model: String
+
+    var displayName: String {
+        model.isEmpty ? name : "\(name) · \(model)"
+    }
+}
+
 /// Read-only cloud calls needed to obtain the caller's own vehicle credentials.
 /// The plaintext password is hashed with MD5 once and never stored.
 enum NiuKqiCloud {
@@ -6837,6 +6848,50 @@ enum NiuKqiCloud {
             token: session.token
         )
         return try parse(data, fallbackMac: mac)
+    }
+
+    /// Bound vehicles for the logged-in account. The official app shows the
+    /// vehicle model and starts BLE projection without asking for an SN, so the
+    /// same list is used here to resolve the SN automatically.
+    static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
+        let data = try await request(
+            method: "GET",
+            url: session.region.apiHost + "v5/users_bind/bind_list",
+            token: session.token
+        )
+        let array = firstArray(in: data)
+        var vehicles: [NiuKqiBoundVehicle] = []
+        for item in array {
+            guard let sn = (item["sn"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else { continue }
+            let name = firstString(in: item, keys: ["vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
+            let model = firstString(in: item, keys: ["model", "vehicleModel", "skuName", "vehicleType", "seriesName"]) ?? ""
+            vehicles.append(NiuKqiBoundVehicle(sn: sn, name: name, model: model))
+        }
+        return vehicles
+    }
+
+    private static func firstArray(in data: [String: Any]) -> [[String: Any]] {
+        for key in ["data", "items", "list", "vehicles", "bindList"] {
+            if let array = data[key] as? [[String: Any]] {
+                return array
+            }
+            if let nested = data[key] as? [String: Any] {
+                let array = firstArray(in: nested)
+                if !array.isEmpty {
+                    return array
+                }
+            }
+        }
+        return []
+    }
+
+    private static func firstString(in item: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = item[key] as? String, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
     private static func parse(_ data: [String: Any], fallbackMac: String?) throws -> NiuKqiCredentials {
