@@ -241,7 +241,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图")
         case .nxtHyper336: return CWL("官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps · 分片格式与官方抓包一致（时间戳＋倒计数＋CRC16） · 未实车出图")
+        case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 默认 60 FPS / 6 Mbps · 车型预设使用时间戳＋倒计数＋CRC16 · 未实车出图")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
@@ -286,7 +286,7 @@ enum NiuFragmentFormat: Int, CaseIterable, Sendable {
     }
 }
 
-/// 分片格式的独立存档键；新用户默认时间戳＋倒计数（与 NX 风速 Pro 官方抓包一致）。
+/// 分片格式的独立存档键；新用户默认时间戳＋倒计数（NX 风速 Pro 直连会话使用该格式）。
 enum NiuFragmentFormatStore {
     static let key = "niuVideo.fragmentFormat"
 
@@ -447,6 +447,37 @@ enum NiuSPSLevel: Int, CaseIterable, Sendable {
         guard macroblocks > 0 else { return .auto }
         let maxFPSForLevel22 = 40_500 / macroblocks
         return frameRate <= maxFPSForLevel22 ? .level22 : .level30
+    }
+}
+
+/// Android 标准预设使用的 H.264 High 等级预算。这里只做纯尺寸/帧率判断，
+/// 由 NiuOutput 映射到 VideoToolbox 常量，设置页不必编译编码器。
+enum NiuEncoderProfileChoice: Equatable, Sendable {
+    case high30
+    case high31
+    /// 非标准尺寸或超出两个预算时保留 High AutoLevel。
+    case automatic
+}
+
+enum NiuEncoderProfilePolicy {
+    static let high30MaximumFrameMacroblocks = 1_620
+    static let high30MaximumMacroblocksPerSecond = 40_500
+    static let high31MaximumFrameMacroblocks = 3_600
+    static let high31MaximumMacroblocksPerSecond = 108_000
+
+    static func choice(width: Int, height: Int, frameRate: Int) -> NiuEncoderProfileChoice {
+        guard width > 0, height > 0, frameRate > 0 else { return .automatic }
+        let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
+        let macroblocksPerSecond = macroblocks * frameRate
+        if macroblocks <= high30MaximumFrameMacroblocks,
+           macroblocksPerSecond <= high30MaximumMacroblocksPerSecond {
+            return .high30
+        }
+        if macroblocks <= high31MaximumFrameMacroblocks,
+           macroblocksPerSecond <= high31MaximumMacroblocksPerSecond {
+            return .high31
+        }
+        return .automatic
     }
 }
 
@@ -1032,7 +1063,8 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     /// iOS 没有创建 Wi-Fi Direct/P2P 群组的公开 API；在系统设置手动加入仪表直连网络后可使用。
     var isSupportedOnIOS: Bool { true }
 
-    /// 只有原有模式保留「留空使用网关」的旧回退；其他模式必须填写仪表地址，绝不猜测。
+    /// 只有原有模式保留「留空使用网关」的旧回退；P2P 在无手动/本次读取地址时使用固定 192.168.1.1，
+    /// 其他模式必须填写仪表地址，绝不猜测。
     var requiresExplicitTarget: Bool { self != .instrumentWiFi }
 
     /// 允许使用的本机接口角色；蜂窝、VPN、回环永远不会被选中。
@@ -1052,7 +1084,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .joinedNetwork:
             return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；启动时不会自动查询。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
         case .wifiDirectP2P:
-            return CWL("仪表是 Wi-Fi Direct（P2P）主设备，固定 192.168.1.1，视频走 11119。iOS 不能自动建组：请先在系统「设置 → 无线局域网」手动加入仪表提供的直连网络，再填写 192.168.1.1。此模式按官方 App 抓包适配：只发 05 07 启动包，分片用时间戳＋倒计数＋CRC16。")
+            return CWL("仪表是 Wi-Fi Direct（P2P）主设备，视频走 11119。iOS 不能自动建组：请在系统设置中手动加入仪表的直连网络。仪表 IP 留空时默认使用 192.168.1.1。NX 风速 Pro 2026 直连时使用严格启动、时间戳＋倒计数和 CRC16。")
         }
     }
 }
@@ -1155,6 +1187,29 @@ struct NiuLocalLinkCandidate: Equatable, Sendable {
     }
 }
 
+/// 仪表目标地址的统一解析：手动 > 本次读取 > P2P 固定回退。
+/// P2P 的 192.168.1.1 只在没有手动或本次读取地址时使用，不写入存档；
+/// 其他方式留空仍返回 nil，由调用方明确失败。
+struct NiuResolvedLinkTarget: Equatable, Sendable {
+    let value: String
+    let usesP2PFallback: Bool
+}
+
+enum NiuLinkTargetResolver {
+    static let p2pFallback = "192.168.1.1"
+
+    static func resolve(mode: NiuWifiLinkMode,
+                        manual: String,
+                        transient: String?) -> NiuResolvedLinkTarget? {
+        let manual = manual.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty { return NiuResolvedLinkTarget(value: manual, usesP2PFallback: false) }
+        let transient = transient?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !transient.isEmpty { return NiuResolvedLinkTarget(value: transient, usesP2PFallback: false) }
+        guard mode == .wifiDirectP2P else { return nil }
+        return NiuResolvedLinkTarget(value: p2pFallback, usesP2PFallback: true)
+    }
+}
+
 /// 本机地址选择结果；每种失败都带可执行的提示，绝不回退到其他连接方式。
 enum NiuLocalAddressSelection: Equatable, Sendable {
     case selected(NiuLocalLinkCandidate)
@@ -1241,7 +1296,8 @@ enum NiuLocalLinkPolicy {
                        target: String) -> NiuLocalAddressSelection {
         let all = eligibleCandidates(candidates)
         let eligible = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
-        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = NiuLinkTargetResolver.resolve(mode: mode, manual: target, transient: nil)
+        let trimmedTarget = resolved?.value ?? ""
         let targetIsEmpty = trimmedTarget.isEmpty
         func matches(_ candidate: NiuLocalLinkCandidate) -> Bool {
             NiuIPv4.sameSubnet(candidate.address, trimmedTarget,
@@ -1267,7 +1323,8 @@ enum NiuLocalLinkPolicy {
             return .subnetMismatch(mode, target: trimmedTarget,
                                    local: eligible.map(\.address))
         case .wifiDirectP2P:
-            if targetIsEmpty { return .unsupported(mode) }
+            // 留空时按 192.168.1.1 匹配本机已加入的直连网络，仍需同网段。
+            guard !targetIsEmpty else { return .missingTarget(mode) }
             guard NiuIPv4.isValid(trimmedTarget) else {
                 return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
             }
@@ -1369,17 +1426,21 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         saveTarget(for: mode, defaults: defaults)
     }
 
-    func validation(for mode: NiuWifiLinkMode) -> NiuWifiTargetValidation {
-        let value = target(for: mode).trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.isEmpty {
-            // Wi-Fi Direct (P2P) 的仪表地址固定为 192.168.1.1，留空时直接用它。
-            if mode == .wifiDirectP2P { return .valid("192.168.1.1") }
+    /// 手动地址 > 本次读取地址 > P2P 固定回退；其他方式留空返回 nil。
+    func resolution(for mode: NiuWifiLinkMode,
+                    transient: String? = nil) -> NiuResolvedLinkTarget? {
+        NiuLinkTargetResolver.resolve(mode: mode, manual: target(for: mode), transient: transient)
+    }
+
+    func validation(for mode: NiuWifiLinkMode,
+                    transient: String? = nil) -> NiuWifiTargetValidation {
+        guard let resolved = resolution(for: mode, transient: transient) else {
             return mode.requiresExplicitTarget ? .missing : .optionalAndEmpty
         }
-        if let issue = NiuIPv4.issue(value, allowEmpty: false) {
+        if let issue = NiuIPv4.issue(resolved.value, allowEmpty: false) {
             return .invalid(issue)
         }
-        return .valid(value)
+        return .valid(resolved.value)
     }
 
     /// 原有模式留空时回退调用方提供的网关；其他方式返回 nil，由调用方明确失败。
@@ -1944,6 +2005,68 @@ enum NiuPresetStore {
 
     static func save(_ preset: NiuPreset, defaults: UserDefaults = .standard) {
         defaults.set(preset.rawValue, forKey: key)
+    }
+}
+
+/// 与分辨率分开保存的车型身份。800×480 既是官方尺寸，也可能是 NX 风速 Pro 车型；
+/// 只有显式选择车型时才写入这个键，单纯改尺寸不会激活车型特性。
+enum NiuModelIdentity: String, Equatable, Sendable {
+    case nxWindPro2026 = "nx.wind-pro-2026.5"
+
+    var preset: NiuPreset { .niuOS800x480 }
+    var displayName: String { CWL("小牛 NX 风速 Pro 2026 5 寸") }
+
+    /// 该车型要求直连 P2P 会话：严格启动、时间戳＋倒计数＋CRC16、关闭主动心跳。
+    var requiresDirectP2P: Bool { self == .nxWindPro2026 }
+}
+
+enum NiuModelStore {
+    static let key = "niuVideo.model"
+    /// 旧存档迁移只执行一次。新用户先选 800×480 尺寸、再手动选 P2P 时不能被误判为 NX 车型。
+    static let migrationKey = "niuVideo.model.migration.1"
+    /// 车型自动切到 P2P 时记录的恢复信息；用户手动改过连接方式后立即清除。
+    static let autoP2PKey = "niuVideo.link.nxAutoP2P"
+    static let previousLinkModeKey = "niuVideo.link.nxPreviousMode"
+
+    static func load(defaults: UserDefaults = .standard) -> NiuModelIdentity? {
+        guard let raw = defaults.string(forKey: key) else { return nil }
+        return NiuModelIdentity(rawValue: raw)
+    }
+
+    static func save(_ model: NiuModelIdentity?, defaults: UserDefaults = .standard) {
+        if let model {
+            defaults.set(model.rawValue, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    static func markMigrationComplete(defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        defaults.set(true, forKey: migrationKey)
+    }
+
+    /// 旧存档只显式选过 800×480 且保存为 P2P，没有车型身份时按 NX 迁移一次。
+    static func resolve(defaults: UserDefaults = .standard,
+                        preset: NiuPreset,
+                        linkMode: NiuWifiLinkMode) -> NiuModelIdentity? {
+        if let stored = load(defaults: defaults) {
+            markMigrationComplete(defaults: defaults)
+            return stored
+        }
+        guard !defaults.bool(forKey: migrationKey) else { return nil }
+        // 首次运行新版本时只判断一次；之后再选尺寸/P2P 都按用户的新选择处理。
+        markMigrationComplete(defaults: defaults)
+        guard preset == .niuOS800x480, linkMode == .wifiDirectP2P else { return nil }
+        save(.nxWindPro2026, defaults: defaults)
+        return .nxWindPro2026
+    }
+}
+
+extension NiuPreset {
+    /// 只有显式车型选择才带身份；纯尺寸档和自定义尺寸返回 nil。
+    var modelIdentity: NiuModelIdentity? {
+        self == .niuOS800x480 ? .nxWindPro2026 : nil
     }
 }
 

@@ -18,6 +18,7 @@ struct NiuDisplaySmoke {
 
         resolutionPersistence(defaults)
         validationBounds()
+        encoderProfileBounds()
         sourceCanvas()
         presets(defaults)
         presetDefaults()
@@ -42,7 +43,7 @@ struct NiuDisplaySmoke {
         acknowledgementGate()
         heartbeatState()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats and margins")
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats and margins")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -117,6 +118,24 @@ struct NiuDisplaySmoke {
         // Area boundary: 1920×1080 passes, one more row does not.
         precondition(NiuResolution.valid(width: 1920, height: 1080))
         precondition(!NiuResolution.valid(width: 1920, height: 1082))
+    }
+
+    private static func encoderProfileBounds() {
+        // 800×480：27 FPS 正好用满 3.0 的每秒预算，28/30/60 FPS 进入 3.1。
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 480, frameRate: 27) == .high30)
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 480, frameRate: 28) == .high31)
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 480, frameRate: 30) == .high31)
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 480, frameRate: 60) == .high31)
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 336, frameRate: 30) == .high30)
+        precondition(NiuEncoderProfilePolicy.choice(width: 480, height: 192, frameRate: 60) == .high30)
+        precondition(NiuEncoderProfilePolicy.choice(width: 1024, height: 600, frameRate: 30) == .high31)
+        // 1280×720 正好是 3.1 的每帧和每秒上限；再多 1 fps 或超过 3600 MB/帧就回落 AutoLevel。
+        precondition(NiuEncoderProfilePolicy.choice(width: 1280, height: 720, frameRate: 30) == .high31)
+        precondition(NiuEncoderProfilePolicy.choice(width: 1280, height: 720, frameRate: 31) == .automatic)
+        precondition(NiuEncoderProfilePolicy.choice(width: 1024, height: 600, frameRate: 45) == .automatic)
+        precondition(NiuEncoderProfilePolicy.choice(width: 1920, height: 1080, frameRate: 30) == .automatic)
+        precondition(NiuEncoderProfilePolicy.choice(width: 0, height: 480, frameRate: 30) == .automatic)
+        precondition(NiuEncoderProfilePolicy.choice(width: 800, height: 480, frameRate: 0) == .automatic)
     }
 
     private static func sourceCanvas() {
@@ -228,7 +247,7 @@ struct NiuDisplaySmoke {
         precondition(NiuKeyframeInterval.allCases.map(\.rawValue) == [1, 2])
         precondition(NiuKeyframeInterval.second1.rawValue == 1, "all presets default to a 1 s keyframe")
         precondition(NiuFragmentFormat.allCases.map(\.rawValue) == [0, 1, 2])
-        precondition(NiuFragmentFormat.countdown.rawValue == 0, "countdown is the default format")
+        precondition(NiuFragmentFormat.countdown.rawValue == 0, "countdown raw value stays stable")
         precondition(NiuFragmentFormat.timestampOffset.rawValue == 1)
         precondition(NiuFragmentFormat.timestampCountdown.rawValue == 2)
         precondition(NiuFragmentFormat.countdown != .timestampOffset)
@@ -239,12 +258,17 @@ struct NiuDisplaySmoke {
         precondition(NiuFragmentFormat.countdown.checksumSummary(.crc16) == NiuFragmentChecksum.crc16.title)
         precondition(NiuFragmentFormat.timestampOffset.checksumSummary(.crc16) == CWL("不适用"))
         precondition(NiuFragmentFormat.timestampCountdown.checksumSummary(.zero) == CWL("CRC16（固定）"))
+        // 新安装/缺失键默认时间戳＋倒计数；非法值回到默认，显式保存的倒计数保持不变。
         defaults.removeObject(forKey: NiuFragmentFormatStore.key)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .timestampCountdown)
+        defaults.set(99, forKey: NiuFragmentFormatStore.key)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .timestampCountdown)
+        NiuFragmentFormatStore.save(.countdown, defaults: defaults)
         precondition(NiuFragmentFormatStore.load(defaults: defaults) == .countdown)
         NiuFragmentFormatStore.save(.timestampOffset, defaults: defaults)
         precondition(NiuFragmentFormatStore.load(defaults: defaults) == .timestampOffset)
-        NiuFragmentFormatStore.save(.countdown, defaults: defaults)
-        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .countdown)
+        NiuFragmentFormatStore.save(.timestampCountdown, defaults: defaults)
+        precondition(NiuFragmentFormatStore.load(defaults: defaults) == .timestampCountdown)
         precondition(NiuFragmentChecksum.allCases.map(\.rawValue) == [1, 0])
         precondition(NiuFragmentChecksum.crc16.rawValue == 1, "CRC16 is the default checksum")
         precondition(NiuSPSLevel.allCases.map(\.rawValue) == [0, 22, 30, 31, 32, 40, 42])
@@ -1436,12 +1460,77 @@ struct NiuDisplaySmoke {
         } else {
             preconditionFailure("P2P must reject a foreign subnet")
         }
-        if case .unsupported(let mode) =
-            NiuLocalLinkPolicy.select(candidates, for: .wifiDirectP2P, target: "") {
-            precondition(mode == .wifiDirectP2P)
-        } else {
-            preconditionFailure("P2P must not invent an address")
-        }
+        // P2P 留空地址时使用 192.168.1.1，并继续做同网段检查。
+        precondition(NiuLocalLinkPolicy.select(candidates, for: .wifiDirectP2P, target: "")
+                        == .selected(NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")),
+                     "blank P2P target must fall back to 192.168.1.1 and match en0")
+        let foreignWiFi = [NiuLocalLinkCandidate(interface: "en0", address: "10.0.0.20")]
+        precondition(NiuLocalLinkPolicy.select(foreignWiFi, for: .wifiDirectP2P, target: "")
+                        == .subnetMismatch(.wifiDirectP2P, target: "192.168.1.1",
+                                           local: ["10.0.0.20"]),
+                     "blank P2P fallback must still require the same subnet")
+
+        // 目标地址解析优先级：手动 > 本次读取 > P2P 固定回退。
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "", transient: nil)
+                        == NiuResolvedLinkTarget(value: "192.168.1.1", usesP2PFallback: true))
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "  192.168.1.9 ",
+                                                   transient: "192.168.1.8")
+                        == NiuResolvedLinkTarget(value: "192.168.1.9", usesP2PFallback: false),
+                     "manual target wins over the transient/fallback")
+        precondition(NiuLinkTargetResolver.resolve(mode: .joinedNetwork, manual: " ",
+                                                   transient: "192.168.1.8")
+                        == NiuResolvedLinkTarget(value: "192.168.1.8", usesP2PFallback: false))
+        precondition(NiuLinkTargetResolver.resolve(mode: .joinedNetwork, manual: "", transient: nil) == nil)
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: nil) == nil)
+
+        var p2pValidation = NiuWifiLinkSettings()
+        precondition(p2pValidation.validation(for: .wifiDirectP2P) == .valid("192.168.1.1"))
+        precondition(p2pValidation.validation(for: .wifiDirectP2P, transient: "192.168.1.30")
+                        == .valid("192.168.1.30"))
+        p2pValidation.setTarget("  ", for: .wifiDirectP2P)
+        precondition(p2pValidation.validation(for: .wifiDirectP2P) == .valid("192.168.1.1"))
+        precondition(p2pValidation.resolvedTarget(for: .wifiDirectP2P, gateway: "192.168.0.1") == "192.168.1.1")
+        var linkResolution = NiuWifiLinkSettings()
+        linkResolution.setTarget("192.168.1.40", for: .wifiDirectP2P)
+        precondition(linkResolution.resolution(for: .wifiDirectP2P, transient: "192.168.1.30")?.value
+                        == "192.168.1.40")
+        linkResolution.setTarget("", for: .wifiDirectP2P)
+        precondition(linkResolution.resolution(for: .wifiDirectP2P, transient: "192.168.1.30")?.value
+                        == "192.168.1.30")
+        precondition(linkResolution.resolution(for: .wifiDirectP2P)?.value == "192.168.1.1")
+
+        // 车型身份与 800×480 尺寸分开：只有显式选择 + P2P 的旧存档才迁移为 NX。
+        precondition(NiuPreset.niuOS800x480.modelIdentity == .nxWindPro2026)
+        precondition(NiuPreset.custom.modelIdentity == nil)
+        precondition(NiuModelIdentity.nxWindPro2026.requiresDirectP2P)
+        // 旧存档只迁移一次；新用户先改 800×480 尺寸、再手动选 P2P 不会被误判为 NX。
+        defaults.removeObject(forKey: NiuModelStore.key)
+        defaults.removeObject(forKey: NiuModelStore.migrationKey)
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .niuOS800x480,
+                                           linkMode: .instrumentWiFi) == nil)
+        precondition(defaults.bool(forKey: NiuModelStore.migrationKey))
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .niuOS800x480,
+                                           linkMode: .wifiDirectP2P) == nil,
+                     "a resolution-only choice followed by manual P2P must not become NX")
+        precondition(NiuModelStore.load(defaults: defaults) == nil)
+        defaults.removeObject(forKey: NiuModelStore.key)
+        defaults.removeObject(forKey: NiuModelStore.migrationKey)
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .niuOS800x480,
+                                           linkMode: .wifiDirectP2P) == .nxWindPro2026)
+        precondition(defaults.string(forKey: NiuModelStore.key) == NiuModelIdentity.nxWindPro2026.rawValue)
+        precondition(NiuModelStore.load(defaults: defaults) == .nxWindPro2026)
+        defaults.removeObject(forKey: NiuModelStore.key)
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .niuOS800x480,
+                                           linkMode: .instrumentWiFi) == nil)
+        precondition(defaults.object(forKey: NiuModelStore.key) == nil)
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .custom,
+                                           linkMode: .wifiDirectP2P) == nil)
+        NiuModelStore.save(.nxWindPro2026, defaults: defaults)
+        NiuResolution.w480.save(defaults: defaults)
+        NiuPresetStore.save(.custom, defaults: defaults)
+        precondition(NiuModelStore.load(defaults: defaults) == .nxWindPro2026,
+                     "custom resolution must not clear the model identity")
+
         precondition(NiuLocalLinkPolicy.select([NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3")],
                                                for: .joinedNetwork, target: "10.1.2.4")
                         == .missingLocalAddress(.joinedNetwork),

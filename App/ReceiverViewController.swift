@@ -361,11 +361,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let link = NiuWifiLinkSettings.load()
         let manual = link.target(for: link.mode)
         let transient = manual.isEmpty ? transientNiuAddress(for: link.mode) : nil
+        let resolved = link.resolution(for: link.mode, transient: transient)
         let targetText: String
-        if !manual.isEmpty {
-            targetText = manual
-        } else if let transient {
-            targetText = transient + CWL("（仅本次读取）")
+        if let resolved {
+            targetText = resolved.usesP2PFallback
+                ? resolved.value + CWL("（直连默认）")
+                : resolved.value + (transient == nil ? "" : CWL("（仅本次读取）"))
         } else {
             targetText = CWL("未填写仪表 IP")
         }
@@ -373,7 +374,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             niuSendSummary(settings), settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
         ])
-        if transient == nil, let problem = link.validation(for: link.mode).message {
+        if let problem = link.validation(for: link.mode, transient: transient).message {
             status += " · " + problem
         }
         updateNiuStatus(status)
@@ -2019,10 +2020,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             link.setTarget(manual, for: link.mode)
             config.niuLinkMode = link.mode
             // Manual input is the explicit override; otherwise a transiently
-            // learned address may be used after full revalidation. Never saved.
-            config.niuLinkTarget = manual.isEmpty
-                ? (transientNiuAddress(for: link.mode) ?? "")
-                : manual
+            // learned address may be used after full revalidation. P2P falls
+            // back to 192.168.1.1 only when neither is present. Never saved.
+            config.niuLinkTarget = link.resolution(for: link.mode,
+                                                   transient: transientNiuAddress(for: link.mode))?.value ?? ""
             // Kept for compatibility; the original dashboard target is never
             // overwritten by another mode.
             config.niuAddress = link.target(for: .instrumentWiFi)
@@ -2702,8 +2703,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private var niuPreflight: NiuLinkPreflight.Result {
         let link = NiuWifiLinkSettings.load()
-        let manual = link.target(for: link.mode)
-        let target = manual.isEmpty ? (transientNiuAddress(for: link.mode) ?? "") : manual
+        let target = link.resolution(for: link.mode,
+                                     transient: transientNiuAddress(for: link.mode))?.value ?? ""
         let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
             NiuLocalLinkCandidate(interface: $0.name,
                                   address: $0.address,
@@ -2714,8 +2715,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private var niuPreflightTargetProblem: String? {
         let link = NiuWifiLinkSettings.load()
-        let manual = link.target(for: link.mode)
-        let target = manual.isEmpty ? (transientNiuAddress(for: link.mode) ?? "") : manual
+        let target = link.resolution(for: link.mode,
+                                     transient: transientNiuAddress(for: link.mode))?.value ?? ""
         return NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target)
     }
 
@@ -3566,12 +3567,15 @@ extension ReceiverViewController {
         niuLinkGuidanceLabel.text = mode.guidance
         niuAddressField.placeholder = mode == .instrumentWiFi
             ? CWL("留空使用网关")
-            : CWL("仪表在该网络中的 IPv4")
+            : (mode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1") : CWL("仪表在该网络中的 IPv4"))
         niuAddressField.accessibilityLabel = CWL("仪表 IP 地址") + " · " + mode.title
     }
 
     @objc private func niuLinkModeChanged() {
         guard !running else { return }
+        // 用户手动改连接方式后，不再按 NX 车型自动恢复此前的模式。
+        UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
+        UserDefaults.standard.removeObject(forKey: NiuModelStore.previousLinkModeKey)
         var link = NiuWifiLinkSettings.load()
         let previous = link.mode
         // 保存离开的方式自己的地址，再切换到新方式，另一方式的键保持原值。
@@ -3587,6 +3591,41 @@ extension ReceiverViewController {
         updateNiuLinkGuidance()
         refreshNiuIdleStatus()
         log(CWL("小牛投屏：连接方式改为 ") + selected.title)
+    }
+
+    /// 车型选择改变连接方式后同步控件；不调用 `niuLinkModeChanged`，
+    /// 避免把刚切换到的模式地址当成旧模式地址写回。
+    private func syncNiuLinkControls(with link: NiuWifiLinkSettings) {
+        niuLinkModeControl.selectedSegmentIndex = NiuWifiLinkMode.allCases.firstIndex(of: link.mode) ?? 0
+        niuAddressField.text = link.target(for: link.mode)
+        updateNiuLinkGuidance()
+    }
+
+    /// NX 车型显式选择时自动切到直连 P2P；切到其他车型时只在 P2P 是自动选择的情况下恢复旧方式。
+    /// 每个方式的目标地址各自保存，手动选择过的连接方式不会被覆盖。
+    private func applyNiuModelLinkSelection(_ model: NiuModelIdentity?) {
+        transientNiuTarget = nil
+        transientNiuSource = nil
+        var link = NiuWifiLinkSettings.load()
+        let previous = link.mode
+        link.setTarget(niuAddressField.text ?? "", for: previous)
+        link.saveTarget(for: previous)
+        if model?.requiresDirectP2P == true {
+            if link.mode != .wifiDirectP2P {
+                UserDefaults.standard.set(previous.rawValue, forKey: NiuModelStore.previousLinkModeKey)
+                link.select(mode: .wifiDirectP2P)
+                link.saveMode()
+                UserDefaults.standard.set(true, forKey: NiuModelStore.autoP2PKey)
+            }
+        } else if UserDefaults.standard.bool(forKey: NiuModelStore.autoP2PKey) {
+            let raw = UserDefaults.standard.object(forKey: NiuModelStore.previousLinkModeKey) as? NSNumber
+            let restore = raw.flatMap { NiuWifiLinkMode(rawValue: $0.intValue) } ?? .instrumentWiFi
+            link.select(mode: restore)
+            link.saveMode()
+            UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
+            UserDefaults.standard.removeObject(forKey: NiuModelStore.previousLinkModeKey)
+        }
+        syncNiuLinkControls(with: link)
     }
 
     /// 明确的手动动作：从已授权的车辆会话读取 `db_wifi_projection_info`。
@@ -4553,6 +4592,7 @@ extension ReceiverViewController {
         var settings = NiuVideoSettings.load()
         let previousPreset = settings.preset
         settings.preset = preset
+        if modelSelection { settings.model = preset.modelIdentity }
         settings.resolution = preset.resolution ?? resolution ?? settings.resolution
         if let modelDefaults = preset.modelTransportDefaults {
             // 2025/2026 试配车型：U3 参考默认，用户之后仍可逐项覆盖。
@@ -4567,11 +4607,14 @@ extension ReceiverViewController {
             settings.heartbeatTimeout = NiuHeartbeatTimeout(rawValue: modelDefaults.heartbeatTimeoutSeconds) ?? settings.heartbeatTimeout
             settings.responseLogging = modelDefaults.responseLogging
         } else if modelSelection {
-            // 只有显式点选旧车型才复位互通开关，避免旧仪表还在等 06/07 ACK 而黑屏。
-            settings.strictStart = false
-            settings.periodicHeartbeat = false
-            settings.heartbeatTimeout = .off
-            settings.responseLogging = false
+            // 显式点选旧车型时复位互通开关，避免旧仪表还在等 06/07 ACK 而黑屏。
+            // NX 风速 Pro 的直连配置在下面单独套用，不重置回包超时和日志。
+            if preset.modelIdentity == nil {
+                settings.strictStart = false
+                settings.periodicHeartbeat = false
+                settings.heartbeatTimeout = .off
+                settings.responseLogging = false
+            }
             // 试配车型把源帧率设成 30；切回旧车型时恢复 60，避免输出被意外限制在 30 FPS。
             if previousPreset.isExperimentalModel, settings.sourceFrameRate == .fps30 {
                 settings.sourceFrameRate = .fps60
@@ -4589,7 +4632,18 @@ extension ReceiverViewController {
             // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
             settings.format = .countdown
         }
+        if modelSelection, preset.modelIdentity?.requiresDirectP2P == true {
+            // NX 风速 Pro 车型：直连会话固定时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳。
+            settings.format = .timestampCountdown
+            settings.strictStart = true
+            settings.periodicHeartbeat = false
+            // 车型默认保留原始 SPS；用户之后仍可在 SPS 设置里手动选择等级。
+            settings.spsLevel = .auto
+        }
         settings.save()
+        if modelSelection {
+            applyNiuModelLinkSelection(settings.model)
+        }
         if selectingOutput {
             headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niu.menuIndex
             headUnitOutputChanged()
@@ -4609,14 +4663,20 @@ extension ReceiverViewController {
                 }
                 row.subtitle = {
                     let settings = NiuVideoSettings.load()
-                    let size = settings.preset == preset ? settings.resolution.title : (preset.resolution?.title ?? "")
+                    let selected = preset.modelIdentity.map { settings.model == $0 }
+                        ?? (settings.model == nil && settings.preset == preset)
+                    let size = selected ? settings.resolution.title : (preset.resolution?.title ?? "")
                     return [size, preset.detail].filter { !$0.isEmpty }.joined(separator: " · ")
                 }
-                row.checked = { NiuVideoSettings.load().preset == preset }
+                row.checked = {
+                    let settings = NiuVideoSettings.load()
+                    return preset.modelIdentity.map { settings.model == $0 }
+                        ?? (settings.model == nil && settings.preset == preset)
+                }
                 return row
             }
             let selected = NiuVideoSettings.load()
-            var sections = [SettingsSection(footer: CWL("四个车型预设与四个 Android 官方尺寸分开保存。试配尺寸只是建议值，可随时点「修改当前车型尺寸」改成其他偶数大小。NXT Hyper 800×260 已实车出图，仅 NXT 大师和 U3 的试配尺寸待验证。两个 2025/2026 试配车型按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒关键帧、时间戳＋倒计数、严格启动确认、心跳 3 秒、超时 10 秒。切回旧车型会关闭严格启动、心跳、超时和回包日志，避免旧仪表等不到 ACK。修改后下次启动 CarPlay 生效。"), rows)]
+            var sections = [SettingsSection(footer: CWL("四个车型预设与四个 Android 官方尺寸分开保存。试配尺寸只是建议值，可随时点「修改当前车型尺寸」改成其他偶数大小。NXT Hyper 800×260 已实车出图，仅 NXT 大师和 U3 的试配尺寸待验证。两个 2025/2026 试配车型按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒关键帧、时间戳＋倒计数、严格启动确认、心跳 3 秒、超时 10 秒。小牛 NX 风速 Pro 会切到直连 P2P，并使用时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；仅选择 800×480 尺寸不会激活该车型。切回旧车型会关闭严格启动、心跳、超时和回包日志，避免旧仪表等不到 ACK。修改后下次启动 CarPlay 生效。"), rows)]
             if selected.preset.isExperimentalModel {
                 var edit = SettingsRow.action(CWL("修改当前车型尺寸…"), icon: ("aspectratio", .systemTeal)) { [unowned self] in
                     self.presentNiuCustomResolution(preservingModel: true)
@@ -4643,7 +4703,7 @@ extension ReceiverViewController {
     /// 仪表互通开关：严格启动确认、周期心跳、心跳超时和回包日志互相独立。
     private func niuTransportSection() -> SettingsSection {
         let settings = NiuVideoSettings.load()
-        return SettingsSection(CWL("仪表互通（实验）"), footer: CWL("严格启动：直接发送 05/07，收到有效 06/07（序号 0、状态 0）后才发送画面，10 秒未确认则重连；关闭时保持旧 05/09 握手，行为不变。周期心跳：空闲时按间隔发送现有 05/09 帧，不会插入整帧写入中间。超时检测：在设定秒数内没有有效心跳或启动 ACK 就重连。回包日志复用现有可导出日志，只记录类型/状态/长度/CRC/距连接时间，不含画面内容或凭据。所有开关各自保存；从试配车型切回旧车型会自动关闭这些实验项。修改后下次启动 CarPlay 生效。"), [
+        return SettingsSection(CWL("仪表互通（实验）"), footer: CWL("严格启动：直接发送 05/07，收到有效 06/07（序号 0、状态 0）后才发送画面，10 秒未确认则重连；关闭时保持旧 05/09 握手，行为不变。周期心跳：空闲时按间隔发送现有 05/09 帧，不会插入整帧写入中间。超时检测：在设定秒数内没有有效心跳或启动 ACK 就重连。回包日志复用现有可导出日志，只记录类型/状态/长度/CRC/距连接时间，不含画面内容或凭据。所有开关各自保存；从试配车型切回旧车型会自动关闭这些实验项。小牛 NX 风速 Pro + 直连模式会在启动会话时临时强制严格启动并使用时间戳＋倒计数＋CRC16、关闭主动心跳，不写回这里的存档值。修改后下次启动 CarPlay 生效。"), [
             niuToggleRow(CWL("导航启动确认"), icon: ("checkmark.shield.fill", .systemGreen),
                          value: settings.strictStart) { [unowned self] value in
                 self.saveNiuTransport { $0.strictStart = value }
@@ -4720,7 +4780,11 @@ extension ReceiverViewController {
     }
 
     /// 试配车型可编辑尺寸，摘要必须显示实际尺寸而不是固定的建议值。
+    /// 显式车型身份优先，NX 即使改成自定义尺寸也保留车型名。
     private static func niuPresetSummary(_ settings: NiuVideoSettings) -> String {
+        if let model = settings.model {
+            return "\(model.displayName) · \(settings.resolution.title)"
+        }
         guard let name = settings.preset.modelName else { return settings.preset.title }
         guard settings.preset.isExperimentalModel else { return settings.preset.title }
         return "\(name) · \(settings.resolution.title)"
@@ -4756,7 +4820,7 @@ extension ReceiverViewController {
                 NiuVideoSettings.load().preset == .custom
             }
             return [
-                SettingsSection(CWL("标准预设"), footer: CWL("小牛 Wi-Fi 视频输出的四个标准预设。选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("标准预设"), footer: CWL("小牛 Wi-Fi 视频输出的四个标准预设。选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型直连配置；已选车型后改尺寸也会保留车型身份。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
         }
@@ -5612,18 +5676,22 @@ extension ReceiverViewController {
                 }
                 row.subtitle = {
                     let settings = NiuVideoSettings.load()
-                    let size = settings.preset == preset ? settings.resolution.title : (preset.resolution?.title ?? "")
+                    let selected = preset.modelIdentity.map { settings.model == $0 }
+                        ?? (settings.model == nil && settings.preset == preset)
+                    let size = selected ? settings.resolution.title : (preset.resolution?.title ?? "")
                     return [size, preset.detail].filter { !$0.isEmpty }.joined(separator: " · ")
                 }
                 row.checked = { [weak self] in
                     guard let self, self.outputMode == .niu else { return false }
-                    return NiuVideoSettings.load().preset == preset
+                    let settings = NiuVideoSettings.load()
+                    return preset.modelIdentity.map { settings.model == $0 }
+                        ?? (settings.model == nil && settings.preset == preset)
                 }
                 return row
             }
             return [
                 SettingsSection(actions),
-                SettingsSection(CWL("小牛"), footer: CWL("直接选择仪表上实际安装的车型，无需导入配置文件。四个车型预设与四个 Android 官方尺寸分开保存；两个 2025/2026 试配车型的尺寸只是建议值，可再改，且均未实车验证。选择后会切换到小牛 Wi-Fi 投屏并套用该车型的默认发送参数；运行中或等待网络时不能切换。"), niuRows),
+                SettingsSection(CWL("小牛"), footer: CWL("直接选择仪表上实际安装的车型，无需导入配置文件。四个车型预设与四个 Android 官方尺寸分开保存；两个 2025/2026 试配车型的尺寸只是建议值，可再改，且均未实车验证。选择后会切换到小牛 Wi-Fi 投屏并套用该车型的默认发送参数；小牛 NX 风速 Pro 会同时切到直连 P2P。运行中或等待网络时不能切换。"), niuRows),
                 SettingsSection(CWL("已导入车型"), rows)
             ]
         }
@@ -5831,11 +5899,19 @@ extension ReceiverViewController {
         case .tailing: return tailingOutputSections()
         case .niu:
             let niuSettings = NiuVideoSettings.load()
+            let niuLink = NiuWifiLinkSettings.load()
+            let niuEffective = niuSettings.adapted(for: niuLink.mode)
+            let niuSessionNote = niuSettings.usesNXDirectP2PProfile(for: niuLink.mode)
+                ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；不改保存设置）")
+                : ""
             return [
-                SettingsSection(outputMode.title, footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点需先在系统设置开启热点并让仪表加入（部分仪表需先用官方 App 预配置 Wi-Fi）；已配置网络适用于随车路由或家用局域网；iOS 不能创建 Wi-Fi Direct/P2P，直连仅支持手动填写已连接网络中的仪表地址。不会扫描或猜测设备，也不会自动使用网关（原有模式留空除外）。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点需先在系统设置开启热点并让仪表加入（部分仪表需先用官方 App 预配置 Wi-Fi）；已配置网络适用于随车路由或家用局域网；iOS 不能创建 Wi-Fi Direct/P2P，直连需先在系统设置手动加入仪表网络，仪表地址可留空（默认 192.168.1.1）。不会扫描或猜测设备，也不会自动使用网关（原有模式留空除外）。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
                     .control(CWL("连接方式"), icon: ("wifi.router", .systemGreen), niuLinkModeControl),
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
-                    .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi ? CWL("留空使用网关") : CWL("仪表在该网络中的 IPv4"), icon: ("network", .systemBlue)),
+                    .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
+                        ? CWL("留空使用网关")
+                        : (selectedNiuLinkMode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1")
+                            : CWL("仪表在该网络中的 IPv4")), icon: ("network", .systemBlue)),
                     .action(CWL("从车辆读取地址（手动）"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("需已授权车辆适配器；仅本次生效") }) { [unowned self] in
                         self.readNiuVehicleAddressFromSession()
                     },
@@ -5851,9 +5927,9 @@ extension ReceiverViewController {
                     },
                     .info(CWL("当前预设"), Self.niuPresetSummary(niuSettings), icon: ("slider.horizontal.3", .systemIndigo)),
                     .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue), detail: { Self.niuPresetSummary(NiuVideoSettings.load()) }) { [unowned self] in self.niuModelPresetsPage() },
-                    .info(CWL("发送规格"), "\(niuSendSummary(niuSettings)) · H.264 · \(niuSettings.frameRate.summary) · \(niuSettings.bitrate / 1000) kbps · 源 \(niuSettings.sourceFrameRateSummary) · \(niuSettings.format.title)", icon: ("paperplane.fill", .systemGreen)),
-                    .info(CWL("独立设置"), "分片 \(niuSettings.format.title) · 关键帧 \(niuSettings.keyframeInterval.title) · SPS \(niuSettings.spsLevel.title) · \(niuSettings.format.checksumSummary(niuSettings.checksum))", icon: ("gearshape.fill", .systemGray)),
-                    .info(CWL("仪表互通"), "\(niuSettings.strictStart ? CWL("严格启动确认") : CWL("旧握手")) · 心跳 \(niuSettings.periodicHeartbeat ? "\(niuSettings.heartbeatInterval.rawValue) 秒" : CWL("关")) · 超时 \(niuSettings.heartbeatTimeout.title) · 回包日志 \(niuSettings.responseLogging ? CWL("开") : CWL("关"))", icon: ("antenna.radiowaves.left.and.right", .systemOrange)),
+                    .info(CWL("发送规格"), "\(niuSendSummary(niuEffective)) · H.264 · \(niuEffective.frameRate.summary) · \(niuEffective.bitrate / 1000) kbps · 源 \(niuEffective.sourceFrameRateSummary) · \(niuEffective.format.title)", icon: ("paperplane.fill", .systemGreen)),
+                    .info(CWL("独立设置"), "分片 \(niuEffective.format.title) · 关键帧 \(niuEffective.keyframeInterval.title) · SPS \(niuEffective.spsLevel.title) · \(niuEffective.format.checksumSummary(niuEffective.checksum))\(niuSessionNote)", icon: ("gearshape.fill", .systemGray)),
+                    .info(CWL("仪表互通"), "\(niuEffective.strictStart ? CWL("严格启动确认") : CWL("旧握手")) · 心跳 \(niuEffective.periodicHeartbeat ? "\(niuEffective.heartbeatInterval.rawValue) 秒" : CWL("关")) · 超时 \(niuEffective.heartbeatTimeout.title) · 回包日志 \(niuEffective.responseLogging ? CWL("开") : CWL("关"))", icon: ("antenna.radiowaves.left.and.right", .systemOrange)),
                     .page(CWL("帧率"), icon: ("speedometer", .systemGreen), detail: { NiuVideoSettings.load().frameRate.summary }) { [unowned self] in self.niuFrameRatePage() },
                     .page(CWL("仪表与分辨率"), icon: ("display", .systemTeal), detail: { NiuVideoSettings.load().resolution.title }) { [unowned self] in self.niuResolutionPage() },
                     .page(CWL("画质"), icon: ("photo.fill", .systemPurple), detail: { NiuVideoSettings.load().quality.title }) { [unowned self] in self.niuQualityPage() },

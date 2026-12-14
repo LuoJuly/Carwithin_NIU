@@ -20,8 +20,9 @@ import VideoToolbox
 /// 发送视频；可选周期心跳（`05/09`）与心跳超时检测，均按连接重置。
 ///
 /// 编码要求：H.264 High、无 B 帧、无 AUD、默认 1 秒 IDR 并重复 SPS/PPS。
-/// VideoToolbox 的等级由预设决定：Android 标准预设优先 High@3.1，超出 Level 3.1
-/// 限制时回落到 High AutoLevel；iOS 车型预设和自定义尺寸使用 High AutoLevel。
+/// VideoToolbox 的等级由预设和尺寸/帧率预算决定：Android 标准预设在 High 3.0
+/// （≤1620 MB/帧、≤40500 MB/秒）或 High 3.1（≤3600 MB/帧、≤108000 MB/秒）内使用对应等级，
+/// 超出预算时回落到 High AutoLevel；iOS 车型预设和自定义尺寸使用 High AutoLevel。
 ///
 /// 小牛 iOS 车型预设默认 800×260（NXT Hyper 2024 5 寸）；四个 Android 标准预设
 /// （800×336 / 800×480 / 480×192 / 1024×600）默认 60 FPS、固定 6 Mbps。
@@ -38,13 +39,12 @@ import VideoToolbox
 /// 启动前检查保存的连接方式与仪表地址；只给出提示，不猜测设备、不回退到其他方式。
 enum NiuWifiLinkStartup {
     static func targetProblem(mode: NiuWifiLinkMode, target: String) -> String? {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
+        guard let resolved = NiuLinkTargetResolver.resolve(mode: mode, manual: target, transient: nil) else {
             return mode.requiresExplicitTarget
                 ? NiuLocalAddressSelection.missingTarget(mode).message
                 : nil
         }
-        if let issue = NiuIPv4.issue(trimmed, allowEmpty: false) {
+        if let issue = NiuIPv4.issue(resolved.value, allowEmpty: false) {
             return NiuLocalAddressSelection.invalidTarget(mode, issue).message
         }
         return nil
@@ -589,20 +589,17 @@ final class NiuOutput: @unchecked Sendable {
         /// 关键帧和静止画面补帧都由独立设置决定，默认 1 秒。
         private var keyframeInterval: TimeInterval { TimeInterval(settings.keyframeInterval.rawValue) }
         private var keepAlive: TimeInterval { keyframeInterval }
-        /// Android 标准预设优先 High@3.0。VideoToolbox 的 High profile 最低就是 3.0，
-        /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc。
-        ///
-        /// 依据：官方 App 抓包（NX 风速 Pro）的 SPS `67 64 00 1E ...`，
-        /// profile_idc=0x64(High)、level_idc=0x1E(3.0)。
+        /// Android 标准预设按尺寸/帧率预算选择 High 3.0 或 3.1，超出预算用 AutoLevel。
+        /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc，不在这里强制。
         private var encoderProfileLevel: CFString {
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
-            let width = settings.resolution.width, height = settings.resolution.height
-            let macroblocks = ((width + 15) / 16) * ((height + 15) / 16)
-            let macroblocksPerSecond = macroblocks * settings.effectiveFrameRate
-            guard macroblocks <= 3600, macroblocksPerSecond <= 108_000 else {
-                return kVTProfileLevel_H264_High_AutoLevel
+            switch NiuEncoderProfilePolicy.choice(width: settings.resolution.width,
+                                                 height: settings.resolution.height,
+                                                 frameRate: settings.effectiveFrameRate) {
+            case .high30: return kVTProfileLevel_H264_High_3_0
+            case .high31: return kVTProfileLevel_H264_High_3_1
+            case .automatic: return kVTProfileLevel_H264_High_AutoLevel
             }
-            return kVTProfileLevel_H264_High_3_0
         }
 
         func append(_ data: Data, keyframe: Bool) {
@@ -1117,6 +1114,8 @@ struct NiuVideoSettings: Equatable {
     var refreshAfterMotion = true
     /// 小牛 iOS 车型预设与四个 Android 尺寸分开保存；只决定尺寸和编码器等级，不联动其他设置。
     var preset: NiuPreset = .nxtHyper260
+    /// 显式车型身份：与分辨率分开保存，单纯改尺寸（包括自定义尺寸）不会丢失。
+    var model: NiuModelIdentity?
     /// 全部预设默认 1 秒；与帧率、码率、校验、SPS 声明互不影响。
     var keyframeInterval: NiuKeyframeInterval = .second1
     /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。
@@ -1128,21 +1127,27 @@ struct NiuVideoSettings: Equatable {
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
 
-    /// Wi-Fi Direct (P2P) 按官方 App 抓包适配：
-    /// - 只发 `05 07` 启动包，不再发 `05 09` 预握手；
-    /// - 分片用时间戳＋倒计数＋CRC16。
+    /// NX 风速 Pro 2026 5 寸 + Wi-Fi 直连（P2P）的会话固定项：
+    /// - 只发 `05 07` 启动包，收到有效 `06/07` 后才发视频；
+    /// - 分片用时间戳＋倒计数＋CRC16（该格式固定 CRC16）；
+    /// - 不发主动 `05/09` 心跳，仍保留用户设置的回包超时检测和日志；
+    /// - SPS 等级保持用户选择（默认自动），不再按帧率强制 2.2/3.0。
     ///
-    /// 其他连接方式保持用户设置，避免影响已经实车出图的仪表 Wi-Fi / 热点配置。
+    /// 其他车型和连接方式保持用户设置，避免影响已经实车出图的仪表 Wi-Fi / 热点 / U3 配置。
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
-        guard linkMode == .wifiDirectP2P else { return self }
+        guard usesNXDirectP2PProfile(for: linkMode) else { return self }
         var copy = self
         copy.strictStart = true
         copy.format = .timestampCountdown
-        // 官方 SPS 是 High@3.0；≤27fps 时按仪表资料降到 2.2。
-        copy.spsLevel = effectiveFrameRate <= 27 ? .level22 : .level30
+        copy.checksum = .crc16
+        copy.periodicHeartbeat = false
         return copy
     }
 
+    /// 设置摘要用它判断当前会话是否被 NX 直连临时覆盖（不写回存档）。
+    func usesNXDirectP2PProfile(for linkMode: NiuWifiLinkMode) -> Bool {
+        linkMode == .wifiDirectP2P && model?.requiresDirectP2P == true
+    }
 
     var strictStart: Bool {
         get { transport.strictStart }
@@ -1180,7 +1185,8 @@ struct NiuVideoSettings: Equatable {
     private static let checksumKey = "niuVideo.fragmentChecksum"
     private static let independentDefaultsKey = "niuVideo.independentDefaults.1_5_32"
     private static let knownKeys = [
-        NiuPresetStore.key, "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
+        NiuPresetStore.key, NiuModelStore.key, NiuModelStore.migrationKey,
+        "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
@@ -1206,6 +1212,9 @@ struct NiuVideoSettings: Equatable {
         } else {
             settings.resolution = settings.preset.resolution ?? storedResolution
         }
+        // 显式车型身份与分辨率分开；旧 800×480 + P2P 存档在缺失身份时迁移为 NX。
+        settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
+                                               linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
         // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型用 U3 参考，自定义沿用 60 FPS / 6 Mbps。
         // 已保存的显式选择随后覆盖。
         if let modelDefaults = settings.preset.modelTransportDefaults {
@@ -1309,6 +1318,8 @@ struct NiuVideoSettings: Equatable {
 
     func save(defaults: UserDefaults = .standard) {
         NiuPresetStore.save(preset, defaults: defaults)
+        NiuModelStore.save(model, defaults: defaults)
+        NiuModelStore.markMigrationComplete(defaults: defaults)
         defaults.set(frameRate.rawValue, forKey: Self.frameRateKey)
         // 试配车型允许编辑建议尺寸，保存实际尺寸；固定预设仍以预设尺寸为准。
         let storedResolution = preset.isExperimentalModel ? resolution : (preset.resolution ?? resolution)
@@ -1356,7 +1367,7 @@ struct NiuVideoSettings: Equatable {
 enum NiuProtocol {
     static let port: UInt16 = 11119
 
-    /// 抓包原样控制帧（含官方校验字节）。
+    /// 控制帧（含固定校验字节）。
     static let handshake = Data([0x5a, 0xa5, 0x00, 0x0a, 0x05, 0x09, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1c, 0xd3, 0x96])
     static let start = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x07, 0x00, 0x34, 0x68, 0x96])
     static let end = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x08, 0x00, 0x60, 0xb2, 0x96])
