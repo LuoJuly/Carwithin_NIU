@@ -5469,7 +5469,7 @@ extension ReceiverViewController {
         if #available(iOS 17.0, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running, self.displayedVideo else { return nil }
-                return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.copyDisplayedPixelBuffer()
+                return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
         } else {
             controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17，无法读取投屏画面；可用“动态样图”测试本地链路。")
