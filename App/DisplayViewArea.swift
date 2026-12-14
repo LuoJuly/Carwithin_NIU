@@ -241,7 +241,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图")
         case .nxtHyper336: return CWL("官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .niuOS800x480: return CWL("NIU OS 兼容尺寸 · 默认 60 FPS / 6 Mbps · 分片格式与官方抓包一致（时间戳＋倒计数＋CRC16） · 未实车出图")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
@@ -1029,8 +1029,8 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         }
     }
 
-    /// iOS 没有创建 Wi-Fi Direct/P2P 群组的公开 API；P2P 只能手动填写已连接的直连对端。
-    var isSupportedOnIOS: Bool { self != .wifiDirectP2P }
+    /// iOS 没有创建 Wi-Fi Direct/P2P 群组的公开 API；在系统设置手动加入仪表直连网络后可使用。
+    var isSupportedOnIOS: Bool { true }
 
     /// 只有原有模式保留「留空使用网关」的旧回退；其他模式必须填写仪表地址，绝不猜测。
     var requiresExplicitTarget: Bool { self != .instrumentWiFi }
@@ -1052,7 +1052,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .joinedNetwork:
             return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；启动时不会自动查询。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
         case .wifiDirectP2P:
-            return CWL("iOS 没有公开 API 创建或加入 Android 式 Wi-Fi Direct/P2P 群组，所以这里不是 Wi-Fi Direct。仅当你已在前台连接仪表提供的直连网络时，才可填写该网络中仪表的 IPv4；本机地址必须与它同网段，否则明确失败。")
+            return CWL("仪表是 Wi-Fi Direct（P2P）主设备，固定 192.168.1.1，视频走 11119。iOS 不能自动建组：请先在系统「设置 → 无线局域网」手动加入仪表提供的直连网络，再填写 192.168.1.1。此模式按官方 App 抓包适配：只发 05 07 启动包，分片用时间戳＋倒计数＋CRC16。")
         }
     }
 }
@@ -1372,6 +1372,8 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
     func validation(for mode: NiuWifiLinkMode) -> NiuWifiTargetValidation {
         let value = target(for: mode).trimmingCharacters(in: .whitespacesAndNewlines)
         if value.isEmpty {
+            // Wi-Fi Direct (P2P) 的仪表地址固定为 192.168.1.1，留空时直接用它。
+            if mode == .wifiDirectP2P { return .valid("192.168.1.1") }
             return mode.requiresExplicitTarget ? .missing : .optionalAndEmpty
         }
         if let issue = NiuIPv4.issue(value, allowEmpty: false) {

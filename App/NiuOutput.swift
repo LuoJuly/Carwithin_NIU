@@ -163,7 +163,7 @@ final class NiuOutput: @unchecked Sendable {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.linkMode = linkMode
-            self.settings = settings
+            self.settings = settings.adapted(for: linkMode)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -1134,6 +1134,20 @@ struct NiuVideoSettings: Equatable {
     var checksum: NiuFragmentChecksum = .crc16
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
+
+    /// Wi-Fi Direct (P2P) 按官方 App 抓包适配：
+    /// - 只发 `05 07` 启动包，不再发 `05 09` 预握手；
+    /// - 分片用时间戳＋倒计数＋CRC16。
+    ///
+    /// 其他连接方式保持用户设置，避免影响已经实车出图的仪表 Wi-Fi / 热点配置。
+    func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
+        guard linkMode == .wifiDirectP2P else { return self }
+        var copy = self
+        copy.strictStart = true
+        copy.format = .timestampCountdown
+        return copy
+    }
+
 
     var strictStart: Bool {
         get { transport.strictStart }
