@@ -5466,13 +5466,13 @@ extension ReceiverViewController {
         }
         // The continuous test page calls this on the main thread. It only reads
         // the already displayed local video and never captures other apps.
-        if #available(iOS 17.0, *) {
+        if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running, self.displayedVideo else { return nil }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
         } else {
-            controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17，无法读取投屏画面；可用“动态样图”测试本地链路。")
+            controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17.4，无法读取投屏画面；可用“动态样图”测试本地链路。")
         }
         return controller
     }
