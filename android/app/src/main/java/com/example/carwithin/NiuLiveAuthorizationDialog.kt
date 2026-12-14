@@ -58,6 +58,7 @@ internal fun NiuLiveAuthorizationDialog(
     var offlineReports by remember { mutableStateOf<List<NiuOfflineRouteReport>?>(null) }
     var credentialOpen by remember { mutableStateOf(false) }
     var credentialLabel by remember { mutableStateOf(NiuKqiCredentialVault.describe()) }
+    var instructionMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(auth.active, auth.projection) {
         if (!auth.active || auth.projection != NiuLiveCapabilityState.BOUND) {
@@ -378,6 +379,39 @@ internal fun NiuLiveAuthorizationDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                HorizontalDivider()
+                Text("指令调试（只读）", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "只发送读取类指令；失败不重试，TX/RX 会写入诊断日志。需要已连接且通知已开启。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        instructionMessage = "获取 HID 状态：发送中…"
+                        controller.sendInstruction(NiuInstruction.HID_STATUS) { result ->
+                            instructionMessage = when (result) {
+                                NiuInstructionResult.Acknowledged -> "获取 HID 状态：已确认"
+                                NiuInstructionResult.Rejected -> "获取 HID 状态：车辆拒绝"
+                                is NiuInstructionResult.Failed -> "获取 HID 状态：${result.reason}"
+                            }
+                        }
+                    }) { Text("获取 HID 状态") }
+                    OutlinedButton(onClick = {
+                        instructionMessage = "获取多媒体状态：发送中…"
+                        controller.sendInstruction(NiuInstruction.MULTIMEDIA_STATUS) { result ->
+                            instructionMessage = when (result) {
+                                NiuInstructionResult.Acknowledged -> "获取多媒体状态：已确认"
+                                NiuInstructionResult.Rejected -> "获取多媒体状态：车辆拒绝"
+                                is NiuInstructionResult.Failed -> "获取多媒体状态：${result.reason}"
+                            }
+                        }
+                    }) { Text("获取多媒体状态") }
+                }
+                instructionMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
 
                 HorizontalDivider()
                 Text("离线路由检查（纯函数）", style = MaterialTheme.typography.titleSmall)

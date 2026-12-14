@@ -1223,11 +1223,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.presentKqiCredentialImport()
         }, for: .touchUpInside)
 
+        let hidStatusButton = UIButton(type: .system)
+        styleLiveSessionButton(hidStatusButton, title: CWL("只读指令：获取 HID 状态"))
+        hidStatusButton.addAction(UIAction { [weak self] _ in
+            self?.sendReadOnlyInstruction(.hidStatus)
+        }, for: .touchUpInside)
+
+        let multimediaStatusButton = UIButton(type: .system)
+        styleLiveSessionButton(multimediaStatusButton, title: CWL("只读指令：获取多媒体状态"))
+        multimediaStatusButton.addAction(UIAction { [weak self] _ in
+            self?.sendReadOnlyInstruction(.multimediaStatus)
+        }, for: .touchUpInside)
+
         liveSessionController.updateFactory(liveSessionFactory)
         updateLiveSessionUI()
         return makeSection(title: CWL("车辆授权会话（SDK 适配器）"),
                            views: [notice, liveSessionStatusLabel,
                                    credentialButton,
+                                   hidStatusButton, multimediaStatusButton,
                                    liveSessionStartButton, liveSessionStopButton,
                                    liveSessionRouteLabel, liveSessionModeControl,
                                    liveSessionReadAddressButton, liveSessionAddressLabel,
@@ -1246,8 +1259,29 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     }
 
-    private func presentKqiCredentialImport() {
-        let alert = UIAlertController(
+    private func sendReadOnlyInstruction(_ instruction: NiuInstruction) {
+        precondition(Thread.isMainThread)
+        guard kqiAuth == nil else {
+            setStatus(CWL("认证进行中，未发送指令。"))
+            return
+        }
+        setStatus(CWL("\(instruction.title)：发送中…"))
+        sendInstruction(instruction) { [weak self] result in
+            guard let self else { return }
+            let text: String
+            switch result {
+            case .acknowledged:
+                text = "\(instruction.title)：已确认"
+            case .rejected:
+                text = "\(instruction.title)：车辆拒绝"
+            case .failed(let reason):
+                text = "\(instruction.title)：\(reason)"
+            }
+            self.setStatus(CWL(text))
+        }
+    }
+
+    private func presentKqiCredentialImport() {        let alert = UIAlertController(
             title: CWL("车辆凭据"),
             message: CWL("仅用于你本人账号绑定的车辆。凭据只保存在本次运行内存，不写入日志。"),
             preferredStyle: .alert
