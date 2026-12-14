@@ -1444,6 +1444,10 @@ struct NiuBLEProjectionSmoke {
         check(imageProfile.acknowledgementGroupCount(chunkCount: 30) == 1
                 && imageProfile.acknowledgementGroupCount(chunkCount: 31) == 2,
               "group boundary checks")
+        check(imageProfile.acknowledgementGroupCount(chunkCount: 29) == 1
+                && imageProfile.acknowledgementGroupCount(chunkCount: 30) == 1
+                && imageProfile.acknowledgementGroupCount(chunkCount: 31) == 2,
+              "group boundaries at 29, 30 and 31 chunks")
         check(imageProfile.chunkCount(byteLength: 5000, mtuSize: 247, protocolVersion: 21) == 23,
               "profile chunk count uses the 227-byte payload")
         check((try? imageProfile.configuration(mtuSize: 247, protocolVersion: 21))?.explicitPayloadBudget == 227,
@@ -1532,6 +1536,364 @@ struct NiuBLEProjectionSmoke {
             check(false, "adaptive JPEG fails explicitly when the encoder returns nil")
         }
 
+        // MARK: JPEG header inspector and bounded non-4:2:0 retry
+
+        let comps420: [(UInt8, UInt8, UInt8)] = [(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)]
+        let comps422: [(UInt8, UInt8, UInt8)] = [(1, 0x21, 0), (2, 0x11, 1), (3, 0x11, 1)]
+        let comps444: [(UInt8, UInt8, UInt8)] = [(1, 0x11, 0), (2, 0x11, 1), (3, 0x11, 1)]
+
+        let jpeg420 = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255),
+            expectedWidth: 345, expectedHeight: 255)
+        check(jpeg420.isHeaderValid && jpeg420.isCompatible && !jpeg420.isAdvisoryOnly
+                && jpeg420.frame == .baseline && jpeg420.precision == 8
+                && jpeg420.componentCount == 3 && jpeg420.sampling == .yuv420
+                && jpeg420.width == 345 && jpeg420.height == 255
+                && jpeg420.reason == nil && jpeg420.warning == nil,
+              "baseline 345x255 4:2:0 header is compatible")
+        check(jpeg420.detail.contains("基线 SOF0") && jpeg420.detail.contains("4:2:0")
+                && jpeg420.detail.contains("Y 2×2 / Cb 1×1 / Cr 1×1")
+                && jpeg420.detail.contains("文件 345×255 / 配置 345×255"),
+              "4:2:0 detail shows SOF, sampling, dimensions and both size values")
+
+        let jpegWithSegments = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(
+                width: 345, height: 255,
+                appSegments: [
+                    (0xE0, [0x4A, 0x46, 0x49, 0x46, 0x00]),
+                    (0xDB, [0x00, 0x01, 0x02, 0x03]),
+                    (0xC4, [0x00, 0xAA, 0xBB]),
+                    (0xFE, [0x63, 0x6F, 0x6D])
+                ]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(jpegWithSegments.isHeaderValid && jpegWithSegments.isCompatible,
+              "APP/DQT/DHT/COM segments are length-skipped safely")
+
+        let jpeg422 = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, components: comps422),
+            expectedWidth: 345, expectedHeight: 255)
+        check(jpeg422.isHeaderValid && !jpeg422.isCompatible
+                && jpeg422.sampling == .yuv422
+                && jpeg422.detail.contains("4:2:2")
+                && jpeg422.reason?.contains("4:2:2") == true
+                && jpeg422.reason?.contains("4:2:0") == true,
+              "4:2:2 standard header is reported in Chinese as incompatible")
+
+        let jpeg444 = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, components: comps444),
+            expectedWidth: 345, expectedHeight: 255)
+        check(jpeg444.isHeaderValid && !jpeg444.isCompatible
+                && jpeg444.sampling == .yuv444
+                && jpeg444.detail.contains("4:4:4")
+                && jpeg444.reason?.contains("4:4:4") == true,
+              "4:4:4 standard header is reported in Chinese as incompatible")
+
+        let jpegProgressive = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, frameMarker: 0xC2),
+            expectedWidth: 345, expectedHeight: 255)
+        check(jpegProgressive.isHeaderValid && !jpegProgressive.isCompatible
+                && jpegProgressive.frame == .progressive
+                && jpegProgressive.detail.contains("渐进 SOF2")
+                && jpegProgressive.reason?.contains("渐进") == true
+                && jpegProgressive.verdict.contains("不兼容"),
+              "progressive SOF2 is reported in Chinese as incompatible")
+
+        let withAPP = Self.makeSyntheticJPEG(
+            width: 345, height: 255,
+            appSegments: [(0xE0, [0x4A, 0x46, 0x49, 0x46, 0x00])])
+        var malformedLength = withAPP
+        malformedLength[4] = 0xFF
+        malformedLength[5] = 0xFF
+        let badLength = NiuBLEJPEGInspector.inspect(
+            malformedLength, expectedWidth: 345, expectedHeight: 255)
+        check(!badLength.isHeaderValid && !badLength.isCompatible
+                && badLength.reason != nil && badLength.detail.contains("无效"),
+              "malformed APP length is invalid and incompatible")
+
+        let truncatedHeader = NiuBLEJPEGInspector.inspect(
+            Data(withAPP.prefix(10)), expectedWidth: 345, expectedHeight: 255)
+        check(!truncatedHeader.isHeaderValid && !truncatedHeader.isCompatible
+                && truncatedHeader.detail.contains("无效"),
+              "truncated header is invalid and incompatible")
+
+        let missingEOI = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, includeEOI: false),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!missingEOI.isHeaderValid && !missingEOI.isCompatible
+                && missingEOI.reason?.contains("EOI") == true,
+              "missing EOI is invalid and incompatible")
+
+        let missingSOS = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, includeSOS: false),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!missingSOS.isHeaderValid && !missingSOS.isCompatible
+                && missingSOS.reason?.contains("SOS") == true,
+              "missing SOS is invalid and incompatible")
+
+        let header400 = Self.makeSyntheticJPEG(width: 400, height: 300)
+        let mismatch = NiuBLEJPEGInspector.inspect(
+            header400, expectedWidth: 345, expectedHeight: 255)
+        check(mismatch.isHeaderValid && !mismatch.isCompatible
+                && mismatch.reason?.contains("尺寸不一致") == true
+                && mismatch.reason?.contains("400×300") == true
+                && mismatch.reason?.contains("345×255") == true
+                && mismatch.detail.contains("文件 400×300 / 配置 345×255"),
+              "inconsistent dimensions are never compatible and show both sizes")
+
+        let custom = NiuBLEJPEGInspector.inspect(
+            header400, expectedWidth: 400, expectedHeight: 300)
+        check(custom.isHeaderValid && custom.isCompatible && custom.isAdvisoryOnly
+                && custom.reason == nil
+                && custom.warning?.contains("自定义尺寸") == true
+                && custom.warning?.contains("345×255") == true,
+              "valid custom resolution stays usable with advisory only")
+
+        let duplicateSOF = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(
+                width: 345, height: 255,
+                components: [(1, 0x22, 0), (1, 0x11, 1), (3, 0x11, 1)]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!duplicateSOF.isHeaderValid && !duplicateSOF.isCompatible
+                && duplicateSOF.reason?.contains("重复") == true,
+              "duplicate SOF component IDs are invalid")
+
+        let unknownSelector = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255,
+                                   scanSelectors: [1, 2, 9]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!unknownSelector.isHeaderValid && !unknownSelector.isCompatible
+                && unknownSelector.reason?.contains("SOS") == true,
+              "SOS component selector missing from SOF is invalid")
+
+        let duplicateSelector = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255,
+                                   scanSelectors: [1, 1, 3]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!duplicateSelector.isHeaderValid && !duplicateSelector.isCompatible
+                && duplicateSelector.reason?.contains("重复") == true,
+              "duplicate SOS component selectors are invalid")
+
+        let incompleteSelectorCount = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255, scanSelectors: [1]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!incompleteSelectorCount.isHeaderValid && !incompleteSelectorCount.isCompatible
+                && incompleteSelectorCount.reason?.contains("分量数") == true,
+              "baseline scan must select every SOF component")
+
+        let invalidScanFieldFixtures: [(String, Data)] = [
+            ("Ss", Self.makeSyntheticJPEG(width: 345, height: 255, scanSS: 1)),
+            ("Se", Self.makeSyntheticJPEG(width: 345, height: 255, scanSE: 62)),
+            ("AhAl", Self.makeSyntheticJPEG(width: 345, height: 255, scanAhAl: 0x10))
+        ]
+        for (label, fixture) in invalidScanFieldFixtures {
+            let result = NiuBLEJPEGInspector.inspect(
+                fixture, expectedWidth: 345, expectedHeight: 255)
+            check(!result.isHeaderValid && !result.isCompatible
+                    && result.reason?.contains("扫描参数") == true,
+                  "baseline scan field \(label) must be 0/63/0")
+        }
+
+        let emptyScan = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255,
+                                   trailingScanBytes: []),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!emptyScan.isHeaderValid && !emptyScan.isCompatible
+                && emptyScan.reason?.contains("扫描") == true,
+              "baseline scan with immediate EOI is invalid")
+
+        let trailingEOI = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 345, height: 255,
+                                   trailingAfterEOI: [0xAA, 0xFF, 0xD9]),
+            expectedWidth: 345, expectedHeight: 255)
+        check(!trailingEOI.isHeaderValid && !trailingEOI.isCompatible
+                && trailingEOI.reason?.contains("EOI") == true,
+              "trailing data beyond EOI is invalid")
+
+        let customProgressive = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 400, height: 300, frameMarker: 0xC2),
+            expectedWidth: 400, expectedHeight: 300)
+        check(customProgressive.isHeaderValid && !customProgressive.isCompatible
+                && customProgressive.reason?.contains("渐进") == true,
+              "custom dimensions do not relax SOF0 baseline requirement")
+
+        let custom12Bit = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 400, height: 300, precision: 12),
+            expectedWidth: 400, expectedHeight: 300)
+        check(custom12Bit.isHeaderValid && !custom12Bit.isCompatible
+                && custom12Bit.reason?.contains("12 位") == true,
+              "custom dimensions do not relax 8-bit requirement")
+
+        let customGray = NiuBLEJPEGInspector.inspect(
+            Self.makeSyntheticJPEG(width: 400, height: 300,
+                                   components: [(1, 0x11, 0)]),
+            expectedWidth: 400, expectedHeight: 300)
+        check(customGray.isHeaderValid && !customGray.isCompatible
+                && customGray.reason?.contains("1 分量") == true,
+              "custom dimensions do not relax 3-component requirement")
+
+        let fakeHeader = Self.makeSyntheticJPEG(width: 345, height: 255)
+        let appPayload = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] + [UInt8](fakeHeader)
+        let fakeAPP = Self.makeSyntheticJPEG(
+            width: 345, height: 255,
+            components: comps444,
+            appSegments: [(0xE1, appPayload)])
+        let embedded = NiuBLEJPEGInspector.inspect(
+            fakeAPP, expectedWidth: 345, expectedHeight: 255)
+        check(embedded.isHeaderValid && embedded.sampling == .yuv444
+                && !embedded.isCompatible
+                && embedded.width == 345 && embedded.height == 255,
+              "APP/EXIF contents are skipped so an embedded fake header cannot mask sampling")
+
+        let retry420 = Self.makeSyntheticJPEG(width: 345, height: 255)
+        let retry422 = Self.makeSyntheticJPEG(width: 345, height: 255,
+                                              components: comps422)
+        var retryCalls = 0
+        var retryQualities: [Double] = []
+        let adopted = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: retry422,
+            initialQuality: 0.40,
+            initialIterations: 4,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: 9000,
+            encoder: { quality in
+                retryCalls += 1
+                retryQualities.append(quality)
+                return retry420
+            })
+        check(retryCalls == 1 && adopted.retried && adopted.adoptedRetry,
+              "non-4:2:0 makes exactly one retry and adopts a confirmed 4:2:0 result")
+        if let quality = retryQualities.first {
+            check(quality <= 0.40 * 0.8 + 1e-9 && quality < 0.40,
+                  "retry quality is bounded to at most 80% and lower than current")
+        } else {
+            check(false, "retry quality was recorded")
+        }
+        check(adopted.jpegData == retry420 && adopted.inspection.isCompatible
+                && adopted.inspection.sampling == .yuv420
+                && abs(adopted.quality - 0.32) < 1e-6
+                && adopted.iterations == 5
+                && adopted.retryQuality == retryQualities.first
+                && adopted.retryBytes == retry420.count
+                && adopted.warning?.contains("4:2:2") == true
+                && adopted.warning?.contains("4:2:0") == true,
+              "adopted retry preserves original and new quality/size reports")
+
+        retryCalls = 0
+        let budgetRejected = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: retry422,
+            initialQuality: 0.40,
+            initialIterations: 4,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: retry420.count - 1,
+            encoder: { _ in
+                retryCalls += 1
+                return retry420
+            })
+        check(retryCalls == 1 && budgetRejected.retried && !budgetRejected.adoptedRetry
+                && budgetRejected.jpegData == retry422
+                && budgetRejected.quality == 0.40
+                && budgetRejected.iterations == 5
+                && budgetRejected.inspection.sampling == .yuv422
+                && !budgetRejected.inspection.isCompatible
+                && budgetRejected.warning?.contains("上限") == true
+                && budgetRejected.warning?.contains("32%") == true,
+              "retry over byte budget is rejected, keeping original quality and size")
+
+        retryCalls = 0
+        let stillNon420 = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: retry422,
+            initialQuality: 0.40,
+            initialIterations: 4,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: 9000,
+            encoder: { _ in
+                retryCalls += 1
+                return retry422
+            })
+        check(retryCalls == 1 && stillNon420.retried && !stillNon420.adoptedRetry
+                && stillNon420.jpegData == retry422
+                && stillNon420.quality == 0.40
+                && !stillNon420.inspection.isCompatible
+                && stillNon420.warning?.contains("保留原文件") == true,
+              "retry that remains non-4:2:0 is rejected with a warning")
+
+        retryCalls = 0
+        let wrongSizeRetry = Self.makeSyntheticJPEG(width: 320, height: 240)
+        let dimsRejected = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: retry422,
+            initialQuality: 0.40,
+            initialIterations: 4,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: 9000,
+            encoder: { _ in
+                retryCalls += 1
+                return wrongSizeRetry
+            })
+        check(retryCalls == 1 && dimsRejected.retried && !dimsRejected.adoptedRetry
+                && dimsRejected.jpegData == retry422
+                && dimsRejected.warning != nil,
+              "retry with mismatched dimensions is not adopted")
+
+        retryCalls = 0
+        let noRetry = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: retry420,
+            initialQuality: 0.40,
+            initialIterations: 2,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: 9000,
+            encoder: { _ in
+                retryCalls += 1
+                return retry422
+            })
+        check(retryCalls == 0 && !noRetry.retried && !noRetry.adoptedRetry
+                && noRetry.jpegData == retry420
+                && noRetry.quality == 0.40 && noRetry.iterations == 2
+                && noRetry.warning == nil && noRetry.inspection.isCompatible,
+              "valid 4:2:0 makes no retry")
+
+        retryCalls = 0
+        let invalidNoRetry = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            initialQuality: 0.40,
+            initialIterations: 1,
+            expectedWidth: 345,
+            expectedHeight: 255,
+            maximumBytes: 9000,
+            encoder: { _ in
+                retryCalls += 1
+                return retry420
+            })
+        check(retryCalls == 0 && !invalidNoRetry.retried
+                && !invalidNoRetry.inspection.isCompatible,
+              "invalid header is not retried")
+
+        let custom422 = Self.makeSyntheticJPEG(width: 400, height: 300,
+                                               components: comps422)
+        retryCalls = 0
+        let customRetry = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: custom422,
+            initialQuality: 0.40,
+            initialIterations: 2,
+            expectedWidth: 400,
+            expectedHeight: 300,
+            maximumBytes: 9000,
+            encoder: { _ in
+                retryCalls += 1
+                return retry420
+            })
+        check(retryCalls == 0 && !customRetry.retried && !customRetry.adoptedRetry
+                && customRetry.jpegData == custom422
+                && customRetry.quality == 0.40
+                && customRetry.inspection.isCompatible
+                && customRetry.inspection.isAdvisoryOnly
+                && customRetry.warning == nil,
+              "custom resolution skips 345x255 retry and stays usable with advisory only")
+
         // MARK: Injected mock integration (image + wheel, no vehicle)
 
         let integrationPeer = MockPeer(mtu: 247, protocolVersion: 21)
@@ -1555,6 +1917,9 @@ struct NiuBLEProjectionSmoke {
                                                           width: 345,
                                                           height: 255)
         check(preparedImage.isValid, "prepared image validates SOI/EOI and bounds")
+        check(preparedImage.isValid && !preparedImage.inspection.isHeaderValid
+                && !preparedImage.inspection.isCompatible,
+              "synthetic arbitrary bytes keep legacy isValid but fail preflight")
         try! integration.sendImage(preparedImage,
                                    profile: imageProfile,
                                    acknowledgementTimeout: 1,
@@ -1609,6 +1974,39 @@ struct NiuBLEProjectionSmoke {
                   "mock integration refuses an image without a session")
         } catch {
             check(false, "integration no-session unexpected error")
+        }
+
+        let strictPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let strictIntegration = NiuBLEAuthorizedIntegration(transportProvider: { strictPeer })
+        do {
+            try strictIntegration.sendImage(preparedImage,
+                                            profile: imageProfile,
+                                            requireCompatibleHeader: true,
+                                            now: 0)
+            check(false, "strict gate rejects malformed header")
+        } catch let error as NiuBLEIntegrationError {
+            check(error == .invalidImage && !strictIntegration.isTransferActive
+                    && strictPeer.messages.isEmpty,
+                  "strict real-send gate rejects malformed header before any write")
+        } catch {
+            check(false, "strict gate unexpected error")
+        }
+        let strictValidPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let strictValidIntegration = NiuBLEAuthorizedIntegration(
+            transportProvider: { strictValidPeer })
+        let strictValidImage = NiuBLEPreparedNavigationImage(
+            jpegData: Self.makeSyntheticJPEG(width: 345, height: 255),
+            width: 345, height: 255)
+        do {
+            try strictValidIntegration.sendImage(strictValidImage,
+                                                 profile: imageProfile,
+                                                 requireCompatibleHeader: true,
+                                                 now: 0)
+            check(strictValidIntegration.isTransferActive,
+                  "strict real-send gate accepts compatible baseline 4:2:0 header")
+            strictValidIntegration.stop()
+        } catch {
+            check(false, "strict valid gate unexpected error \(error)")
         }
 
         // MARK: Navigation field assembly (families, 2/6 fields, unicode)
@@ -3556,6 +3954,73 @@ struct NiuBLEProjectionSmoke {
             fflush(stdout)
             fatalError("NiuBLEProjectionSmoke failed")
         }
+    }
+
+    private static func makeSyntheticJPEG(
+        width: Int,
+        height: Int,
+        precision: UInt8 = 8,
+        frameMarker: UInt8 = 0xC0,
+        components: [(UInt8, UInt8, UInt8)] = [(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)],
+        includeSOS: Bool = true,
+        includeEOI: Bool = true,
+        trailingScanBytes: [UInt8] = [0x11, 0x22],
+        trailingAfterEOI: [UInt8] = [],
+        scanSelectors: [UInt8]? = nil,
+        scanSS: UInt8 = 0,
+        scanSE: UInt8 = 63,
+        scanAhAl: UInt8 = 0,
+        appSegments: [(UInt8, [UInt8])] = []
+    ) -> Data {
+        var bytes: [UInt8] = [0xFF, 0xD8]
+        for (marker, payload) in appSegments {
+            bytes.append(0xFF)
+            bytes.append(marker)
+            let length = payload.count + 2
+            bytes.append(UInt8((length >> 8) & 0xFF))
+            bytes.append(UInt8(length & 0xFF))
+            bytes.append(contentsOf: payload)
+        }
+        bytes.append(0xFF)
+        bytes.append(frameMarker)
+        let sofLength = 8 + 3 * components.count
+        bytes.append(UInt8((sofLength >> 8) & 0xFF))
+        bytes.append(UInt8(sofLength & 0xFF))
+        bytes.append(precision)
+        bytes.append(UInt8((height >> 8) & 0xFF))
+        bytes.append(UInt8(height & 0xFF))
+        bytes.append(UInt8((width >> 8) & 0xFF))
+        bytes.append(UInt8(width & 0xFF))
+        bytes.append(UInt8(components.count))
+        for (id, hv, table) in components {
+            bytes.append(id)
+            bytes.append(hv)
+            bytes.append(table)
+        }
+        if includeSOS {
+            let selectors = scanSelectors ?? components.map { $0.0 }
+            let count = selectors.count
+            bytes.append(0xFF)
+            bytes.append(0xDA)
+            let sosLength = 6 + 2 * count
+            bytes.append(UInt8((sosLength >> 8) & 0xFF))
+            bytes.append(UInt8(sosLength & 0xFF))
+            bytes.append(UInt8(count))
+            for selector in selectors {
+                bytes.append(selector)
+                bytes.append(0x00)
+            }
+            bytes.append(scanSS)
+            bytes.append(scanSE)
+            bytes.append(scanAhAl)
+            bytes.append(contentsOf: trailingScanBytes)
+        }
+        if includeEOI {
+            bytes.append(0xFF)
+            bytes.append(0xD9)
+        }
+        bytes.append(contentsOf: trailingAfterEOI)
+        return Data(bytes)
     }
 
     private static func syntheticPayload(count: Int) -> Data {

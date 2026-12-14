@@ -2784,8 +2784,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             setSampleWriteUnavailable(CWL("已授权写入通道未就绪或仍有未完成写入；不会并发发送，请稍后重试。"))
             return
         }
-        guard let data = sampleNavigationJPEG() else {
+        guard let sample = sampleNavigationJPEG() else {
             setSampleWriteUnavailable(CWL("无法生成本地 345×255 示例导航图，未发送。"))
+            return
+        }
+        let data = sample.jpegData
+        guard sample.inspection.isCompatible else {
+            let retryNote = sample.retryNote.map { CWL("；\($0)") } ?? ""
+            setSampleWriteUnavailable(CWL("本地示例导航图格式不可用（文件格式问题）：\(sample.inspection.reason ?? sample.inspection.detail)\(retryNote)。未写入。"))
             return
         }
         guard data.count <= NiuBluetoothViewController.sampleMaximumBytes else {
@@ -2835,8 +2841,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             setSampleWriteUnavailable(CWL("确认后连接、适配器或写入通道已变化，已取消本次写入。"))
             return
         }
-        guard let data = sampleNavigationJPEG() else {
+        guard let sample = sampleNavigationJPEG() else {
             setSampleWriteUnavailable(CWL("无法生成本地 345×255 示例导航图，未发送。"))
+            return
+        }
+        let data = sample.jpegData
+        guard sample.inspection.isCompatible else {
+            let retryNote = sample.retryNote.map { CWL("；\($0)") } ?? ""
+            setSampleWriteUnavailable(CWL("确认后示例导航图格式不可用（文件格式问题）：\(sample.inspection.reason ?? sample.inspection.detail)\(retryNote)。未写入。"))
             return
         }
         let current = settings
@@ -2955,7 +2967,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let seconds = String(format: "%.1f", elapsed)
         switch outcome {
         case .succeeded:
-            sampleWriteStatusLabel.text = CWL("写入测试成功：仪表已确认全部 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节（耗时 \(seconds) 秒）。仅发送了一张本地示例导航图。")
+            sampleWriteStatusLabel.text = CWL("写入测试成功：仪表已确认全部 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节（耗时 \(seconds) 秒）。仅发送了一张本地示例导航图（传输确认不代表仪表已显示）。")
         case .failed:
             sampleWriteStatusLabel.text = CWL("写入测试失败：\(detail ?? CWL("未获得全部确认")) · \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节 · 耗时 \(seconds) 秒。已停止后续写入，未发送任何其他数据。")
         case .cancelled:
@@ -2972,14 +2984,30 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateDiagnosticToolControls()
     }
 
-    private func sampleNavigationJPEG() -> Data? {
+    private func sampleNavigationJPEG() -> NiuBLEPreparedNavigationImage? {
         guard let image = sampleNavigationImage(
             width: NiuBluetoothViewController.sampleNavigationWidth,
             height: NiuBluetoothViewController.sampleNavigationHeight
         ) else { return nil }
-        let quality = min(NiuBluetoothViewController.sampleJPEGMaximumQuality,
-                          max(1, settings.firstJPEGQuality))
-        return image.jpegData(compressionQuality: CGFloat(quality) / 100)
+        let quality = Double(min(NiuBluetoothViewController.sampleJPEGMaximumQuality,
+                                 max(1, settings.firstJPEGQuality))) / 100
+        guard let data = image.jpegData(compressionQuality: CGFloat(quality)) else { return nil }
+        let retry = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+            initialData: data,
+            initialQuality: quality,
+            initialIterations: 1,
+            expectedWidth: NiuBluetoothViewController.sampleNavigationWidth,
+            expectedHeight: NiuBluetoothViewController.sampleNavigationHeight,
+            maximumBytes: NiuBluetoothViewController.sampleMaximumBytes,
+            encoder: { retryQuality in
+                image.jpegData(compressionQuality: CGFloat(retryQuality))
+            })
+        return NiuBLEPreparedNavigationImage(jpegData: retry.jpegData,
+                                             width: NiuBluetoothViewController.sampleNavigationWidth,
+                                             height: NiuBluetoothViewController.sampleNavigationHeight,
+                                             quality: retry.quality,
+                                             searchIterations: retry.iterations,
+                                             retryNote: retry.warning)
     }
 
     private func updateDiagnosticToolControls() {
@@ -3218,11 +3246,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
-    private func imageSizeSummary(_ image: NiuBLEPreparedNavigationImage) -> String {
+    private func imageSizeSummary(_ image: NiuBLEPreparedNavigationImage,
+                                  readiness: NiuBLEIntegrationReadiness) -> String {
         let qualityText = image.quality > 0
             ? CWL("质量 \(Int((image.quality * 100).rounded()))%（\(image.searchIterations) 次）")
             : CWL("质量由调用方提供")
-        var parts = [CWL("\(image.width)×\(image.height) · JPEG \(image.byteCount) 字节 · \(qualityText) · 每 30 片一组")]
+        let inspection = image.inspection
+        var parts: [String] = []
+        parts.append(CWL("格式预检：\(inspection.verdict)"))
+        parts.append(CWL("JPEG 头：\(inspection.detail)"))
+        if inspection.isHeaderValid, let reason = inspection.reason {
+            parts.append(CWL("原因：\(reason)"))
+        }
+        if let warning = inspection.warning {
+            parts.append(CWL("提示：\(warning)"))
+        }
+        if let retryNote = image.retryNote {
+            parts.append(CWL("重试：\(retryNote)"))
+        }
+        parts.append(CWL("文件：JPEG \(image.byteCount) 字节 / 上限 \(imageProfile.maximumFileBytes) 字节 · \(qualityText) · 每 \(imageProfile.chunkGroupSize) 片一组"))
+        parts.append(CWL("元数据：图片序号 1 · 手机类型 0（沿用现有值）"))
         for version in NiuAdaptiveNavigationImageProfile.supportedProtocolVersions {
             guard let usable = imageProfile.usableBytes(mtuSize: settings.mtu,
                                                         protocolVersion: version) else {
@@ -3234,6 +3277,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let groups = imageProfile.acknowledgementGroupCount(chunkCount: chunks)
             parts.append(CWL("v\(version)：载荷 \(usable) · 分片 \(chunks) · 确认 \(groups) 组"))
         }
+        if let usable = readiness.usableBytes {
+            parts.append(CWL("发送通道：可用（实际每片载荷 \(usable) 字节，来自已授权会话）"))
+        } else {
+            parts.append(CWL("发送通道：不可用（通道问题，非文件格式）· \(readiness.detail)"))
+        }
         return parts.joined(separator: "\n")
     }
 
@@ -3241,18 +3289,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard isViewLoaded else { return }
         let readiness = authorizedIntegration.imageReadiness(imageProfile)
         let hasImage = preparedImage != nil
-        imageSendButton.isEnabled = hasImage && readiness.usableBytes != nil
+        let formatCompatible = preparedImage?.inspection.isCompatible ?? false
+        imageSendButton.isEnabled = hasImage && formatCompatible && readiness.usableBytes != nil
             && !authorizedIntegration.isTransferActive && !isLocalLoopbackRunning
         imageLoopbackButton.isEnabled = hasImage && !isLocalLoopbackRunning
         imageStopButton.isEnabled = authorizedIntegration.isTransferActive
         guard !preserveStatus else { return }
         var text: String
         if let image = preparedImage {
-            text = CWL("已准备图片：") + "\n" + imageSizeSummary(image)
+            text = CWL("已准备图片（单张预检，尚未发送）：") + "\n" + imageSizeSummary(image, readiness: readiness)
         } else {
-            text = CWL("尚未选择图片。")
+            text = CWL("尚未选择图片。") + "\n" + CWL("发送通道：{1}", [readiness.detail])
         }
-        text += "\n" + CWL("发送通道：{1}", [readiness.detail])
         if authorizedIntegration.isTransferActive {
             text += "\n" + CWL("图片传输进行中…")
         }
@@ -3296,13 +3344,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func confirmImageSend() {
         guard let image = preparedImage else { return }
-        guard authorizedIntegration.imageReadiness(imageProfile).usableBytes != nil else {
-            imageStatusLabel.text = CWL("图片发送不可用：{1}", [authorizedIntegration.imageReadiness(imageProfile).detail])
+        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        guard image.inspection.isCompatible else {
+            let channelNote = readiness.usableBytes == nil
+                ? CWL("；发送通道也不可用：\(readiness.detail)")
+                : ""
+            let reason = image.inspection.reason ?? image.inspection.detail
+            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(reason)\(channelNote)。未发送。")
+            return
+        }
+        guard readiness.usableBytes != nil else {
+            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：\(readiness.detail) 未发送。")
             return
         }
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
-            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.width)×\(image.height)）。仅发送这一次，不会自动重复。"),
+            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.inspection.width ?? image.width)×\(image.inspection.height ?? image.height)，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。"),
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
@@ -3313,10 +3370,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func sendPreparedImageOnce() {
         guard let image = preparedImage else { return }
+        guard image.inspection.isCompatible else {
+            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(image.inspection.reason ?? image.inspection.detail) 未发送。")
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
+                                      bytes: image.byteCount))
+            updateImageTransferControls(preserveStatus: true)
+            return
+        }
+        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        guard readiness.usableBytes != nil else {
+            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：\(readiness.detail) 未发送。")
+            appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
+                                      bytes: image.byteCount))
+            updateImageTransferControls(preserveStatus: true)
+            return
+        }
         do {
             try authorizedIntegration.sendImage(image,
                                                 profile: imageProfile,
                                                 acknowledgementTimeout: max(0.2, TimeInterval(settings.busyTimeoutMilliseconds) / 1000),
+                                                requireCompatibleHeader: true,
                                                 now: ProcessInfo.processInfo.systemUptime)
         } catch {
             imageStatusLabel.text = CWL("图片发送未开始：{1}", [String(describing: error)])
@@ -3364,7 +3437,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.test(kind: .navigationImage, state: .cancelled,
                                       packets: result.chunkCount, bytes: result.byteCount))
         } else if result.completed {
-            imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节。")
+            imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节（传输确认不代表仪表已显示）。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .succeeded,
                                       packets: result.chunkCount, bytes: result.byteCount))
         } else {

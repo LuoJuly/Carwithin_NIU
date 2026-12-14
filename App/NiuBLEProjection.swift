@@ -2287,6 +2287,343 @@ public enum NiuAdaptiveJPEGEncodeResult: Equatable, Sendable {
     case failed(iterations: Int, lastBytes: Int)
 }
 
+public enum NiuBLEJPEGFrame: Equatable, Sendable {
+    case baseline
+    case progressive
+    case other(UInt8)
+
+    public var label: String {
+        switch self {
+        case .baseline: return "基线 SOF0"
+        case .progressive: return "渐进 SOF2"
+        case .other(let marker):
+            return "其他帧 SOF\(max(0, Int(marker) - 0xC0))"
+        }
+    }
+}
+
+public enum NiuBLEJPEGSampling: Equatable, Sendable {
+    case yuv420
+    case yuv422
+    case yuv444
+    case other(lumaH: Int, lumaV: Int, chromaH: Int, chromaV: Int)
+
+    public var label: String {
+        switch self {
+        case .yuv420: return "4:2:0"
+        case .yuv422: return "4:2:2"
+        case .yuv444: return "4:4:4"
+        case .other(let lumaH, let lumaV, let chromaH, let chromaV):
+            return "其他采样 \(lumaH)×\(lumaV) / \(chromaH)×\(chromaV)"
+        }
+    }
+}
+
+/// Header-only JPEG inspection for the actual final encoded bytes. It walks
+/// length-prefixed segments, skips APP/EXIF contents and never decodes pixels.
+public struct NiuBLEJPEGInspection: Equatable, Sendable {
+    public let expectedWidth: Int
+    public let expectedHeight: Int
+    public let width: Int?
+    public let height: Int?
+    public let precision: Int?
+    public let componentCount: Int?
+    public let frame: NiuBLEJPEGFrame?
+    public let sampling: NiuBLEJPEGSampling?
+    public let samplingDetail: String?
+    public let isHeaderValid: Bool
+    public let isCompatible: Bool
+    public let isAdvisoryOnly: Bool
+    public let detail: String
+    public let reason: String?
+    public let warning: String?
+
+    public var verdict: String {
+        if !isHeaderValid { return "格式无效，已阻止真实发送" }
+        if !isCompatible { return "格式不兼容，已阻止真实发送" }
+        if isAdvisoryOnly { return "格式可用（仅提示）" }
+        return "格式兼容"
+    }
+}
+
+public enum NiuBLEJPEGInspector {
+    private static let sofMarkers: Set<UInt8> = [
+        0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+        0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF
+    ]
+
+    public static func inspect(_ data: Data,
+                               expectedWidth: Int,
+                               expectedHeight: Int) -> NiuBLEJPEGInspection {
+        let bytes = [UInt8](data)
+        func invalid(_ why: String) -> NiuBLEJPEGInspection {
+            NiuBLEJPEGInspection(expectedWidth: expectedWidth,
+                                 expectedHeight: expectedHeight,
+                                 width: nil, height: nil, precision: nil,
+                                 componentCount: nil, frame: nil,
+                                 sampling: nil, samplingDetail: nil,
+                                 isHeaderValid: false, isCompatible: false,
+                                 isAdvisoryOnly: false,
+                                 detail: "无效：\(why)", reason: why,
+                                 warning: nil)
+        }
+        guard bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xD8 else {
+            return invalid("缺少 JPEG SOI 头")
+        }
+        var offset = 2
+        var frame: NiuBLEJPEGFrame?
+        var precision: Int?
+        var width: Int?
+        var height: Int?
+        var componentCount: Int?
+        var sampling: NiuBLEJPEGSampling?
+        var samplingDetail: String?
+        var sofComponentIDs: [UInt8] = []
+        var scanStart: Int?
+        var reachedSOS = false
+
+        func read16(_ index: Int) -> Int {
+            (Int(bytes[index]) << 8) | Int(bytes[index + 1])
+        }
+
+        while offset < bytes.count {
+            guard bytes[offset] == 0xFF else {
+                return invalid("JPEG 标记损坏（偏移 \(offset)）")
+            }
+            while offset < bytes.count, bytes[offset] == 0xFF { offset += 1 }
+            guard offset < bytes.count else { return invalid("JPEG 标记被截断") }
+            let marker = bytes[offset]
+            offset += 1
+            if marker == 0x00 { return invalid("JPEG 标记损坏（偏移 \(offset - 1)）") }
+            if marker == 0xD8 { return invalid("重复的 SOI 标记") }
+            if marker == 0xD9 { return invalid("SOS 前出现 EOI，JPEG 不完整") }
+            if marker == 0x01 || (0xD0...0xD7).contains(marker) { continue }
+            guard offset + 2 <= bytes.count else { return invalid("段长度被截断") }
+            let length = read16(offset)
+            guard length >= 2 else { return invalid("段长度无效（\(length)）") }
+            let payloadStart = offset + 2
+            let segmentEnd = offset + length
+            guard segmentEnd <= bytes.count else {
+                return invalid("段越界或被截断（偏移 \(offset)）")
+            }
+            let payloadCount = length - 2
+
+            if sofMarkers.contains(marker) {
+                guard frame == nil else { return invalid("重复 SOF 段") }
+                guard payloadCount >= 6 else { return invalid("SOF 段长度不足") }
+                let p = Int(bytes[payloadStart])
+                guard (2...16).contains(p) else { return invalid("非法样本精度 \(p)") }
+                let h = read16(payloadStart + 1)
+                let w = read16(payloadStart + 3)
+                let n = Int(bytes[payloadStart + 5])
+                guard n > 0 else { return invalid("SOF 分量数为 0") }
+                guard payloadCount == 6 + 3 * n else {
+                    return invalid("SOF 段长度与分量数不符")
+                }
+                guard w > 0, h > 0 else { return invalid("SOF 尺寸为 0") }
+                var components: [(h: Int, v: Int)] = []
+                var componentIDs: [UInt8] = []
+                components.reserveCapacity(min(n, 3))
+                componentIDs.reserveCapacity(n)
+                for index in 0..<n {
+                    let base = payloadStart + 6 + index * 3
+                    let id = bytes[base]
+                    guard !componentIDs.contains(id) else {
+                        return invalid("重复的 SOF 分量 ID \(id)")
+                    }
+                    componentIDs.append(id)
+                    let pair = bytes[base + 1]
+                    let ch = Int((pair >> 4) & 0x0F)
+                    let cv = Int(pair & 0x0F)
+                    guard (1...4).contains(ch), (1...4).contains(cv) else {
+                        return invalid("非法采样因子 \(ch)×\(cv)")
+                    }
+                    if index < 3 { components.append((ch, cv)) }
+                }
+                sofComponentIDs = componentIDs
+                switch marker {
+                case 0xC0: frame = .baseline
+                case 0xC2: frame = .progressive
+                default: frame = .other(marker)
+                }
+                precision = p
+                width = w
+                height = h
+                componentCount = n
+                if n == 3 {
+                    let luma = components[0]
+                    let cb = components[1]
+                    let cr = components[2]
+                    samplingDetail = "Y \(luma.h)×\(luma.v) / Cb \(cb.h)×\(cb.v) / Cr \(cr.h)×\(cr.v)"
+                    if luma.h == cb.h, luma.v == cb.v,
+                       cb.h == cr.h, cb.v == cr.v {
+                        sampling = .yuv444
+                    } else if luma.h == 2, luma.v == 2,
+                              cb.h == 1, cb.v == 1, cr.h == 1, cr.v == 1 {
+                        sampling = .yuv420
+                    } else if ((luma.h == 2 && luma.v == 1) || (luma.h == 1 && luma.v == 2)),
+                              cb.h == 1, cb.v == 1, cr.h == 1, cr.v == 1 {
+                        sampling = .yuv422
+                    } else {
+                        sampling = .other(lumaH: luma.h, lumaV: luma.v,
+                                          chromaH: cb.h, chromaV: cb.v)
+                    }
+                } else {
+                    samplingDetail = "\(n) 分量"
+                }
+            } else if marker == 0xDA {
+                guard payloadCount >= 1 else { return invalid("SOS 段长度不足") }
+                let ns = Int(bytes[payloadStart])
+                guard ns > 0 else { return invalid("SOS 分量数为 0") }
+                guard payloadCount == 4 + 2 * ns else {
+                    return invalid("SOS 段长度与分量数不符")
+                }
+                guard let currentFrame = frame else {
+                    return invalid("SOS 出现在 SOF 之前")
+                }
+                var selectors: [UInt8] = []
+                selectors.reserveCapacity(ns)
+                for index in 0..<ns {
+                    let selector = bytes[payloadStart + 1 + index * 2]
+                    guard sofComponentIDs.contains(selector) else {
+                        return invalid("SOS 分量选择器 \(selector) 不在 SOF 中")
+                    }
+                    guard !selectors.contains(selector) else {
+                        return invalid("重复的 SOS 分量选择器 \(selector)")
+                    }
+                    selectors.append(selector)
+                }
+                if currentFrame == .baseline, ns != sofComponentIDs.count {
+                    return invalid("基线 SOF0 扫描分量数不完整（SOS \(ns) / SOF \(sofComponentIDs.count)）")
+                }
+                let fieldsStart = payloadStart + 1 + 2 * ns
+                let ss = Int(bytes[fieldsStart])
+                let se = Int(bytes[fieldsStart + 1])
+                let ahAl = Int(bytes[fieldsStart + 2])
+                if currentFrame == .baseline, ss != 0 || se != 63 || ahAl != 0 {
+                    return invalid("基线 SOF0 扫描参数无效（需 Ss=0, Se=63, Ah/Al=0）")
+                }
+                guard segmentEnd <= bytes.count - 2 else {
+                    return invalid("SOS 段越界或缺少扫描数据")
+                }
+                scanStart = segmentEnd
+                reachedSOS = true
+                break
+            }
+            offset = segmentEnd
+        }
+        guard reachedSOS else { return invalid("缺少 SOS 扫描段") }
+        guard let frame, let width, let height,
+              let precision, let componentCount else {
+            return invalid("缺少 SOF 帧头")
+        }
+        guard bytes.count >= 2,
+              bytes[bytes.count - 2] == 0xFF,
+              bytes[bytes.count - 1] == 0xD9 else {
+            return invalid("缺少 EOI 结尾（可能被截断）")
+        }
+        if frame == .baseline {
+            guard let scanStart else { return invalid("缺少扫描数据") }
+            guard scanStart < bytes.count - 2 else {
+                return invalid("扫描数据为空或立即出现 EOI")
+            }
+            var cursor = scanStart
+            while cursor < bytes.count - 2 {
+                if bytes[cursor] == 0xFF, bytes[cursor + 1] == 0xD9 {
+                    return invalid("EOI 后存在多余数据")
+                }
+                cursor += 1
+            }
+        }
+
+        let isStandard = expectedWidth == NiuAdaptiveNavigationImageProfile.defaultWidth
+            && expectedHeight == NiuAdaptiveNavigationImageProfile.defaultHeight
+        let samplingLabel = sampling?.label ?? "非 3 分量"
+        let detail = "\(frame.label) · \(precision) 位 · \(componentCount) 分量 · \(samplingLabel)（\(samplingDetail ?? "无")）· 文件 \(width)×\(height) / 配置 \(expectedWidth)×\(expectedHeight)"
+        var baseIssues: [String] = []
+        if frame != .baseline {
+            if frame == .progressive {
+                baseIssues.append("渐进式 SOF2（需基线 SOF0）")
+            } else {
+                baseIssues.append("\(frame.label)（需基线 SOF0）")
+            }
+        }
+        if precision != 8 { baseIssues.append("\(precision) 位精度（需 8 位）") }
+        if componentCount != 3 { baseIssues.append("\(componentCount) 分量（需 3 分量 YCbCr）") }
+        let samplingIssue: String? = sampling != .yuv420
+            ? "\(samplingLabel) 采样（需 4:2:0，Y 2×2、Cb/Cr 1×1）"
+            : nil
+        if width != expectedWidth || height != expectedHeight {
+            let mismatch = "尺寸不一致：文件 \(width)×\(height)，配置 \(expectedWidth)×\(expectedHeight)"
+            var allIssues = [mismatch]
+            allIssues.append(contentsOf: baseIssues)
+            if let samplingIssue { allIssues.append(samplingIssue) }
+            let reason = allIssues.joined(separator: "；")
+            return NiuBLEJPEGInspection(expectedWidth: expectedWidth,
+                                        expectedHeight: expectedHeight,
+                                        width: width, height: height,
+                                        precision: precision,
+                                        componentCount: componentCount,
+                                        frame: frame, sampling: sampling,
+                                        samplingDetail: samplingDetail,
+                                        isHeaderValid: true, isCompatible: false,
+                                        isAdvisoryOnly: false, detail: detail,
+                                        reason: reason, warning: nil)
+        }
+        if !baseIssues.isEmpty || (isStandard && samplingIssue != nil) {
+            var reasonIssues = baseIssues
+            if let samplingIssue { reasonIssues.append(samplingIssue) }
+            let reason = reasonIssues.joined(separator: "；")
+            return NiuBLEJPEGInspection(expectedWidth: expectedWidth,
+                                        expectedHeight: expectedHeight,
+                                        width: width, height: height,
+                                        precision: precision,
+                                        componentCount: componentCount,
+                                        frame: frame, sampling: sampling,
+                                        samplingDetail: samplingDetail,
+                                        isHeaderValid: true, isCompatible: false,
+                                        isAdvisoryOnly: false, detail: detail,
+                                        reason: reason, warning: nil)
+        }
+        if isStandard {
+            return NiuBLEJPEGInspection(expectedWidth: expectedWidth,
+                                        expectedHeight: expectedHeight,
+                                        width: width, height: height,
+                                        precision: precision,
+                                        componentCount: componentCount,
+                                        frame: frame, sampling: sampling,
+                                        samplingDetail: samplingDetail,
+                                        isHeaderValid: true, isCompatible: true,
+                                        isAdvisoryOnly: false, detail: detail,
+                                        reason: nil, warning: nil)
+        }
+        let warning = "自定义尺寸（默认推荐 345×255）"
+        return NiuBLEJPEGInspection(expectedWidth: expectedWidth,
+                                    expectedHeight: expectedHeight,
+                                    width: width, height: height,
+                                    precision: precision,
+                                    componentCount: componentCount,
+                                    frame: frame, sampling: sampling,
+                                    samplingDetail: samplingDetail,
+                                    isHeaderValid: true, isCompatible: true,
+                                    isAdvisoryOnly: true, detail: detail,
+                                    reason: nil, warning: warning)
+    }
+}
+
+public struct NiuBLEJPEGRetryOutcome: Equatable, Sendable {
+    public let jpegData: Data
+    public let quality: Double
+    public let iterations: Int
+    public let inspection: NiuBLEJPEGInspection
+    public let retried: Bool
+    public let retryQuality: Double?
+    public let retryBytes: Int?
+    public let retryInspection: NiuBLEJPEGInspection?
+    public let adoptedRetry: Bool
+    public let warning: String?
+}
+
 public enum NiuAdaptiveNavigationJPEG {
     public static func encode(maximumBytes: Int,
                               initialQuality: Double,
@@ -2337,6 +2674,121 @@ public enum NiuAdaptiveNavigationJPEG {
             return .encoded(best.data, quality: best.quality, iterations: iterations)
         }
         return .failed(iterations: iterations, lastBytes: lastBytes)
+    }
+
+    /// One bounded lower-quality retry: at most 80% of the current quality and
+    /// strictly lower. Returns nil when no positive lower quality exists.
+    public static func non420RetryQuality(current: Double) -> Double? {
+        guard current.isFinite, current > 0 else { return nil }
+        let lowered = min(current * 0.8, current - 0.001)
+        guard lowered.isFinite, lowered > 0, lowered < current else { return nil }
+        return lowered
+    }
+
+    /// For a valid standard 345×255 JPEG whose sampling is not 4:2:0, make one
+    /// bounded retry with the same pixels. Only a retry whose final header is a
+    /// confirmed matching baseline 8-bit 3-component 4:2:0 JPEG within budget is
+    /// adopted; otherwise the original bytes and quality/size report are kept.
+    public static func adoptNon420Retry(initialData: Data,
+                                        initialQuality: Double,
+                                        initialIterations: Int,
+                                        expectedWidth: Int,
+                                        expectedHeight: Int,
+                                        maximumBytes: Int,
+                                        encoder: (Double) -> Data?) -> NiuBLEJPEGRetryOutcome {
+        func percent(_ value: Double) -> String {
+            "\(Int((value * 100).rounded()))%"
+        }
+        let initialInspection = NiuBLEJPEGInspector.inspect(initialData,
+                                                            expectedWidth: expectedWidth,
+                                                            expectedHeight: expectedHeight)
+        let isStandard = expectedWidth == NiuAdaptiveNavigationImageProfile.defaultWidth
+            && expectedHeight == NiuAdaptiveNavigationImageProfile.defaultHeight
+        let needsRetry = isStandard
+            && initialInspection.isHeaderValid
+            && initialInspection.width == expectedWidth
+            && initialInspection.height == expectedHeight
+            && initialInspection.sampling != .yuv420
+        guard needsRetry else {
+            return NiuBLEJPEGRetryOutcome(jpegData: initialData,
+                                          quality: initialQuality,
+                                          iterations: initialIterations,
+                                          inspection: initialInspection,
+                                          retried: false,
+                                          retryQuality: nil,
+                                          retryBytes: nil,
+                                          retryInspection: nil,
+                                          adoptedRetry: false,
+                                          warning: nil)
+        }
+        let initialSampling = initialInspection.sampling?.label ?? "非 4:2:0"
+        guard let retryQuality = non420RetryQuality(current: initialQuality) else {
+            let warning = "当前质量无法继续降低重试，保留原文件。"
+            return NiuBLEJPEGRetryOutcome(jpegData: initialData,
+                                          quality: initialQuality,
+                                          iterations: initialIterations,
+                                          inspection: initialInspection,
+                                          retried: false,
+                                          retryQuality: nil,
+                                          retryBytes: nil,
+                                          retryInspection: nil,
+                                          adoptedRetry: false,
+                                          warning: warning)
+        }
+        guard let retryData = encoder(retryQuality) else {
+            let warning = "按 \(percent(retryQuality)) 质量重试一次编码失败，保留原文件。"
+            return NiuBLEJPEGRetryOutcome(jpegData: initialData,
+                                          quality: initialQuality,
+                                          iterations: initialIterations + 1,
+                                          inspection: initialInspection,
+                                          retried: true,
+                                          retryQuality: retryQuality,
+                                          retryBytes: nil,
+                                          retryInspection: nil,
+                                          adoptedRetry: false,
+                                          warning: warning)
+        }
+        let retryInspection = NiuBLEJPEGInspector.inspect(retryData,
+                                                          expectedWidth: expectedWidth,
+                                                          expectedHeight: expectedHeight)
+        let withinBudget = maximumBytes > 0
+            && !retryData.isEmpty
+            && retryData.count <= maximumBytes
+        let confirmed = withinBudget
+            && retryInspection.isHeaderValid
+            && retryInspection.isCompatible
+            && retryInspection.width == expectedWidth
+            && retryInspection.height == expectedHeight
+            && retryInspection.sampling == .yuv420
+        if confirmed {
+            let warning = "已由 \(initialSampling) 按 \(percent(retryQuality)) 质量重试一次得到 4:2:0（原 \(percent(initialQuality))，\(initialData.count) 字节）。"
+            return NiuBLEJPEGRetryOutcome(jpegData: retryData,
+                                          quality: retryQuality,
+                                          iterations: initialIterations + 1,
+                                          inspection: retryInspection,
+                                          retried: true,
+                                          retryQuality: retryQuality,
+                                          retryBytes: retryData.count,
+                                          retryInspection: retryInspection,
+                                          adoptedRetry: true,
+                                          warning: warning)
+        }
+        let warning: String
+        if !withinBudget {
+            warning = "按 \(percent(retryQuality)) 质量重试一次超出字节上限（\(retryData.count) 字节），已保留原文件。"
+        } else {
+            warning = "按 \(percent(retryQuality)) 质量重试一次仍未通过格式预检，已保留原文件。"
+        }
+        return NiuBLEJPEGRetryOutcome(jpegData: initialData,
+                                      quality: initialQuality,
+                                      iterations: initialIterations + 1,
+                                      inspection: initialInspection,
+                                      retried: true,
+                                      retryQuality: retryQuality,
+                                      retryBytes: retryData.count,
+                                      retryInspection: retryInspection,
+                                      adoptedRetry: false,
+                                      warning: warning)
     }
 }
 
@@ -2541,7 +2993,7 @@ public final class NiuWheelRouter {
 }
 
 /// A JPEG prepared with the saved profile: bounded decode, center-crop fill and
-/// 0.70 quality. The bytes are exactly what the existing file sender transmits.
+/// adaptive quality. The bytes are exactly what the existing file sender transmits.
 public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
     public let jpegData: Data
     public let width: Int
@@ -2549,17 +3001,26 @@ public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
     /// Actual quality retained by the adaptive search (0 when caller-supplied).
     public let quality: Double
     public let searchIterations: Int
+    /// Immutable inspection of the final encoded bytes against this image size.
+    public let inspection: NiuBLEJPEGInspection
+    /// Retry/advisory note from preparation; nil when no retry was needed.
+    public let retryNote: String?
 
     public init(jpegData: Data,
                 width: Int,
                 height: Int,
                 quality: Double = 0,
-                searchIterations: Int = 0) {
+                searchIterations: Int = 0,
+                retryNote: String? = nil) {
         self.jpegData = jpegData
         self.width = width
         self.height = height
         self.quality = quality
         self.searchIterations = searchIterations
+        self.inspection = NiuBLEJPEGInspector.inspect(jpegData,
+                                                      expectedWidth: width,
+                                                      expectedHeight: height)
+        self.retryNote = retryNote
     }
 
     public var byteCount: Int { jpegData.count }
@@ -2716,10 +3177,14 @@ public final class NiuBLEAuthorizedIntegration {
     public func sendImage(_ image: NiuBLEPreparedNavigationImage,
                           profile: NiuAdaptiveNavigationImageProfile,
                           acknowledgementTimeout: TimeInterval = 5,
+                          requireCompatibleHeader: Bool = false,
                           now: TimeInterval) throws {
         guard activeSender == nil else { throw NiuBLEIntegrationError.busy }
         guard image.isValid, image.width == profile.width, image.height == profile.height,
               image.byteCount <= profile.maximumFileBytes else {
+            throw NiuBLEIntegrationError.invalidImage
+        }
+        if requireCompatibleHeader, !image.inspection.isCompatible {
             throw NiuBLEIntegrationError.invalidImage
         }
         guard let transport = transportProvider() else {
@@ -3151,11 +3616,22 @@ public enum NiuAdaptiveNavigationImagePreparer {
         )
         switch result {
         case .encoded(let jpeg, let quality, let iterations):
-            return NiuBLEPreparedNavigationImage(jpegData: jpeg,
+            let retry = NiuAdaptiveNavigationJPEG.adoptNon420Retry(
+                initialData: jpeg,
+                initialQuality: quality,
+                initialIterations: iterations,
+                expectedWidth: profile.width,
+                expectedHeight: profile.height,
+                maximumBytes: profile.maximumFileBytes,
+                encoder: { retryQuality in
+                    NiuBLEProjectionImageRenderer.jpegData(from: rendered, quality: retryQuality)
+                })
+            return NiuBLEPreparedNavigationImage(jpegData: retry.jpegData,
                                                  width: profile.width,
                                                  height: profile.height,
-                                                 quality: quality,
-                                                 searchIterations: iterations)
+                                                 quality: retry.quality,
+                                                 searchIterations: retry.iterations,
+                                                 retryNote: retry.warning)
         case .failed(_, let lastBytes):
             throw NiuBLEImagePreparationError.tooLarge(lastBytes)
         }
