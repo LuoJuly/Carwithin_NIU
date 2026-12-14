@@ -274,6 +274,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var kqiAuthTimeout: Timer?
     private var instructionPending: ((NiuInstructionResult) -> Void)?
     private var instructionTimer: Timer?
+    private weak var liveCredentialButton: UIButton?
     private var navigationGeneration: UInt32 = 0
 
     /// RX observation window for 仪表通知配置测试. It never writes.
@@ -1222,6 +1223,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         credentialButton.addAction(UIAction { [weak self] _ in
             self?.presentKqiCredentialImport()
         }, for: .touchUpInside)
+        liveCredentialButton = credentialButton
 
         let hidStatusButton = UIButton(type: .system)
         styleLiveSessionButton(hidStatusButton, title: CWL("只读指令：获取 HID 状态"))
@@ -1281,6 +1283,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
+    private func updateCredentialButtonTitle() {
+        liveCredentialButton?.setTitle(
+            CWL("车辆凭据：\(NiuKqiCredentialVault.shared.describe())"),
+            for: .normal
+        )
+    }
+
     private func presentKqiCredentialImport() {        let alert = UIAlertController(
             title: CWL("车辆凭据"),
             message: CWL("仅用于你本人账号绑定的车辆。凭据只保存在本次运行内存，不写入日志。"),
@@ -1306,9 +1315,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     )
                     let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: serial)
                     NiuKqiCredentialVault.shared.store(credentials)
+                    self.updateCredentialButtonTitle()
                     self.setStatus(CWL("车辆凭据已载入：\(credentials.maskedMac)"))
                 } catch {
                     self.setStatus(CWL("车辆凭据获取失败：\(error.localizedDescription)"))
+                    let failure = UIAlertController(
+                        title: CWL("获取失败"),
+                        message: error.localizedDescription,
+                        preferredStyle: .alert
+                    )
+                    failure.addAction(UIAlertAction(title: CWL("好"), style: .default))
+                    self.present(failure, animated: true)
                 }
             }
         })
