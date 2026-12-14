@@ -8,7 +8,6 @@ import org.junit.Test
 class NiuInstrumentTest {
     private val standardModels = listOf(
         InstrumentModel.NIU_NXT_HYPER,
-        InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
     )
@@ -47,7 +46,9 @@ class NiuInstrumentTest {
     @Test
     fun bothPacketFormatsAreAvailableOnEveryLegacyStandardModel() {
         for (model in standardModels) {
-            val countdown = NiuSettings.defaultFor(model)
+            val countdown = NiuSettings.defaultFor(model).copy(
+                connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            )
             assertEquals(NiuPacketFormat.COUNTDOWN, countdown.packetFormat)
             assertEquals(60, countdown.fps)
             assertEquals(6_000_000, countdown.effectiveBitrate)
@@ -59,6 +60,33 @@ class NiuInstrumentTest {
             assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, timestamp.toStreamProfile(model).transport())
             assertTrue(timestamp.toStreamOptions().checksum())
         }
+    }
+
+    @Test
+    fun nxProDefaultsToP2pTimestampCountdownAndKeepsManualChoiceOutsideP2p() {
+        val p2p = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, p2p.connectionMode)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, p2p.packetFormat)
+        assertTrue(p2p.strictNavigation)
+        assertFalse(p2p.heartbeatEnabled)
+        assertTrue(p2p.p2pTransmitActive)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, p2p.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
+        assertTrue(p2p.toStreamOptions().checksum())
+        assertTrue(p2p.toStreamOptions().strictNavigation())
+        assertFalse(p2p.toStreamOptions().heartbeatEnabled())
+
+        val dashboard = p2p.copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            packetFormat = NiuPacketFormat.COUNTDOWN,
+            checksum = false,
+            strictNavigation = false,
+            heartbeatEnabled = true,
+        )
+        assertFalse(dashboard.p2pTransmitActive)
+        assertEquals(StreamProfile.Transport.NIU_TCP, dashboard.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
+        assertFalse(dashboard.toStreamOptions().checksum())
+        assertFalse(dashboard.toStreamOptions().strictNavigation())
+        assertTrue(dashboard.toStreamOptions().heartbeatEnabled())
     }
 
     @Test

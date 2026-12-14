@@ -111,6 +111,27 @@ class NiuDiagnosticFormatTest {
         assertTrue(summary.contains("超时 10 s"))
     }
 
+    @Test fun nxP2pSummaryUsesEffectiveValuesAndKeepsInboundDiagnostics() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(
+            packetFormat = NiuPacketFormat.COUNTDOWN,
+            checksum = false,
+            strictNavigation = false,
+            heartbeatEnabled = true,
+            heartbeatTimeoutSeconds = 30,
+            replyLogging = true,
+        )
+        val profile = settings.toStreamProfile(InstrumentModel.NIU_OS_FIVE)
+        val summary = requireNotNull(niuDiagnosticSettingsSummary(settings, profile))
+        assertTrue(summary.contains("时间戳＋倒计数"))
+        assertTrue(summary.contains("CRC16"))
+        assertTrue(summary.contains("严格确认"))
+        assertTrue(summary.contains("心跳关闭"))
+        assertTrue(summary.contains("超时 30 s"))
+        assertTrue(summary.contains("回包日志开"))
+        assertEquals(NiuPacketFormat.COUNTDOWN, settings.packetFormat)
+        assertFalse(settings.checksum)
+    }
+
     @Test fun timestampFormatReportsNoChecksumField() {
         val settings = NiuSettings(
             width = 800,

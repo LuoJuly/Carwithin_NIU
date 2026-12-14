@@ -87,8 +87,9 @@ internal fun NiuSettingsDialog(
         configuredIpOverride = configuredText.trim(),
     )
     val validation = sizeProblem ?: preview.validationMessage(model)
-    val timestampOffsetFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP
-    val timestampCountdownFormat = draft.packetFormat == NiuPacketFormat.TIMESTAMP_COUNTDOWN
+    val effectiveFormat = draft.effectivePacketFormat
+    val timestampOffsetFormat = effectiveFormat == NiuPacketFormat.TIMESTAMP
+    val timestampCountdownFormat = effectiveFormat == NiuPacketFormat.TIMESTAMP_COUNTDOWN
 
     fun usePreset(next: NiuSettings) {
         draft = next
@@ -131,6 +132,13 @@ internal fun NiuSettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (draft.p2pTransmitActive) {
+                    Text(
+                        "NX 风速 Pro 2026 的 Wi-Fi 直连固定使用时间戳＋倒计数、CRC16 和严格启动，并关闭周期心跳。入站超时检测与仪表回包日志仍可调整。手动选择会保留，切换连接方式后恢复。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Text(
                     "标准档使用 Android 官方分片；分片格式、校验方式与 H.264 等级均可独立选择。",
                     style = MaterialTheme.typography.bodySmall,
@@ -309,9 +317,9 @@ internal fun NiuSettingsDialog(
                 NiuSectionTitle("分片与刷新")
                 NiuDropdownRow(
                     label = "分片格式",
-                    value = draft.packetFormat.title,
+                    value = draft.effectivePacketFormat.title,
                     options = niuPacketFormats.map { it.title },
-                    enabled = !locked,
+                    enabled = !locked && !draft.p2pTransmitActive,
                     expanded = formatExpanded,
                     setExpanded = { formatExpanded = it },
                 ) { index ->
@@ -327,7 +335,7 @@ internal fun NiuSettingsDialog(
                     value = when {
                         timestampOffsetFormat -> "无校验字段"
                         timestampCountdownFormat -> "CRC16（固定）"
-                        draft.checksum -> "CRC16"
+                        draft.effectiveChecksum -> "CRC16"
                         else -> "00 00"
                     },
                     options = when {
@@ -335,7 +343,8 @@ internal fun NiuSettingsDialog(
                         timestampCountdownFormat -> listOf("CRC16（固定）")
                         else -> listOf("CRC16", "00 00（零校验）")
                     },
-                    enabled = !locked && draft.packetFormat == NiuPacketFormat.COUNTDOWN,
+                    enabled = !locked && !draft.p2pTransmitActive &&
+                        draft.effectivePacketFormat == NiuPacketFormat.COUNTDOWN,
                     expanded = checksumExpanded,
                     setExpanded = { checksumExpanded = it },
                 ) { index ->
@@ -391,8 +400,8 @@ internal fun NiuSettingsDialog(
                 NiuSwitchRow(
                     "导航启动确认（严格）",
                     "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
-                    checked = draft.strictNavigation,
-                    enabled = !locked,
+                    checked = draft.effectiveStrictNavigation,
+                    enabled = !locked && !draft.p2pTransmitActive,
                 ) {
                     draft = draft.copy(strictNavigation = it)
                     touched()
@@ -403,8 +412,8 @@ internal fun NiuSettingsDialog(
                 NiuSwitchRow(
                     "周期心跳",
                     "按间隔发送 05/09 心跳；旧档默认 2 秒，U3 参考默认 3 秒",
-                    checked = draft.heartbeatEnabled,
-                    enabled = !locked,
+                    checked = draft.effectiveHeartbeatEnabled,
+                    enabled = !locked && !draft.p2pTransmitActive,
                 ) {
                     draft = draft.copy(heartbeatEnabled = it)
                     touched()
@@ -413,7 +422,7 @@ internal fun NiuSettingsDialog(
                     label = "心跳发送间隔",
                     value = niuHeartbeatIntervalLabel(draft.heartbeatIntervalSeconds),
                     options = niuHeartbeatIntervals.map { niuHeartbeatIntervalLabel(it) },
-                    enabled = !locked && draft.heartbeatEnabled,
+                    enabled = !locked && draft.effectiveHeartbeatEnabled,
                     expanded = heartbeatExpanded,
                     setExpanded = { heartbeatExpanded = it },
                 ) { index ->
@@ -433,7 +442,7 @@ internal fun NiuSettingsDialog(
                     timeoutExpanded = false
                     touched()
                 }
-                Text("只以有效心跳或启动确认刷新存活时间；超时在后台读线程检查，不依赖视频帧。",
+                Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 NiuSwitchRow(
@@ -586,9 +595,10 @@ internal fun NiuSettingsDialog(
 
                 Text("传输：TCP 11119 · 4096 字节分片 · ${
                     when {
+                        draft.p2pTransmitActive -> "时间戳＋倒计数（CRC16 固定）"
                         timestampOffsetFormat -> "时间戳＋字节偏移（无校验字段）"
                         timestampCountdownFormat -> "时间戳＋倒计数（CRC16 固定）"
-                        draft.checksum -> "倒计数（CRC16）"
+                        draft.effectiveChecksum -> "倒计数（CRC16）"
                         else -> "倒计数（00 00）"
                     }
                 }",

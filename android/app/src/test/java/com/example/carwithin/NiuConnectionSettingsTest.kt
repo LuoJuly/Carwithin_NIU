@@ -9,15 +9,21 @@ import org.junit.Test
 class NiuConnectionSettingsTest {
     private val model = InstrumentModel.NIU_OS_FIVE
 
-    @Test fun defaultConnectionChoiceKeepsExistingDashboardRouteAndWheelOff() {
+    @Test fun nxDefaultConnectionIsP2pAndWheelOff() {
         val settings = NiuSettings.defaultFor(model)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals("", settings.targetOverride())
         assertEquals("", settings.hotspotIpOverride)
         assertEquals("", settings.configuredIpOverride)
         assertFalse(settings.wheelZoomEnabled)
         assertFalse(settings.wheelInvert)
         assertNull(settings.validationMessage(model))
+    }
+
+    @Test fun nonNxDefaultConnectionKeepsDashboardRoute() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertFalse(settings.nxPro2026)
     }
 
     @Test fun modeAndTargetsRoundTripIndependently() {
@@ -63,8 +69,28 @@ class NiuConnectionSettingsTest {
             NiuSettings.defaultFor(model),
             model,
         )
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, decoded.connectionMode)
         assertEquals("192.168.1.1", decoded.ipOverride)
+    }
+
+    @Test fun nxExplicitDashboardModeSurvivesRoundTrip() {
+        val settings = NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            checksum = false,
+            strictNavigation = false,
+            heartbeatEnabled = true,
+        )
+        val decoded = NiuSettingsCodec.decode(
+            NiuSettingsCodec.encode(settings),
+            NiuSettings.defaultFor(model),
+            model,
+        )
+        assertEquals(settings, decoded)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
+        assertFalse(decoded.p2pTransmitActive)
+        assertFalse(decoded.toStreamOptions().checksum())
+        assertFalse(decoded.toStreamOptions().strictNavigation())
+        assertTrue(decoded.toStreamOptions().heartbeatEnabled())
     }
 
     @Test fun invalidTargetsAreRejectedAndSanitizedPerMode() {

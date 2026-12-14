@@ -73,29 +73,35 @@ internal fun niuDiagnosticSettingsSummary(
     profile: StreamProfile?,
 ): String? {
     if (profile == null) return null
-    val format = when (settings.packetFormat) {
+    val formatCode = settings.effectivePacketFormat
+    val format = when (formatCode) {
         NiuPacketFormat.TIMESTAMP -> "时间戳分片"
         NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数"
         NiuPacketFormat.COUNTDOWN -> "倒计数"
     }
-    val checksum = when (settings.packetFormat) {
+    val checksum = when (formatCode) {
         NiuPacketFormat.TIMESTAMP -> "无校验字段"
         NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "CRC16"
-        NiuPacketFormat.COUNTDOWN -> if (settings.checksum) "CRC16" else "00 00"
+        NiuPacketFormat.COUNTDOWN -> if (settings.effectiveChecksum) "CRC16" else "00 00"
     }
     val fragment = if (settings.fragmentedWrite) {
         "逐片 ${settings.fragmentDelayMs} ms"
     } else {
         "单次写入"
     }
-    val session = if (settings.strictNavigation) "严格确认" else "旧版启动"
-    val heartbeat = if (settings.heartbeatEnabled) "心跳 ${settings.heartbeatIntervalSeconds} s" else "心跳关闭"
+    val session = if (settings.effectiveStrictNavigation) "严格确认" else "旧版启动"
+    val heartbeat = if (settings.effectiveHeartbeatEnabled) {
+        "心跳 ${settings.heartbeatIntervalSeconds} s"
+    } else {
+        "心跳关闭"
+    }
     val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
+    val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
     return "${profile.width()}×${profile.height()} · H.264 ${profile.fps()} FPS · " +
         "源 ${settings.resolvedSourceFps()} FPS · " +
         "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
         "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment · " +
-        "$session · $heartbeat · $timeout"
+        "$session · $heartbeat · $timeout · $replyLog"
 }
 
 /**

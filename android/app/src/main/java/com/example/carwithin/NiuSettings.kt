@@ -194,6 +194,8 @@ internal data class NiuSettings(
     val heartbeatTimeoutSeconds: Int = 0,
     val replyLogging: Boolean = false,
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
+    /** Model identity from [defaultFor], never persisted; dimensions never imply this policy. */
+    val nxPro2026: Boolean = false,
 ) {
     val dynamicFps: Boolean get() = fps == NIU_DYNAMIC_FPS
 
@@ -205,6 +207,23 @@ internal data class NiuSettings(
 
     /** Never zero: dynamic mode asks the CarLife source for its resolved 30/60 rate. */
     fun effectiveFps(): Int = if (dynamicFps) resolvedSourceFps() else fps
+
+    /**
+     * NX 风速 Pro 2026 over Wi-Fi Direct uses timestamp + countdown framing, CRC16, strict
+     * navigation and no outbound heartbeat. Other models and routes keep their saved choices.
+     */
+    val p2pTransmitActive: Boolean
+        get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
+
+    val effectivePacketFormat: NiuPacketFormat
+        get() = if (p2pTransmitActive) NiuPacketFormat.TIMESTAMP_COUNTDOWN else packetFormat
+
+    val effectiveChecksum: Boolean get() = if (p2pTransmitActive) true else checksum
+
+    val effectiveStrictNavigation: Boolean get() = if (p2pTransmitActive) true else strictNavigation
+
+    /** Only the outbound heartbeat stops; the inbound timeout still applies. */
+    val effectiveHeartbeatEnabled: Boolean get() = if (p2pTransmitActive) false else heartbeatEnabled
 
     val fpsLabel: String
         get() = when {
@@ -257,21 +276,22 @@ internal data class NiuSettings(
             configuredIpOverride != previous.configuredIpOverride
 
     fun detailSummary(model: InstrumentModel, sourceFps: Int): String {
-        val transport = when (packetFormat) {
+        val format = effectivePacketFormat
+        val transport = when (format) {
             NiuPacketFormat.TIMESTAMP -> "时间戳 TCP"
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数 TCP"
             NiuPacketFormat.COUNTDOWN -> "TCP"
         }
-        val checksumLabel = when (packetFormat) {
+        val checksumLabel = when (format) {
             NiuPacketFormat.TIMESTAMP -> "无校验字段"
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "CRC16（固定）"
-            NiuPacketFormat.COUNTDOWN -> if (checksum) "CRC16" else "00 00"
+            NiuPacketFormat.COUNTDOWN -> if (effectiveChecksum) "CRC16" else "00 00"
         }
         return "${shortSummary(model)} · 源 $sourceFps FPS · $transport 11119 · $checksumLabel · 4096 字节分片"
     }
 
     val packetFormatLabel: String
-        get() = when (packetFormat) {
+        get() = when (effectivePacketFormat) {
             NiuPacketFormat.TIMESTAMP -> "时间戳＋字节偏移"
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "时间戳＋倒计数"
             NiuPacketFormat.COUNTDOWN -> "倒计数（标准）"
@@ -335,16 +355,14 @@ internal data class NiuSettings(
             configuredIpOverride = next.configuredIpOverride.trim().let {
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
+            nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
         )
     }
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
-        // Wi-Fi Direct (P2P) 按 NX 风速 Pro 官方抓包适配：时间戳＋倒计数＋CRC16。
-        val format = if (connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P) {
-            NiuPacketFormat.TIMESTAMP_COUNTDOWN
-        } else {
-            packetFormat
-        }
+        // NX 风速 Pro 2026 over Wi-Fi Direct uses fixed framing; other models and routes keep
+        // their saved choice, including the U3 defaults.
+        val format = effectivePacketFormat
         val transport = when (format) {
             NiuPacketFormat.TIMESTAMP -> StreamProfile.Transport.NIU_NX2025_TCP
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP
@@ -358,15 +376,15 @@ internal data class NiuSettings(
 
     /** Positional record construction: core owns the NiuStreamOptions Java record. */
     fun toStreamOptions(resolvedSourceFps: Int = resolvedSourceFps()): NiuStreamOptions = NiuStreamOptions(
-        checksum,
+        effectiveChecksum,
         fragmentedWrite,
         fragmentDelayMs,
         autoRefreshMs,
         refreshAfterMotion,
         gopSeconds,
         spsLevel,
-        strictNavigation,
-        heartbeatEnabled,
+        effectiveStrictNavigation,
+        effectiveHeartbeatEnabled,
         heartbeatIntervalSeconds,
         heartbeatTimeoutSeconds,
         replyLogging,
@@ -378,7 +396,6 @@ internal data class NiuSettings(
         fun defaultFor(model: InstrumentModel): NiuSettings {
             val profile = requireNotNull(model.profile) { "小牛设置需要仪表预设" }
             val u3Reference = model in niuNewSessionModels
-            // NX 风速 Pro：官方抓包用时间戳＋倒计数＋CRC16、只发 05 07 启动包。
             val nxProReference = model == InstrumentModel.NIU_OS_FIVE
             return NiuSettings(
                 width = profile.width(),
@@ -400,12 +417,18 @@ internal data class NiuSettings(
                 } else {
                     NiuPacketFormat.COUNTDOWN
                 },
+                connectionMode = if (nxProReference) {
+                    NiuConnectionMode.WIFI_DIRECT_P2P
+                } else {
+                    NiuConnectionMode.DASHBOARD_WIFI
+                },
                 strictNavigation = u3Reference || nxProReference,
-                heartbeatEnabled = true,
+                heartbeatEnabled = !nxProReference,
                 heartbeatIntervalSeconds = if (u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (u3Reference) 10 else 0,
                 replyLogging = false,
                 sourceFrameRate = if (u3Reference) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
+                nxPro2026 = nxProReference,
             )
         }
 

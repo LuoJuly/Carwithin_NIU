@@ -19,7 +19,6 @@ class NiuSettingsTest {
     )
     private val legacyModels = listOf(
         InstrumentModel.NIU_NXT_HYPER,
-        InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
     )
@@ -32,7 +31,6 @@ class NiuSettingsTest {
     fun standardDefaultsAreSixMbpsSixtyFpsOneSecondCountdown() {
         val expected = mapOf(
             InstrumentModel.NIU_NXT_HYPER to (800 to 260),
-            InstrumentModel.NIU_OS_FIVE to (800 to 480),
             InstrumentModel.NIU_480 to (480 to 192),
             InstrumentModel.NIU_1024 to (1024 to 600),
         )
@@ -60,6 +58,37 @@ class NiuSettingsTest {
             assertFalse(settings.replyLogging)
             assertNull(settings.validationMessage(candidate))
         }
+    }
+
+    @Test
+    fun nxProDefaultsUseP2pStrictTimestampCountdownAndNoActiveHeartbeat() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
+        assertTrue(settings.nxPro2026)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
+        assertEquals(800, settings.width)
+        assertEquals(480, settings.height)
+        assertEquals(60, settings.fps)
+        assertEquals(6_000_000, settings.effectiveBitrate)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.packetFormat)
+        assertTrue(settings.strictNavigation)
+        assertFalse(settings.heartbeatEnabled)
+        assertEquals(2, settings.heartbeatIntervalSeconds)
+        assertEquals(0, settings.heartbeatTimeoutSeconds)
+        assertEquals(NiuSourceFrameRate.AUTO, settings.sourceFrameRate)
+        assertNull(settings.validationMessage(InstrumentModel.NIU_OS_FIVE))
+        assertTrue(settings.p2pTransmitActive)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
+        assertTrue(settings.effectiveChecksum)
+        assertTrue(settings.effectiveStrictNavigation)
+        assertFalse(settings.effectiveHeartbeatEnabled)
+        val profile = settings.toStreamProfile(InstrumentModel.NIU_OS_FIVE)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+        val options = settings.toStreamOptions()
+        assertTrue(options.checksum())
+        assertTrue(options.strictNavigation())
+        assertFalse(options.heartbeatEnabled())
+        assertEquals(2, options.heartbeatIntervalSeconds())
+        assertEquals(0, options.heartbeatTimeoutSeconds())
     }
 
     @Test
@@ -115,6 +144,7 @@ class NiuSettingsTest {
     @Test
     fun thirdFormatAlwaysMapsToTimestampCountdownTransport() {
         val settings = NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
             packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
             checksum = false,
         )
@@ -190,7 +220,7 @@ class NiuSettingsTest {
 
     @Test
     fun freshCustomSizeKeepsIndependentDefaults() {
-        val base = NiuSettings.defaultFor(model)
+        val base = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
         val custom = NiuSettings.customFor(model, 720, 432, base)
         assertEquals(NiuPresetKind.CUSTOM, custom.preset)
         assertEquals(720, custom.width)
@@ -198,13 +228,13 @@ class NiuSettingsTest {
         assertEquals(60, custom.fps)
         assertEquals(6_000_000, custom.effectiveBitrate)
         assertEquals(1, custom.gopSeconds)
-        assertEquals(NiuPacketFormat.COUNTDOWN, custom.packetFormat)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, custom.packetFormat)
         assertTrue(custom.checksum)
     }
 
     @Test
     fun everySendingControlCanChangeWithoutTouchingTheOthers() {
-        val base = NiuSettings.defaultFor(model)
+        val base = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
         val changed = base.copy(
             fps = 30,
             autoBitrate = true,
@@ -244,7 +274,11 @@ class NiuSettingsTest {
 
     @Test
     fun changingFormatPreservesChecksumAndMarginsAreNotPartOfSettings() {
-        val base = NiuSettings.defaultFor(model).copy(checksum = false, fragmentDelayMs = 3)
+        val base = NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            checksum = false,
+            fragmentDelayMs = 3,
+        )
         val timestamp = base.copy(packetFormat = NiuPacketFormat.TIMESTAMP)
         assertEquals(NiuPacketFormat.TIMESTAMP, timestamp.packetFormat)
         assertFalse(timestamp.checksum)
@@ -260,6 +294,7 @@ class NiuSettingsTest {
     @Test
     fun presetSelectionIsUnambiguousAndOnlyStandardResetClearsFormat() {
         val custom = NiuSettings.customFor(model, 640, 384, NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
             packetFormat = NiuPacketFormat.TIMESTAMP, checksum = false, spsLevel = 42,
         ))
         assertEquals(NiuPresetKind.CUSTOM, custom.preset)
@@ -274,7 +309,7 @@ class NiuSettingsTest {
         assertEquals(60, reset.fps)
         assertEquals(6_000_000, reset.effectiveBitrate)
         assertEquals(1, reset.gopSeconds)
-        assertEquals(NiuPacketFormat.COUNTDOWN, reset.packetFormat)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, reset.packetFormat)
         assertTrue(reset.checksum)
         assertEquals(0, reset.spsLevel)
     }
@@ -330,6 +365,7 @@ class NiuSettingsTest {
             refreshAfterMotion = false,
             checksum = false,
             ipOverride = "192.168.1.23",
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
             strictNavigation = true,
             heartbeatEnabled = false,
             heartbeatIntervalSeconds = 5,
@@ -339,6 +375,8 @@ class NiuSettingsTest {
         )
         val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), NiuSettings.defaultFor(model), model)
         assertEquals(settings, decoded)
+        assertTrue(decoded.nxPro2026)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
     }
 
     @Test
@@ -346,7 +384,8 @@ class NiuSettingsTest {
         val json = """
             {"preset":"CUSTOM","w":721,"h":432,"fps":999,"auto":false,"mbps":9,
              "quality":"UNKNOWN","gop":3,"frag":false,"delay":999,"refresh":123,
-             "motion":false,"checksum":false,"level":33,"format":"UNKNOWN","ip":"999.1.1.1"}
+             "motion":false,"checksum":false,"level":33,"format":"UNKNOWN","ip":"999.1.1.1",
+             "mode":"DASHBOARD_WIFI"}
         """.trimIndent()
         val decoded = NiuSettingsCodec.decode(json, NiuSettings.defaultFor(model), model)
         assertEquals(NiuPresetKind.STANDARD, decoded.preset)
@@ -362,10 +401,12 @@ class NiuSettingsTest {
         assertFalse(decoded.refreshAfterMotion)
         assertFalse(decoded.checksum)
         assertEquals(0, decoded.spsLevel)
-        assertEquals(NiuPacketFormat.COUNTDOWN, decoded.packetFormat)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, decoded.packetFormat)
         assertEquals("", decoded.ipOverride)
-        assertFalse(decoded.strictNavigation)
-        assertTrue(decoded.heartbeatEnabled)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
+        assertTrue(decoded.nxPro2026)
+        assertTrue(decoded.strictNavigation)
+        assertFalse(decoded.heartbeatEnabled)
         assertEquals(2, decoded.heartbeatIntervalSeconds)
         assertEquals(0, decoded.heartbeatTimeoutSeconds)
         assertFalse(decoded.replyLogging)
@@ -447,7 +488,10 @@ class NiuSettingsTest {
 
     @Test
     fun checksumChoiceIsIndependentAndDefaultsToCrc16() {
-        val base = NiuSettings.defaultFor(model)
+        val base = NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            packetFormat = NiuPacketFormat.COUNTDOWN,
+        )
         assertTrue(base.checksum)
         assertTrue(base.toStreamOptions().checksum())
         val zero = base.copy(checksum = false)
@@ -455,6 +499,143 @@ class NiuSettingsTest {
         assertFalse(zero.toStreamOptions().checksum())
         assertEquals(NiuPacketFormat.COUNTDOWN, zero.packetFormat)
         assertEquals(StreamProfile.Transport.NIU_TCP, zero.toStreamProfile(model).transport())
+    }
+
+    @Test
+    fun p2pOverridesStaleSavedChoicesWithoutOverwritingThemAndRestoresThemOnLeave() {
+        val stale = NiuSettings.defaultFor(model).copy(
+            connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P,
+            packetFormat = NiuPacketFormat.COUNTDOWN,
+            checksum = false,
+            strictNavigation = false,
+            heartbeatEnabled = true,
+            heartbeatIntervalSeconds = 5,
+            heartbeatTimeoutSeconds = 30,
+            replyLogging = true,
+            fragmentDelayMs = 12,
+            spsLevel = 31,
+        )
+        assertTrue(stale.nxPro2026)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, stale.connectionMode)
+        assertEquals(NiuPacketFormat.COUNTDOWN, stale.packetFormat)
+        assertFalse(stale.checksum)
+        assertFalse(stale.strictNavigation)
+        assertTrue(stale.heartbeatEnabled)
+        assertTrue(stale.p2pTransmitActive)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, stale.effectivePacketFormat)
+        assertTrue(stale.effectiveChecksum)
+        assertTrue(stale.effectiveStrictNavigation)
+        assertFalse(stale.effectiveHeartbeatEnabled)
+
+        val profile = stale.toStreamProfile(model)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+        val options = stale.toStreamOptions()
+        assertTrue(options.checksum())
+        assertTrue(options.strictNavigation())
+        assertFalse(options.heartbeatEnabled())
+        assertEquals(5, options.heartbeatIntervalSeconds())
+        assertEquals(30, options.heartbeatTimeoutSeconds())
+        assertTrue(options.replyLogging())
+        assertEquals(12, options.fragmentDelayMs())
+        assertEquals(31, options.spsLevel())
+        assertEquals("时间戳＋倒计数", stale.packetFormatLabel)
+        val summary = stale.detailSummary(model, stale.resolvedSourceFps())
+        assertTrue(summary.contains("时间戳＋倒计数 TCP"))
+        assertTrue(summary.contains("CRC16（固定）"))
+
+        val decoded = NiuSettingsCodec.decode(
+            NiuSettingsCodec.encode(stale),
+            NiuSettings.defaultFor(model),
+            model,
+        )
+        assertEquals(stale, decoded)
+        assertTrue(decoded.nxPro2026)
+        assertEquals(NiuPacketFormat.COUNTDOWN, decoded.packetFormat)
+        assertFalse(decoded.checksum)
+        assertFalse(decoded.strictNavigation)
+        assertTrue(decoded.heartbeatEnabled)
+
+        val back = decoded.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        assertFalse(back.p2pTransmitActive)
+        assertEquals(NiuPacketFormat.COUNTDOWN, back.effectivePacketFormat)
+        assertEquals(StreamProfile.Transport.NIU_TCP, back.toStreamProfile(model).transport())
+        val backOptions = back.toStreamOptions()
+        assertFalse(backOptions.checksum())
+        assertFalse(backOptions.strictNavigation())
+        assertTrue(backOptions.heartbeatEnabled())
+        assertEquals(5, backOptions.heartbeatIntervalSeconds())
+        assertEquals(30, backOptions.heartbeatTimeoutSeconds())
+        assertTrue(backOptions.replyLogging())
+        assertEquals("倒计数（标准）", back.packetFormatLabel)
+    }
+
+    @Test
+    fun sanitizedForUsesModelIdentityNotDimensions() {
+        val nx = NiuSettings.defaultFor(model).copy(nxPro2026 = false).sanitizedFor(model)
+        assertTrue(nx.nxPro2026)
+        val other = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).copy(
+            nxPro2026 = true,
+            preset = NiuPresetKind.CUSTOM,
+            width = 800,
+            height = 480,
+        ).sanitizedFor(InstrumentModel.NIU_NXT_HYPER)
+        assertFalse(other.nxPro2026)
+        assertEquals(800, other.width)
+        assertEquals(480, other.height)
+    }
+
+    @Test
+    fun sameSizeNonNxP2pKeepsSavedManualPolicy() {
+        val settings = NiuSettings.customFor(
+            InstrumentModel.NIU_NXT_HYPER,
+            800,
+            480,
+            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).copy(
+                connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P,
+                packetFormat = NiuPacketFormat.COUNTDOWN,
+                checksum = false,
+                strictNavigation = false,
+                heartbeatEnabled = true,
+            ),
+        )
+        assertFalse(settings.nxPro2026)
+        assertEquals(800, settings.width)
+        assertEquals(480, settings.height)
+        assertFalse(settings.p2pTransmitActive)
+        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
+        assertFalse(settings.effectiveChecksum)
+        assertFalse(settings.effectiveStrictNavigation)
+        assertTrue(settings.effectiveHeartbeatEnabled)
+        assertEquals(StreamProfile.Transport.NIU_TCP, settings.toStreamProfile(InstrumentModel.NIU_NXT_HYPER).transport())
+        val options = settings.toStreamOptions()
+        assertFalse(options.checksum())
+        assertFalse(options.strictNavigation())
+        assertTrue(options.heartbeatEnabled())
+    }
+
+    @Test
+    fun u3P2pRetainsItsOwnSessionControls() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
+            .copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
+        assertFalse(settings.nxPro2026)
+        assertFalse(settings.p2pTransmitActive)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
+        assertTrue(settings.effectiveChecksum)
+        assertTrue(settings.effectiveStrictNavigation)
+        assertTrue(settings.effectiveHeartbeatEnabled)
+        val options = settings.toStreamOptions()
+        assertTrue(options.checksum())
+        assertTrue(options.strictNavigation())
+        assertTrue(options.heartbeatEnabled())
+        assertEquals(3, options.heartbeatIntervalSeconds())
+        assertEquals(10, options.heartbeatTimeoutSeconds())
+    }
+
+    @Test
+    fun h264AvcLevelForNiuTracksEightHundredByFourEightyFrameRate() {
+        assertEquals(30, StreamProfile.avcLevelForNiu(800, 480, 27))
+        assertEquals(31, StreamProfile.avcLevelForNiu(800, 480, 30))
+        assertEquals(31, StreamProfile.avcLevelForNiu(800, 480, 60))
     }
 
     @Test
@@ -494,7 +675,10 @@ class NiuSettingsTest {
     fun modelsWithTimestampFormatStillResolveTheSameDimensions() {
         for (candidate in models) {
             val settings = NiuSettings.defaultFor(candidate)
-            val timestamp = settings.copy(packetFormat = NiuPacketFormat.TIMESTAMP)
+            val timestamp = settings.copy(
+                connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+                packetFormat = NiuPacketFormat.TIMESTAMP,
+            )
             assertEquals(settings.width, timestamp.toStreamProfile(candidate).width())
             assertEquals(settings.height, timestamp.toStreamProfile(candidate).height())
             assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, timestamp.toStreamProfile(candidate).transport())
