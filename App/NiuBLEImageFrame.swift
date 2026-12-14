@@ -291,7 +291,10 @@ internal enum NiuBLEImageFrame {
         if subtype == 0x04 {
             return .chunk(index: echoed, field: Data(bytes[5..<19]))
         }
-        guard bytes[5] == 0x00 else { return nil }
+        // Legacy command-05 acknowledgement: all 14 bytes after the echoed
+        // index must be zero (zero status/count/padding); any nonzero byte means
+        // this is not a clean retransmit confirmation.
+        guard bytes[5..<19].allSatisfy({ $0 == 0x00 }) else { return nil }
         return .retransmit(index: echoed)
     }
 

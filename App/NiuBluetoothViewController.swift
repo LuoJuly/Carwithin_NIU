@@ -37,6 +37,17 @@ protocol NiuBLEAuthorizedNavigationAckSource: AnyObject {
                                         sessionToken: UInt32) -> NiuBLEProjectionAcknowledgement?
 }
 
+/// Optional, opt-in legacy v10/v20 selective-retransmit capability. A provider
+/// opts in only when it can verify a 20-byte command-05 acknowledgement with the
+/// matching echo and all 14 trailing bytes zero. This is distinct from the
+/// normal command-04 group acknowledgement and never falls back to it.
+protocol NiuBLEAuthorizedNavigationRetransmitAckSource: AnyObject {
+    func parseNavigationRetransmitAcknowledgement(
+        _ data: Data,
+        sessionToken: UInt32
+    ) -> NiuBLEProjectionChunkAcknowledgement?
+}
+
 /// Optional, opt-in navigation-field capability. The provider owns the family,
 /// the compact/full capability and the only authorized field encoder. The app
 /// supplies validated semantic fields and never builds raw commands.
@@ -67,7 +78,8 @@ private enum NiuBLECoreBluetoothNavigationChannelError: Error, Equatable {
 /// `.withoutResponse` when the characteristic supports it; control frames, the
 /// final chunk and retransmissions stay acknowledged. A stalled unacknowledged
 /// write waits for `peripheralIsReady(toSendWriteWithoutResponse:)`.
-private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNavigationChannel {
+private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNavigationChannel,
+                                                            NiuBLEProjectionSelectiveRetransmitChannel {
     let peripheral: CBPeripheral
     let characteristic: CBCharacteristic
     let provider: NiuBLEAuthorizedNavigationProvider
@@ -133,6 +145,53 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
             throw NiuBLECoreBluetoothNavigationChannelError.notReady
         }
         return try provider.encodeNavigationMessage(message)
+    }
+
+    var supportsSelectiveRetransmit: Bool {
+        guard isReady else { return false }
+        let version = provider.protocolVersion
+        return (version == 10 || version == 20)
+            && provider is NiuBLEAuthorizedNavigationAckSource
+            && provider is NiuBLEAuthorizedNavigationRetransmitAckSource
+    }
+
+    /// Builds command 05 only after proving the provider's normal legacy chunk
+    /// output matches the validated 04 framing for this exact index/payload.
+    /// The returned frame is the NiuBLEImageFrame legacy retransmit frame; there
+    /// is no silent fallback to command 04.
+    func encodeSelectiveRetransmitChunk(index: UInt16, payload: Data) throws -> Data {
+        guard supportsSelectiveRetransmit else {
+            throw NiuBLECoreBluetoothNavigationChannelError.invalidFrame
+        }
+        do {
+            let normal = try provider.encodeNavigationMessage(
+                .dataChunk(index: index, payload: payload)
+            )
+            guard let expectedNormal = NiuBLEImageFrame.chunk(
+                    version: provider.protocolVersion,
+                    target: 0,
+                    index: Int(index),
+                    retransmit: false,
+                    payload: payload
+                ),
+                normal == expectedNormal,
+                let retransmit = NiuBLEImageFrame.chunk(
+                    version: provider.protocolVersion,
+                    target: 0,
+                    index: Int(index),
+                    retransmit: true,
+                    payload: payload
+                ),
+                retransmit.count == normal.count,
+                retransmit.first == 0x05 else {
+                throw NiuBLECoreBluetoothNavigationChannelError.invalidFrame
+            }
+            return retransmit
+        } catch let error as NiuBLECoreBluetoothNavigationChannelError {
+            throw error
+        } catch {
+            throw NiuBLECoreBluetoothNavigationChannelError.invalidFrame
+        }
     }
 
     func writeNavigationFrame(_ frame: Data,
@@ -3459,12 +3518,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                from provider: NiuBLEAuthorizedNavigationProvider) {
         guard authorizedIntegration.isTransferActive,
               let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource,
-              let transport = navigationTransport,
-              let acknowledgement = ackSource.parseNavigationAcknowledgement(
+              let transport = navigationTransport else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let retransmitSource = provider as? NiuBLEAuthorizedNavigationRetransmitAckSource,
+           let chunkAcknowledgement = retransmitSource.parseNavigationRetransmitAcknowledgement(
+                data, sessionToken: transport.sessionToken) {
+            do {
+                try authorizedIntegration.receiveChunkAcknowledgement(chunkAcknowledgement,
+                                                                      now: now)
+            } catch {
+                // The integration fails closed; the outcome is reported below.
+            }
+            if !authorizedIntegration.isTransferActive {
+                finishImageTransfer()
+            }
+            return
+        }
+        guard let acknowledgement = ackSource.parseNavigationAcknowledgement(
                 data, sessionToken: transport.sessionToken) else { return }
         do {
-            try authorizedIntegration.receive(acknowledgement,
-                                              now: ProcessInfo.processInfo.systemUptime)
+            try authorizedIntegration.receive(acknowledgement, now: now)
             appendDiagnosticLog(.acknowledgement(group: Int(acknowledgement.confirmedThroughIndex),
                                                  missing: acknowledgement.missingIndices.count))
         } catch {
@@ -3937,17 +4010,41 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                from provider: NiuBLEAuthorizedNavigationProvider) {
         guard let sender = sampleWriteSender,
               let transport = navigationTransport,
-              let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource,
-              let acknowledgement = ackSource.parseNavigationAcknowledgement(
-                  data,
-                  sessionToken: transport.sessionToken),
+              let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource else {
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let retransmitSource = provider as? NiuBLEAuthorizedNavigationRetransmitAckSource,
+           let chunkAcknowledgement = retransmitSource.parseNavigationRetransmitAcknowledgement(
+                data, sessionToken: transport.sessionToken) {
+            guard NiuBLEProjectionAckGate.accepts(
+                chunkAcknowledgement,
+                sessionToken: transport.sessionToken,
+                chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0) else {
+                return
+            }
+            do {
+                try sender.receiveChunkAcknowledgement(chunkAcknowledgement, now: now)
+            } catch {
+                // The sender already fails closed; the outcome is published below.
+            }
+            if sender.isActive {
+                publishSampleWriteProgress(sender)
+            } else {
+                publishSampleWriteOutcome(sender)
+            }
+            return
+        }
+        guard let acknowledgement = ackSource.parseNavigationAcknowledgement(
+                data,
+                sessionToken: transport.sessionToken),
               NiuBLEProjectionAckGate.accepts(acknowledgement,
                                               sessionToken: transport.sessionToken,
                                               chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0) else {
             return
         }
         do {
-            try sender.receive(acknowledgement, now: ProcessInfo.processInfo.systemUptime)
+            try sender.receive(acknowledgement, now: now)
             appendDiagnosticLog(.acknowledgement(group: Int(acknowledgement.confirmedThroughIndex),
                                                  missing: acknowledgement.missingIndices.count))
         } catch {

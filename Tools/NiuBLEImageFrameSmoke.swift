@@ -130,33 +130,71 @@ struct NiuBLEImageFrameSmoke {
             field: field,
             label: "v20 normal chunk reply"
         )
+        let resendField = bytes("00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+        let resend = legacyReply(header: 0x05, index: 23, field: resendField)
+        expectEqual(
+            resend,
+            bytes("05 00 00 00 17 00 00 00 00 00 00 00 00 00 00 00 00 00 00 1C"),
+            "legacy resend reply bytes"
+        )
         expectRetransmit(
             NiuBLEImageFrame.reply(version: 10, target: 0x12,
-                                   frame: legacyReply(header: 0x05, index: 23,
-                                                      field: bytes("00 02 00 00 00 17 00 00 00 00 00 00 00 00")),
+                                   frame: resend,
                                    expectedSubtype: 0x05, expectedIndex: 23),
             index: 23,
             label: "v10 resend reply"
         )
+        expectRetransmit(
+            NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                   frame: resend,
+                                   expectedSubtype: 0x05, expectedIndex: 23),
+            index: 23,
+            label: "v20 resend reply"
+        )
         expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
                                         frame: legacyReply(header: 0x05, index: 23,
-                                                           field: bytes("01 02 00 00 00 17 00 00 00 00 00 00 00 00")),
+                                                           field: bytes("01 00 00 00 00 00 00 00 00 00 00 00 00 00")),
                                         expectedSubtype: 0x05, expectedIndex: 23),
                   "legacy resend nonzero status")
         expectNil(NiuBLEImageFrame.reply(version: 10, target: 0x12,
                                         frame: legacyReply(header: 0x05, index: 23,
-                                                           field: bytes("FF 02 00 00 00 17 00 00 00 00 00 00 00 00")),
+                                                           field: bytes("FF 00 00 00 00 00 00 00 00 00 00 00 00 00")),
                                         expectedSubtype: 0x05, expectedIndex: 23),
                   "legacy resend error status")
-        let wrongIndex = legacyReply(header: 0x05, index: 22,
-                                     field: bytes("00 02 00 00 00 17 00 00 00 00 00 00 00 00"))
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                        frame: legacyReply(header: 0x05, index: 23,
+                                                           field: bytes("00 01 00 00 00 00 00 00 00 00 00 00 00 00")),
+                                        expectedSubtype: 0x05, expectedIndex: 23),
+                  "legacy resend nonzero count")
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                        frame: legacyReply(header: 0x05, index: 23,
+                                                           field: bytes("00 00 00 00 00 00 00 17 00 00 00 00 00 00")),
+                                        expectedSubtype: 0x05, expectedIndex: 23),
+                  "legacy resend nonzero padding byte")
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                        frame: legacyReply(header: 0x05, index: 23,
+                                                           field: bytes("00 00 00 00 00 00 00 00 00 00 00 00 00 01")),
+                                        expectedSubtype: 0x05, expectedIndex: 23),
+                  "legacy resend nonzero final byte")
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                        frame: mutated(resend, at: 19, to: 0x00),
+                                        expectedSubtype: 0x05, expectedIndex: 23),
+                  "legacy resend bad checksum")
+        let wrongIndex = legacyReply(header: 0x05, index: 22, field: resendField)
         expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12, frame: wrongIndex,
                                         expectedSubtype: 0x05, expectedIndex: 23),
                   "legacy resend unexpected index")
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12, frame: resend,
+                                        expectedSubtype: 0x04, expectedIndex: 23),
+                  "legacy 05 reply is never accepted as normal 04 reply")
         expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
                                         frame: Data([UInt8](wrongIndex).dropLast()),
                                         expectedSubtype: 0x05, expectedIndex: 23),
                   "legacy resend truncated")
+        expectNil(NiuBLEImageFrame.reply(version: 20, target: 0x12,
+                                        frame: resend + Data([0x00]),
+                                        expectedSubtype: 0x05, expectedIndex: 23),
+                  "legacy resend oversized")
     }
 
     private static func legacyControls() {

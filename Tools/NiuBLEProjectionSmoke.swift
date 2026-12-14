@@ -153,7 +153,8 @@ private final class MockNavigationChannel: NiuBLEProjectionNavigationChannel {
     }
 }
 
-private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
+private final class MockMixedChannel: NiuBLEProjectionNavigationChannel,
+                                      NiuBLEProjectionSelectiveRetransmitChannel {
     var connectionGeneration: UInt32 = 0x200
     var isReady = true
     var protocolVersion = 20
@@ -161,6 +162,7 @@ private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
     var maximumWriteLength = 509
     var supportsWriteWithoutResponse = true
     var maximumWriteLengthWithoutResponse = 509
+    var supportsSelectiveRetransmit = false
     var autoComplete = true
     var completeWithFailure = false
     var encode: (NiuBLEProjectionMessage) -> Data = { message in
@@ -171,14 +173,41 @@ private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
             return Data(repeating: 0xA5, count: 8)
         }
     }
+    var selectiveEncodeOverride: ((UInt16, Data) throws -> Data)?
 
     private(set) var writes: [(bytes: Int, mode: NiuBLEProjectionWriteMode)] = []
+    private(set) var writtenFrames: [Data] = []
     private(set) var encodedMessages: [NiuBLEProjectionMessage] = []
+    private(set) var selectiveChunks: [(index: UInt16, payload: Data)] = []
     private(set) var completions: [(Result<Void, Error>) -> Void] = []
 
     func encodeNavigationFrame(_ message: NiuBLEProjectionMessage) throws -> Data {
         encodedMessages.append(message)
         return encode(message)
+    }
+
+    func encodeSelectiveRetransmitChunk(index: UInt16, payload: Data) throws -> Data {
+        selectiveChunks.append((index: index, payload: payload))
+        if let selectiveEncodeOverride {
+            return try selectiveEncodeOverride(index, payload)
+        }
+        var frame = Data(capacity: payload.count + 8)
+        frame.append(0x05)
+        let indexValue = UInt32(index)
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 24))
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 16))
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 8))
+        frame.append(UInt8(truncatingIfNeeded: indexValue))
+        let size = UInt16(payload.count)
+        frame.append(UInt8(truncatingIfNeeded: size >> 8))
+        frame.append(UInt8(truncatingIfNeeded: size))
+        frame.append(payload)
+        var sum = 0
+        for byte in frame {
+            sum = (sum + Int(byte)) & 0xFF
+        }
+        frame.append(UInt8(sum))
+        return frame
     }
 
     func writeNavigationFrame(_ frame: Data,
@@ -190,6 +219,7 @@ private final class MockMixedChannel: NiuBLEProjectionNavigationChannel {
                               mode: NiuBLEProjectionWriteMode,
                               completion: @escaping (Result<Void, Error>) -> Void) {
         writes.append((bytes: frame.count, mode: mode))
+        writtenFrames.append(frame)
         if autoComplete {
             completion(completeWithFailure ? .failure(MockPeerFailure()) : .success(()))
         } else {
@@ -3935,6 +3965,434 @@ struct NiuBLEProjectionSmoke {
         check(mixedStaleSender.state != .completed,
               "a stale session ACK cannot complete the transfer")
 
+        // MARK: Legacy mixed selective loss recovery (command 05 per missing index)
+
+        check(!mixedTransport.supportsSelectiveRetransmit,
+              "existing non-opt-in mixed transport keeps the legacy behavior")
+
+        let selectivePayload = syntheticPayload(count: 6468)
+        let selectiveChunk4 = selectivePayload.subdata(in: 4 * 501..<5 * 501)
+        let selectiveChunk8 = selectivePayload.subdata(in: 8 * 501..<9 * 501)
+        let selectiveChannel = MockMixedChannel()
+        selectiveChannel.supportsSelectiveRetransmit = true
+        var selectiveNow: TimeInterval = 0
+        let selectiveTransport = NiuBLEProjectionNavigationTransport(channel: selectiveChannel,
+                                                                     timeout: 2,
+                                                                     now: { selectiveNow })
+        check(selectiveTransport.supportsSelectiveRetransmit,
+              "opt-in legacy mixed transport advertises selective retransmit")
+        let selectiveSender = try! NiuBLEProjectionSender(
+            transport: selectiveTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! selectiveSender.begin(fileData: selectivePayload,
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 0)
+        check(selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 0),
+              "selective setup starts with the normal 04 tail group")
+        check(selectiveChannel.writes.count == 15,
+              "selective setup keeps the normal start, metadata and 13 data writes")
+        let selectiveWritesBefore = selectiveChannel.writes.count
+        try! selectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                                 index: 4),
+            now: 0.01
+        )
+        check(selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 0)
+                && selectiveChannel.writes.count == selectiveWritesBefore,
+              "a 05 acknowledgement outside a retry window is ignored")
+        try! selectiveSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4, 8]),
+            now: 0.05
+        )
+        check(selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1),
+              "original group tail is kept while selective retries run")
+        check(selectiveChannel.selectiveChunks.count == 1
+                && selectiveChannel.selectiveChunks[0].index == 4
+                && selectiveChannel.selectiveChunks[0].payload == selectiveChunk4,
+              "only the first missing original chunk is sent")
+        check(selectiveChannel.writes.count == selectiveWritesBefore + 1
+                && selectiveChannel.writes.last?.mode == .acknowledged,
+              "the first selective chunk is one acknowledged write")
+        let expectedChunk4Frame = legacyChunkFrame(command: 0x05, index: 4, payload: selectiveChunk4)
+        check(selectiveChannel.writtenFrames.last == expectedChunk4Frame
+                && expectedChunk4Frame.first == 0x05,
+              "the first retransmit uses exact legacy command 05 framing")
+        check(selectiveSender.confirmedThroughIndex == nil,
+              "a missing reply keeps the original group unconfirmed")
+        try! selectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                                 index: 8),
+            now: 0.06
+        )
+        check(selectiveChannel.selectiveChunks.count == 1
+                && selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1),
+              "a wrong 05 index cannot advance to the next missing chunk")
+        try! selectiveSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                            confirmedThroughIndex: 12),
+            now: 0.07
+        )
+        check(selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1)
+                && selectiveSender.confirmedThroughIndex == nil
+                && selectiveChannel.selectiveChunks.count == 1,
+              "a stale 04 reply is ignored during selective retry")
+        try! selectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                                 index: 4),
+            now: 0.08
+        )
+        check(selectiveChannel.selectiveChunks.count == 2
+                && selectiveChannel.selectiveChunks[1].index == 8
+                && selectiveChannel.selectiveChunks[1].payload == selectiveChunk8,
+              "the second listed missing chunk is sent only after the first 05 reply")
+        check(selectiveChannel.writes.count == selectiveWritesBefore + 2
+                && selectiveChannel.writes.last?.mode == .acknowledged,
+              "the second selective chunk is one acknowledged write")
+        let expectedChunk8Frame = legacyChunkFrame(command: 0x05, index: 8, payload: selectiveChunk8)
+        check(selectiveChannel.writtenFrames.last == expectedChunk8Frame,
+              "the second retransmit uses exact legacy command 05 framing")
+        check(selectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1)
+                && selectiveSender.confirmedThroughIndex == nil,
+              "the original group stays unconfirmed until every missing index confirms")
+        try! selectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                                 index: 8),
+            now: 0.09
+        )
+        check(selectiveSender.state == .completed
+                && selectiveSender.confirmedThroughIndex == 12,
+              "the original group completes after all requested 05 confirmations")
+        check(selectiveChannel.writes.count == selectiveWritesBefore + 2,
+              "selective retries add no extra tail transmission or final 04")
+        check(selectiveChannel.selectiveChunks.map { $0.index } == [4, 8],
+              "missing indices are processed in their original listed order")
+        check(Array(selectiveChannel.writtenFrames.suffix(2))
+                == [expectedChunk4Frame, expectedChunk8Frame],
+              "only the two command-05 retransmits were appended after the original tail")
+        try! selectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: selectiveTransport.sessionToken,
+                                                 index: 4),
+            now: 0.10
+        )
+        check(selectiveSender.state == .completed,
+              "a late 05 confirmation cannot change a completed transfer")
+
+        // A non-final original group advances only after the selective example
+        // confirms, using the original groupEnd and then the normal next group.
+        let multiGroupChannel = MockMixedChannel()
+        multiGroupChannel.supportsSelectiveRetransmit = true
+        let multiGroupTransport = NiuBLEProjectionNavigationTransport(channel: multiGroupChannel,
+                                                                      timeout: 2)
+        let multiGroupSender = try! NiuBLEProjectionSender(
+            transport: multiGroupTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 3,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! multiGroupSender.begin(fileData: syntheticPayload(count: 3000),
+                                    width: 345,
+                                    height: 255,
+                                    speedKmh: nil,
+                                    now: 0)
+        let multiGroupWritesBefore = multiGroupChannel.writes.count
+        try! multiGroupSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: multiGroupTransport.sessionToken,
+                                            confirmedThroughIndex: 2,
+                                            missingIndices: [1]),
+            now: 0.05
+        )
+        check(multiGroupChannel.selectiveChunks.count == 1
+                && multiGroupChannel.selectiveChunks[0].index == 1
+                && multiGroupSender.state == .awaitingAcknowledgement(expectedIndex: 2,
+                                                                      attempt: 1),
+              "first non-final group keeps its original tail while retrying")
+        try! multiGroupSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: multiGroupTransport.sessionToken,
+                                                 index: 1),
+            now: 0.06
+        )
+        check(multiGroupSender.confirmedThroughIndex == 2
+                && multiGroupSender.state == .awaitingAcknowledgement(expectedIndex: 5,
+                                                                      attempt: 0),
+              "confirmed selective retry completes the original group and starts the next")
+        check(multiGroupChannel.writes.count == multiGroupWritesBefore + 1 + 3,
+              "only the retry plus the next normal group are written")
+        check(!multiGroupChannel.encodedMessages.contains { message in
+            if case .confirmRequest = message { return true }
+            return false
+        }, "selective retry keeps the mixed no-synthetic-confirm flow")
+
+        // Early valid 05 reply during the in-flight link write is buffered until
+        // that write completes; link completion alone never progresses.
+        let earlySelectiveChannel = MockMixedChannel()
+        earlySelectiveChannel.supportsSelectiveRetransmit = true
+        var earlySelectiveNow: TimeInterval = 0
+        let earlySelectiveTransport = NiuBLEProjectionNavigationTransport(
+            channel: earlySelectiveChannel,
+            timeout: 2,
+            now: { earlySelectiveNow }
+        )
+        let earlySelectiveSender = try! NiuBLEProjectionSender(
+            transport: earlySelectiveTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! earlySelectiveSender.begin(fileData: selectivePayload,
+                                        width: 345,
+                                        height: 255,
+                                        speedKmh: nil,
+                                        now: 0)
+        earlySelectiveChannel.autoComplete = false
+        try! earlySelectiveSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: earlySelectiveTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4, 8]),
+            now: 0.10
+        )
+        check(earlySelectiveChannel.selectiveChunks.count == 1
+                && earlySelectiveChannel.completions.count == 1,
+              "command 05 waits for its acknowledged link write completion")
+        try! earlySelectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: earlySelectiveTransport.sessionToken,
+                                                 index: 4),
+            now: 0.11
+        )
+        check(earlySelectiveChannel.selectiveChunks.count == 1
+                && earlySelectiveSender.confirmedThroughIndex == nil
+                && earlySelectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12,
+                                                                          attempt: 1),
+              "an early 05 reply is buffered while its link write is in flight")
+        earlySelectiveNow = 0.12
+        earlySelectiveChannel.finishNext(.success(()))
+        check(earlySelectiveChannel.selectiveChunks.count == 2
+                && earlySelectiveChannel.selectiveChunks[1].index == 8,
+              "the buffered 05 reply advances only after link write completion")
+        check(earlySelectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1)
+                && earlySelectiveSender.confirmedThroughIndex == nil,
+              "link completion never completes the original group early")
+        check(earlySelectiveChannel.completions.count == 1,
+              "the next command 05 also waits for its own link completion")
+        earlySelectiveNow = 0.13
+        earlySelectiveChannel.finishNext(.success(()))
+        check(earlySelectiveSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1),
+              "link completion alone does not substitute for the 05 business reply")
+        try! earlySelectiveSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: earlySelectiveTransport.sessionToken,
+                                                 index: 8),
+            now: 0.14
+        )
+        check(earlySelectiveSender.state == .completed
+                && earlySelectiveSender.confirmedThroughIndex == 12,
+              "buffered early 05 and final 05 both confirm separately")
+
+        // A channel that tries to return command 04 for a retry fails closed and
+        // never writes that frame.
+        let badSelectiveChannel = MockMixedChannel()
+        badSelectiveChannel.supportsSelectiveRetransmit = true
+        badSelectiveChannel.selectiveEncodeOverride = { index, payload in
+            legacyChunkFrame(command: 0x04, index: index, payload: payload)
+        }
+        let badSelectiveTransport = NiuBLEProjectionNavigationTransport(channel: badSelectiveChannel,
+                                                                        timeout: 2)
+        let badSelectiveSender = try! NiuBLEProjectionSender(
+            transport: badSelectiveTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! badSelectiveSender.begin(fileData: selectivePayload,
+                                      width: 345,
+                                      height: 255,
+                                      speedKmh: nil,
+                                      now: 0)
+        let badSelectiveWritesBefore = badSelectiveChannel.writes.count
+        do {
+            try badSelectiveSender.receive(
+                NiuBLEProjectionAcknowledgement(sessionToken: badSelectiveTransport.sessionToken,
+                                                confirmedThroughIndex: 12,
+                                                missingIndices: [4]),
+                now: 0.05
+            )
+            check(false, "a 04 frame returned for selective retry is rejected")
+        } catch {
+            check(badSelectiveSender.state == .failed(.transportFailure),
+                  "a 04 frame returned for selective retry fails closed")
+        }
+        check(badSelectiveChannel.writes.count == badSelectiveWritesBefore
+                && badSelectiveChannel.selectiveChunks.count == 1,
+              "no command 04 is silently written as a selective retry")
+
+        // Bounded timeout while the acknowledged 05 write never completes.
+        let writeWaitChannel = MockMixedChannel()
+        writeWaitChannel.supportsSelectiveRetransmit = true
+        var writeWaitNow: TimeInterval = 0
+        let writeWaitTransport = NiuBLEProjectionNavigationTransport(channel: writeWaitChannel,
+                                                                     timeout: 2,
+                                                                     now: { writeWaitNow })
+        let writeWaitSender = try! NiuBLEProjectionSender(
+            transport: writeWaitTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! writeWaitSender.begin(fileData: selectivePayload,
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 0)
+        writeWaitChannel.autoComplete = false
+        try! writeWaitSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: writeWaitTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4]),
+            now: 0.10
+        )
+        _ = writeWaitSender.tick(now: 0.15)
+        check(writeWaitSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1),
+              "selective retry waits inside the bounded write window")
+        writeWaitNow = 0.35
+        _ = writeWaitSender.tick(now: 0.35)
+        if case .failed(.acknowledgementTimeout) = writeWaitSender.state {
+            check(writeWaitChannel.selectiveChunks.count == 1,
+                  "write-completion timeout does not send another chunk")
+        } else {
+            check(false, "missing 05 link completion must time out")
+        }
+
+        // Bounded timeout after the write completed but the business 05 reply
+        // never arrives.
+        let replyWaitChannel = MockMixedChannel()
+        replyWaitChannel.supportsSelectiveRetransmit = true
+        var replyWaitNow: TimeInterval = 0
+        let replyWaitTransport = NiuBLEProjectionNavigationTransport(channel: replyWaitChannel,
+                                                                     timeout: 2,
+                                                                     now: { replyWaitNow })
+        let replyWaitSender = try! NiuBLEProjectionSender(
+            transport: replyWaitTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! replyWaitSender.begin(fileData: selectivePayload,
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 0)
+        try! replyWaitSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: replyWaitTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4]),
+            now: 0.10
+        )
+        _ = replyWaitSender.tick(now: 0.15)
+        check(replyWaitSender.state == .awaitingAcknowledgement(expectedIndex: 12, attempt: 1),
+              "write completion alone does not confirm a selective retry")
+        replyWaitNow = 0.35
+        _ = replyWaitSender.tick(now: 0.35)
+        if case .failed(.acknowledgementTimeout) = replyWaitSender.state {
+            check(replyWaitChannel.selectiveChunks.count == 1,
+                  "missing 05 business reply times out without sending next chunk")
+        } else {
+            check(false, "missing 05 business reply must time out")
+        }
+
+        // Cancellation/invalidation during selective retry fails closed.
+        let cancelSelectiveChannel = MockMixedChannel()
+        cancelSelectiveChannel.supportsSelectiveRetransmit = true
+        let cancelSelectiveTransport = NiuBLEProjectionNavigationTransport(
+            channel: cancelSelectiveChannel,
+            timeout: 2
+        )
+        let cancelSelectiveSender = try! NiuBLEProjectionSender(
+            transport: cancelSelectiveTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! cancelSelectiveSender.begin(fileData: selectivePayload,
+                                         width: 345,
+                                         height: 255,
+                                         speedKmh: nil,
+                                         now: 0)
+        cancelSelectiveChannel.autoComplete = false
+        try! cancelSelectiveSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: cancelSelectiveTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4, 8]),
+            now: 0.10
+        )
+        cancelSelectiveTransport.invalidate()
+        _ = cancelSelectiveSender.tick(now: 0.20)
+        check(cancelSelectiveSender.state == .failed(.disconnected)
+                && cancelSelectiveChannel.selectiveChunks.count == 1,
+              "cancellation during selective retry cannot complete or send the next chunk")
+
+        // Stale session token on a 05 confirmation fails closed.
+        let staleSelectiveChannel = MockMixedChannel()
+        staleSelectiveChannel.supportsSelectiveRetransmit = true
+        let staleSelectiveTransport = NiuBLEProjectionNavigationTransport(
+            channel: staleSelectiveChannel,
+            timeout: 2
+        )
+        let staleSelectiveSender = try! NiuBLEProjectionSender(
+            transport: staleSelectiveTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2)
+        )
+        try! staleSelectiveSender.begin(fileData: selectivePayload,
+                                        width: 345,
+                                        height: 255,
+                                        speedKmh: nil,
+                                        now: 0)
+        try! staleSelectiveSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: staleSelectiveTransport.sessionToken,
+                                            confirmedThroughIndex: 12,
+                                            missingIndices: [4]),
+            now: 0.05
+        )
+        do {
+            try staleSelectiveSender.receiveChunkAcknowledgement(
+                NiuBLEProjectionChunkAcknowledgement(sessionToken: staleSelectiveTransport.sessionToken &+ 1,
+                                                     index: 4),
+                now: 0.06
+            )
+            check(false, "stale session 05 confirmation is rejected")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .sessionMismatch(expected: staleSelectiveTransport.sessionToken,
+                                            received: staleSelectiveTransport.sessionToken &+ 1),
+                  "stale session 05 confirmation reports session mismatch")
+        } catch {
+            check(false, "stale session 05 confirmation unexpected error")
+        }
+        check(staleSelectiveSender.state != .completed,
+              "stale session 05 confirmation cannot complete the transfer")
+
+        // Protocol 2.1 never opts into legacy selective retransmit.
+        let v21SelectiveChannel = MockMixedChannel()
+        v21SelectiveChannel.protocolVersion = 21
+        v21SelectiveChannel.supportsSelectiveRetransmit = true
+        let v21SelectiveTransport = NiuBLEProjectionNavigationTransport(channel: v21SelectiveChannel,
+                                                                        timeout: 2)
+        check(!v21SelectiveTransport.supportsSelectiveRetransmit,
+              "v21 never enables legacy selective retransmit")
+
         // Replay the 29 observed legacy JPEG sizes at the 501 payload budget.
         let replaySizes = Array(repeating: 6468, count: 7)
             + [6463, 6474, 6463, 6472]
@@ -4021,6 +4479,26 @@ struct NiuBLEProjectionSmoke {
         }
         bytes.append(contentsOf: trailingAfterEOI)
         return Data(bytes)
+    }
+
+    private static func legacyChunkFrame(command: UInt8, index: UInt16, payload: Data) -> Data {
+        var frame = Data(capacity: payload.count + 8)
+        frame.append(command)
+        let indexValue = UInt32(index)
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 24))
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 16))
+        frame.append(UInt8(truncatingIfNeeded: indexValue >> 8))
+        frame.append(UInt8(truncatingIfNeeded: indexValue))
+        let size = UInt16(payload.count)
+        frame.append(UInt8(truncatingIfNeeded: size >> 8))
+        frame.append(UInt8(truncatingIfNeeded: size))
+        frame.append(payload)
+        var sum = 0
+        for byte in frame {
+            sum = (sum + Int(byte)) & 0xFF
+        }
+        frame.append(UInt8(sum))
+        return frame
     }
 
     private static func syntheticPayload(count: Int) -> Data {

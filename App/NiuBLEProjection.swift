@@ -448,6 +448,18 @@ public struct NiuBLEProjectionAcknowledgement: Equatable {
     }
 }
 
+/// Distinct, typed legacy command-05 retransmit confirmation. It is never
+/// interchangeable with a normal 20-byte command-04 group acknowledgement.
+public struct NiuBLEProjectionChunkAcknowledgement: Equatable, Sendable {
+    public let sessionToken: UInt32
+    public let index: UInt16
+
+    public init(sessionToken: UInt32, index: UInt16) {
+        self.sessionToken = sessionToken
+        self.index = index
+    }
+}
+
 // An explicitly supplied, already-authorized transport. Implementations are
 // responsible for the actual radio/wire behavior and for reporting truthful
 // connection and session state. The sender captures sessionToken at begin()
@@ -598,6 +610,15 @@ extension NiuBLEProjectionNavigationChannel {
     func cancelPendingNavigationWrite() {}
 }
 
+/// Optional, opt-in encoder for legacy v10/v20 command-05 retransmit chunks.
+/// A channel opts in only when it can validate the normal legacy chunk output
+/// and produce a real command-05 frame for exactly one requested missing chunk.
+/// There is deliberately no fallback to the normal command-04 encoder.
+protocol NiuBLEProjectionSelectiveRetransmitChannel: AnyObject {
+    var supportsSelectiveRetransmit: Bool { get }
+    func encodeSelectiveRetransmitChunk(index: UInt16, payload: Data) throws -> Data
+}
+
 enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringConvertible {
     case staleConnection
     case notReady
@@ -654,6 +675,17 @@ protocol NiuBLEProjectionGroupTailTransport: AnyObject {
                        tailCompletion: ((TimeInterval) -> Void)?) throws
 }
 
+/// Optional, opt-in selective retransmit path for legacy v10/v20 mixed JPEG
+/// transfers. It sends exactly one acknowledged command-05 chunk and reports
+/// only its link-write completion; the separate business reply is delivered to
+/// the sender through the typed chunk acknowledgement path.
+protocol NiuBLEProjectionSelectiveRetransmitTransport: AnyObject {
+    var supportsSelectiveRetransmit: Bool { get }
+    func sendSelectiveRetransmit(index: UInt16,
+                                 payload: Data,
+                                 writeCompletion: @escaping (Result<TimeInterval, Error>) -> Void) throws
+}
+
 /// Small internal transport for a future authorized navigation-only adapter.
 /// It serializes writes, binds to the live connection generation, checks the
 /// observed write limit, fails closed on timeout or disconnect, and only
@@ -663,7 +695,8 @@ protocol NiuBLEProjectionGroupTailTransport: AnyObject {
 /// It is never constructed by the app UI and has no default channel or encoder.
 final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                                                  NiuBLEProjectionWriteReportingTransport,
-                                                 NiuBLEProjectionGroupTailTransport {
+                                                 NiuBLEProjectionGroupTailTransport,
+                                                 NiuBLEProjectionSelectiveRetransmitTransport {
     enum State: Equatable {
         case idle
         case writing
@@ -676,6 +709,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         let frame: Data
         let mode: NiuBLEProjectionWriteMode
         let tailCompletion: ((TimeInterval) -> Void)?
+        let retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
     }
 
     private let channel: NiuBLEProjectionNavigationChannel
@@ -692,6 +726,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     private var writeToken: UInt64 = 0
     private var inFlightMessage: NiuBLEProjectionMessage?
     private var inFlightTailCompletion: ((TimeInterval) -> Void)?
+    private var inFlightRetransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
     private var currentState: State = .idle
     private var notificationObserver: ((Data) -> Void)?
     private var writeObservers: [ObjectIdentifier: (NiuBLEProjectionMessage, TimeInterval) -> Void] = [:]
@@ -718,6 +753,13 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     var protocolVersion: Int { channel.protocolVersion }
     var observedMaximumWriteLength: Int { boundMaximumWriteLength }
     var usesAcknowledgedGroupTails: Bool { protocolVersion < 21 }
+    var supportsSelectiveRetransmit: Bool {
+        guard protocolVersion == 10 || protocolVersion == 20,
+              let selectiveChannel = channel as? NiuBLEProjectionSelectiveRetransmitChannel else {
+            return false
+        }
+        return selectiveChannel.supportsSelectiveRetransmit
+    }
 
     func isAcknowledgedTailInFlight(expectedIndex: UInt16) -> Bool {
         lock.lock()
@@ -809,7 +851,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             throw error
         }
         pendingFrames.append(PendingFrame(message: message, frame: frame, mode: mode,
-                                          tailCompletion: nil))
+                                          tailCompletion: nil,
+                                          retransmitCompletion: nil))
         startWrite = !writeInFlight
         lock.unlock()
 
@@ -882,13 +925,117 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         pendingFrames.append(PendingFrame(message: message,
                                           frame: frame,
                                           mode: mode,
-                                          tailCompletion: isGroupEnd ? tailCompletion : nil))
+                                          tailCompletion: isGroupEnd ? tailCompletion : nil,
+                                          retransmitCompletion: nil))
         startWrite = !writeInFlight
         lock.unlock()
 
         if startWrite {
             startNextWrite()
         }
+    }
+
+    /// Legacy mixed selective retransmit: encode and send exactly one original
+    /// chunk as acknowledged command 05. The frame is validated here before it
+    /// can enter the write queue, so a channel that returns command 04 or a
+    /// malformed legacy frame fails closed without writing anything.
+    func sendSelectiveRetransmit(index: UInt16,
+                                 payload: Data,
+                                 writeCompletion: @escaping (Result<TimeInterval, Error>) -> Void) throws {
+        guard protocolVersion == 10 || protocolVersion == 20,
+              !payload.isEmpty,
+              let selectiveChannel = channel as? NiuBLEProjectionSelectiveRetransmitChannel,
+              selectiveChannel.supportsSelectiveRetransmit else {
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+        let frame: Data
+        do {
+            frame = try selectiveChannel.encodeSelectiveRetransmitChunk(index: index,
+                                                                        payload: payload)
+        } catch {
+            lock.lock()
+            failLocked(.invalidFrame)
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+        guard isValidLegacyRetransmitFrame(frame, index: index, payload: payload) else {
+            lock.lock()
+            failLocked(.invalidFrame)
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+
+        var startWrite = false
+        lock.lock()
+        switch currentState {
+        case .closed:
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.closed
+        case .failed(let error):
+            lock.unlock()
+            throw error
+        case .idle, .writing:
+            break
+        }
+        guard channel.isReady, channel.connectionGeneration == boundGeneration else {
+            let error = NiuBLEProjectionNavigationTransportError.staleConnection
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        let mode = NiuBLEProjectionWriteMode.acknowledged
+        let writeLimit = writeLimitLocked(for: mode)
+        guard writeLimit > 0, frame.count <= writeLimit else {
+            let error = NiuBLEProjectionNavigationTransportError.writeLimitExceeded(
+                limit: max(0, writeLimit)
+            )
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        guard pendingFrames.count < maximumQueuedFrames else {
+            let error = NiuBLEProjectionNavigationTransportError.queueFull
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        pendingFrames.append(PendingFrame(
+            message: .dataChunk(index: index, payload: payload),
+            frame: frame,
+            mode: mode,
+            tailCompletion: nil,
+            retransmitCompletion: writeCompletion
+        ))
+        startWrite = !writeInFlight
+        lock.unlock()
+
+        if startWrite {
+            startNextWrite()
+        }
+    }
+
+    private func isValidLegacyRetransmitFrame(_ frame: Data,
+                                              index: UInt16,
+                                              payload: Data) -> Bool {
+        let bytes = [UInt8](frame)
+        guard bytes.count == payload.count + 8,
+              bytes[0] == 0x05 else { return false }
+        let echoed = (Int(bytes[1]) << 24)
+            | (Int(bytes[2]) << 16)
+            | (Int(bytes[3]) << 8)
+            | Int(bytes[4])
+        guard echoed == Int(index) else { return false }
+        let size = (Int(bytes[5]) << 8) | Int(bytes[6])
+        guard size == payload.count,
+              Data(bytes[7..<(7 + payload.count)]) == payload else { return false }
+        var sum = 0
+        for position in 0..<(bytes.count - 1) {
+            sum = (sum + Int(bytes[position])) & 0xFF
+        }
+        return bytes[bytes.count - 1] == UInt8(sum)
     }
 
     /// Only a notification carrying the bound, live generation reaches the
@@ -912,6 +1059,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         pendingFrames.removeAll()
         inFlightMessage = nil
         inFlightTailCompletion = nil
+        inFlightRetransmitCompletion = nil
         notificationObserver = nil
         writeObservers.removeAll()
         lock.unlock()
@@ -972,6 +1120,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         writeInFlight = false
         inFlightMessage = nil
         inFlightTailCompletion = nil
+        inFlightRetransmitCompletion = nil
         pendingFrames.removeAll()
     }
 
@@ -1014,6 +1163,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         token = writeToken
         inFlightMessage = pending?.message
         inFlightTailCompletion = pending?.tailCompletion
+        inFlightRetransmitCompletion = pending?.retransmitCompletion
         currentState = .writing
         lock.unlock()
 
@@ -1031,6 +1181,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         var completed: (message: NiuBLEProjectionMessage, at: TimeInterval)?
         var observers: [(NiuBLEProjectionMessage, TimeInterval) -> Void] = []
         var tailCompletion: ((TimeInterval) -> Void)?
+        var retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
+        var retransmitResult: Result<TimeInterval, Error>?
         lock.lock()
         guard writeInFlight, writeToken == token else {
             lock.unlock()
@@ -1041,14 +1193,24 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         case .success:
             currentState = .idle
             continueWriting = !pendingFrames.isEmpty
+            let completedAt = clock()
             if let message = inFlightMessage {
-                completed = (message, clock())
+                completed = (message, completedAt)
                 observers = Array(writeObservers.values)
             }
             tailCompletion = inFlightTailCompletion
+            if let callback = inFlightRetransmitCompletion {
+                retransmitCompletion = callback
+                retransmitResult = .success(completedAt)
+            }
             inFlightMessage = nil
             inFlightTailCompletion = nil
+            inFlightRetransmitCompletion = nil
         case .failure:
+            if let callback = inFlightRetransmitCompletion {
+                retransmitCompletion = callback
+                retransmitResult = .failure(NiuBLEProjectionNavigationTransportError.writeFailed)
+            }
             failLocked(.writeFailed)
         }
         lock.unlock()
@@ -1058,20 +1220,26 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             }
             tailCompletion?(completed.at)
         }
+        if let retransmitCompletion, let retransmitResult {
+            retransmitCompletion(retransmitResult)
+        }
         if continueWriting {
             startNextWrite()
         }
     }
 
     private func timedOut(token: UInt64) {
+        var retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
         lock.lock()
         guard writeInFlight, writeToken == token else {
             lock.unlock()
             return
         }
+        retransmitCompletion = inFlightRetransmitCompletion
         failLocked(.timedOut)
         lock.unlock()
         cancelPendingChannelWrite()
+        retransmitCompletion?(.failure(NiuBLEProjectionNavigationTransportError.timedOut))
     }
 }
 
@@ -1123,9 +1291,24 @@ public final class NiuBLEProjectionSender {
     public private(set) var confirmedThroughIndex: UInt16?
     public private(set) var lastTransferDescriptor: NiuBLEProjectionTransferDescriptor?
 
+    private struct SelectiveRetryState {
+        let groupEnd: UInt16
+        let attempt: Int
+        let indices: [UInt16]
+        var nextPosition: Int
+        var awaitingIndex: UInt16
+        var writeCompleted: Bool
+        var writeOutstanding: Bool
+        var sentAt: TimeInterval
+        var submittedAt: TimeInterval
+        var bufferedAcknowledgement: NiuBLEProjectionChunkAcknowledgement?
+        var token: UInt64
+    }
+
     private let transport: NiuBLEProjectionTransport
     private let reportsWriteCompletion: Bool
     private let groupTailTransport: NiuBLEProjectionGroupTailTransport?
+    private let selectiveRetransmitTransport: NiuBLEProjectionSelectiveRetransmitTransport?
     private var boundSessionToken: UInt32?
     private var fileData = Data()
     private var payloadBudget = 0
@@ -1135,6 +1318,8 @@ public final class NiuBLEProjectionSender {
     private var groupSentAt: TimeInterval = 0
     private var groupSubmittedAt: TimeInterval = 0
     private var groupToken: UInt64 = 0
+    private var selectiveRetryToken: UInt64 = 0
+    private var selectiveRetry: SelectiveRetryState?
     private var tailWriteCompleted = true
     private var bufferedAcknowledgement: NiuBLEProjectionAcknowledgement?
     private var lastCompletedAt: TimeInterval?
@@ -1159,8 +1344,16 @@ public final class NiuBLEProjectionSender {
         if let groupAware = transport as? NiuBLEProjectionGroupTailTransport,
            groupAware.usesAcknowledgedGroupTails {
             self.groupTailTransport = groupAware
+            if let selective = transport as? NiuBLEProjectionSelectiveRetransmitTransport,
+               selective.supportsSelectiveRetransmit,
+               transport.protocolVersion == 10 || transport.protocolVersion == 20 {
+                self.selectiveRetransmitTransport = selective
+            } else {
+                self.selectiveRetransmitTransport = nil
+            }
         } else {
             self.groupTailTransport = nil
+            self.selectiveRetransmitTransport = nil
         }
         if let reporting = transport as? NiuBLEProjectionWriteReportingTransport {
             reporting.addWriteCompletionObserver(self) { [weak self] message, at in
@@ -1271,6 +1464,8 @@ public final class NiuBLEProjectionSender {
         self.groupStart = 0
         self.expectedIndex = 0
         self.confirmedThroughIndex = nil
+        self.selectiveRetry = nil
+        self.selectiveRetryToken = 0
         self.lastTransferDescriptor = descriptor
 
         try emit(.transferStart(descriptor))
@@ -1295,6 +1490,13 @@ public final class NiuBLEProjectionSender {
             return state
         }
         guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
+            return state
+        }
+        if let retry = selectiveRetry {
+            let windowStart = retry.writeCompleted ? retry.sentAt : retry.submittedAt
+            if now - windowStart >= configuration.acknowledgementTimeout {
+                fail(.acknowledgementTimeout(attempts: retry.attempt + 1))
+            }
             return state
         }
         // The acknowledgement window opens only after the group tail write has
@@ -1359,6 +1561,12 @@ public final class NiuBLEProjectionSender {
             fail(error)
             throw error
         }
+        // During selective 05 retries the original 04 group ACK was already
+        // consumed. Any duplicated/late/wrong 04 reply is ignored so it can
+        // neither advance the group nor trigger another retransmit pass.
+        if selectiveRetry != nil {
+            return
+        }
         guard acknowledgement.confirmedThroughIndex == expected else {
             let error: NiuBLEProjectionError
             if acknowledgement.confirmedThroughIndex < expected {
@@ -1394,6 +1602,49 @@ public final class NiuBLEProjectionSender {
         try applyAcknowledgement(acknowledgement, now: now)
     }
 
+    /// Receives the distinct typed command-05 confirmation for the one currently
+    /// outstanding selective retransmit chunk. Only a live, session-bound
+    /// acknowledgement for the in-flight index can advance; an early confirmation
+    /// is buffered until the link write itself completes.
+    public func receiveChunkAcknowledgement(_ acknowledgement: NiuBLEProjectionChunkAcknowledgement,
+                                            now: TimeInterval) throws {
+        guard isActive else { return }
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        guard let boundSessionToken = boundSessionToken else {
+            let error = NiuBLEProjectionError.sessionNotBound
+            fail(error)
+            throw error
+        }
+        guard acknowledgement.sessionToken == boundSessionToken else {
+            let error = NiuBLEProjectionError.sessionMismatch(
+                expected: boundSessionToken,
+                received: acknowledgement.sessionToken
+            )
+            fail(error)
+            throw error
+        }
+        guard var retry = selectiveRetry else { return }
+        guard acknowledgement.index == retry.awaitingIndex,
+              retry.writeOutstanding || retry.writeCompleted else { return }
+        try record(now: now)
+        if !retry.writeCompleted {
+            if retry.bufferedAcknowledgement == nil {
+                retry.bufferedAcknowledgement = acknowledgement
+                selectiveRetry = retry
+            }
+            return
+        }
+        let token = retry.token
+        retry.bufferedAcknowledgement = nil
+        selectiveRetry = retry
+        try advanceSelectiveRetry(token: token,
+                                  confirmedIndex: acknowledgement.index,
+                                  at: now)
+    }
+
     private func applyAcknowledgement(_ acknowledgement: NiuBLEProjectionAcknowledgement,
                                       now: TimeInterval) throws {
         guard case .awaitingAcknowledgement(let expected, let currentAttempt) = state else {
@@ -1420,6 +1671,13 @@ public final class NiuBLEProjectionSender {
                 let error = NiuBLEProjectionError.acknowledgementTimeout(attempts: currentAttempt + 1)
                 fail(error)
                 throw error
+            }
+            if selectiveRetransmitTransport != nil {
+                try sendMissingChunksSelective(missing,
+                                               expectedIndex: expected,
+                                               attempt: currentAttempt + 1,
+                                               now: now)
+                return
             }
             try sendMissingChunks(missing.sorted(),
                                   expectedIndex: expected,
@@ -1457,6 +1715,8 @@ public final class NiuBLEProjectionSender {
         groupSentAt = 0
         groupSubmittedAt = 0
         groupToken = 0
+        selectiveRetryToken = 0
+        selectiveRetry = nil
         tailWriteCompleted = true
         bufferedAcknowledgement = nil
         lastCompletedAt = nil
@@ -1583,6 +1843,190 @@ public final class NiuBLEProjectionSender {
             fail(failure)
             throw failure
         }
+    }
+
+    /// Legacy mixed selective retry: keep the original group tail index and send
+    /// only the first requested missing chunk as command 05. Each later index is
+    /// sent only after the previous write completed and its own 05 business reply
+    /// was confirmed. No extra tail chunk and no final 04 are emitted.
+    private func sendMissingChunksSelective(_ indices: [UInt16],
+                                            expectedIndex: UInt16,
+                                            attempt: Int,
+                                            now: TimeInterval) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        guard selectiveRetransmitTransport != nil,
+              let first = indices.first else {
+            let error = NiuBLEProjectionError.invalidMissingIndices
+            fail(error)
+            throw error
+        }
+        for index in indices {
+            let position = Int(index)
+            guard position >= groupStart, position < chunkCount else {
+                let error = NiuBLEProjectionError.invalidMissingIndices
+                fail(error)
+                throw error
+            }
+            let lower = position * payloadBudget
+            let upper = min(lower + payloadBudget, fileData.count)
+            guard lower < upper else {
+                let error = NiuBLEProjectionError.invalidMetadata
+                fail(error)
+                throw error
+            }
+        }
+        selectiveRetryToken &+= 1
+        let token = selectiveRetryToken
+        selectiveRetry = SelectiveRetryState(
+            groupEnd: expectedIndex,
+            attempt: attempt,
+            indices: indices,
+            nextPosition: 0,
+            awaitingIndex: first,
+            writeCompleted: false,
+            writeOutstanding: true,
+            sentAt: now,
+            submittedAt: now,
+            bufferedAcknowledgement: nil,
+            token: token
+        )
+        self.expectedIndex = expectedIndex
+        groupSentAt = now
+        groupSubmittedAt = now
+        groupToken &+= 1
+        tailWriteCompleted = true
+        bufferedAcknowledgement = nil
+        state = .awaitingAcknowledgement(expectedIndex: expectedIndex, attempt: attempt)
+        try sendSelectiveRetryChunk(index: first, token: token)
+    }
+
+    private func sendSelectiveRetryChunk(index: UInt16, token: UInt64) throws {
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        guard let transport = selectiveRetransmitTransport,
+              let retry = selectiveRetry,
+              retry.token == token,
+              retry.awaitingIndex == index else {
+            let failure = NiuBLEProjectionError.transportFailure
+            fail(failure)
+            throw failure
+        }
+        let position = Int(index)
+        guard position >= groupStart, position < chunkCount else {
+            let error = NiuBLEProjectionError.invalidMissingIndices
+            fail(error)
+            throw error
+        }
+        let lower = position * payloadBudget
+        let upper = min(lower + payloadBudget, fileData.count)
+        guard lower < upper else {
+            let error = NiuBLEProjectionError.invalidMetadata
+            fail(error)
+            throw error
+        }
+        let payload = fileData.subdata(in: lower..<upper)
+        do {
+            try transport.sendSelectiveRetransmit(index: index, payload: payload) { [weak self] result in
+                self?.handleSelectiveWriteCompletion(token: token, index: index, result: result)
+            }
+        } catch {
+            let failure = NiuBLEProjectionError.transportFailure
+            fail(failure)
+            throw failure
+        }
+    }
+
+    private func handleSelectiveWriteCompletion(token: UInt64,
+                                                index: UInt16,
+                                                result: Result<TimeInterval, Error>) {
+        guard var retry = selectiveRetry,
+              retry.token == token,
+              retry.awaitingIndex == index,
+              retry.writeOutstanding else { return }
+        switch result {
+        case .failure:
+            fail(.transportFailure)
+            return
+        case .success(let time):
+            guard time.isFinite else {
+                fail(.invalidTime)
+                return
+            }
+            retry.writeOutstanding = false
+            retry.writeCompleted = true
+            if time > retry.sentAt {
+                retry.sentAt = time
+            }
+            let buffered = retry.bufferedAcknowledgement
+            retry.bufferedAcknowledgement = nil
+            selectiveRetry = retry
+            guard let buffered else { return }
+            guard let bound = boundSessionToken, buffered.sessionToken == bound else {
+                if let bound = boundSessionToken {
+                    fail(.sessionMismatch(expected: bound, received: buffered.sessionToken))
+                }
+                return
+            }
+            guard buffered.index == index else { return }
+            let applyNow = max(lastNow ?? time, time)
+            do {
+                try advanceSelectiveRetry(token: token,
+                                          confirmedIndex: index,
+                                          at: applyNow)
+            } catch {
+                // advanceSelectiveRetry already fails closed.
+            }
+        }
+    }
+
+    private func advanceSelectiveRetry(token: UInt64,
+                                       confirmedIndex: UInt16,
+                                       at now: TimeInterval) throws {
+        guard var retry = selectiveRetry,
+              retry.token == token,
+              retry.awaitingIndex == confirmedIndex,
+              retry.writeCompleted else { return }
+        if let error = currentSessionError() {
+            fail(error)
+            throw error
+        }
+        let nextPosition = retry.nextPosition + 1
+        if nextPosition < retry.indices.count {
+            selectiveRetryToken &+= 1
+            let nextToken = selectiveRetryToken
+            let nextIndex = retry.indices[nextPosition]
+            retry.nextPosition = nextPosition
+            retry.awaitingIndex = nextIndex
+            retry.writeCompleted = false
+            retry.writeOutstanding = true
+            retry.sentAt = now
+            retry.submittedAt = now
+            retry.bufferedAcknowledgement = nil
+            retry.token = nextToken
+            selectiveRetry = retry
+            state = .awaitingAcknowledgement(expectedIndex: retry.groupEnd,
+                                             attempt: retry.attempt)
+            try sendSelectiveRetryChunk(index: nextIndex, token: nextToken)
+            return
+        }
+        let groupEnd = retry.groupEnd
+        selectiveRetry = nil
+        confirmedThroughIndex = groupEnd
+        if Int(groupEnd) >= chunkCount - 1 {
+            complete(now: now)
+            return
+        }
+        let nextStart = Int(groupEnd) + 1
+        let nextEnd = min(nextStart + configuration.chunkGroupSize - 1, chunkCount - 1)
+        try sendGroup(start: nextStart,
+                      expectedIndex: UInt16(nextEnd),
+                      attempt: 0,
+                      now: now)
     }
 
     private func sendMissingChunks(_ indices: [UInt16],
@@ -1713,12 +2157,16 @@ public final class NiuBLEProjectionSender {
         lastCompletedAt = now
         boundSessionToken = nil
         fileData = Data()
+        selectiveRetry = nil
+        bufferedAcknowledgement = nil
     }
 
     private func fail(_ error: NiuBLEProjectionError) {
         state = .failed(error)
         boundSessionToken = nil
         fileData = Data()
+        selectiveRetry = nil
+        bufferedAcknowledgement = nil
     }
 
     private func record(now: TimeInterval) throws {
@@ -3243,6 +3691,27 @@ public final class NiuBLEAuthorizedIntegration {
         finishIfDone(sender)
     }
 
+    public func receiveChunkAcknowledgement(_ acknowledgement: NiuBLEProjectionChunkAcknowledgement,
+                                            now: TimeInterval) throws {
+        guard let sender = activeSender, let transport = activeTransport else {
+            throw NiuBLEIntegrationError.noActiveTransfer
+        }
+        guard NiuBLEProjectionAckGate.accepts(
+            acknowledgement,
+            sessionToken: transport.sessionToken,
+            chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0
+        ) else {
+            throw NiuBLEIntegrationError.rejectedAcknowledgement
+        }
+        do {
+            try sender.receiveChunkAcknowledgement(acknowledgement, now: now)
+        } catch let error as NiuBLEProjectionError {
+            finishIfDone(sender)
+            throw NiuBLEIntegrationError.projection(error)
+        }
+        finishIfDone(sender)
+    }
+
     public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState? {
         guard let sender = activeSender else { return nil }
         let state = sender.tick(now: now)
@@ -3650,6 +4119,17 @@ public enum NiuBLEProjectionAckGate {
               acknowledgement.confirmedThroughIndex < chunkCount,
               acknowledgement.missingIndices.count <= NiuBLEProjectionInnerAck.maximumMissingCount,
               Set(acknowledgement.missingIndices).count == acknowledgement.missingIndices.count else {
+            return false
+        }
+        return true
+    }
+
+    public static func accepts(_ acknowledgement: NiuBLEProjectionChunkAcknowledgement,
+                               sessionToken: UInt32,
+                               chunkCount: UInt16) -> Bool {
+        guard chunkCount > 0,
+              acknowledgement.sessionToken == sessionToken,
+              acknowledgement.index < chunkCount else {
             return false
         }
         return true
