@@ -154,11 +154,11 @@ internal fun NiuNavigationTestDialog(onDismiss: () -> Unit, onLog: (String) -> U
                         result = when (val assembled = assemble()) {
                             is NiuNavigationAssembly.Success -> {
                                 onLog(
-                                    "蓝牙导航本地预览：成功 · ${assembled.preview.family.title} · " +
+                                    "蓝牙导航本地预览：已生成，未发送至仪表 · ${assembled.preview.family.title} · " +
                                         "${assembled.preview.fieldCount} 字段 · " +
                                         "道路 ${assembled.preview.nextRoadBytes} B",
                                 )
-                                "本地预览\n" + assembled.preview.summary()
+                                "仅手机预览，未发送至仪表\n" + assembled.preview.summary()
                             }
                             is NiuNavigationAssembly.Failure -> {
                                 onLog("蓝牙导航本地预览：失败 · ${assembled.reason}")

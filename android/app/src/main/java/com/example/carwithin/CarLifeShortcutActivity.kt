@@ -12,12 +12,14 @@ internal enum class CarLifeShortcut(val id: String, val label: String, val icon:
     START("start_carlife", "启动 CarLife", R.drawable.ic_output_screen),
     STOP("stop_carlife", "停止 CarLife", R.drawable.ic_stop_screen);
 
+    data class Request(val command: CarLifeShortcut, val widget: Boolean)
+
     companion object {
         private const val REQUEST = "com.example.carwithin.extra.CARLIFE_SHORTCUT_REQUEST"
         // Give the trampoline its own short-lived task. Reusing a finished shortcut task
         // can bring its existing main window forward without delivering the command again.
         private const val ENTRY_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
-        private var pending: Pair<String, CarLifeShortcut>? = null
+        private var pending: Pair<String, Request>? = null
 
         fun publish(activity: Activity) {
             val manager = activity.getSystemService(ShortcutManager::class.java) ?: return
@@ -43,14 +45,14 @@ internal enum class CarLifeShortcut(val id: String, val label: String, val icon:
 
         fun forward(activity: Activity, command: CarLifeShortcut) {
             val request = UUID.randomUUID().toString()
-            pending = request to command
+            pending = request to Request(command, activity.intent.getBooleanExtra(CarLifeWidget.FROM_WIDGET, false))
             activity.startActivity(Intent(activity, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(REQUEST, request))
         }
 
-        fun consume(intent: Intent): CarLifeShortcut? {
+        fun consume(intent: Intent): Request? {
             val (request, command) = pending ?: return null
             if (intent.getStringExtra(REQUEST) != request) return null
             // A request is usable once, only after the private shortcut Activity issues it.

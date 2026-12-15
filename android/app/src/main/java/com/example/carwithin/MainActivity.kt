@@ -163,6 +163,9 @@ class MainActivity : ComponentActivity() {
     private var bound = false
     private var resumed by mutableStateOf(false)
     private var floatingPreview by mutableStateOf(false)
+    private var widgetOpenRequest by mutableStateOf<Any?>(null)
+    private var widgetSurface: java.lang.ref.WeakReference<PreviewView>? = null
+    private var captureNumber = 0
     private var honorAdapterNeedsHost by mutableStateOf(false)
     private val navigationPreferences by lazy { getSharedPreferences("android_navigation", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
@@ -343,21 +346,63 @@ class MainActivity : ComponentActivity() {
     private fun runCarLifeShortcut() {
         val service = projection ?: return
         if (!resumed) return
-        when (CarLifeShortcut.consume(intent)) {
-            CarLifeShortcut.START -> startLocalCarLife(service)
+        val request = CarLifeShortcut.consume(intent) ?: return
+        when (request.command) {
+            CarLifeShortcut.START -> {
+                if (!request.widget) startLocalCarLife(service)
+                else {
+                    if (!service.state.value.carLifeRunning) startLocalCarLife(service, withInstrument = false)
+                    if (service.state.value.carLifeRunning) {
+                        val token = Any()
+                        service.widgetSession = token
+                        widgetOpenRequest = token
+                    }
+                }
+            }
             CarLifeShortcut.STOP -> service.stopCarLife()
-            null -> Unit
         }
     }
 
-    private fun startLocalCarLife(service: ProjectionService) {
+    private fun startLocalCarLife(service: ProjectionService, withInstrument: Boolean = true) {
         val host = selectedHost
-        if (!service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) return
+        if (!service.startCarLife(withInstrument = withInstrument, canReconnect = hasWifiPermission(), host = host)) return
         service.setFullAmapPending(fullAmapEnabled)
         if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
         if (host == LocalCarLifeHost.XIAOMI && fullAmapEnabled) warmUpAmapForXiaomi()
         if (host == null) service.record("请手动打开系统车联组件或独立百度 CarLife+")
         else host.launch(this, service::record)
+    }
+
+    private fun captureWidgetPicture(service: ProjectionService) {
+        val session = service.widgetSession ?: return
+        val surface = widgetSurface?.get() ?: return
+        if (!surface.isShown || !surface.holder.surface.isValid || surface.width <= 0 || surface.height <= 0) return
+        val scale = minOf(1f, 480f / maxOf(surface.width, surface.height))
+        val number = ++captureNumber
+        // Copy only the video surface. Never capture overlays, account screens or other app content.
+        runCatching {
+            val picture = android.graphics.Bitmap.createBitmap(
+                (surface.width * scale).toInt().coerceAtLeast(1), (surface.height * scale).toInt().coerceAtLeast(1),
+                android.graphics.Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(surface, picture, { result ->
+                if (result == android.view.PixelCopy.SUCCESS && number == captureNumber &&
+                    service.widgetSession === session && service.state.value.pictureReady) {
+                    runCatching { CarLifeWidget.display(service, picture) }
+                }
+            }, android.os.Handler(mainLooper))
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val service = projection ?: return
+        val state = service.state.value
+        if (service.widgetSession == null || !state.pictureReady || isInPictureInPictureMode ||
+            widgetSurface?.get()?.isShown != true) return
+        captureWidgetPicture(service)
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            runCatching { openFloatingWindow(state) }
+        }
     }
 
     override fun onPause() {
@@ -416,6 +461,19 @@ class MainActivity : ComponentActivity() {
             }
         }
         val pageState = rememberSaveableStateHolder()
+        LaunchedEffect(widgetOpenRequest, resumed, state.pictureReady, state.carLifeRunning, service) {
+            val token = widgetOpenRequest ?: return@LaunchedEffect
+            if (service == null || !resumed) return@LaunchedEffect
+            if (service.widgetSession !== token) {
+                widgetOpenRequest = null
+                return@LaunchedEffect
+            }
+            if (!state.pictureReady) return@LaunchedEffect
+            page = Page.FULLSCREEN
+            delay(750)
+            if (service.widgetSession === token && page == Page.FULLSCREEN) captureWidgetPicture(service)
+            if (widgetOpenRequest === token) widgetOpenRequest = null
+        }
         LaunchedEffect(resumed, state.pictureReady, state.fullAmapPending) {
             if (resumed && state.pictureReady && state.fullAmapPending && service != null) {
                 // The car host can still bring its default navigation to the front after the first video frame.
@@ -1687,7 +1745,7 @@ class MainActivity : ComponentActivity() {
             val state = service.state.value
             lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
         }
-    }
+    }.also { widgetSurface = java.lang.ref.WeakReference(it) }
 
     // HyperOS may block a cold launch onto the CarWith display. Keep the current
     // navigation task intact and return to the existing CarWithin activity.

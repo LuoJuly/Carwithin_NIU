@@ -57,6 +57,15 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated local CarLife video reception and Wi-Fi Direct instrument projection" />
         </service>
+        <receiver
+            android:name=".CarLifeWidget"
+            android:label="本机 CarLife"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/carlife_widget" />
+        </receiver>
         <activity
             android:name=".CarLifeShortcutActivity"
             android:excludeFromRecents="true"

@@ -164,6 +164,14 @@ class ProjectionService : Service() {
     private val niuQuery = Executors.newSingleThreadExecutor()
     private val mutableState = MutableStateFlow(ProjectionState())
     internal val state = mutableState.asStateFlow()
+    internal var widgetSession: Any? = null
+
+    private fun endWidgetSession() {
+        if (widgetSession == null) return
+        widgetSession = null
+        runCatching { CarLifeWidget.display(this, null) }
+    }
+
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
@@ -1723,6 +1731,7 @@ class ProjectionService : Service() {
     private fun finishSource(session: CarLifeSession, message: String) {
         if (source !== session) return
         source = null
+        endWidgetSession()
         stopBrowser()
         autoOutput = false
         endVehicleNavigation()
@@ -2132,6 +2141,7 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        endWidgetSession()
         main.removeCallbacks(retryAntBattery)
         main.removeCallbacks(stopBatteryDiscoveryTask)
         thinkerRideScanner.stop()

@@ -142,6 +142,13 @@ jobs:
 
           "$build_tools/apksigner" verify --verbose "$out/$signed_name"
 
+          manifest="$("$build_tools/aapt" dump xmltree "$out/$signed_name" AndroidManifest.xml)"
+          for component in com.example.carwithin.CarLifeWidget android.appwidget.action.APPWIDGET_UPDATE android.appwidget.provider; do
+            if [[ "$manifest" != *"$component"* ]]; then
+              echo "::error::Missing home screen widget component $component"
+              exit 1
+            fi
+          done
           badging="$("$build_tools/aapt" dump badging "$out/$signed_name")"
           if [[ "$badging" == *"application-debuggable"* ]]; then
             echo "::error::Release APK reports application-debuggable"

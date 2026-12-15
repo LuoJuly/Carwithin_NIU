@@ -2,7 +2,7 @@ package com.example.carwithin
 
 /** Live-status reason when authorization succeeded but no built-in control module is installed. */
 internal const val NiuKqiImageControlModuleMissingStatus =
-    "已授权，等待导航开始与图片信息控制模块"
+    "车辆已授权，当前会话缺少导航启动与图片信息确认模块，无法发送图片到仪表。"
 
 internal const val NiuKqiImageControlModuleMismatchStatus =
     "已授权，但图片控制模块与当前连接不匹配"
