@@ -22,25 +22,41 @@ internal interface NiuKqiAuthHost {
     ): Boolean
 }
 
-/**
- * Process-memory credential holder. Secrets are intentionally not written to
- * disk in this build: the user re-authenticates after a cold start.
- */
+/** Restores only the most recently saved vehicle. Reconnection still requires live authorization. */
 internal object NiuKqiCredentialVault {
     private val lock = Any()
     private var credentials: NiuKqiCredentials? = null
 
-    fun store(value: NiuKqiCredentials) = synchronized(lock) {
-        credentials = value
+    private var storage: NiuKqiCredentialStore? = null
+    private var unavailable = false
+
+    fun install(context: android.content.Context) = synchronized(lock) {
+        if (storage == null) storage = NiuKqiCredentialStore(context.applicationContext)
+        if (credentials == null) {
+            val restored = runCatching { storage?.load() }
+            unavailable = restored.isFailure
+            credentials = restored.getOrNull()
+        }
     }
 
-    fun clear() = synchronized(lock) {
+    fun store(value: NiuKqiCredentials): Boolean = synchronized(lock) {
+        if (!value.validForStorage()) return@synchronized false
+        if (runCatching { storage?.save(value) }.isFailure) return@synchronized false
+        credentials = value
+        unavailable = false
+        true
+    }
+
+    fun clear(): Boolean = synchronized(lock) {
         credentials = null
+        unavailable = runCatching { storage?.remove() }.isFailure
+        !unavailable
     }
 
     fun current(): NiuKqiCredentials? = synchronized(lock) { credentials }
 
     fun describe(): String = synchronized(lock) {
+        if (unavailable) return@synchronized "无法读取加密凭据，请移除后重新导入"
         credentials?.let {
             "已载入 ${it.bleName ?: "车辆"} · ${it.maskedMac()} · 协议 ${it.protocolVersion}"
         } ?: "未载入车辆凭据"
@@ -71,7 +87,7 @@ internal class NiuKqiAuthorizedSdkFactory(
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
-        if (context.generation <= 0L) return null
+        if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
         return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider)
     }

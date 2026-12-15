@@ -57,7 +57,14 @@ internal fun NiuLiveAuthorizationDialog(
     var projectionBusy by remember { mutableStateOf(false) }
     var offlineReports by remember { mutableStateOf<List<NiuOfflineRouteReport>?>(null) }
     var credentialOpen by remember { mutableStateOf(false) }
-    var credentialLabel by remember { mutableStateOf(NiuKqiCredentialVault.describe()) }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var credentialLabel by remember { mutableStateOf("正在读取本机凭据…") }
+    var vaultReady by remember { mutableStateOf(false) }
+    LaunchedEffect(appContext) {
+        withContext(Dispatchers.IO) { NiuKqiCredentialVault.install(appContext) }
+        credentialLabel = NiuKqiCredentialVault.describe()
+        vaultReady = true
+    }
     var instructionMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(auth.active, auth.projection) {
@@ -146,10 +153,18 @@ internal fun NiuLiveAuthorizationDialog(
                 )
                 TextButton(
                     onClick = { credentialOpen = true },
-                    enabled = !auth.active,
+                    enabled = vaultReady && !auth.active,
                 ) {
                     Text(if (NiuKqiCredentialVault.current() == null) "导入车辆凭据" else "更新车辆凭据")
                 }
+                TextButton(enabled = vaultReady && !auth.active, onClick = {
+                    vaultReady = false
+                    scope.launch {
+                        val removed = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
+                        credentialLabel = if (removed) "已移除本机车辆凭据" else "未完全移除，请重试"
+                        vaultReady = true
+                    }
+                }) { Text("移除本机车辆凭据") }
                 Text(
                     "状态：${auth.status.text}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -190,7 +205,7 @@ internal fun NiuLiveAuthorizationDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        enabled = auth.active || liveContext != null,
+                        enabled = auth.active || (vaultReady && liveContext != null),
                         onClick = {
                             if (auth.active) {
                                 host.stop()

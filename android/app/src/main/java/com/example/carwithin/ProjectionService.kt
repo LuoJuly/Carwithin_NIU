@@ -160,7 +160,7 @@ class ProjectionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val receiver = Executors.newSingleThreadExecutor()
     private val sender = Executors.newSingleThreadExecutor()
-    private var addressRequest = 0L
+    @Volatile private var addressRequest = 0L
     private val niuQuery = Executors.newSingleThreadExecutor()
     private val mutableState = MutableStateFlow(ProjectionState())
     internal val state = mutableState.asStateFlow()
@@ -1043,6 +1043,7 @@ class ProjectionService : Service() {
         publishNiuVehicleAddress("正在从车辆读取投影信息…", true)
         if (automatic) mutableState.update { it.copy(output = "正在从车辆读取仪表地址…") }
         val request = ++addressRequest
+        val budget = if (automatic) 10_000L else 4_000L
         val boundNetwork = niuJoin.network
         if (boundNetwork != null) mutableState.update { it.copy(connecting = true) }
         fun finishLookup(connected: Boolean) {
@@ -1057,14 +1058,18 @@ class ProjectionService : Service() {
             val message = "仪表地址读取超时，请手动填写 IPv4 后重试。"
             publishNiuVehicleAddress(message, false)
             if (automatic) mutableState.update { it.copy(output = message) }
-        }, 4_000L)
+        }, budget)
         niuQuery.execute {
             val startedAt = SystemClock.elapsedRealtime()
-            val info = runCatching { session.queryProjectionInfo(3_000L) }.getOrNull()
+            val info = pollNiuProjectionStatus(session, generationBefore, automatic, budget,
+                active = { request == addressRequest },
+                elapsed = { SystemClock.elapsedRealtime() - startedAt },
+                pause = { SystemClock.sleep(it) })
+
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             val generationAfter = runCatching { session.generation() }.getOrDefault(-2L)
             val validation = when {
-                elapsed > 4_000L -> NiuVehicleAddressResult.Rejected("车辆地址读取超时，已取消。")
+                elapsed > budget -> NiuVehicleAddressResult.Rejected("车辆地址读取超时，已取消。")
                 generationAfter != generationBefore ->
                     NiuVehicleAddressResult.Rejected("车辆会话已变化，读取结果已过期。")
                 else -> niuValidateVehicleProjection(

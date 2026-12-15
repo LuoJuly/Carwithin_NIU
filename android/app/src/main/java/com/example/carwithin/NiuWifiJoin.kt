@@ -145,9 +145,21 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
         if (it[required] == true) dismiss()
         else issue = "预设已保存。请允许附近设备或定位权限，或选择仅使用当前网络。"
     }
+    var scan by remember(id) { mutableStateOf(false) }
+    if (scan) {
+        InstrumentQrDialog(onUseWifi = { qr ->
+            name = qr.ssid
+            password = qr.password
+            open = false
+            issue = if (qr.password.isEmpty()) "未提供密码，请核实后填写或手动选择开放网络。" else ""
+            scan = false
+        }) { scan = false }
+        return
+    }
     AlertDialog(onDismissRequest = dismiss, title = { Text("启动时加入 Wi-Fi") }, text = {
         Column {
             Text("仅用于当前小牛车型和连接方式。系统可能要求确认。密码由 Android 密钥库保护，不会写入车辆。")
+            TextButton(onClick = { scan = true }) { Text("从 Wi-Fi 二维码填入") }
             OutlinedTextField(name, { name = it }, label = { Text("准确的 Wi-Fi 名称") }, singleLine = true)
             if (!open) OutlinedTextField(password, { password = it }, label = { Text("WPA2 密码") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation())

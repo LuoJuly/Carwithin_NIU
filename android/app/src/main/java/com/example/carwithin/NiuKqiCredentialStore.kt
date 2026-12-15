@@ -1,0 +1,106 @@
+package com.example.carwithin
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Only the BLE record is serialized. The account password and cloud token never enter this type. */
+internal object NiuVehicleEnvelope {
+    private const val DOMAIN = "carwithin.niu.ble.v1"
+    private const val TRANSFORM = "AES/GCM/NoPadding"
+
+    fun seal(value: NiuKqiCredentials, key: SecretKey): ByteArray {
+        require(value.validForStorage())
+        val buffer = ByteArrayOutputStream()
+        DataOutputStream(buffer).use { stream ->
+            stream.writeUTF(value.bleMac)
+            stream.writeUTF(value.blePassword)
+            listOf(value.bleAes, value.bleSign, value.bleName).forEach {
+                stream.writeBoolean(it != null)
+                if (it != null) stream.writeUTF(it)
+            }
+            stream.writeInt(value.protocolVersion)
+        }
+        val plain = buffer.toByteArray()
+        try {
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            check(cipher.iv.size == 12)
+            cipher.updateAAD(DOMAIN.toByteArray())
+            return (cipher.iv + cipher.doFinal(plain)).also { require(it.size <= 65536) }
+        } finally { plain.fill(0) }
+    }
+
+    fun open(bytes: ByteArray, key: SecretKey): NiuKqiCredentials {
+        require(bytes.size in 29..65536)
+        val cipher = Cipher.getInstance(TRANSFORM)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOf(12)))
+        cipher.updateAAD(DOMAIN.toByteArray())
+        val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
+        try {
+            return DataInputStream(ByteArrayInputStream(plain)).use { stream ->
+                fun optional() = if (stream.readBoolean()) stream.readUTF() else null
+                val value = NiuKqiCredentials(stream.readUTF(), stream.readUTF(), optional(),
+                    optional(), optional(), stream.readInt())
+                require(stream.available() == 0 && value.validForStorage())
+                value
+            }
+        } finally { plain.fill(0) }
+    }
+}
+
+internal class NiuKqiCredentialStore(context: Context) {
+    private val storage = AtomicFile(File(context.noBackupFilesDir, "niu-vehicle-v1.bin"))
+    private val alias = "carwithin.niu.vehicle.v1"
+    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun key(create: Boolean): SecretKey {
+        (keyStore().getKey(alias, null) as? SecretKey)?.let { return it }
+        check(create)
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(spec)
+            generateKey()
+        }
+    }
+
+    fun save(value: NiuKqiCredentials) {
+        val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
+        val stream = storage.startWrite()
+        try {
+            stream.write(ciphertext)
+            storage.finishWrite(stream)
+        } catch (error: Exception) {
+            storage.failWrite(stream)
+            throw error
+        }
+        check(load() == value)
+    }
+
+    fun load(): NiuKqiCredentials? {
+        if (!storage.baseFile.exists()) return null
+        require(storage.baseFile.length() in 29L..65536L)
+        return NiuVehicleEnvelope.open(storage.readFully(), key(false))
+    }
+
+    fun remove() {
+        storage.delete()
+        val keys = keyStore()
+        if (keys.containsAlias(alias)) keys.deleteEntry(alias)
+        check(!storage.baseFile.exists() && !keys.containsAlias(alias))
+    }
+}

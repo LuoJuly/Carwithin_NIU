@@ -471,3 +471,27 @@ internal object NiuAuthorizedIntegration {
         runCatching { session.stop() }
     }
 }
+
+/** A new association can take time to obtain an IP. Retry status reads only, never configuration writes. */
+internal fun pollNiuProjectionStatus(
+    session: NiuAuthorizedVehicleProjectionSession, generation: Long, automatic: Boolean, budget: Long,
+    active: () -> Boolean, elapsed: () -> Long, pause: (Long) -> Unit,
+): NiuVehicleProjectionInfo? {
+    fun live() = active() && generation > 0 && runCatching {
+        session.isReady() && session.generation() == generation
+    }.getOrDefault(false)
+    repeat(if (automatic) 8 else 1) {
+        val remaining = budget - elapsed() - 100L
+        if (!live() || remaining <= 0L) return null
+        val info = runCatching { session.queryProjectionInfo(minOf(3_000L, remaining)) }.getOrNull()
+        if (!live() || elapsed() >= budget) return null
+        if (!automatic || info?.hotspotState == NiuVehicleHotspotState.FAILED ||
+            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady && info.serverAddress != null)
+        ) return info
+        if (session is NiuProjectionSessionCoordinator &&
+            session.state in setOf(NiuProjectionSessionState.BUSY, NiuProjectionSessionState.DISCONNECTED)
+        ) return null
+        if (it < 7) pause(minOf(1_200L, (budget - elapsed()).coerceAtLeast(0)))
+    }
+    return null
+}

@@ -7383,7 +7383,13 @@ public struct NiuNavigationStreamLog: Equatable, Sendable {
 // Ported from the MIT-licensed `BaesTheorem/niu-kqi` project (`niu_proto.py`,
 // `NIUHandshake.swift`). Pure data transformation: no I/O, no credential logging.
 
-struct NiuKqiCredentials: Equatable, Sendable {
+struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible, CustomDebugStringConvertible {
+    var description: String { "<vehicle credential>" }
+    var debugDescription: String { description }
+    var validForStorage: Bool {
+        normalizedMac.utf8.count == 12 && normalizedMac.allSatisfy { $0.isHexDigit && $0.isASCII } &&
+        !blePassword.isEmpty && [10, 20, 21].contains(protocolVersion)
+    }
     let bleMac: String
     let blePassword: String
     let bleAes: String?
@@ -7931,33 +7937,80 @@ enum NiuKqiCloud {
     }
 }
 
-/// Process-memory holder. Secrets are not persisted in this build.
+struct NiuSavedVehicle: Codable, Equatable {
+    let credential: NiuKqiCredentials
+    let peer: UUID?
+    func permits(_ id: UUID) -> Bool { peer == nil || peer == id }
+}
+
+/// A single credential, isolated from account passwords, cloud tokens and session keys.
 final class NiuKqiCredentialVault: @unchecked Sendable {
     static let shared = NiuKqiCredentialVault()
     private let lock = NSLock()
-    private var credentials: NiuKqiCredentials?
-
+    private let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "CarWithin") + ".niu.vehicle.v1",
+        kSecAttrAccount as String: "active",
+        kSecAttrSynchronizable as String: false
+    ]
     private init() {}
 
-    func store(_ value: NiuKqiCredentials) {
-        lock.lock(); defer { lock.unlock() }
-        credentials = value
+    private func read() -> (NiuSavedVehicle?, OSStatus) {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var object: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &object)
+        guard status == errSecSuccess else { return (nil, status) }
+        guard let data = object as? Data,
+              let saved = try? JSONDecoder().decode(NiuSavedVehicle.self, from: data),
+              saved.credential.validForStorage else { return (nil, errSecDecode) }
+        return (saved, status)
     }
 
-    func clear() {
-        lock.lock(); defer { lock.unlock() }
-        credentials = nil
+    private func write(_ record: NiuSavedVehicle) -> Bool {
+        guard record.credential.validForStorage, let data = try? JSONEncoder().encode(record) else { return false }
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status != errSecItemNotFound { return status == errSecSuccess }
+        return SecItemAdd(query.merging(attributes) { _, b in b } as CFDictionary, nil) == errSecSuccess
     }
 
-    func current() -> NiuKqiCredentials? {
+    func store(_ value: NiuKqiCredentials) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return credentials
+        let previous = read().0
+        let peer = previous?.credential.normalizedMac == value.normalizedMac ? previous?.peer : nil
+        return write(NiuSavedVehicle(credential: value, peer: peer))
+    }
+
+    func bind(_ id: UUID, matching value: NiuKqiCredentials) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let saved = read().0, saved.credential == value, saved.permits(id) else { return false }
+        return saved.peer != nil || write(NiuSavedVehicle(credential: value, peer: id))
+    }
+
+    func clear() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let result = SecItemDelete(query as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
+
+    func current(for id: UUID) -> NiuKqiCredentials? {
+        lock.lock(); defer { lock.unlock() }
+        guard let saved = read().0, saved.permits(id) else { return nil }
+        return saved.credential
     }
 
     func describe() -> String {
         lock.lock(); defer { lock.unlock() }
-        guard let credentials else { return "未载入车辆凭据" }
-        return "已载入 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
+        let (record, status) = read()
+        guard let credentials = record?.credential else {
+            return status == errSecItemNotFound ? "未载入车辆凭据" : "无法读取钥匙串，请解锁或重新导入"
+        }
+        return "已保存 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
     }
 }
 

@@ -2899,6 +2899,60 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         (settingsNavigation?.topViewController ?? self).present(dialog, animated: true)
     }
 
+    #if !targetEnvironment(macCatalyst)
+    private func scanNiuNetwork(_ mode: NiuWifiLinkMode) {
+        let presenter = settingsNavigation?.topViewController ?? self
+        Task { @MainActor [weak self, weak presenter] in
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            guard let self, let presenter, presenter.viewIfLoaded?.window != nil,
+                  self.outputMode == .niu, self.selectedNiuLinkMode == mode else { return }
+            guard granted, DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
+                self.niuSetupNote(CWL("无法使用相机，请在 Wi-Fi 预设中填写网络信息。"))
+                return
+            }
+            let scanner = InstrumentQRScannerViewController(onRead: { [weak self] qr in
+                guard let self, self.outputMode == .niu, self.selectedNiuLinkMode == mode,
+                      !self.running, !self.waitingForNetwork else { return }
+                guard let password = qr.password,
+                      NiuNetworkProfile(ssid: qr.ssid, password: password).valid else {
+                    self.niuSetupNote(CWL("二维码缺少可用的 WPA2 密码。开放网络请手动添加预设。"))
+                    return
+                }
+                let existing = WiFiPresetStore.presets().first { $0.ssid == qr.ssid }
+                if let existing {
+                    guard existing.ssid.utf8.elementsEqual(qr.ssid.utf8), !existing.isOpen,
+                          (try? WiFiCredentials.password(for: qr.ssid)) == password else {
+                        self.niuSetupNote(CWL("已有同名预设且信息不同，请在 Wi-Fi 预设中核对后修改。"))
+                        return
+                    }
+                }
+                let save = UIAlertController(title: CWL("启动时加入此网络？"),
+                    message: qr.ssid + "\n" + mode.shortTitle + CWL(" · 仅绑定手机 Wi-Fi，不向车辆发送密码。"),
+                    preferredStyle: .alert)
+                save.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+                save.addAction(UIAlertAction(title: CWL("保存并绑定"), style: .default) { [weak self] _ in
+                    guard let self, self.outputMode == .niu, self.selectedNiuLinkMode == mode,
+                          !self.running, !self.waitingForNetwork else { return }
+                    if existing == nil {
+                        guard !WiFiPresetStore.presets().contains(where: { $0.ssid == qr.ssid }) else { return }
+                        do {
+                            try WiFiCredentials.save(password, for: qr.ssid)
+                            WiFiPresetStore.upsert(ssid: qr.ssid, channel: 36, isOpen: false)
+                        } catch { self.niuSetupNote(CWL("未能保存此网络。")); return }
+                    }
+                    NiuWiFiJoin.bind(qr.ssid, to: mode)
+                    self.reloadVisibleSettings()
+                    if WiFiCredentials.isTemporary(for: qr.ssid) { self.niuSetupNote(WiFiCredentials.temporaryNotice) }
+                })
+                (self.settingsNavigation?.topViewController ?? self).present(save, animated: true)
+            }, onUnavailable: { [weak self] in self?.niuSetupNote(CWL("相机不可用，请手动添加预设。")) })
+            let nav = UINavigationController(rootViewController: scanner)
+            nav.modalPresentationStyle = .fullScreen
+            presenter.present(nav, animated: true)
+        }
+    }
+    #endif
+
     private func chooseNiuNetwork() {
         guard !running, !waitingForNetwork else { return }
         let mode = selectedNiuLinkMode
@@ -2910,6 +2964,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 : CWL("选择已保存的 Wi-Fi 预设。启动本机 CarPlay 时会先请求加入该网络，并使用该预设的网络信息。系统可能要求确认。重签需包含热点配置和 Wi-Fi 信息权限。"),
             preferredStyle: .alert)
         if !hotspot {
+            #if !targetEnvironment(macCatalyst)
+            if DataScannerViewController.isSupported {
+                alert.addAction(UIAlertAction(title: CWL("扫描 Wi-Fi 二维码"), style: .default) { [weak self] _ in
+                    self?.scanNiuNetwork(mode)
+                })
+            }
+            #endif
             for preset in WiFiPresetStore.presets() {
                 alert.addAction(UIAlertAction(title: preset.ssid, style: .default) { [weak self] _ in
                     guard let self, self.selectedNiuLinkMode == mode, !self.running, !self.waitingForNetwork else { return }
@@ -3928,7 +3989,7 @@ extension ReceiverViewController {
         statusLabel.text = CWL("等待仪表加入网络并报告 TCP 地址…")
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self, weak source] in
-            for _ in 0..<20 {
+            for tick in 0..<20 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self, self.niuJoinRequest == request else { return }
                 guard let source, NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
@@ -3936,6 +3997,11 @@ extension ReceiverViewController {
                       NiuWifiLinkSettings.load() == link else {
                     self.failNiuJoin(CWL("车辆或网络设置已变化，已取消读取。"))
                     return
+                }
+                if generation > 0, tick % 4 == 0, !source.projectionInfoReady,
+                   let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup),
+                   setup.supportsSetup(link.mode) {
+                    setup.refreshNetworkStatus(generation: generation)
                 }
                 refresh(source)
                 guard source.projectionInfoReady, UIApplication.shared.applicationState == .active else { continue }

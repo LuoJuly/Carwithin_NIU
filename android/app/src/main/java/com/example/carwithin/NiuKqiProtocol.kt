@@ -27,6 +27,12 @@ internal data class NiuKqiCredentials(
     val normalizedMac: String
         get() = bleMac.replace(":", "").replace("-", "").lowercase()
 
+    fun matchesPeer(peer: String): Boolean = validForStorage() &&
+        normalizedMac == peer.replace(":", "").replace("-", "").lowercase()
+
+    fun validForStorage(): Boolean = normalizedMac.matches(Regex("[0-9a-f]{12}")) &&
+        blePassword.isNotBlank() && protocolVersion in setOf(10, 20, 21)
+
     /** Never print the secrets; the UI only needs a stable identity. */
     override fun toString(): String =
         "NiuKqiCredentials(name=${bleName ?: "-"}, protocol=$protocolVersion, mac=${maskedMac()})"
@@ -34,7 +40,7 @@ internal data class NiuKqiCredentials(
     fun maskedMac(): String {
         val mac = normalizedMac
         return when {
-            mac.length < 8 -> "****"
+            mac.length != 12 -> "****"
             else -> "**:**:**:**:" + mac.substring(8, 10) + ":" + mac.substring(10, 12)
         }
     }

@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun InstrumentQrDialog(onDismiss: () -> Unit) {
+internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
@@ -101,7 +101,9 @@ internal fun InstrumentQrDialog(onDismiss: () -> Unit) {
                             qr.mac?.let { Text("二维码 MAC：$it") }
                         }
                     }
-                    if (qr.password.isNotEmpty()) {
+                    if (onUseWifi != null) {
+                        TextButton(onClick = { onUseWifi(qr) }) { Text("填入 Wi-Fi 预设") }
+                    } else if (qr.password.isNotEmpty()) {
                         TextButton({
                             val clip = ClipData.newPlainText("仪表 Wi-Fi 密码", qr.password)
                             clip.description.extras = PersistableBundle().apply {

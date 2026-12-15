@@ -34,7 +34,7 @@ import org.json.JSONObject
  * Loads the caller's own vehicle credentials, either by signing in to the NIU
  * account or by pasting the `bleinfo` JSON produced by the reference tooling.
  *
- * Credentials stay in [NiuKqiCredentialVault] (process memory) and are never
+ * Only the vehicle record is saved by [NiuKqiCredentialVault]. Credentials are never
  * logged. The plaintext password is used once for `md5()` and then dropped.
  */
 @Composable
@@ -52,6 +52,21 @@ internal fun NiuKqiCredentialDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun saveCredential(value: NiuKqiCredentials) {
+        busy = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
+            busy = false
+            if (saved) {
+                onLoaded(value)
+                onDismiss()
+            } else {
+                message = "保存失败，请检查车辆凭据或移除旧凭据后重试。"
+                failed = true
+            }
+        }
+    }
 
     fun loadJson() {
         val text = jsonText.trim()
@@ -80,11 +95,9 @@ internal fun NiuKqiCredentialDialog(
             )
         }
         parsed.onSuccess {
-            NiuKqiCredentialVault.store(it)
-            onLoaded(it)
-            onDismiss()
+            saveCredential(it)
         }.onFailure {
-            message = it.message ?: "JSON 解析失败"
+            message = "JSON 无效或缺少必要字段"
             failed = true
         }
     }
@@ -102,13 +115,15 @@ internal fun NiuKqiCredentialDialog(
                 NiuKqiCloud.login(account.trim(), password, region).fold(
                     onSuccess = { session ->
                         // 官方 App 只凭账号密码就能显示车型并开始蓝牙投屏；
-                        // SN 留空时从绑定列表自动取第一辆。
+                        // 多辆车时要求明确选择，避免覆盖错误的凭据。
                         val trimmed = serial.trim()
                         if (trimmed.isEmpty()) {
                             NiuKqiCloud.fetchBoundVehicles(session).fold(
                                 onSuccess = { vehicles ->
                                     val first = vehicles.firstOrNull()
-                                    if (first == null) {
+                                    if (vehicles.size > 1) {
+                                        Result.failure(NiuKqiCloudError("绑定了多辆车，请填写目标车辆 SN。"))
+                                    } else if (first == null) {
                                         Result.failure(NiuKqiCloudError("该账号没有可用的绑定车辆"))
                                     } else {
                                         NiuKqiCloud.fetchBySerial(session, first.sn)
@@ -125,9 +140,7 @@ internal fun NiuKqiCredentialDialog(
             }
             busy = false
             result.onSuccess {
-                NiuKqiCredentialVault.store(it)
-                onLoaded(it)
-                onDismiss()
+                saveCredential(it)
             }.onFailure {
                 message = it.message ?: "获取车辆凭据失败"
                 failed = true
@@ -146,7 +159,7 @@ internal fun NiuKqiCredentialDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "仅用于你本人账号绑定的车辆。凭据只保存在本次运行内存，不写入日志或文件。",
+                    "仅加密保存当前车辆的蓝牙凭据，不保存账号密码。切换车辆会替换原凭据。多辆车请填写 SN。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -196,7 +209,7 @@ internal fun NiuKqiCredentialDialog(
                     OutlinedTextField(
                         value = serial,
                         onValueChange = { serial = it },
-                        label = { Text("车辆 SN（可留空，自动选择绑定车辆）") },
+                        label = { Text("车辆 SN（单辆车可留空）") },
                         singleLine = true,
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
@@ -228,7 +241,7 @@ internal fun NiuKqiCredentialDialog(
             Button(
                 enabled = !busy,
                 onClick = { if (accountMode) signIn() else loadJson() },
-            ) { Text(if (busy) "获取中…" else "获取并载入") }
+            ) { Text(if (busy) "获取中…" else "获取并保存") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }

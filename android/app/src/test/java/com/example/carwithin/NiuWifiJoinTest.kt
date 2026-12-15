@@ -32,7 +32,12 @@ class NiuWifiJoinTest {
         override fun generation() = id
         override fun isReady() = ready
         override fun supportsSetup(mode: NiuConnectionMode) = true
-        override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? = null
+        var reads = 0
+        var duringRead: () -> NiuVehicleProjectionInfo? = { null }
+        override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? {
+            reads++
+            return duringRead()
+        }
         override fun stop() { ready = false }
         override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long) =
             NiuNetworkReply.Rejected
@@ -91,5 +96,22 @@ class NiuWifiJoinTest {
         val stopped = vehicle.attempt(NiuConnectionMode.PHONE_HOTSPOT)
         vehicle.stop()
         assertNull(stopped.request(vehicle, profile))
+    }
+
+    @Test fun automaticLookupWaitsForTcpAndDropsStaleReplies() {
+        val vehicle = Vehicle()
+        var elapsed = 0L
+        val ready = NiuVehicleProjectionInfo(NiuIpv4.parse("192.168.11.9"), NiuVehicleHotspotState.CONNECTED, true)
+        fun lookup(automatic: Boolean) = pollNiuProjectionStatus(vehicle, 42L, automatic, 10_000,
+            active = { true }, elapsed = { elapsed }, pause = { elapsed += it })
+        vehicle.duringRead = { if (vehicle.reads == 3) ready else ready.copy(tcpReady = false) }
+        assertEquals(ready, lookup(true))
+        assertEquals(3, vehicle.reads)
+        vehicle.duringRead = { null }
+        assertNull(lookup(false))
+        assertEquals(4, vehicle.reads)
+        vehicle.duringRead = { vehicle.id++; ready }
+        assertNull(lookup(true))
+        assertEquals(5, vehicle.reads)
     }
 }

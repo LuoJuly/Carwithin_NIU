@@ -403,6 +403,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var kqiAuthTimeout: Timer?
     private var instructionPending: ((NiuInstructionResult) -> Void)?
     private var instructionTimer: Timer?
+    private var credentialLoadID: UUID?
     private weak var liveCredentialButton: UIButton?
     private var navigationGeneration: UInt32 = 0
 
@@ -1553,9 +1554,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         )
     }
 
-    private func presentKqiCredentialImport() {        let alert = UIAlertController(
+    private func presentKqiCredentialImport() {
+        let alert = UIAlertController(
             title: CWL("车辆凭据"),
-            message: CWL("仅用于你本人账号绑定的车辆。凭据只保存在本次运行内存，不写入日志。"),
+            message: CWL("仅将当前车辆的蓝牙凭据保存至本机钥匙串，不保存账号密码。切换车辆会替换原凭据。多辆车请填写 SN。"),
             preferredStyle: .alert
         )
         alert.addTextField { $0.placeholder = CWL("小牛账号") }
@@ -1563,10 +1565,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             $0.placeholder = CWL("密码")
             $0.isSecureTextEntry = true
         }
-        alert.addTextField { $0.placeholder = CWL("车辆 SN（可留空，自动选择绑定车辆）") }
+        alert.addTextField { $0.placeholder = CWL("车辆 SN（单辆车可留空）") }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("获取并载入"), style: .default) { [weak self, weak alert] _ in
+        alert.addAction(UIAlertAction(title: CWL("移除本机车辆凭据"), style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.credentialLoadID = nil
+            self.stopLiveVehicleSession()
+            let removed = NiuKqiCredentialVault.shared.clear()
+            self.updateCredentialButtonTitle()
+            self.setStatus(removed ? CWL("已移除本机车辆凭据。") : CWL("移除失败，请解锁后重试。"))
+        })
+        alert.addAction(UIAlertAction(title: CWL("获取并保存"), style: .default) { [weak self, weak alert] _ in
             guard let self, let fields = alert?.textFields, fields.count == 3 else { return }
+            let operation = UUID()
+            self.credentialLoadID = operation
             let account = fields[0].text ?? ""
             let password = fields[1].text ?? ""
             let serial = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1576,10 +1588,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     let session = try await NiuKqiCloud.login(
                         account: account, password: password, region: .domestic
                     )
-                    // SN 留空时从账号绑定车辆列表取第一辆。
+                    // Never silently select the first of several vehicles.
                     let resolvedSerial: String
                     if serial.isEmpty {
                         let vehicles = try await NiuKqiCloud.fetchBoundVehicles(session)
+                        guard vehicles.count <= 1 else { throw NiuKqiError.message("绑定了多辆车，请填写目标车辆 SN。") }
                         guard let vehicle = vehicles.first else {
                             throw NiuKqiError.message("该账号没有可用的绑定车辆")
                         }
@@ -1589,10 +1602,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         resolvedSerial = serial
                     }
                     let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: resolvedSerial)
-                    NiuKqiCredentialVault.shared.store(credentials)
+                    guard self.credentialLoadID == operation, !self.isDisposed else { return }
+                    self.stopLiveVehicleSession()
+                    guard NiuKqiCredentialVault.shared.store(credentials) else {
+                        throw NiuKqiError.message("未保存新凭据，请检查车辆信息和本机钥匙串权限。")
+                    }
                     self.updateCredentialButtonTitle()
                     self.setStatus(CWL("车辆凭据已载入：\(credentials.maskedMac)"))
                 } catch {
+                    guard self.credentialLoadID == operation, !self.isDisposed else { return }
                     self.setStatus(CWL("车辆凭据获取失败：\(error.localizedDescription)"))
                     let failure = UIAlertController(
                         title: CWL("获取失败"),
@@ -5765,7 +5783,7 @@ final class NiuKqiLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
     func makeLiveSession(for context: NiuLiveVehicleConnectionContext)
         -> NiuLiveVehicleAdapterSession? {
         guard let controller,
-              let credentials = NiuKqiCredentialVault.shared.current(),
+              let credentials = NiuKqiCredentialVault.shared.current(for: context.peerIdentifier),
               context.connectionGeneration > 0,
               [10, 20, 21].contains(context.protocolVersion) else { return nil }
         return NiuKqiLiveAdapterSession(
@@ -5803,6 +5821,7 @@ final class NiuKqiLiveAdapterSession: NiuLiveVehicleAdapterSession,
         authorizationProvider = NiuKqiAuthorizationProvider(
             credentials: credentials,
             controller: controller,
+            peer: context.peerIdentifier,
             generation: context.connectionGeneration
         )
     }
@@ -5828,11 +5847,14 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     private var activeIdentity: NiuVehicleAuthorizationIdentity?
     /// Cancellation is scoped to one attempt. A timeout therefore cancels only
     /// that attempt, and the engine's bounded retry can still run.
+    private let peer: UUID
     private var cancelledIdentities: Set<NiuVehicleAuthorizationIdentity> = []
 
     init(credentials: NiuKqiCredentials,
          controller: NiuBluetoothViewController,
+         peer: UUID,
          generation: UInt64) {
+        self.peer = peer
         self.credentials = credentials
         self.controller = controller
         self.generation = generation
@@ -5850,8 +5872,13 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
             let reply: NiuVehicleAuthorizationReply
             switch result {
             case .authorized:
-                self.authorizedConnectionGeneration = self.generation
-                reply = .granted
+                if NiuKqiCredentialVault.shared.bind(self.peer, matching: self.credentials) {
+                    self.authorizedConnectionGeneration = self.generation
+                    reply = .granted
+                } else {
+                    self.authorizedConnectionGeneration = nil
+                    reply = .denied
+                }
             case .rejected:
                 self.authorizedConnectionGeneration = nil
                 reply = .denied

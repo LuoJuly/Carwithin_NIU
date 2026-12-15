@@ -427,6 +427,15 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
+        let savedPeer = UUID()
+        let savedCredential = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test-value",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        let savedVehicle = NiuSavedVehicle(credential: savedCredential, peer: savedPeer)
+        let encodedVehicle = try! JSONEncoder().encode(savedVehicle)
+        let restoredVehicle = try! JSONDecoder().decode(NiuSavedVehicle.self, from: encodedVehicle)
+        precondition(restoredVehicle == savedVehicle && restoredVehicle.credential.validForStorage)
+        precondition(restoredVehicle.permits(savedPeer) && !restoredVehicle.permits(UUID()))
+        precondition(!String(reflecting: restoredVehicle).contains("test-value"))
         var failures = 0
 
         func check(_ condition: Bool, _ name: String) {
