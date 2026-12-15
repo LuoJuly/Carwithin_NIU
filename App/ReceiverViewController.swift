@@ -1,5 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
+import WidgetKit
+import CoreImage
 #endif
 import UIKit
 import MediaPlayer
@@ -716,7 +718,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return formatter
     }()
     private var launchedTransportTest = false
-    enum ProjectionCommand { case start, stop }
+    enum ProjectionCommand { case start, stop, widget }
+    private var widgetSession = false
+    private var widgetPiPOnExit = false
+    private var widgetPreviewExpiry: DispatchWorkItem?
+
     private var pendingProjectionCommand: ProjectionCommand?
     #if os(iOS) && !targetEnvironment(macCatalyst)
     private var projectionActivity: (any Sendable)?
@@ -742,6 +748,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func handleProjectionURL(_ url: URL) {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if url.absoluteString == ProjectionPreviewStore.launchURL.absoluteString {
+            handleProjectionCommand(.widget)
+            return
+        }
+        #endif
         guard url.scheme?.lowercased() == "carwithin",
               url.path.isEmpty, url.query == nil, url.fragment == nil,
               url.user == nil, url.password == nil, url.port == nil else { return }
@@ -763,18 +775,85 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               let command = pendingProjectionCommand else { return }
         pendingProjectionCommand = nil
         switch command {
-        case .start:
+        case .widget, .start:
+            if command == .widget {
+                widgetSession = true
+                widgetPiPOnExit = true
+                if presentedViewController != nil { dismiss(animated: false) }
+                if running {
+                    restoreWidgetProjection()
+                    return
+                }
+            }
             guard !running, !waitingForNetwork else { return }
-            if presentedViewController != nil { dismiss(animated: false) }
+            if command != .widget, presentedViewController != nil { dismiss(animated: false) }
             instrumentAutoStartSuppressed = nil
             modeControl.selectedSegmentIndex = 1
             modeChanged()
             toggleReceiver()
-            if !running, !waitingForNetwork { endProjectionActivity() }
+            if !running, !waitingForNetwork {
+                endWidgetSession()
+                endProjectionActivity()
+            }
         case .stop:
             pendingRestartReason = nil
             stop()
         }
+    }
+
+    private func restoreWidgetProjection() {
+        guard widgetSession, running, displayedVideo else { return }
+        if pictureInPicture.isActive || pictureInPicture.isStarting {
+            pictureInPicture.stop { [weak self] in
+                guard let self, self.widgetSession, self.running, self.displayedVideo else { return }
+                self.showFullscreen()
+                self.updatePictureInPicturePolicy()
+            }
+        } else {
+            showFullscreen()
+            updatePictureInPicturePolicy()
+        }
+    }
+
+    // Take one downscaled still when leaving a widget-launched session. No
+    // continuous capture, network access, or work on the video callback.
+    private func saveWidgetPreview() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 17.4, *), widgetSession, running, displayedVideo,
+              ProjectionPreviewStore.available,
+              let buffer = videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
+        else { return }
+        let image = CIImage(cvPixelBuffer: buffer)
+        let size = image.extent.size
+        guard size.width > 0, size.height > 0 else { return }
+        let scale = min(1, 720 / max(size.width, size.height))
+        let thumbnail = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let frame = CIContext().createCGImage(thumbnail, from: thumbnail.extent.integral),
+              let jpeg = UIImage(cgImage: frame).jpegData(compressionQuality: 0.78),
+              ProjectionPreviewStore.save(jpeg) else { return }
+        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
+        widgetPreviewExpiry?.cancel()
+        let cleanup = DispatchWorkItem { [weak self] in self?.clearWidgetPreview() }
+        widgetPreviewExpiry = cleanup
+        DispatchQueue.main.asyncAfter(deadline: .now() + ProjectionPreviewStore.lifetime, execute: cleanup)
+        #endif
+    }
+
+    private func clearWidgetPreview() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        widgetPreviewExpiry?.cancel()
+        widgetPreviewExpiry = nil
+        guard ProjectionPreviewStore.available else { return }
+        ProjectionPreviewStore.clear()
+        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
+        #endif
+    }
+
+    private func endWidgetSession() {
+        guard widgetSession else { return }
+        widgetSession = false
+        widgetPiPOnExit = false
+        clearWidgetPreview()
     }
 
     private func updateProjectionActivity(_ phase: String, force: Bool = false) {
@@ -1308,7 +1387,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.hondaMirrorButton.isHidden = self.outputMode != .sundiroNS125LA
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
-                    if UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
+                    if self.widgetSession || UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
                     self.updatePictureInPicturePolicy()
                 }
                 self.pictureInPicture.sourceMayBeReady()
@@ -3246,7 +3325,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         transientNiuTarget = nil
         transientNiuSource = nil
         niuJoinRequest = nil
-        if !preservingProjectionActivity { endProjectionActivity() }
+        if !preservingProjectionActivity {
+            endWidgetSession()
+            endProjectionActivity()
+        }
         handlebarBluetooth.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
@@ -3510,6 +3592,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func willResignActive() {
         guard running else { return }
+        if widgetSession { saveWidgetPreview() }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
         if pausesLocalPreviewWhenInactive {
@@ -3554,6 +3637,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func pictureInPictureTimingChanged() {
+        widgetPiPOnExit = false
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex != 0, forKey: "pictureInPictureEnabled")
         didRequestImmediatePiP = false
@@ -3566,7 +3650,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             pictureInPicture.setAutomatic(false)
             return
         }
-        let timing = pictureInPictureTiming.selectedSegmentIndex
+        // A widget launch requests PiP on Home only for this session.
+        let timing = widgetPiPOnExit ? 1 : pictureInPictureTiming.selectedSegmentIndex
         pictureInPicture.setAutomatic(running && displayedVideo && timing != 0)
         guard running, displayedVideo, timing == 2, !didRequestImmediatePiP,
               presentedViewController == nil else { return }

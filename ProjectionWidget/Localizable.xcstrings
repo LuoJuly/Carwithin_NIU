@@ -1,6 +1,56 @@
 {
   "sourceLanguage": "en",
   "strings": {
+  "Start local CarPlay": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "启动本机 CarPlay"
+        }
+      }
+    }
+  },
+  "Local CarPlay": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "本机 CarPlay"
+        }
+      }
+    }
+  },
+  "Start CarPlay or return to your current session.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "轻点启动本机 CarPlay，或返回正在投屏的画面。"
+        }
+      }
+    }
+  },
+  "Open CarPlay": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "打开 CarPlay"
+        }
+      }
+    }
+  },
+  "Preview": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "预览"
+        }
+      }
+    }
+  },
   "Battery status": {
     "localizations": {
       "zh-Hans": {

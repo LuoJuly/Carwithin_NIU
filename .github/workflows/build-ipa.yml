@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/build-ipa.yml
       - App/**
+      - ProjectionWidget/**
       - Sources/**
       - TDSCarKit.xcodeproj/**
       - Tools/Niu*Smoke.swift
@@ -152,6 +153,16 @@ jobs:
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" || true)"
           bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || true)"
           bundle_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist" || true)"
+          widget="Payload/TDSCarKit.app/PlugIns/ProjectionWidget.appex"
+          unzip -p "$out/$ipa_name" "$widget/Info.plist" > "$RUNNER_TEMP/widget.plist"
+          widget_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/widget.plist")"
+          widget_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/widget.plist")"
+          widget_kind="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$RUNNER_TEMP/widget.plist")"
+          test "$widget_kind" = com.apple.widgetkit-extension
+          test "$widget_version" = "$bundle_version"
+          test "$widget_build" = "$bundle_build"
+          unzip -tq "$out/$ipa_name" "$widget/ProjectionWidget"
+          echo "Verified ProjectionWidget.appex $widget_version ($widget_build)"
           extensions="0"
           if [ -d "$stage/Payload/TDSCarKit.app/PlugIns" ]; then
             extensions="$(find "$stage/Payload/TDSCarKit.app/PlugIns" -maxdepth 1 -type d -name '*.appex' | wc -l | tr -d ' ')"

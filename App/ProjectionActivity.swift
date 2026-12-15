@@ -26,4 +26,53 @@ struct ProjectionActivity: ActivityAttributes {
     let output: String
     let startedAt: Date
 }
+/// The app and its extension may share one short-lived still via a signed
+/// App Group. The launcher itself never requires access to shared storage.
+enum ProjectionPreviewStore {
+    static let kind = "CarWithinLocalProjection"
+    static let launchURL = URL(string: "carwithin-niu://projection")!
+    static let lifetime: TimeInterval = 300
+
+    struct Snapshot: Codable {
+        let date: Date
+        let jpeg: Data
+    }
+
+    private static var file: URL? {
+        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        let suffix = ".ProjectionWidget"
+        let base = id.hasSuffix(suffix) ? String(id.dropLast(suffix.count)) : id
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(base).projection")?
+            .appendingPathComponent("carplay-preview.plist")
+    }
+
+    static var available: Bool { file != nil }
+
+    static func read(now: Date) -> Snapshot? {
+        guard let file, let data = try? Data(contentsOf: file),
+              let shot = try? PropertyListDecoder().decode(Snapshot.self, from: data) else { return nil }
+        let age = now.timeIntervalSince(shot.date)
+        guard age >= 0, age < lifetime else { return nil }
+        return shot
+    }
+
+    @discardableResult static func save(_ jpeg: Data) -> Bool {
+        guard var file, !jpeg.isEmpty, jpeg.count <= 512 * 1024 else { return false }
+        do {
+            let data = try PropertyListEncoder().encode(Snapshot(date: Date(), jpeg: jpeg))
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try file.setResourceValues(values)
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return false
+        }
+    }
+
+    static func clear() {
+        if let file { try? FileManager.default.removeItem(at: file) }
+    }
+}
 #endif
