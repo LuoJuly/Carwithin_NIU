@@ -62,14 +62,22 @@ jobs:
         run: |
           set -euo pipefail
           cd android
-          set +e
-          bash ./gradlew --no-configuration-cache --console=plain --max-workers=2 --stacktrace \
-            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
-            :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
-          gradle_status="${PIPESTATUS[0]}"
-          set -e
+          for attempt in 1 2 3; do
+            set +e
+            bash ./gradlew --no-configuration-cache --console=plain --max-workers=2 --stacktrace \
+              -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
+              :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+            gradle_status="${PIPESTATUS[0]}"
+            set -e
+            if [ "$gradle_status" -eq 0 ] || [ "$attempt" -eq 3 ]; then break; fi
+            if ! grep -Eiq 'Could not (GET|HEAD) |status code (429|50[0234])|connection reset|timed out|temporary failure in name resolution|Remote host terminated the handshake' "$RUNNER_TEMP/gradle.log"; then
+              break
+            fi
+            echo "::warning::Transient Gradle download error, retrying after $((attempt * 15)) seconds"
+            sleep "$((attempt * 15))"
+          done
           if [ "$gradle_status" -ne 0 ]; then
-            first_error="$(sed -n -e '/FAILURE: Build failed/{p;q;}' -e '/^e: /{p;q;}' -e '/error: /{p;q;}' "$RUNNER_TEMP/gradle.log" || true)"
+            first_error="$(awk '/^e: |error: /{print; exit} /^\* What went wrong:/{capture=1; next} capture && NF && count++ < 5 {summary=summary " " $0} END {if (summary) print summary}' "$RUNNER_TEMP/gradle.log" | head -n 1 | cut -c1-900 || true)"
             first_error="${first_error//'%'/'%25'}"
             if [ -z "$first_error" ]; then
               first_error="see the Gradle log above"
