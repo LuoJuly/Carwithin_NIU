@@ -9,6 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleJpegTest {
+    @Test fun windPresetRejectsMismatchedOrOversizeImages() {
+        val settings = NiuWindPace.COMPATIBLE.applyTo(NiuBleSettings())
+        assertTrue(niuWindPhotoValid(jpeg(), settings))
+        assertFalse(niuWindPhotoValid(jpeg(width = 480, height = 272), settings))
+        assertFalse(niuWindPhotoValid(jpeg(includeEoi = false), settings))
+        assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(3500)), settings))
+        assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(2000)), NiuWindPace.FAST.applyTo(settings)))
+        assertEquals(300L, NiuWindPace.FAST.intervalMs(9))
+        assertEquals(listOf(450L, 550L, 650L), listOf(6, 7, 9).map(NiuWindPace.COMPATIBLE::intervalMs))
+    }
+
     @Test fun baseline345x255WithYuv420IsTheOnlyFullyCompatibleProfile() {
         val inspection = niuBleInspectJpeg(jpeg())
         assertTrue(inspection.detail, inspection.valid)
@@ -323,7 +334,7 @@ class NiuBleJpegTest {
     }
 }
 
-private fun jpeg(
+internal fun jpeg(
     width: Int = 345,
     height: Int = 255,
     sofMarker: Int = 0xC0,

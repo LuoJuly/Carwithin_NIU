@@ -39,6 +39,7 @@ internal data class NiuBleSettings(
     val payloadLimit: Int = 0,
     val ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
+    val windPace: NiuWindPace? = null,
 ) {
     fun validationMessage(): String? =
         NiuBleField.entries.firstNotNullOfOrNull { field ->

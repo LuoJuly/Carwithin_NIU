@@ -1627,7 +1627,7 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(carLifeRunning = true, pictureReady = false, fullAmapPending = false, source = "等待 ${hostLabel} 的本机 CarLife 连接") }
         receiver.execute { session.link.connect(connectTimeout) }
         if (state.value.model == InstrumentModel.BROWSER) startBrowser()
-        if (output != null && !state.value.testPattern) session.enableInstrument(true)
+        session.enableInstrument(browserUsesJpeg || (output != null && !state.value.testPattern))
         main.postDelayed({
             if (source === session && !session.hasPicture) {
                 receiver.execute { session.link.requestKeyframe() }
@@ -1987,6 +1987,13 @@ class ProjectionService : Service() {
     }
 
     /** Latest current CarLife output JPEG for the local continuous-navigation test. */
+    private var niuFramesRequested = false
+
+    internal fun requestNiuFrames(enabled: Boolean) {
+        niuFramesRequested = enabled
+        source?.refreshDecoder()
+    }
+
     internal fun currentPreviewFrame(): Pair<Long, ByteArray>? = preview.browserFrame()
 
     internal fun setVehicleLabel(value: String) {
@@ -2326,7 +2333,8 @@ class ProjectionService : Service() {
             val failed = instrumentDecoder
             dispatch {
                 if (failed !== instrumentDecoder) return@dispatch
-                stopOutput("仪表转码失败 · " + message)
+                if (instrumentRequested) stopOutput("仪表转码失败 · " + message)
+                else preview.clear()
                 record(message)
             }
         }
@@ -2343,8 +2351,17 @@ class ProjectionService : Service() {
             if (!link.isClosed) link.requestKeyframe()
         }
 
+        private var instrumentRequested = false
+
         @Synchronized
         fun enableInstrument(enabled: Boolean) {
+            instrumentRequested = enabled
+            refreshDecoder()
+        }
+
+        @Synchronized
+        fun refreshDecoder() {
+            val enabled = !closed && (instrumentRequested || niuFramesRequested)
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) {

@@ -140,6 +140,7 @@ class NiuKqiImageHandoffTest {
     private fun createFixture(
         context: NiuLiveConnectionContext,
         mtu: Int,
+        wind: Boolean = false,
         hookLookup: () -> NiuKqiMixedWriteProviderHook?,
     ): Fixture {
         val fakeHost = FakeHost(context, mtu)
@@ -148,6 +149,7 @@ class NiuKqiImageHandoffTest {
         val factory = NiuKqiAuthorizedSdkFactory(
             host = kqiHost,
             capabilityProvider = handoff,
+            windEnabled = wind,
         )
         NiuKqiCredentialVault.store(
             NiuKqiCredentials(
@@ -616,5 +618,68 @@ class NiuKqiImageHandoffTest {
             NiuKqiImageProviderHook.uninstall(first)
             NiuKqiImageProviderHook.uninstall(second)
         }
+    }
+
+    @Test fun windRequiresGrantBothControlRepliesAndFreshHeadersForEveryPhoto() {
+        val connection = context()
+        val fixture = createFixture(connection, 512, wind = true) { null }
+        val key = "01".repeat(16)
+        try {
+            assertTrue(fixture.liveHost.start(connection))
+            assertNull(fixture.fakeHost.attached)
+            fixture.kqiHost.attempts.single().callback(NiuKqiAuthResult.Authorized(key))
+            val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
+            assertTrue(session.usesWindChannel)
+            assertTrue(session.ready)
+            val settings = NiuWindPace.COMPATIBLE.applyTo(NiuBleSettings())
+            assertFalse(NiuBleFileTransfer.transfer(jpeg(width = 480), settings, session).success)
+            assertNull(session.nextWrite())
+            for (length in listOf(650, 900)) {
+                val data = jpeg(entropy = ByteArray(length) { 1 })
+                val result = AtomicReference<NiuBleTransferResult>()
+                val worker = Thread { result.set(NiuBleFileTransfer.transfer(data, settings, session)) }
+                worker.start()
+                var writes = 0
+                val deadline = System.currentTimeMillis() + 5000L
+                while (worker.isAlive && System.currentTimeMillis() < deadline) {
+                    val write = session.nextWrite()
+                    if (write == null) { Thread.sleep(1); continue }
+                    writes++
+                    session.onWriteCompleted(write.mode, true)
+                    if (writes <= 2) {
+                        assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                        val payload = NiuKqiCrypto.hexToBytes(NiuKqiCrypto.aesDecryptHex(
+                            NiuKqiCrypto.bytesToHex(write.frame.copyOfRange(3, 19)), key))
+                        fun uint16(offset: Int) = java.nio.ByteBuffer.wrap(payload).getShort(offset).toInt() and 65535
+                        assertEquals(0x12, payload[0].toInt())
+                        assertEquals(writes, payload[1].toInt())
+                        if (writes == 1) {
+                            assertEquals(2, uint16(4))
+                            assertEquals(data.sumOf { it.toInt() and 255 } and 65535, uint16(6))
+                        } else {
+                            assertEquals(345, uint16(4))
+                            assertEquals(255, uint16(6))
+                            assertEquals(data.size.toLong(), niuBleBeU32(payload, 8))
+                        }
+                        assertNull(session.nextWrite())
+                        val response = byteArrayOf(1, 0x8d.toByte(), 0) + write.frame.copyOfRange(3, 19)
+                        val reply = response + response.sumOf { it.toInt() and 255 }.toByte()
+                        assertFalse(session.onNotificationForGeneration(reply, connection.generation + 1))
+                        assertTrue(session.onNotificationForGeneration(reply, connection.generation))
+                    } else if (writes == 3) {
+                        assertEquals(NiuBleWriteMode.NO_RESPONSE, write.mode)
+                    } else {
+                        assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                        session.onNotification(niuBleEncodeLegacyChunkAck(1))
+                    }
+                }
+                worker.join(500)
+                assertEquals(4, writes)
+                assertTrue(result.get()?.toString(), result.get()?.success == true)
+            }
+            fixture.liveHost.stop()
+            assertFalse(session.ready)
+            assertNull(fixture.fakeHost.attached)
+        } finally { fixture.close() }
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +45,7 @@ import android.os.Looper
 import android.os.SystemClock
 
 private const val NIU_BLE_WARNING =
-    "仅连接蓝牙并查看服务。默认不订阅、不写入特征、不发送文件，也不执行车辆授权；只有在“车辆授权会话”中显式启动且已安装厂家 SDK 适配器时，才会使用真实能力。发现服务齐全后可手动开启“接收通知”，它只显示链路计数，不代表业务会话、授权或投屏可用。Wi-Fi 投屏可独立使用。"
+    "仅连接蓝牙并查看服务。默认不订阅、不写入特征、不发送文件，也不执行车辆授权；只有在“车辆授权会话”中显式启动且适配器已就绪时，才会使用真实能力。发现服务齐全后可手动开启“接收通知”，它只显示链路计数，不代表业务会话、授权或投屏可用。Wi-Fi 投屏可独立使用。"
 
 private data class NiuBlePermissionRequest(
     val scan: Boolean,
@@ -61,6 +62,8 @@ internal fun NiuBleSection(
     diagnostics: NiuBleDiagnosticLog,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
+    windPace: NiuWindPace? = null,
+    requestFrames: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -81,6 +84,7 @@ internal fun NiuBleSection(
                 ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
             },
             capabilityProvider = imageHandoff,
+            windEnabled = windPace != null,
         )
     }
     DisposableEffect(kqiFactory) {
@@ -106,7 +110,14 @@ internal fun NiuBleSection(
     var authTestOpen by remember { mutableStateOf(false) }
     var liveAuthOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
+    var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
+    val settings = windPace?.applyTo(baseSettings) ?: baseSettings
+    val capture = remember { mutableStateOf<NiuScreenCaptureService.Capture?>(null) }
+    val wantsFrames = streamOpen || (open && windPace != null)
+    DisposableEffect(wantsFrames) {
+        if (wantsFrames) requestFrames(true)
+        onDispose { if (wantsFrames) requestFrames(false) }
+    }
     var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
     var capabilityDraft by remember(localProfile) {
         mutableStateOf(localProfile?.capability ?: NiuBleLocalCapability.UNKNOWN)
@@ -169,9 +180,16 @@ internal fun NiuBleSection(
         }
     }
 
+    LaunchedEffect(capture.value) {
+        if (capture.value == null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            liveHost.stop()
+            imageHandoff.stop()
+            controller.onBackground()
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_STOP && capture.value?.active != true) {
                 pendingPermission = null
                 liveHost.stop()
                 imageHandoff.stop()
@@ -259,19 +277,19 @@ internal fun NiuBleSection(
             onClick = { open = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("小牛蓝牙连接")
+            Text("蓝牙连接与调试")
         }
         OutlinedButton(
             onClick = { previewOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("蓝牙导航图片测试")
+            Text(if (windPace != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试")
         }
         OutlinedButton(
             onClick = { streamOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("连续导航图片")
+            Text("连续导航图片（本地回环）")
         }
         OutlinedButton(
             onClick = { navTestOpen = true },
@@ -307,19 +325,28 @@ internal fun NiuBleSection(
                 liveHost.stop()
                 controller.onScreenExit()
             },
-            title = { Text("小牛蓝牙连接") },
+            title = { Text("蓝牙连接与调试") },
         text = {
             Column(
                 Modifier
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    NIU_BLE_WARNING,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
+                if (windPace != null) {
+                        Text("NX 风速 · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。")
+                        OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("单张图片测试")
+                        }
+                        NiuLivePhotos(settings, diagnostics, currentPreviewFrame,
+                            liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND,
+                            capture, logLive)
+                    }
+                    Text(
+                        NIU_BLE_WARNING,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { logOpen = true }, modifier = Modifier.fillMaxWidth()) {
                     Text("BLE 诊断日志")
                 }
@@ -783,7 +810,7 @@ internal fun NiuBleSection(
 
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "仅在前台此连接页面内扫描并保持连接；关闭弹窗、离开页面或应用进入后台时会停止扫描并断开。",
+                    "关闭弹窗或离开页面会断开。仅主动共享屏幕时允许后台传图，可在系统通知中停止。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -855,11 +882,11 @@ internal fun NiuBleSection(
 
     if (settingsOpen) {
         NiuBleSettingsDialog(
-            initial = settings,
+            initial = baseSettings,
             onDismiss = { settingsOpen = false },
             onSave = { saved ->
                 NiuBleSettingsStore.save(context, saved)
-                settings = NiuBleSettingsStore.load(context)
+                baseSettings = NiuBleSettingsStore.load(context)
                 settingsOpen = false
             },
         )

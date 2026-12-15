@@ -84,12 +84,13 @@ private val NIU_KQI_NO_CAPABILITIES = NiuKqiCapabilityProvider {
 internal class NiuKqiAuthorizedSdkFactory(
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
+    private val windEnabled: Boolean = false,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
-        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider)
+        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled)
     }
 }
 
@@ -98,6 +99,7 @@ internal class NiuKqiAuthorizedSdkSession(
     private val credentials: NiuKqiCredentials,
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
+    private val windEnabled: Boolean = false,
 ) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
     private val lock = Any()
     @Volatile private var authorized = false
@@ -121,10 +123,23 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
+    private var photoKey: String? = null
+
     override fun capabilities(): NiuAuthorizedSdkCapabilities {
         if (!isAuthorized()) return NiuAuthorizedSdkCapabilities()
         NiuAuthorizedAddressFeed.bind(this)
-        return runCatching { capabilityProvider.capabilitiesFor(context) }
+        return runCatching {
+            if (windEnabled && capabilityProvider is NiuKqiImageHandoff &&
+                context.protocolVersion == credentials.protocolVersion &&
+                context.protocolVersion in setOf(10, 20)
+            ) {
+                capabilityProvider.capabilitiesFor(context) { binding, mtu ->
+                    NiuWindPhotoChannel(binding, mtu) {
+                        synchronized(lock) { if (authorized && !closed) photoKey else null }
+                    }
+                }
+            } else capabilityProvider.capabilitiesFor(context)
+        }
             .getOrDefault(NiuAuthorizedSdkCapabilities())
     }
 
@@ -179,6 +194,9 @@ internal class NiuKqiAuthorizedSdkSession(
                 activeToken = 0L
                 activeRequest = null
                 authorized = result is NiuKqiAuthResult.Authorized
+                photoKey = if (windEnabled && result is NiuKqiAuthResult.Authorized) {
+                    if (context.protocolVersion == 10) credentials.bleAes else result.sessionKeyHex
+                } else null
                 true
             }
         }
@@ -220,6 +238,7 @@ internal class NiuKqiAuthorizedSdkSession(
     override fun close() {
         synchronized(lock) {
             closed = true
+            photoKey = null
             authorized = false
             activeToken = 0L
             activeRequest = null

@@ -369,11 +369,15 @@ internal object NiuBleFileTransfer {
         if (session !is NiuBleMixedWriteSession || !session.hasControlModule) {
             return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
         }
+        val snapshot = if (session.usesWindChannel) file.copyOf() else file
+        if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
+            return failure("NX 风速图片与预设不一致或 JPEG 不完整，未发送")
+        }
         if (session.synchronizingBaudRate) return failure("正在同步蓝牙速率，请稍后重试")
         if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
         var success = false
         return try {
-            val result = runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
+            val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics)
             success = result.success
             result
         } finally {

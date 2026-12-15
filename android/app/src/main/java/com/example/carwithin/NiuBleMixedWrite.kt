@@ -108,6 +108,7 @@ internal class NiuBleMixedWriteSession(
     private var controlAccepted = false
     private var starting = false
     internal val hasControlModule get() = module != null
+    internal val usesWindChannel get() = module is NiuWindPhotoChannel
     internal val synchronizingBaudRate get() = module?.synchronizingBaudRate == true
     private var photoReserved = false
     private var photoTimedOut = false

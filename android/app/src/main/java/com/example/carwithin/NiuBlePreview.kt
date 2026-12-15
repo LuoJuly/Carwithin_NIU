@@ -272,7 +272,7 @@ internal fun niuBlePrepareNavigationImage(
         )
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
             val sized = niuBleAdaptiveJpeg(
-                maxBytes = NiuBleAdaptiveMaxImageBytes,
+                maxBytes = settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes,
                 startQuality = NiuBleAdaptiveFirstQuality,
             ) { quality ->
                 ByteArrayOutputStream().use { stream ->
@@ -292,7 +292,7 @@ internal fun niuBlePrepareNavigationImage(
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
                 sourceBytes = raw.size,
-                maxBytes = NiuBleAdaptiveMaxImageBytes,
+                maxBytes = settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes,
                 encode = { retryQuality ->
                     ByteArrayOutputStream().use { stream ->
                         if (output.compress(Bitmap.CompressFormat.JPEG, retryQuality, stream)) {
@@ -341,7 +341,8 @@ internal fun niuBleAdaptiveSampleRouteJpeg(
     startQuality: Int,
     width: Int = NiuBleImageWidth,
     height: Int = NiuBleImageHeight,
-): NiuBleAdaptiveJpegResult = niuBleAdaptiveJpeg(startQuality = startQuality) { quality ->
+    maxBytes: Int = NiuBleAdaptiveMaxImageBytes,
+): NiuBleAdaptiveJpegResult = niuBleAdaptiveJpeg(startQuality = startQuality, maxBytes = maxBytes) { quality ->
     niuBleSampleRouteJpeg(quality, width, height)
 }
 
@@ -378,7 +379,7 @@ internal fun NiuBleImagePreviewDialog(
         settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
     ) {
         if (adaptive) {
-            niuBleAdaptiveSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight)
+            niuBleAdaptiveSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight, settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes)
         } else {
             NiuBleAdaptiveJpegResult(
                 niuBleSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight),
@@ -391,7 +392,7 @@ internal fun NiuBleImagePreviewDialog(
         settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.subsequentQuality,
     ) {
         if (adaptive) {
-            niuBleAdaptiveSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight)
+            niuBleAdaptiveSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight, settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes)
         } else {
             NiuBleAdaptiveJpegResult(
                 niuBleSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight),
@@ -402,7 +403,7 @@ internal fun NiuBleImagePreviewDialog(
     }
     var firstFrame by remember { mutableStateOf(true) }
     val sampleResult = if (firstFrame) firstResult else subsequentResult
-    val sampleMaxBytes = if (adaptive) NiuBleAdaptiveMaxImageBytes else 0
+    val sampleMaxBytes = if (adaptive) settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes else 0
     val firstSampleRetry = remember(
         firstResult, settings.imageWidth, settings.imageHeight, sampleMaxBytes, prepared == null,
     ) {
@@ -592,7 +593,7 @@ internal fun NiuBleImagePreviewDialog(
                 )
                 if (adaptive) {
                     Text(
-                        "自适应上限 ${NiuBleAdaptiveMaxImageBytes} 字节/图；首帧/单次从 Q$NiuBleAdaptiveFirstQuality、" +
+                        "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$NiuBleAdaptiveFirstQuality、" +
                             "后续从 Q$NiuBleAdaptiveSubsequentQuality 起，超限时按质量二分收缩。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -648,7 +649,7 @@ internal fun NiuBleImagePreviewDialog(
                     when {
                         jpeg.isEmpty() -> "没有可发送的 JPEG：请调整图片或改用原有兼容档。"
                         adaptive -> {
-                            "导航图片（自适应）不强制最小长度；单图上限 ${NiuBleAdaptiveMaxImageBytes} 字节，" +
+                            "导航图片（自适应）不强制最小长度；单图上限 ${sampleMaxBytes} 字节，" +
                                 "当前 ${summary.byteCount} 字节，未超限。"
                         }
                         summary.tooSmall -> "小于 ${settings.minImageBytes} 字节，按规则跳过（示例未发送）。"

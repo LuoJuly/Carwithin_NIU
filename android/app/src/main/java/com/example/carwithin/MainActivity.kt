@@ -137,7 +137,7 @@ import kotlinx.coroutines.launch
 private val instrumentBrands = listOf(
     "小牛" to listOf(
         InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025,
-        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026,
+        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
     "台铃" to listOf(InstrumentModel.TAILING),
@@ -618,7 +618,7 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
-                            Page.OUTPUT -> "输出设置"
+                            Page.OUTPUT -> state.model.settingsTitle
                             Page.VEHICLES -> "车辆配对"
                             Page.VEHICLE_NAME -> "车辆名称与按钮"
                             Page.BATTERY -> "电池与 BMS"
@@ -744,7 +744,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         Rule()
-                                        Setting(Icons.Outlined.Build, Gray, "输出设置") { showOutput(Page.SETTINGS) }
+                                        Setting(Icons.Outlined.Build, Gray, state.model.settingsTitle) { showOutput(Page.SETTINGS) }
                                     }
                                     Group("CarLife") {
                                         Box {
@@ -1368,6 +1368,34 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Output(service: ProjectionService, state: ProjectionState) {
+        if (state.model == InstrumentModel.NIU_BLE) {
+            val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+            var fast by remember { mutableStateOf(prefs.getBoolean("fast", false)) }
+            val pace = if (fast) NiuWindPace.FAST else NiuWindPace.COMPATIBLE
+            Group("蓝牙输出设置") { ModelSelector(service, state) }
+            Group("小牛蓝牙投屏（实验）", headerIcon = R.drawable.niu_nx_wind_pro) {
+                Setting(Icons.Outlined.CheckCircle, Blue, "当前预设", "NX 风速", chevron = false)
+                Rule()
+                Setting(Icons.Outlined.Share, Indigo, "发送规格", "345×255 · JPEG", chevron = false)
+                Rule()
+                Setting(Icons.Outlined.Settings, Blue, "发送节奏", pace.label, selector = true,
+                    subtitle = "兼容 450–650 ms · 快速 300 ms，等待完整回执后继续") {
+                    fast = !fast
+                    prefs.edit().putBoolean("fast", fast).apply()
+                }
+                Rule()
+                Setting(Icons.Outlined.Build, Gray, "动态压缩", "每张最多 ${pace.maxBytes} 字节", chevron = false)
+                Rule()
+                Setting(Icons.Outlined.CheckCircle, Green, "分片校验", "Sum16 · ACK", chevron = false,
+                    subtitle = "按实际 MTU 自动分片，每片最多 501 字节。")
+            }
+            Group("蓝牙连接与调试") {
+                NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
+                    currentPreviewFrame = service::currentPreviewFrame, windPace = pace,
+                    requestFrames = service::requestNiuFrames)
+            }
+            return
+        }
         if (!state.model.isInstrument) {
             Group("输出设置") { ModelSelector(service, state) }
             if (state.model == InstrumentModel.BROWSER) {
@@ -1396,7 +1424,7 @@ class MainActivity : ComponentActivity() {
             NiuWifiJoinDialog(service, joinId) { editJoin = false }
         }
         if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
-        Group("输出设置") {
+        Group(state.model.settingsTitle) {
             ModelSelector(service, state)
             if (state.model.usesNiu) {
                 Rule()
@@ -1554,6 +1582,7 @@ class MainActivity : ComponentActivity() {
                     diagnostics = service.niuBleLog,
                     onLog = service::record,
                     currentPreviewFrame = service::currentPreviewFrame,
+                    requestFrames = service::requestNiuFrames,
                 )
             }
         }

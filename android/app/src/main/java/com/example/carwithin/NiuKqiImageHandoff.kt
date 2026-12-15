@@ -142,7 +142,12 @@ internal class NiuKqiImageHandoff(
     private val lock = Any()
     private var active: NiuKqiActiveHandoff? = null
 
-    override fun capabilitiesFor(context: NiuLiveConnectionContext): NiuAuthorizedSdkCapabilities {
+    override fun capabilitiesFor(context: NiuLiveConnectionContext) = capabilitiesFor(context, null)
+
+    fun capabilitiesFor(
+        context: NiuLiveConnectionContext,
+        wind: NiuKqiMixedWriteProviderHook?,
+    ): NiuAuthorizedSdkCapabilities {
         stop()
         val live = runCatching { host.liveConnectionContext() }.getOrNull()
         if (live == null || !live.sameAs(context) ||
@@ -170,7 +175,7 @@ internal class NiuKqiImageHandoff(
                 imageUnavailableReason = NiuKqiImageBlockedStatus,
             )
         }
-        val hook = runCatching { hookLookup() }.getOrNull()
+        val hook = runCatching { hookLookup() ?: wind }.getOrNull()
             ?: return NiuAuthorizedSdkCapabilities(
                 imageUnavailableReason = NiuKqiImageControlModuleMissingStatus,
             )

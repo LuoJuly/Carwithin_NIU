@@ -78,8 +78,14 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     VOGE_SR250GT("无极 SR250GT 二代 Pro 7 寸（实验）",
         StreamProfile.easyConn(1024, 608, 30, 3500000, StreamProfile.Transport.VOGE_SR250GT_TCP)),
     ZXMOTO_500RR_2025("张雪 500RR 25 款（实验）", StreamProfile.zxmoto500rrProfile()),
-    ZXMOTO_500RR_2026("张雪 500RR 26 款（实验）", StreamProfile.zxmoto500rrProfile());
+    ZXMOTO_500RR_2026("张雪 500RR 26 款（实验）", StreamProfile.zxmoto500rrProfile()),
+    NIU_BLE("小牛蓝牙投屏（实验）", null);
 
+    val settingsTitle get() = when {
+        this == NIU_BLE -> "蓝牙输出设置"
+        usesNiu -> "Wi-Fi 输出设置"
+        else -> "输出设置"
+    }
     val isInstrument get() = profile != null
     val isShouqu get() = this == SHOUQU_43 || this == SHOUQU_FIVE || this == SHOUQU_FIVE_JPEG || this == SHOUQU_62
     val usesNamedAp get() = isShouqu || this == ZXMOTO_820R || name.startsWith("CFMOTO_") || name.startsWith("HONDA_") || this == ZONGSHEN_RT150E || this == ZONGSHEN_RT250
@@ -127,7 +133,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         ZXMOTO_820R -> name?.matches(Regex("(?i)(?:iteAP|ZXMOTO-[A-Za-z0-9-]+)")) == true
         HAOJUE_UFR150_VVL, QJ_SAI_600_RS, KOVE_800X_TRAVEL_2023 -> false
         NIU_NXT_HYPER, NIU_OS_FIVE, NIU_NX_PRO_2025, NIU_NXT_MASTER_2025, NIU_U3_2026, NIU_480, NIU_1024 -> false
-        BROWSER, WUYANG_NWT150_PRO_2025 -> false
+        BROWSER, NIU_BLE, WUYANG_NWT150_PRO_2025 -> false
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 
