@@ -51,6 +51,7 @@ enum WiFiPresetStore {
     }
 
     static func remove(_ ssid: String) {
+        NiuWiFiJoin.forget(ssid)
         let values = presets().filter { $0.ssid != ssid }
         persist(values)
         if UserDefaults.standard.string(forKey: "wifiSSID") == ssid {

@@ -1402,7 +1402,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveSessionAddressLabel.numberOfLines = 0
         liveSessionAddressLabel.text = CWL("尚未读取车辆地址。读取需已授权会话且适配器提供 Wi-Fi 投影状态；地址不会写入日志或保存。")
 
-        let note = makePlaceholder(CWL("手机热点与已配置网络可读取车辆上报地址，但仍要通过 NiuWiFiProjectionGate 的本机网段校验。Wi-Fi 直连在 iOS 只可使用已手动加入的网络，授权不等于 P2P 或自动配对。仪表 Wi-Fi 与其他手动方式保持不变。蓝牙图片需手动发送，且授权不代表仪表已显示成功。"))
+        let note = makePlaceholder(CWL("手机热点与已配置网络可读取车辆上报地址，但仍要通过 NiuWiFiProjectionGate 的本机网段校验。iOS 可请求加入仪表已开放的兼容 Wi-Fi 网络，授权不等于 P2P 或自动配对。仪表 Wi-Fi 与其他手动方式保持不变。蓝牙图片需手动发送，且授权不代表仪表已显示成功。"))
         note.textColor = .secondaryLabel
 
         // A missing SDK is a distinct, visible state before any start.

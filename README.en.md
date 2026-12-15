@@ -61,6 +61,8 @@ For local CarPlay on a protected network, enter the password once even when alre
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 
+To request a network when projection starts, select **启动时加入 Wi-Fi** in NIU output settings. iOS uses a saved Wi-Fi preset and requires Hotspot Configuration and Access Wi-Fi Information in the signing profile. Android 10 or later can request an open or WPA2 network by name. The system may ask for confirmation. The original manual flow remains the default.
+
 For a phone hotspot or a shared network, connect the dashboard first. A manual IPv4 address takes priority. If left blank, the app checks the current authorized session for a temporary dashboard address. Enter it manually if the service is unavailable. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
 
 ## NIU video settings

@@ -1094,11 +1094,51 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("原有流程：iPhone 加入仪表自身热点（如 NIU Link+）或与仪表同一局域网。仪表 IP 留空时仍按原有逻辑尝试当前网关，默认行为不变。")
         case .phoneHotspot:
-            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi），然后填写仪表在热点网段中的 IPv4。已接入已授权适配器时，可点设置里的「从车辆读取地址」手动查询一次（仅本次生效，不会自动保存）；启动时不会自动查询。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
+            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi），然后填写仪表在热点网段中的 IPv4。已接入已授权适配器时，可点设置里的「从车辆读取地址」手动查询一次（仅本次生效，不会自动保存）；手填 IP 优先，留空时启动会读取当前授权会话的状态。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
         case .joinedNetwork:
-            return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；启动时不会自动查询。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
+            return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；手填 IP 优先，留空时启动会读取当前授权会话的状态。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
         case .wifiDirectP2P:
-            return CWL("仪表是 Wi-Fi Direct（P2P）主设备，视频走 11119。iOS 不能自动建组：请在系统设置中手动加入仪表的直连网络。仪表 IP 留空时默认使用 192.168.1.1。NX 风速 Pro 2026 直连时使用严格启动、时间戳＋倒计数和 CRC16。")
+            return CWL("仪表是 Wi-Fi Direct（P2P）主设备，视频走 11119。iOS 不创建 P2P 群组。若仪表已开放兼容的 Wi-Fi 网络，可绑定预设请求加入，或在系统设置手动连接。仪表 IP 留空时默认使用 192.168.1.1。NX 风速 Pro 2026 直连时使用严格启动、时间戳＋倒计数和 CRC16。")
+        }
+    }
+}
+
+/// A binding only references a Wi-Fi preset. Secrets stay in the existing credential store.
+enum NiuWiFiJoin {
+    private static func key(_ mode: NiuWifiLinkMode) -> String { "niu.joinSSID.\(mode.rawValue)" }
+
+    static func name(_ mode: NiuWifiLinkMode, defaults: UserDefaults = .standard) -> String? {
+        guard mode != .phoneHotspot else { return nil }
+        return defaults.string(forKey: key(mode))
+    }
+
+    static func bind(_ ssid: String?, to mode: NiuWifiLinkMode, defaults: UserDefaults = .standard) {
+        guard mode != .phoneHotspot else { return }
+        if let ssid, (1...32).contains(ssid.utf8.count) {
+            defaults.set(ssid, forKey: key(mode))
+        } else {
+            defaults.removeObject(forKey: key(mode))
+        }
+    }
+
+    static func forget(_ ssid: String, defaults: UserDefaults = .standard) {
+        for mode in NiuWifiLinkMode.allCases where name(mode, defaults: defaults) == ssid {
+            bind(nil, to: mode, defaults: defaults)
+        }
+    }
+
+    struct Confirmation {
+        let ssid: String
+        private var candidate: String?
+        init(ssid: String) { self.ssid = ssid }
+
+        mutating func observe(network: String?, local: String?) -> Bool {
+            guard let network, network.utf8.elementsEqual(ssid.utf8), let local, !local.isEmpty else {
+                candidate = nil
+                return false
+            }
+            defer { candidate = local }
+            return candidate == local
         }
     }
 }

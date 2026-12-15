@@ -1154,7 +1154,7 @@ class MainActivity : ComponentActivity() {
                     when {
                         state.connecting -> "连接期间请保持仪表在投屏页面。"
                         state.connected -> state.output
-                        state.model.usesNiu -> "先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+，再到连接设置使用当前 Wi-Fi 热点（AP）。"
+                        state.model.usesNiu -> "可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接，再到连接设置使用当前 Wi-Fi 热点（AP）。"
                         state.model.is500rr -> "退出原厂投屏，手机加入仪表 Wi-Fi，再到连接设置核对网关。"
                         state.model == InstrumentModel.ZONGSHEN_RC401 -> "让仪表加入手机热点，再到连接设置填写仪表 IP。"
                         else -> "让仪表进入投屏模式，再到连接设置扫描并选择仪表。"
@@ -1256,6 +1256,11 @@ class MainActivity : ComponentActivity() {
         var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
         val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
+        val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
+        var editJoin by remember(joinId) { mutableStateOf(false) }
+        if (editJoin && joinId != null && !state.connected && !state.connecting) {
+            NiuWifiJoinDialog(service, joinId) { editJoin = false }
+        }
         if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
         Group("输出设置") {
             ModelSelector(service, state)
@@ -1297,13 +1302,18 @@ class MainActivity : ComponentActivity() {
                 }
             } else if (!state.connected && !state.connecting && !state.model.usesEasyConnBle) {
                 if (state.model.usesWifiApOnly && !niuP2p) {
+                    if (joinId != null && Build.VERSION.SDK_INT >= 29) {
+                        Rule()
+                        Setting(Icons.Outlined.Settings, Indigo, "启动时加入 Wi-Fi",
+                            if (service.hasNiuJoinProfile(joinId)) "已启用 · 点击修改或移除" else "仅使用当前网络") { editJoin = true }
+                    }
                     val modeHint = when (niu?.connectionMode) {
                         NiuConnectionMode.PHONE_HOTSPOT ->
                             "手机热点模式：先在官方 App 连接并配置仪表，再填写仪表在热点中的 IPv4；本应用不会下发热点设置。"
                         NiuConnectionMode.CONFIGURED_NETWORK ->
                             "已配置网络模式：填写仪表在当前 Wi-Fi/以太网中的 IPv4，只连接同网段网络。"
                         else ->
-                            "仪表 Wi-Fi（原有）：先在系统 Wi-Fi 加入小牛仪表热点 NIU Link+；留空目标时使用当前网关。"
+                            "仪表 Wi-Fi（原有）：可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接；留空目标时使用当前网关。"
                     }
                     Text(modeHint,
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
