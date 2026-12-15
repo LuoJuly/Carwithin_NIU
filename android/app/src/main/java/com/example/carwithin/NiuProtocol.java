@@ -192,9 +192,32 @@ final class NiuProtocol {
         return patched != null ? patched : accessUnit;
     }
 
+    // Parameter sets and picture data each start their own length/countdown sequence.
+    static List<byte[]> separateParameterSets(byte[] data) {
+        int start = findStartCode(data, 0);
+        if (start != 0) return Collections.singletonList(data);
+        boolean sps = false, pps = false, idr = false;
+        ByteArrayOutputStream config = new ByteArrayOutputStream();
+        ByteArrayOutputStream picture = new ByteArrayOutputStream();
+        while (start >= 0) {
+            int payload = start + Avc.startLength(data, start);
+            int next = findStartCode(data, payload);
+            int end = next < 0 ? data.length : next;
+            if (payload >= end) return Collections.singletonList(data);
+            int type = data[payload] & 31;
+            sps |= type == 7;
+            pps |= type == 8;
+            idr |= type == 5;
+            if (next < 0 && !(sps && pps && idr)) return Collections.singletonList(data);
+            (type == 7 || type == 8 ? config : picture).write(data, start, end - start);
+            start = next;
+        }
+        return Arrays.asList(config.toByteArray(), picture.toByteArray());
+    }
+
     private static int findStartCode(byte[] data, int from) {
         for (int index = Math.max(0, from); index + 2 < data.length; index++) {
-            if (data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1) return index;
+            if (Avc.startLength(data, index) != 0) return index;
         }
         return -1;
     }

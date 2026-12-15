@@ -22,8 +22,9 @@ Under Current Output → 小牛 → Wi-Fi 投屏, select the **dashboard install
 | --- | --- | --- | --- |
 | NXT Hyper 2024 · 5-inch | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. This profile defaults to Wi-Fi Direct |
-| NXT Master 2025 · 5-inch | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
-| U3 series 2026 · 4.3-inch | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| NX Pro 2025 · 5-inch | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
+| NXT Ultra 2025 · 5-inch | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| U3 Pro 2026 · 4.3-inch | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 
 The dashboard must accept video on TCP port 11119. Bluetooth-only NIU navigation displays cannot currently receive video from this app. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
 
@@ -71,7 +72,7 @@ For a phone hotspot or a shared network, connect the dashboard first. A manual I
 
 Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in Wi-Fi Direct mode.
 
-The NXT Master 2025 and U3 series 2026 trial profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source, use timestamp and countdown framing, and enable navigation confirmation, a three-second heartbeat and a ten-second timeout.
+The NXT Ultra 2025 and U3 Pro 2026 trial profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source, use timestamp and countdown framing, and enable navigation confirmation, a three-second heartbeat and a ten-second timeout.
 
 | Connection setting | Behavior |
 | --- | --- |

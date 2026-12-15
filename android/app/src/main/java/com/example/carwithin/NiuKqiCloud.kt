@@ -129,20 +129,13 @@ internal object NiuKqiCloud {
      */
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {
-            val data = request(
+            val response = request(
                 method = "GET",
-                url = session.region.apiHost + "v5/users_bind/bind_list",
+                url = session.region.apiHost + "v5/scooter/list",
                 token = session.token,
+                keepEnvelope = true,
             )
-            val vehicles = firstArray(data).mapNotNull { item ->
-                val sn = item.optString("sn").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val name = firstString(item, "vehicleName", "nickName", "name", "vehicleNickName")
-                    ?: "车辆"
-                val model = firstString(item, "model", "vehicleModel", "skuName", "vehicleType", "seriesName")
-                    ?: ""
-                NiuKqiBoundVehicle(sn = sn, name = name, model = model)
-            }
-            Result.success(vehicles.distinctBy { it.sn })
+            Result.success(parseBoundVehicles(response))
         } catch (error: NiuKqiCloudError) {
             Result.failure(error)
         } catch (error: RuntimeException) {
@@ -150,23 +143,29 @@ internal object NiuKqiCloud {
         }
     }
 
-    private fun firstArray(data: JSONObject): List<JSONObject> {
-        for (key in listOf("data", "items", "list", "vehicles", "bindList")) {
-            data.optJSONArray(key)?.let { array ->
-                return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
-            }
-            data.optJSONObject(key)?.let { nested ->
-                val array = firstArray(nested)
-                if (array.isNotEmpty()) return array
-            }
+    internal fun parseBoundVehicles(response: JSONObject): List<NiuKqiBoundVehicle> {
+        val items = vehicleArray(response) ?: throw NiuKqiCloudError("车辆列表格式无效")
+        return (0 until items.length()).map { index ->
+            val item = items.optJSONObject(index) ?: throw NiuKqiCloudError("车辆条目格式无效")
+            val sn = firstString(item, "sn_id", "sn") ?: throw NiuKqiCloudError("车辆条目缺少 SN")
+            val name = firstString(item, "scooter_name", "vehicleName", "nickName", "name", "vehicleNickName") ?: "车辆"
+            val model = firstString(item, "sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType").orEmpty()
+            NiuKqiBoundVehicle(sn, name, model)
+        }.distinctBy { it.sn }
+    }
+
+    private fun vehicleArray(data: JSONObject): org.json.JSONArray? {
+        for (key in listOf("data", "items", "list", "vehicles", "scooters", "bindList")) {
+            data.optJSONArray(key)?.let { return it }
+            data.optJSONObject(key)?.let { vehicleArray(it) }?.let { return it }
         }
-        return emptyList()
+        return null
     }
 
     private fun firstString(item: JSONObject, vararg keys: String): String? {
         for (key in keys) {
-            val value = item.optString(key)
-            if (value.isNotBlank()) return value
+            val value = (item.opt(key) as? String)?.trim() ?: continue
+            if (value.isNotEmpty()) return value
         }
         return null
     }
@@ -200,6 +199,7 @@ internal object NiuKqiCloud {
         url: String,
         token: String? = null,
         form: Map<String, String>? = null,
+        keepEnvelope: Boolean = false,
     ): JSONObject {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -232,6 +232,8 @@ internal object NiuKqiCloud {
                 // Never echo the body: it may carry vehicle data.
                 throw NiuKqiCloudError("小牛云返回 ${json.optString("desc").ifBlank { "错误" }}（status $status）")
             }
+            if (code !in 200..299) throw NiuKqiCloudError("HTTP $code")
+            if (keepEnvelope) return json
             return json.optJSONObject("data") ?: JSONObject()
         } catch (error: NiuKqiCloudError) {
             throw error

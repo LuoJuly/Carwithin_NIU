@@ -219,6 +219,8 @@ public final class MirrorSession {
                 : MediaCodecInfo.CodecProfileLevel.AVCProfileMain);
             if (niuLink != null) {
                 int niuLevel = StreamProfile.avcLevelForNiu(width,height,fps);
+                if (niuOptions != null && niuOptions.separateParameterSets() && niuOptions.spsLevel() == 31
+                        && niuLevel == 30) niuLevel = 31;
                 if (niuLevel > 0) format.setInteger(MediaFormat.KEY_LEVEL, avcLevelConstant(niuLevel));
             } else {
                 int level = StreamProfile.avcLevel(width,height,fps);

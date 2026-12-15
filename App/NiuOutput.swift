@@ -571,26 +571,23 @@ final class NiuOutput: @unchecked Sendable {
                     }
                 }
                 if let frame {
-                    let packetData: Data
-                    if let level = settings.spsLevel.levelIDC {
-                        packetData = NiuSPSLevelEditor.patchingLevel(frame.data, level: level)
-                    } else {
-                        packetData = frame.data
-                    }
+                    let separate = settings.model == .nxPro2025 && settings.format == .timestampCountdown
+                    let units = NiuSPSLevelEditor.prepare(frame.data, level: settings.spsLevel.levelIDC,
+                                                           separateParameterSets: separate)
                     let packets: [Data]
-                    if settings.format == .timestampOffset {
-                        // 时间戳每个访问单元只取一次，所有分片共享；先转 UInt64 毫秒再由 builder 截断到 u32。
+                    switch settings.format {
+                    case .timestampOffset:
                         let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
-                        packets = NiuPacketBuilder.timestampOffsetPackets(for: packetData,
+                        packets = NiuPacketBuilder.timestampOffsetPackets(for: units[0],
                                                                            timestampMilliseconds: timestamp)
-                    } else if settings.format == .timestampCountdown {
-                        // 2026 U3 参考格式：所有分片共享同一个 32 位 Unix 秒时间戳，固定 CRC16。
+                    case .timestampCountdown:
+                        // The configuration and picture share a clock sample but each has its own countdown.
                         let timestamp = UInt64(Date().timeIntervalSince1970)
-                        packets = NiuPacketBuilder.timestampCountdownPackets(for: packetData,
-                                                                              timestampSeconds: timestamp)
-                    } else {
-                        packets = NiuPacketBuilder.standardPackets(for: packetData,
-                                                                  checksum: settings.checksum == .crc16)
+                        packets = units.flatMap {
+                            NiuPacketBuilder.timestampCountdownPackets(for: $0, timestampSeconds: timestamp)
+                        }
+                    case .countdown:
+                        packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
                     }
                     if !packets.isEmpty {
                         if settings.fragmentedWrite {
@@ -664,6 +661,10 @@ final class NiuOutput: @unchecked Sendable {
         /// Android 标准预设按尺寸/帧率预算选择 High 3.0 或 3.1，超出预算用 AutoLevel。
         /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc，不在这里强制。
         private var encoderProfileLevel: CFString {
+            if settings.model == .nxPro2025, settings.spsLevel == .level31,
+               settings.resolution == .w800, settings.effectiveFrameRate <= 30 {
+                return kVTProfileLevel_H264_High_3_1
+            }
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             switch NiuEncoderProfilePolicy.choice(width: settings.resolution.width,
                                                  height: settings.resolution.height,
@@ -1319,12 +1320,7 @@ struct NiuVideoSettings: Equatable {
         }
         if defaults.object(forKey: sourceFrameRateKey) != nil,
            let source = NiuSourceFrameRate(rawValue: defaults.integer(forKey: sourceFrameRateKey)) { settings.sourceFrameRate = source }
-        if defaults.object(forKey: fragmentedWriteKey) != nil {
-            settings.fragmentedWrite = defaults.bool(forKey: fragmentedWriteKey)
-        }
-        if defaults.object(forKey: fragmentDelayKey) != nil {
-            settings.fragmentDelayMs = max(0, defaults.integer(forKey: fragmentDelayKey))
-        }
+        settings.loadPacketPreferences(defaults: defaults)
         if defaults.object(forKey: refreshAfterMotionKey) != nil {
             settings.refreshAfterMotion = defaults.bool(forKey: refreshAfterMotionKey)
         }
@@ -1341,20 +1337,12 @@ struct NiuVideoSettings: Equatable {
            let interval = NiuKeyframeInterval(rawValue: defaults.integer(forKey: keyframeIntervalKey)) {
             settings.keyframeInterval = interval
         }
-        if defaults.object(forKey: spsLevelKey) != nil,
-           let level = NiuSPSLevel(rawValue: defaults.integer(forKey: spsLevelKey)) {
-            settings.spsLevel = level
-        }
         // 格式缺失时：试配车型默认时间戳＋倒计数，其余保持倒计数；显式存档优先。
         if defaults.object(forKey: NiuFragmentFormatStore.key) == nil,
            let modelDefaults = settings.preset.modelTransportDefaults {
             settings.format = modelDefaults.format
         } else {
             settings.format = NiuFragmentFormatStore.load(defaults: defaults)
-        }
-        if defaults.object(forKey: checksumKey) != nil,
-           let checksum = NiuFragmentChecksum(rawValue: defaults.integer(forKey: checksumKey)) {
-            settings.checksum = checksum
         }
         // 互通开关各自独立；缺失时保持旧默认（严格/心跳/超时/回包日志全部关闭）。
         settings.transport = NiuTransportSettings.load(defaults: defaults)
@@ -1392,6 +1380,20 @@ struct NiuVideoSettings: Equatable {
         return settings
     }
 
+    // Keep the NX 2025 pacing and SPS choices separate from previously saved manual settings.
+    private func packetKey(_ key: String) -> String {
+        model == .nxPro2025 ? key + ".nxPro2025" : key
+    }
+
+    mutating func loadPacketPreferences(defaults: UserDefaults = .standard) {
+        fragmentedWrite = defaults.object(forKey: packetKey(Self.fragmentedWriteKey)) as? Bool ?? true
+        fragmentDelayMs = max(0, defaults.object(forKey: packetKey(Self.fragmentDelayKey)) as? Int ?? 1)
+        let level = defaults.object(forKey: packetKey(Self.spsLevelKey)) as? Int
+        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? (model == .nxPro2025 ? .level31 : .auto)
+        let savedChecksum = defaults.object(forKey: packetKey(Self.checksumKey)) as? Int
+        checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? .crc16
+    }
+
     func save(defaults: UserDefaults = .standard) {
         NiuPresetStore.save(preset, defaults: defaults)
         NiuModelStore.save(model, defaults: defaults)
@@ -1403,14 +1405,14 @@ struct NiuVideoSettings: Equatable {
         defaults.set(quality.rawValue, forKey: Self.qualityKey)
         defaults.set(bitrateLimit.rawValue, forKey: Self.bitrateKey)
         defaults.set(sourceFrameRate.rawValue, forKey: Self.sourceFrameRateKey)
-        defaults.set(fragmentedWrite, forKey: Self.fragmentedWriteKey)
-        defaults.set(fragmentDelayMs, forKey: Self.fragmentDelayKey)
+        defaults.set(fragmentedWrite, forKey: packetKey(Self.fragmentedWriteKey))
+        defaults.set(fragmentDelayMs, forKey: packetKey(Self.fragmentDelayKey))
         defaults.set(autoRefresh.rawValue, forKey: Self.autoRefreshMillisecondsKey)
         defaults.set(refreshAfterMotion, forKey: Self.refreshAfterMotionKey)
         defaults.set(keyframeInterval.rawValue, forKey: Self.keyframeIntervalKey)
-        defaults.set(spsLevel.rawValue, forKey: Self.spsLevelKey)
+        defaults.set(spsLevel.rawValue, forKey: packetKey(Self.spsLevelKey))
         NiuFragmentFormatStore.save(format, defaults: defaults)
-        defaults.set(checksum.rawValue, forKey: Self.checksumKey)
+        defaults.set(checksum.rawValue, forKey: packetKey(Self.checksumKey))
         transport.save(defaults: defaults)
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)

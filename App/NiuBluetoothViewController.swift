@@ -25,7 +25,7 @@ final class NiuAccountController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("登录账号")
+        title = CWL("小牛账户登录（实验）")
         view.backgroundColor = .systemGroupedBackground
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .interactive
@@ -133,9 +133,11 @@ final class NiuAccountController: UIViewController {
         setBusy(true)
         status.text = CWL("正在获取车辆…")
         task = Task { @MainActor [weak self] in
+            var signedIn = false
             do {
                 let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
                 try Task.checkCancellation()
+                signedIn = true
                 let list: [NiuKqiBoundVehicle]
                 if sn.isEmpty { list = try await NiuKqiCloud.fetchBoundVehicles(cloud) }
                 else { list = [NiuKqiBoundVehicle(sn: sn, name: CWL("指定车辆"), model: "")] }
@@ -162,7 +164,9 @@ final class NiuAccountController: UIViewController {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.setBusy(false)
-                self.status.text = CWL("登录或车辆列表读取失败，请检查账号、区域和网络。")
+                self.status.text = signedIn
+                    ? CWL("账户已登录，读取车辆列表失败。请重试或填写车辆 SN。")
+                    : CWL("登录失败，请检查账号、密码、区域和网络。")
             }
         }
     }

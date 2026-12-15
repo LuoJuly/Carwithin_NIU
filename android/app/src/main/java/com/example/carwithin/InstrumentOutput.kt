@@ -13,8 +13,9 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     NIU_NXT_HYPER("小牛 NXT Hyper 2024 5 寸（实验）", StreamProfile.niu(800, 260)),
     NIU_OS_FIVE("小牛 NX 风速 Pro 2026 5 寸（实验）", StreamProfile.niu(800, 480)),
-    NIU_NXT_MASTER_2025("小牛 NXT 大师 2025 5 寸（实验）", StreamProfile.niu(800, 336)),
-    NIU_U3_2026("小牛 U3 全系 2026 4.3 寸（实验）", StreamProfile.niu(480, 192)),
+    NIU_NX_PRO_2025("小牛 NX Pro 2025 5 寸（实验）", StreamProfile.niu(800, 480)),
+    NIU_NXT_MASTER_2025("小牛 NXT Ultra 2025 5 寸（实验）", StreamProfile.niu(800, 336)),
+    NIU_U3_2026("小牛 U3 Pro 2026 4.3 寸（实验）", StreamProfile.niu(480, 192)),
     NIU_480("小牛 480×272 旧档（实验）", StreamProfile.niu(480, 192)),
     NIU_1024("小牛 1024×600 旧档（实验）", StreamProfile.niu(1024, 600)),
     BROWSER("局域网浏览器", null),
@@ -125,7 +126,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         BENELLI_TRK, BENELLI_552X_2024, VOGE_DS800X, VOGE_SR150C, ZONTES_150D, ZONTES_368E, ZONTES_368G, ZONTES_703RR, QJ_SRT550, KOVE_450RR_HP, KOVE_450RR_MAN_ISLAND_1, KOVE_450R_2024 -> false
         ZXMOTO_820R -> name?.matches(Regex("(?i)(?:iteAP|ZXMOTO-[A-Za-z0-9-]+)")) == true
         HAOJUE_UFR150_VVL, QJ_SAI_600_RS, KOVE_800X_TRAVEL_2023 -> false
-        NIU_NXT_HYPER, NIU_OS_FIVE, NIU_NXT_MASTER_2025, NIU_U3_2026, NIU_480, NIU_1024 -> false
+        NIU_NXT_HYPER, NIU_OS_FIVE, NIU_NX_PRO_2025, NIU_NXT_MASTER_2025, NIU_U3_2026, NIU_480, NIU_1024 -> false
         BROWSER, WUYANG_NWT150_PRO_2025 -> false
         else -> DeviceCatalog.ninebotCandidate(name)
     }

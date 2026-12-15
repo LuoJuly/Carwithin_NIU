@@ -257,9 +257,11 @@ struct SettingsRow {
 
 struct SettingsSection {
     var header: String?
+    var headerImage: String?
     var footer: String?
     var rows: [SettingsRow]
-    init(_ header: String?, footer: String? = nil, _ rows: [SettingsRow]) {
+    init(_ header: String?, headerImage: String? = nil, footer: String? = nil, _ rows: [SettingsRow]) {
+        self.headerImage = headerImage
         self.header = header; self.footer = footer; self.rows = rows
     }
     init(footer: String?, _ rows: [SettingsRow]) { self.init(nil, footer: footer, rows) }
@@ -347,6 +349,19 @@ final class SettingsPageController: UITableViewController {
     override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].rows.count }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { sections[section].header }
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard let name = sections[section].headerImage, let image = UIImage(named: name) else { return nil }
+        let header = UITableViewHeaderFooterView(reuseIdentifier: nil)
+        var config = UIListContentConfiguration.groupedHeader()
+        config.text = sections[section].header
+        config.image = image
+        config.imageProperties.tintColor = .secondaryLabel
+        config.imageProperties.maximumSize = CGSize(width: 27, height: 18)
+        config.imageToTextPadding = 8
+        header.contentConfiguration = config
+        return header
+    }
+
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { sections[section].footer }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -372,7 +387,16 @@ final class SettingsPageController: UITableViewController {
                 content.secondaryTextProperties.color = .secondaryLabel
                 content.secondaryTextProperties.numberOfLines = 0
             }
-            if let icon = row.icon { content.image = SettingsIcon.image(icon.symbol, icon.color) }
+            if let icon = row.icon {
+                if icon.symbol.hasPrefix("niu_"), let vehicle = UIImage(named: icon.symbol) {
+                    content.image = vehicle
+                    content.imageProperties.tintColor = icon.color
+                    content.imageProperties.maximumSize = CGSize(width: 45, height: 30)
+                    content.imageToTextPadding = 12
+                } else {
+                    content.image = SettingsIcon.image(icon.symbol, icon.color)
+                }
+            }
             if row.destructive { content.textProperties.color = .systemRed }
             switch row.kind {
             case .page:

@@ -35,6 +35,7 @@ final class NiuConnection implements AutoCloseable {
     private final boolean strict;
     private final boolean checksum;
     private final int spsLevel;
+    private final boolean separateParameterSets;
     private final boolean fragmentedWrite;
     private final int fragmentDelayMs;
     private final boolean replyLogging;
@@ -86,6 +87,7 @@ final class NiuConnection implements AutoCloseable {
         this.strict = settings.strictNavigation();
         this.checksum = format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum();
         this.spsLevel = settings.spsLevel();
+        this.separateParameterSets = settings.separateParameterSets();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
@@ -146,7 +148,15 @@ final class NiuConnection implements AutoCloseable {
         byte[] framed = NiuProtocol.patchSpsLevel(accessUnit, spsLevel);
         List<byte[]> packets;
         if (format == NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN) {
-            packets = NiuProtocol.timestampCountdownPackets(framed, System.currentTimeMillis() / 1000L);
+            long timestamp = System.currentTimeMillis() / 1000L;
+            if (separateParameterSets) {
+                packets = new java.util.ArrayList<>();
+                for (byte[] unit : NiuProtocol.separateParameterSets(framed)) {
+                    packets.addAll(NiuProtocol.timestampCountdownPackets(unit, timestamp));
+                }
+            } else {
+                packets = NiuProtocol.timestampCountdownPackets(framed, timestamp);
+            }
         } else if (format == NiuProtocol.FORMAT_TIMESTAMP_OFFSET) {
             packets = NiuProtocol.nx2025Packets(framed, System.currentTimeMillis());
         } else {

@@ -26,7 +26,8 @@ public record NiuStreamOptions(
     int heartbeatTimeoutSeconds,
     boolean replyLogging,
     boolean dynamicFps,
-    int sourceFps
+    int sourceFps,
+    boolean separateParameterSets
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -46,6 +47,16 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds = 0;
         }
         sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+    }
+
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, false);
     }
 
     /** Retained positional contract for older callers and tests. */

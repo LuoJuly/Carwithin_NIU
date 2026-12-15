@@ -16,7 +16,7 @@ Update checks and release history use this fork’s Android releases. Versions w
 
 Android Wi-Fi projection has been tested on an NX Wind Pro 2026. The 5-inch preset defaults to Wi-Fi Direct. Select the dashboard to use the group owner address. The app waits for navigation confirmation and uses timestamp and countdown framing with CRC16. Only the dashboard sends heartbeats. You can change a previously saved connection mode in settings.
 
-The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 and NX Wind Pro 2026 request 60 FPS and 6 Mbps. NXT Master 2025 and U3 series 2026 use trial profiles with 15 FPS, 1 Mbps, timestamp and countdown packets, navigation confirmation and periodic heartbeats. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
+The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 and NX Wind Pro 2026 request 60 FPS and 6 Mbps. NX Pro 2025 defaults to dashboard Wi-Fi at 800×480, 20 FPS, 2 Mbps and a 30 FPS source. NXT Ultra 2025 and U3 Pro 2026 use trial profiles with 15 FPS, 1 Mbps, timestamp and countdown packets, navigation confirmation and periodic heartbeats. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
 
 ## Quick start
 

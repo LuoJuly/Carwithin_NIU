@@ -206,6 +206,7 @@ internal data class NiuSettings(
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
     /** Model identity from [defaultFor], never persisted; dimensions never imply this policy. */
     val nxPro2026: Boolean = false,
+    val nxPro2025: Boolean = false,
 ) {
     val dynamicFps: Boolean get() = fps == NIU_DYNAMIC_FPS
 
@@ -366,6 +367,7 @@ internal data class NiuSettings(
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
             nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
+            nxPro2025 = model == InstrumentModel.NIU_NX_PRO_2025,
         )
     }
 
@@ -400,6 +402,7 @@ internal data class NiuSettings(
         replyLogging,
         dynamicFps,
         resolvedSourceFps,
+        nxPro2025,
     )
 
     companion object {
@@ -407,13 +410,15 @@ internal data class NiuSettings(
             val profile = requireNotNull(model.profile) { "小牛设置需要仪表预设" }
             val u3Reference = model in niuNewSessionModels
             val nxProReference = model == InstrumentModel.NIU_OS_FIVE
+            val nx25 = model == InstrumentModel.NIU_NX_PRO_2025
+            val strict = u3Reference || nxProReference || nx25
             return NiuSettings(
                 width = profile.width(),
                 height = profile.height(),
                 preset = NiuPresetKind.STANDARD,
-                fps = if (u3Reference) 15 else 60,
+                fps = if (nx25) 20 else if (u3Reference) 15 else 60,
                 autoBitrate = false,
-                fixedMbps = if (u3Reference) 1 else 6,
+                fixedMbps = if (nx25) 2 else if (u3Reference) 1 else 6,
                 quality = NiuQuality.EXTREME,
                 gopSeconds = 1,
                 fragmentedWrite = true,
@@ -421,8 +426,8 @@ internal data class NiuSettings(
                 autoRefreshMs = 3000,
                 refreshAfterMotion = true,
                 checksum = true,
-                spsLevel = 0,
-                packetFormat = if (u3Reference || nxProReference) {
+                spsLevel = if (nx25) 31 else 0,
+                packetFormat = if (strict) {
                     NiuPacketFormat.TIMESTAMP_COUNTDOWN
                 } else {
                     NiuPacketFormat.COUNTDOWN
@@ -432,13 +437,14 @@ internal data class NiuSettings(
                 } else {
                     NiuConnectionMode.DASHBOARD_WIFI
                 },
-                strictNavigation = u3Reference || nxProReference,
-                heartbeatEnabled = !nxProReference,
+                strictNavigation = strict,
+                heartbeatEnabled = !nxProReference && !nx25,
                 heartbeatIntervalSeconds = if (u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (u3Reference) 10 else 0,
                 replyLogging = false,
-                sourceFrameRate = if (u3Reference) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
+                sourceFrameRate = if (u3Reference || nx25) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
                 nxPro2026 = nxProReference,
+                nxPro2025 = nx25,
             )
         }
 

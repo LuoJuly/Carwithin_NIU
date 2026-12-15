@@ -427,6 +427,21 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
+        let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
+            ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
+            ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]
+        ]]])
+        precondition(domesticCars?.map { $0.sn } == ["TEST0001", "TEST0002"])
+        precondition(domesticCars?.first?.selectionLabel == "A · NX · SN …0001")
+        precondition(domesticCars?.last?.model == "NXT")
+        let accountCars = try? NiuKqiCloud.parseBoundVehicles(["data": [
+            ["sn": " TEST0001 ", "name": "A", "skuName": "NX"],
+            ["sn": "TEST0002", "model": "NXT"], ["sn": "TEST0001"]
+        ]])
+        precondition(accountCars?.count == 2 && accountCars?.first?.selectionLabel == "A · NX · SN …0001")
+        precondition((try? NiuKqiCloud.parseBoundVehicles(["data": ["list": [["sn": "TEST0001"]]]]))?.count == 1)
+        precondition((try? NiuKqiCloud.parseBoundVehicles(["data": [[String: Any]]()]))?.isEmpty == true)
+        precondition((try? NiuKqiCloud.parseBoundVehicles(["data": [["sn": " "]]])) == nil)
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])

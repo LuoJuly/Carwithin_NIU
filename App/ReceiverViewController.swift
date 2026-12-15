@@ -1130,7 +1130,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         tailingCard.addArrangedSubview(tailingSettings)
         stack.addArrangedSubview(tailingCard)
 
-        configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "scooter", color: .systemGreen,
+        configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
             instructions: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动本机 CarPlay。仪表 IP 填仪表地址；留空则尝试当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作；NX 风速 Pro 5 寸 800×480 是已验证尺寸。"),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
@@ -1822,10 +1822,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func configureConnectionCard(_ card: UIStackView, title: String, symbol: String, color: UIColor,
                                          instructions: String, status: UILabel, cardTitle: UILabel? = nil) -> UILabel {
         configureOutputCard(card)
-        let icon = UIImageView(image: UIImage(systemName: symbol))
+        let vehicle = symbol.hasPrefix("niu_") ? UIImage(named: symbol) : nil
+        let icon = UIImageView(image: vehicle ?? UIImage(systemName: symbol))
         icon.tintColor = color
         icon.contentMode = .scaleAspectFit
-        icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: vehicle == nil ? 22 : 30).isActive = true
+        if vehicle != nil { icon.heightAnchor.constraint(equalToConstant: 20).isActive = true }
         let titleLabel = cardTitle ?? UILabel()
         titleLabel.text = title
         titleLabel.font = .preferredFont(forTextStyle: .headline)
@@ -3950,7 +3952,12 @@ extension ReceiverViewController {
         let previous = link.mode
         link.setTarget(niuAddressField.text ?? "", for: previous)
         link.saveTarget(for: previous)
-        if model?.requiresDirectP2P == true {
+        if model == .nxPro2025 {
+            link.select(mode: .instrumentWiFi)
+            link.saveMode()
+            UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
+            UserDefaults.standard.removeObject(forKey: NiuModelStore.previousLinkModeKey)
+        } else if model?.requiresDirectP2P == true {
             if link.mode != .wifiDirectP2P {
                 UserDefaults.standard.set(previous.rawValue, forKey: NiuModelStore.previousLinkModeKey)
                 link.select(mode: .wifiDirectP2P)
@@ -4610,7 +4617,7 @@ extension ReceiverViewController {
             var connection: [SettingsRow] = [
                 .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() }
             ]
-            connection.append(.page(CWL("登录账号"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
+            connection.append(.page(CWL("小牛账户登录（实验）"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
                 NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("小牛账号")
             }) { [weak self] in
                 let page = NiuAccountController()
@@ -4980,8 +4987,7 @@ extension ReceiverViewController {
     }
 
     /// 选择小牛预设的唯一入口：尺寸、默认视频参数、分片格式和存档保持一致。
-    /// 旧车型/官方尺寸沿用 60 FPS / 6 Mbps + 倒计数；2025/2026 试配车型套用
-    /// `modelTransportDefaults`（15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动等）。
+    /// 标准档使用 60 FPS / 6 Mbps，试配车型按各自的 modelTransportDefaults 应用。
     /// `selectingOutput` 用于车型预设页，直接切到小牛 Wi-Fi 投屏。
     /// `modelSelection` 只在显式点选车型时传入：旧车型会复位试配互通开关；
     /// 官方尺寸/自定义尺寸只是改尺寸，保留严格启动、心跳、超时、日志等手动选择。
@@ -4993,10 +4999,24 @@ extension ReceiverViewController {
         var settings = NiuVideoSettings.load()
         let previousPreset = settings.preset
         settings.preset = preset
-        if modelSelection { settings.model = preset.modelIdentity }
+        if modelSelection {
+            let previousModel = settings.model
+            settings.model = preset.modelIdentity
+            if settings.model == .nxPro2025 {
+                settings.fragmentedWrite = true
+                settings.fragmentDelayMs = 1
+                settings.spsLevel = .level31
+                settings.checksum = .crc16
+            } else if previousModel == .nxPro2025 {
+                settings.loadPacketPreferences()
+                if settings.sourceFrameRate == .fps30 { settings.sourceFrameRate = .fps60 }
+            }
+        }
         settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-        if let modelDefaults = preset.modelTransportDefaults {
-            // 2025/2026 试配车型：U3 参考默认，用户之后仍可逐项覆盖。
+        if !modelSelection, settings.model == .nxPro2025 {
+            // A size change must not reset this model's packet layout.
+            settings.preset = .nxPro2025
+        } else if let modelDefaults = preset.modelTransportDefaults {
             settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
             settings.sourceFrameRate = NiuSourceFrameRate(rawValue: modelDefaults.sourceFrameRate) ?? settings.sourceFrameRate
             settings.bitrateLimit = NiuBitrate(rawValue: modelDefaults.bitrateMbps) ?? settings.bitrateLimit
@@ -5021,7 +5041,7 @@ extension ReceiverViewController {
                 settings.sourceFrameRate = .fps60
             }
         }
-        if let presetDefaults = preset.standardVideoDefaults {
+        if let presetDefaults = settings.preset.standardVideoDefaults {
             // 显式点选标准/车型预设：H.264、默认 60 FPS、固定 6,000,000 bit/s；
             // 用户已经选择「动态（10–60 FPS）」时保留动态帧率，其他独立设置同样保持不变。
             if settings.frameRate != .automatic {
@@ -5029,7 +5049,7 @@ extension ReceiverViewController {
             }
             settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
         }
-        if preset.standardVideoDefaults != nil {
+        if settings.preset.standardVideoDefaults != nil {
             // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
             settings.format = .countdown
         }
@@ -5054,7 +5074,7 @@ extension ReceiverViewController {
         return true
     }
 
-    /// 小牛 Wi-Fi 投屏的四个车型预设：尺寸只是试配建议值，与四个官方尺寸分开保存。
+    /// 小牛 Wi-Fi 投屏的车型预设：尺寸只是试配建议值，与四个官方尺寸分开保存。
     fileprivate func niuModelPresetsPage() -> SettingsPageController {
         page(CWL("车型预设")) { [unowned self] in
             let rows = NiuPreset.niuModelCases.map { preset in
@@ -5066,8 +5086,7 @@ extension ReceiverViewController {
                     let settings = NiuVideoSettings.load()
                     let selected = preset.modelIdentity.map { settings.model == $0 }
                         ?? (settings.model == nil && settings.preset == preset)
-                    let size = selected ? settings.resolution.title : (preset.resolution?.title ?? "")
-                    return [size, preset.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+                    return Self.niuModelSubtitle(preset, current: selected ? settings : nil)
                 }
                 row.checked = {
                     let settings = NiuVideoSettings.load()
@@ -5077,7 +5096,8 @@ extension ReceiverViewController {
                 return row
             }
             let selected = NiuVideoSettings.load()
-            var sections = [SettingsSection(footer: CWL("四个车型预设与四个 Android 官方尺寸分开保存。试配尺寸只是建议值，可随时点「修改当前车型尺寸」改成其他偶数大小。NXT Hyper 800×260 已实车出图，仅 NXT 大师和 U3 的试配尺寸待验证。两个 2025/2026 试配车型按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒关键帧、时间戳＋倒计数、严格启动确认、心跳 3 秒、超时 10 秒。小牛 NX 风速 Pro 会切到直连 P2P，并使用时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；仅选择 800×480 尺寸不会激活该车型。切回旧车型会关闭严格启动、心跳、超时和回包日志，避免旧仪表等不到 ACK。修改后下次启动 CarPlay 生效。"), rows)]
+            var sections = [SettingsSection(CWL("小牛 Wi-Fi 投屏"), headerImage: "niu_nxt_hyper",
+                footer: CWL("请选择实际安装的仪表。NX Pro 2025 使用仪表 Wi-Fi，NX 风速 Pro 2026 默认直连。NX Pro 2025、NXT Ultra 和 U3 Pro 待实车验证。修改后下次启动 CarPlay 生效。"), rows)]
             if selected.preset.isExperimentalModel {
                 var edit = SettingsRow.action(CWL("修改当前车型尺寸…"), icon: ("aspectratio", .systemTeal)) { [unowned self] in
                     self.presentNiuCustomResolution(preservingModel: true)
@@ -5091,12 +5111,25 @@ extension ReceiverViewController {
         }
     }
 
+    private static func niuModelSubtitle(_ preset: NiuPreset, current: NiuVideoSettings?) -> String {
+        if let current {
+            let rate = current.bitrateLimit == .auto ? CWL("自动") : "\(current.bitrateLimit.rawValue) Mbps"
+            return "\(current.resolution.title) · \(current.frameRate.summary) · \(rate)"
+        }
+        let video = preset.standardVideoDefaults
+        let transport = preset.modelTransportDefaults
+        let fps = transport?.frameRate ?? video?.frameRate ?? 60
+        let mbps = transport?.bitrateMbps ?? video?.bitrateMbps ?? 6
+        return "\(preset.resolution?.title ?? "") · \(fps) FPS · \(mbps) Mbps"
+    }
+
     private static func niuModelIcon(_ preset: NiuPreset) -> (String, UIColor) {
         switch preset {
-        case .nxtHyper260: return ("scooter", .systemGreen)
-        case .niuOS800x480: return ("car.fill", .systemTeal)
-        case .nxtMaster2025: return ("bolt.car.fill", .systemOrange)
-        case .u3All2026: return ("sparkles", .systemPurple)
+        case .nxtHyper260: return ("niu_nxt_hyper", .label)
+        case .niuOS800x480: return ("niu_nx_wind_pro", .label)
+        case .nxPro2025: return ("niu_nx_pro", .label)
+        case .nxtMaster2025: return ("niu_nxt_ultra", .label)
+        case .u3All2026: return ("niu_u3_pro", .label)
         default: return ("scooter", .systemGray)
         }
     }
@@ -5210,7 +5243,11 @@ extension ReceiverViewController {
                     self.applyNiuPreset(preset)
                 }
                 row.subtitle = { preset.detail }
-                row.checked = { NiuVideoSettings.load().preset == preset }
+                row.checked = {
+                    let current = NiuVideoSettings.load()
+                    if current.model == .nxPro2025 { return current.resolution == preset.resolution }
+                    return current.preset == preset
+                }
                 return row
             }
             var custom = SettingsRow.action(CWL("自定义宽度 × 高度…")) { [unowned self] in
@@ -5218,10 +5255,12 @@ extension ReceiverViewController {
             }
             custom.subtitle = { CWL("当前 {1}；未知屏幕可自行填写", [NiuVideoSettings.load().resolution.title]) }
             custom.checked = {
-                NiuVideoSettings.load().preset == .custom
+                let current = NiuVideoSettings.load()
+                return current.preset == .custom || (current.model == .nxPro2025 &&
+                    !NiuResolution.androidPresets.contains(current.resolution))
             }
             return [
-                SettingsSection(CWL("标准预设"), footer: CWL("小牛 Wi-Fi 视频输出的四个标准预设。选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型直连配置；已选车型后改尺寸也会保留车型身份。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("标准预设"), footer: CWL("NX Pro 2025 只调整尺寸，保留发送参数。其他车型选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型直连配置；已选车型后改尺寸也会保留车型身份。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
         }
@@ -6079,8 +6118,7 @@ extension ReceiverViewController {
                     let settings = NiuVideoSettings.load()
                     let selected = preset.modelIdentity.map { settings.model == $0 }
                         ?? (settings.model == nil && settings.preset == preset)
-                    let size = selected ? settings.resolution.title : (preset.resolution?.title ?? "")
-                    return [size, preset.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+                    return Self.niuModelSubtitle(preset, current: selected ? settings : nil)
                 }
                 row.checked = { [weak self] in
                     guard let self, self.outputMode == .niu else { return false }
@@ -6092,7 +6130,8 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(actions),
-                SettingsSection(CWL("小牛"), footer: CWL("直接选择仪表上实际安装的车型，无需导入配置文件。四个车型预设与四个 Android 官方尺寸分开保存；两个 2025/2026 试配车型的尺寸只是建议值，可再改，且均未实车验证。选择后会切换到小牛 Wi-Fi 投屏并套用该车型的默认发送参数；小牛 NX 风速 Pro 会同时切到直连 P2P。运行中或等待网络时不能切换。"), niuRows),
+                SettingsSection(CWL("小牛 Wi-Fi 投屏"), headerImage: "niu_nxt_hyper",
+                    footer: CWL("选择车型后将切换到小牛 Wi-Fi 投屏并套用默认参数。NX Pro 2025 使用仪表 Wi-Fi，NX 风速 Pro 2026 默认直连。运行中或等待网络时不能切换。"), niuRows),
                 SettingsSection(CWL("已导入车型"), rows)
             ]
         }
@@ -6306,7 +6345,7 @@ extension ReceiverViewController {
                 ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；不改保存设置）")
                 : ""
             return [
-                SettingsSection(outputMode.title, footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点需先在系统设置开启热点并让仪表加入（部分仪表需先用官方 App 预配置 Wi-Fi）；已配置网络适用于随车路由或家用局域网；iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。不会扫描或猜测设备，也不会自动使用网关（原有模式留空除外）。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点需先在系统设置开启热点并让仪表加入（部分仪表需先用官方 App 预配置 Wi-Fi）；已配置网络适用于随车路由或家用局域网；iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。不会扫描或猜测设备，也不会自动使用网关（原有模式留空除外）。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
                     .control(CWL("连接方式"), icon: ("wifi.router", .systemGreen), niuLinkModeControl),
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
                     .action(CWL("启动时加入 Wi-Fi"), icon: ("wifi.circle", .systemGreen), detail: { [unowned self] in

@@ -7840,43 +7840,39 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: mac)
     }
 
-    /// Bound vehicles for the logged-in account. When no SN is supplied, the
-    /// first bound vehicle's SN is used.
+    /// Return all bound vehicles for selection when no SN was supplied.
     static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
-        let data = try await request(
+        let response = try await request(
             method: "GET",
-            url: session.region.apiHost + "v5/users_bind/bind_list",
-            token: session.token
+            url: session.region.apiHost + "v5/scooter/list",
+            token: session.token,
+            keepEnvelope: true
         )
-        let array = firstArray(in: data)
-        var vehicles: [NiuKqiBoundVehicle] = []
-        for item in array {
-            guard let sn = (item["sn"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else { continue }
-            let name = firstString(in: item, keys: ["vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
-            let model = firstString(in: item, keys: ["model", "vehicleModel", "skuName", "vehicleType", "seriesName"]) ?? ""
-            vehicles.append(NiuKqiBoundVehicle(sn: sn, name: name, model: model))
+        return try parseBoundVehicles(response)
+    }
+
+    static func parseBoundVehicles(_ response: [String: Any]) throws -> [NiuKqiBoundVehicle] {
+        guard let array = vehicleArray(in: response) else { throw NiuKqiError.message("车辆列表格式无效") }
+        let vehicles = try array.map { item -> NiuKqiBoundVehicle in
+            guard let sn = firstString(in: item, keys: ["sn_id", "sn"]) else { throw NiuKqiError.message("车辆条目缺少 SN") }
+            let name = firstString(in: item, keys: ["scooter_name", "vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
+            let model = firstString(in: item, keys: ["sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType"]) ?? ""
+            return NiuKqiBoundVehicle(sn: sn, name: name, model: model)
         }
         return NiuKqiBoundVehicle.unique(vehicles)
     }
 
-    private static func firstArray(in data: [String: Any]) -> [[String: Any]] {
-        for key in ["data", "items", "list", "vehicles", "bindList"] {
-            if let array = data[key] as? [[String: Any]] {
-                return array
-            }
-            if let nested = data[key] as? [String: Any] {
-                let array = firstArray(in: nested)
-                if !array.isEmpty {
-                    return array
-                }
-            }
+    private static func vehicleArray(in data: [String: Any]) -> [[String: Any]]? {
+        for key in ["data", "items", "list", "vehicles", "scooters", "bindList"] {
+            if let array = data[key] as? [[String: Any]] { return array }
+            if let nested = data[key] as? [String: Any], let array = vehicleArray(in: nested) { return array }
         }
-        return []
+        return nil
     }
 
     private static func firstString(in item: [String: Any], keys: [String]) -> String? {
         for key in keys {
-            if let value = item[key] as? String, !value.isEmpty {
+            if let value = (item[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
                 return value
             }
         }
@@ -7909,7 +7905,8 @@ enum NiuKqiCloud {
     private static func request(method: String,
                                 url: String,
                                 token: String? = nil,
-                                form: [String: String]? = nil) async throws -> [String: Any] {
+                                form: [String: String]? = nil,
+                                keepEnvelope: Bool = false) async throws -> [String: Any] {
         guard let target = URL(string: url) else {
             throw NiuKqiError.message("无效的云端地址")
         }
@@ -7939,6 +7936,8 @@ enum NiuKqiCloud {
             let desc = json["desc"] as? String ?? "错误"
             throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
         }
+        guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message("云端请求失败") }
+        if keepEnvelope { return json }
         return json["data"] as? [String: Any] ?? [:]
     }
 

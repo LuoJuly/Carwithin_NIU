@@ -136,7 +136,7 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "小牛" to listOf(
-        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE,
+        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
@@ -1200,7 +1200,11 @@ class MainActivity : ComponentActivity() {
                     DropdownMenuItem(
                         text = { Text(name, fontWeight = if (showModels) FontWeight.SemiBold else FontWeight.Normal) },
                         onClick = { brand = if (showModels) null else name },
-                        leadingIcon = { OutputSelectionMark(state.model in models) },
+                        leadingIcon = {
+                            if (name == "小牛") Icon(painterResource(R.drawable.niu_nxt_hyper), null,
+                                Modifier.size(30.dp, 20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else OutputSelectionMark(state.model in models)
+                        },
                         trailingIcon = {
                             Icon(
                                 if (showModels) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
@@ -1210,7 +1214,8 @@ class MainActivity : ComponentActivity() {
                     )
                     if (showModels) {
                         models.forEach { model ->
-                            OutputPresetItem(model, state.model, choose, Modifier.padding(start = 18.dp))
+                            OutputPresetItem(model, state.model, choose, Modifier.padding(start = 18.dp),
+                                if (model.usesNiu) service.niuSettings(model) else null)
                         }
                     }
                 }
@@ -1224,12 +1229,37 @@ class MainActivity : ComponentActivity() {
         selected: InstrumentModel,
         choose: (InstrumentModel) -> Unit,
         modifier: Modifier = Modifier,
+        niu: NiuSettings? = null,
     ) {
+        val vehicle = when (model) {
+            InstrumentModel.NIU_NXT_HYPER -> R.drawable.niu_nxt_hyper
+            InstrumentModel.NIU_OS_FIVE -> R.drawable.niu_nx_wind_pro
+            InstrumentModel.NIU_NX_PRO_2025 -> R.drawable.niu_nx_pro
+            InstrumentModel.NIU_NXT_MASTER_2025 -> R.drawable.niu_nxt_ultra
+            InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
+            else -> null
+        }
         DropdownMenuItem(
-            text = { Text(model.title) },
+            text = {
+                if (niu == null) Text(model.title)
+                else Column {
+                    Text(model.title.removeSuffix("（实验）"))
+                    val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
+                    Text("${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
             onClick = { choose(model) },
             modifier = modifier,
-            leadingIcon = { OutputSelectionMark(model == selected) },
+            leadingIcon = {
+                if (vehicle == null) OutputSelectionMark(model == selected)
+                else Icon(painterResource(vehicle), null, Modifier.size(45.dp, 30.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+            trailingIcon = if (vehicle != null && model == selected) {
+                { Icon(Icons.Outlined.Check, "当前选中", tint = MaterialTheme.colorScheme.primary) }
+            } else null,
         )
     }
 
@@ -1395,7 +1425,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (state.model.usesNiu) {
-            Group("小牛投屏") {
+            Group("小牛 Wi-Fi 投屏", headerIcon = R.drawable.niu_nxt_hyper) {
                 Setting(Icons.Outlined.Refresh, Green, "刷新画面（不重连）",
                     "请求新关键帧，保持当前 TCP 连接",
                     enabled = state.outputRunning) { service.requestNiuRefresh() }
@@ -1713,11 +1743,16 @@ private fun NavigationButton(
 internal fun Group(
     title: String? = null,
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall,
+    headerIcon: Int? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        if (title != null) Text(title, Modifier.padding(horizontal = 18.dp),
-            style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (title != null) Row(Modifier.padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (headerIcon != null) Icon(painterResource(headerIcon), null, Modifier.size(27.dp, 18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Surface(shape = RoundedCornerShape(25.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
@@ -1923,7 +1958,7 @@ private fun NiuAccountSetting() {
         refresh()
         ready = true
     }
-    Setting(Icons.Outlined.AccountCircle, Indigo, "登录账号", if (ready) "小牛账号" else "读取中…",
+    Setting(Icons.Outlined.AccountCircle, Indigo, "小牛账户登录（实验）", if (ready) "小牛账号" else "读取中…",
         enabled = ready, subtitle = selected) { open = true }
     if (open) NiuKqiCredentialDialog(standalone = true,
         onDismiss = { refresh(); open = false }, onLoaded = { refresh() })

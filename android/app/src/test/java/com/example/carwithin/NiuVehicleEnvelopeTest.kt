@@ -9,6 +9,27 @@ class NiuVehicleEnvelopeTest {
         null, "试验车辆", 20)
     private fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
+    @Test fun domesticVehiclesUseSerialAndModelFromItems() {
+        val cars = NiuKqiCloud.parseBoundVehicles(org.json.JSONObject("""{"data":{"items":[
+            {"sn_id":" TEST0001 ","scooter_name":"A","sku_name":"NX","product_type":"B"},
+            {"sn_id":"TEST0002","sku_name":"","product_type":"NXT"},{"sn":"TEST0001"}
+        ]}}"""))
+        assertEquals(listOf("TEST0001", "TEST0002"), cars.map { it.sn })
+        assertEquals("A · NX · SN …0001", cars.first().selectionLabel)
+        assertEquals("NXT", cars.last().model)
+    }
+
+    @Test fun vehicleListSupportsDirectAndNestedArrays() {
+        fun parse(json: String) = NiuKqiCloud.parseBoundVehicles(org.json.JSONObject(json))
+        val cars = parse("""{"data":[{"sn":" TEST0001 ","name":"A","skuName":"NX"},{"sn":"TEST0002","model":"NXT"},{"sn":"TEST0001"}]}""")
+        assertEquals(listOf("TEST0001", "TEST0002"), cars.map { it.sn })
+        assertEquals("A · NX · SN …0001", cars.first().selectionLabel)
+        assertEquals("NXT", cars.last().model)
+        assertEquals(1, parse("""{"data":{"list":[{"sn":"TEST0001"}]}}""").size)
+        assertTrue(parse("""{"data":[]}""").isEmpty())
+        assertTrue(runCatching { parse("""{"data":[{"sn":null}]}""") }.isFailure)
+    }
+
     @Test fun restoresOnlyWithOriginalKey() {
         val key = key()
         val bytes = NiuVehicleEnvelope.seal(value, key)

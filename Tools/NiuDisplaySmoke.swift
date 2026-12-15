@@ -193,7 +193,7 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026])
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
@@ -287,18 +287,26 @@ struct NiuDisplaySmoke {
         precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
     }
 
-    /// 四个车型预设：两个现有车型 + 两个 2025/2026 试配车型；与四个官方尺寸分开。
+    /// 五个车型预设；与四个官方尺寸分开。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 4)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 5)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
+        let nx25 = NiuPreset.nxPro2025
+        precondition(nx25.resolution == .w800 && !nx25.isAndroidOfficial)
+        precondition(nx25.modelIdentity == .nxPro2025 && NiuModelIdentity.nxPro2025.preset == nx25)
+        precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
+        precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
+            frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2, keyframeIntervalSeconds: 1,
+            format: .timestampCountdown, strictStart: true, periodicHeartbeat: false,
+            heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: false))
         precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
         precondition(!NiuPreset.u3All2026.isAndroidOfficial)
         precondition(NiuPreset.nxtMaster2025.resolution == .w336)
         precondition(NiuPreset.u3All2026.resolution == .w192)
-        precondition(NiuPreset.nxtMaster2025.modelName == CWL("小牛 NXT 大师 2025 5 寸"))
-        precondition(NiuPreset.u3All2026.modelName == CWL("小牛 U3 全系 2026 4.3 寸"))
+        precondition(NiuPreset.nxtMaster2025.modelName == CWL("小牛 NXT Ultra 2025 5 寸"))
+        precondition(NiuPreset.u3All2026.modelName == CWL("小牛 U3 Pro 2026 4.3 寸"))
         precondition(NiuPreset.nxtMaster2025.viewAreaVariant(resolution: .w336) == "800x336")
         precondition(NiuPreset.u3All2026.viewAreaVariant(resolution: .w192) == "480x192")
         precondition(NiuPreset.nxtMaster2025.detail.contains("建议"))
@@ -1689,6 +1697,14 @@ struct NiuDisplaySmoke {
 
     /// Manual SPS declaration changes only level_idc; auto and already-matching levels return the input.
     private static func spsEditing() {
+        let config = hexBytes("000000016764001e0000016801")
+        let picture = hexBytes("00000106020000000165030000016504")
+        let split = NiuSPSLevelEditor.prepare(config + picture, level: 31, separateParameterSets: true)
+        precondition(split == [hexBytes("000000016764001f0000016801"), picture])
+        precondition(NiuSPSLevelEditor.prepare(picture, level: 31, separateParameterSets: true) == [picture])
+        precondition(NiuSPSLevelEditor.prepare(config + picture, level: nil, separateParameterSets: false) == [config + picture])
+        let packets = split.flatMap { NiuPacketBuilder.timestampCountdownPackets(for: $0, timestampSeconds: 42) }
+        precondition(packets.count == 2 && packets.allSatisfy { $0[6] == 0 && $0[15] == 0 && $0[16] == 0 })
         let accessUnit = hexBytes("000000016764002a0000000165aabb")
         precondition(NiuSPSLevelEditor.patchingLevel(accessUnit, level: 31)
                      == hexBytes("000000016764001f0000000165aabb"),

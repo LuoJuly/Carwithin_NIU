@@ -61,6 +61,27 @@ class NiuSettingsTest {
     }
 
     @Test
+    fun nxPro2025DefaultsAreIndependentOfSizeAndP2p() {
+        val nx = InstrumentModel.NIU_NX_PRO_2025
+        val settings = NiuSettings.defaultFor(nx)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(20, settings.effectiveFps())
+        assertEquals(2_000_000, settings.effectiveBitrate)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
+        val options = settings.toStreamOptions()
+        assertTrue(options.strictNavigation() && options.checksum() && options.fragmentedWrite())
+        assertFalse(options.heartbeatEnabled())
+        assertEquals(1, options.fragmentDelayMs())
+        assertEquals(31, options.spsLevel())
+        assertEquals(30, options.sourceFps())
+        assertTrue(options.separateParameterSets())
+        assertNull(settings.validationMessage(nx))
+        assertEquals(settings, NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), settings, nx))
+        assertFalse(settings.sanitizedFor(model).toStreamOptions().separateParameterSets())
+        assertFalse(NiuSettings.defaultFor(model).toStreamOptions().separateParameterSets())
+    }
+
+    @Test
     fun nxProDefaultsUseP2pStrictTimestampCountdownAndNoActiveHeartbeat() {
         val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
         assertTrue(settings.nxPro2026)

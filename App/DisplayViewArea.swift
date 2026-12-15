@@ -98,7 +98,7 @@ struct DisplayViewArea: Equatable {
 ///
 /// 800×260 是小牛 NXT Hyper 2024 5 寸的 iOS 车型预设；800×336 / 800×480 / 480×192 /
 /// 1024×600 是本 App 的 Wi-Fi 投屏标准预设，四个 Android 标准预设
-/// 默认 60 FPS / 固定 6 Mbps；800×336 和 480×192 也分别作为 NXT 大师 2025 / U3 2026
+/// 默认 60 FPS / 固定 6 Mbps；800×336 和 480×192 也分别作为 NXT Ultra 2025 / U3 2026
 /// 试配车型的建议尺寸（可改）。800×480 与 U MAX 换装 NXT Hyper 的 800×260 有实车记录，
 /// 其他尺寸和机型仍未实车验证。
 struct NiuResolution: Equatable, Sendable {
@@ -189,26 +189,28 @@ enum NiuPreset: String, CaseIterable, Sendable {
     /// 小牛 iOS 车型预设的稳定原始值；不是 Android 官方尺寸，旧存档不受影响。
     case nxtHyper260 = "ios.800x260"
     /// 试配车型：尺寸只是建议值，可在自定义尺寸里改，未实车验证。
+    case nxPro2025 = "ios.nx-pro-2025"
     case nxtMaster2025 = "ios.nxt-master-2025"
     case u3All2026 = "ios.u3-2026"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
-    /// 车型预设页直接列出的四个小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxtMaster2025, .u3All2026]
+    /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
-    /// 2025/2026 试配车型：使用时间戳＋倒计数、严格导航启动确认和周期心跳。
-    var isExperimentalModel: Bool { self == .nxtMaster2025 || self == .u3All2026 }
+    /// 试配车型允许修改尺寸，共用严格启动确认，按车型决定是否发送心跳。
+    var isExperimentalModel: Bool { self == .nxPro2025 || self == .nxtMaster2025 || self == .u3All2026 }
 
     /// 车型预设页显示的机型名；纯尺寸档返回 nil。
     var modelName: String? {
         switch self {
         case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
-        case .nxtMaster2025: return CWL("小牛 NXT 大师 2025 5 寸")
-        case .u3All2026: return CWL("小牛 U3 全系 2026 4.3 寸")
+        case .nxPro2025: return CWL("小牛 NX Pro 2025 5 寸")
+        case .nxtMaster2025: return CWL("小牛 NXT Ultra 2025 5 寸")
+        case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸")
         default: return nil
         }
     }
@@ -217,7 +219,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260: return .w260
         case .nxtHyper336, .nxtMaster2025: return .w336
-        case .niuOS800x480: return .w800
+        case .niuOS800x480, .nxPro2025: return .w800
         case .niuOS480x192, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
@@ -231,8 +233,9 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
-        case .nxtMaster2025: return CWL("800×336 · 小牛 NXT 大师 2025 5 寸（试配）")
-        case .u3All2026: return CWL("480×192 · 小牛 U3 全系 2026 4.3 寸（试配）")
+        case .nxPro2025: return CWL("800×480 · 小牛 NX Pro 2025 5 寸（试配）")
+        case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
+        case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（试配）")
         case .custom: return CWL("自定义尺寸…")
         }
     }
@@ -244,6 +247,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 默认 60 FPS / 6 Mbps · 车型预设使用时间戳＋倒计数＋CRC16 · 未实车出图")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 3.1 · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -362,7 +366,7 @@ extension NiuPreset {
         switch self {
         case .nxtHyper260, .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
-        case .nxtMaster2025, .u3All2026, .custom:
+        case .nxPro2025, .nxtMaster2025, .u3All2026, .custom:
             return nil
         }
     }
@@ -384,9 +388,16 @@ struct NiuModelTransportDefaults: Equatable, Sendable {
 }
 
 extension NiuPreset {
-    /// 2025/2026 试配车型按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒 GOP、时间戳＋倒计数、
+    /// NXT Ultra和 U3 按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒 GOP、时间戳＋倒计数、
     /// 严格导航启动确认、心跳 3 秒、超时 10 秒、回包日志关闭。用户可逐项覆盖。
     var modelTransportDefaults: NiuModelTransportDefaults? {
+        if self == .nxPro2025 {
+            return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
+                                             keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                             strictStart: true, periodicHeartbeat: false,
+                                             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
+                                             responseLogging: false)
+        }
         guard isExperimentalModel else { return nil }
         return NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
                                          keyframeIntervalSeconds: 1, format: .timestampCountdown,
@@ -592,7 +603,12 @@ enum NiuSourceFrameRateResolver {
 /// `level == nil` 时原样返回，保留 VideoToolbox 的原始 SPS。
 enum NiuSPSLevelEditor {
     static func patchingLevel(_ accessUnit: Data, level: UInt8?) -> Data {
-        guard let level else { return accessUnit }
+        prepare(accessUnit, level: level, separateParameterSets: false)[0]
+    }
+
+    /// Preserve Annex-B prefixes and all non-parameter NAL units, including SEI and extra slices.
+    static func prepare(_ accessUnit: Data, level: UInt8?, separateParameterSets: Bool) -> [Data] {
+        guard level != nil || separateParameterSets else { return [accessUnit] }
         var bytes = [UInt8](accessUnit)
         var starts: [(offset: Int, length: Int)] = []
         var index = 0
@@ -608,21 +624,37 @@ enum NiuSPSLevelEditor {
             index += 1
         }
         guard let first = starts.first, bytes.prefix(first.offset).allSatisfy({ $0 == 0 }) else {
-            return accessUnit
+            return [accessUnit]
         }
         var changed = false
+        var hasSPS = false, hasPPS = false, hasIDR = false
         for (unitIndex, start) in starts.enumerated() {
             let begin = start.offset + start.length
             let end = unitIndex + 1 < starts.count ? starts[unitIndex + 1].offset : bytes.count
-            guard end > begin else { return accessUnit }
-            guard end - begin >= 4, bytes[begin] & 0x1f == 7 else { continue }
+            guard end > begin else { return [accessUnit] }
+            let type = bytes[begin] & 0x1f
+            hasSPS = hasSPS || type == 7
+            hasPPS = hasPPS || type == 8
+            hasIDR = hasIDR || type == 5
+            guard let level, end - begin >= 4, type == 7 else { continue }
             let levelIndex = begin + 3
             if bytes[levelIndex] != level {
                 bytes[levelIndex] = level
                 changed = true
             }
         }
-        return changed ? Data(bytes) : accessUnit
+        guard separateParameterSets, hasSPS, hasPPS, hasIDR else {
+            return [changed ? Data(bytes) : accessUnit]
+        }
+        var config = Data(), picture = Data()
+        for (index, start) in starts.enumerated() {
+            let type = bytes[start.offset + start.length] & 0x1f
+            let end = index + 1 < starts.count ? starts[index + 1].offset : bytes.count
+            let range = (index == 0 ? 0 : start.offset)..<end
+            if type == 7 || type == 8 { config.append(contentsOf: bytes[range]) }
+            else { picture.append(contentsOf: bytes[range]) }
+        }
+        return [config, picture]
     }
 }
 
@@ -2160,8 +2192,10 @@ enum NiuPresetStore {
 enum NiuModelIdentity: String, Equatable, Sendable {
     case nxWindPro2026 = "nx.wind-pro-2026.5"
 
-    var preset: NiuPreset { .niuOS800x480 }
-    var displayName: String { CWL("小牛 NX 风速 Pro 2026 5 寸") }
+    case nxPro2025 = "nx.pro-2025.5"
+
+    var preset: NiuPreset { self == .nxPro2025 ? .nxPro2025 : .niuOS800x480 }
+    var displayName: String { preset.modelName ?? preset.title }
 
     /// 该车型要求直连 P2P 会话：严格启动、时间戳＋倒计数＋CRC16、关闭主动心跳。
     var requiresDirectP2P: Bool { self == .nxWindPro2026 }
@@ -2213,7 +2247,8 @@ enum NiuModelStore {
 extension NiuPreset {
     /// 只有显式车型选择才带身份；纯尺寸档和自定义尺寸返回 nil。
     var modelIdentity: NiuModelIdentity? {
-        self == .niuOS800x480 ? .nxWindPro2026 : nil
+        if self == .nxPro2025 { return .nxPro2025 }
+        return self == .niuOS800x480 ? .nxWindPro2026 : nil
     }
 }
 

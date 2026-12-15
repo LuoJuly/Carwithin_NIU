@@ -213,6 +213,17 @@ public class NiuProtocolTest {
         }
     }
 
+    @Test public void nxProSeparatesParameterSetsWithoutDroppingSeiOrSlices() {
+        byte[] config = {0,0,0,1,103,100,0,31,0,0,1,104,1};
+        byte[] picture = {0,0,1,6,2,0,0,0,1,101,3,0,0,1,101,4};
+        List<byte[]> units = NiuProtocol.separateParameterSets(Avc.join(config, picture));
+        assertEquals(2, units.size());
+        assertArrayEquals(config, units.get(0));
+        assertArrayEquals(picture, units.get(1));
+        assertEquals(1, NiuProtocol.separateParameterSets(picture).size());
+        assertEquals(1, NiuProtocol.separateParameterSets(config).size());
+    }
+
     @Test public void timestampCountdownMatchesKnownU3Vector() {
         byte[] accessUnit = new byte[32];
         Arrays.fill(accessUnit, (byte) 0x11);

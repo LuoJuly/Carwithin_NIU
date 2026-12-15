@@ -138,10 +138,12 @@ internal fun NiuKqiCredentialDialog(
         val sn = serial.trim()
         val selectedRegion = region
         scope.launch {
+            var signedIn = false
             try {
                 val session = withContext(Dispatchers.IO) {
                     NiuKqiCloud.login(user, secret, selectedRegion).getOrThrow()
                 }
+                signedIn = true
                 val list = if (sn.isEmpty()) withContext(Dispatchers.IO) {
                     NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
                 } else listOf(NiuKqiBoundVehicle(sn, "指定车辆", ""))
@@ -164,14 +166,15 @@ internal fun NiuKqiCredentialDialog(
             } catch (_: Exception) {
                 busy = false
                 failed = true
-                message = "登录或车辆列表读取失败，请检查账号、区域和网络。"
+                message = if (signedIn) "账户已登录，读取车辆列表失败。请重试或填写车辆 SN。"
+                    else "登录失败，请检查账号、密码、区域和网络。"
             }
         }
     }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "登录账号" else "车辆凭据") },
+        title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "小牛账户登录（实验）" else "车辆凭据") },
         text = {
             Column(
                 Modifier
