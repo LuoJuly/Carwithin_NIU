@@ -275,7 +275,10 @@ internal fun niuStatusField(input: ByteArray): ByteArray? {
  * 2 and 3 are one-byte status values; tags 4/5/6 are one ignored byte. Unknown tags,
  * duplicates, truncation, missing required fields and nonzero padding fail closed.
  */
-internal fun niuDecodeProjectionStatus(data: ByteArray): NiuProjectionStatusDecode {
+internal fun niuDecodeProjectionStatus(
+    data: ByteArray,
+    onProgress: (NiuVehicleHotspotState) -> Unit = {},
+): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
     if (data[0] != 'N'.code.toByte() || data[1] != 'W'.code.toByte()) {
         return NiuProjectionStatusDecode.Invalid("投影状态标识无效")
@@ -325,6 +328,8 @@ internal fun niuDecodeProjectionStatus(data: ByteArray): NiuProjectionStatusDeco
             }
         }
     }
+    // Structurally valid partial fields are progress only, never an address.
+    hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
         ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 服务 IPv4")
     val parsedTcp = tcpStatus

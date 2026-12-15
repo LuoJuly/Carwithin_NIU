@@ -365,6 +365,28 @@ internal object NiuBleFileTransfer {
         isCancelled: () -> Boolean = { false },
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
+        if (session !is NiuBleMixedWriteSession || !session.hasControlModule) {
+            return runTransfer(file, settings, session, isCancelled, verifyReassembled)
+        }
+        if (session.synchronizingBaudRate) return failure("正在同步蓝牙速率，请稍后重试")
+        if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
+        var success = false
+        return try {
+            val result = runTransfer(file, settings, session, isCancelled, verifyReassembled)
+            success = result.success
+            result
+        } finally {
+            session.finishPhoto(success)
+        }
+    }
+
+    private fun runTransfer(
+        file: ByteArray,
+        settings: NiuBleSettings,
+        session: NiuBleFileSession,
+        isCancelled: () -> Boolean,
+        verifyReassembled: (() -> Boolean)?,
+    ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsedMillis(): Long = (System.nanoTime() - startedAt) / 1_000_000L
         if (file.isEmpty()) return failure("图片为空")

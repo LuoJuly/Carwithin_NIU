@@ -2,6 +2,8 @@ package com.example.carwithin
 
 /** Supplied by the owner of this authorized connection. No keys cross this boundary. */
 internal interface NiuBleNavigationModule {
+    /** null when the adapter has no switch to report. Readiness and replies still apply. */
+    val synchronizingBaudRate: Boolean? get() = null
     val checksum: NiuNavigationChecksumCapability
     val taskMtu: Int? get() = null
     val supportsV21: Boolean get() = false

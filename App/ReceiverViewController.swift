@@ -2903,8 +2903,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.transientNiuSource = nil
             self.transientNiuTarget = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-                guard let self, self.niuSetup === attempt else { return }
-                finish(self, CWL("车辆未在时限内确认网络和 TCP 状态，未自动重发。请检查仪表或手填地址。"))
+                guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
+                finish(self, CWL("车辆未在时限内确认配网，未自动重发。"))
             }
             setup.submitNetwork(request, generation: attempt.generation) { [weak self] reply in
                 DispatchQueue.main.async {
@@ -2942,16 +2942,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     let coordinator = source as? NiuProjectionSessionCoordinator
                     let previousRevision = setup.networkStatusRevision
                     coordinator?.invalidateNetworkSnapshot()
-                    @MainActor func poll(_ owner: ReceiverViewController) {
+                    let route = setup.networkWaitRoute
+                    let deadline = DispatchTime.now() + route.budget
+                    DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+                        guard let self, self.niuSetup === attempt else { return }
+                        finish(self, CWL("车辆未在时限内确认网络和 TCP 状态，未自动重发。请检查仪表或手填地址。"))
+                    }
+                    @MainActor func poll(_ owner: ReceiverViewController, requestAt: DispatchTime) {
                         guard owner.niuSetup === attempt else { return }
-                        guard live(owner) else { finish(owner, CWL("车辆会话已变化，停止等待。")); return }
-                        setup.refreshNetworkStatus(generation: attempt.generation)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak owner] in
-                            guard let owner, owner.niuSetup === attempt else { return }
+                        // Observe asynchronous replies between reads, including the last
+                        // response before the deadline. Never resubmit the Wi-Fi profile.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak owner] in
+                            guard let owner, owner.niuSetup === attempt, DispatchTime.now() < deadline else { return }
                             guard live(owner) else { finish(owner, CWL("车辆会话已变化，停止等待。")); return }
                             coordinator?.updateContext(mode: mode, localAddresses: ReceiverConfiguration.localIPv4Interfaces().map(\.address))
                             if setup.networkStatusRevision != previousRevision, let coordinator {
                                 switch coordinator.state {
+                                case .networkFailed:
+                                    finish(owner, CWL("仪表入网失败，请检查热点名称与密码。"))
+                                    return
                                 case .busy:
                                     finish(owner, CWL("车辆导航忙，已停止等待。"))
                                     return
@@ -2970,10 +2979,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     return
                                 }
                             }
-                            poll(owner)
+                            if DispatchTime.now() >= requestAt {
+                                setup.refreshNetworkStatus(generation: attempt.generation)
+                                poll(owner, requestAt: .now() + route.delay(first: false))
+                            } else {
+                                poll(owner, requestAt: requestAt)
+                            }
                         }
                     }
-                    poll(self)
+                    poll(self, requestAt: .now() + route.delay(first: true))
                 }
             }
         })
@@ -4117,6 +4131,11 @@ extension ReceiverViewController {
                     setup.refreshNetworkStatus(generation: generation)
                 }
                 refresh(source)
+                if let coordinator = source as? NiuProjectionSessionCoordinator,
+                   coordinator.state == .networkFailed {
+                    self.failNiuJoin(CWL("仪表入网失败，请检查热点名称与密码。"))
+                    return
+                }
                 guard source.projectionInfoReady, UIApplication.shared.applicationState == .active else { continue }
                 self.readNiuVehicleAddressFromSession(startingMode: link.mode)
                 guard self.transientNiuAddress(for: link.mode) != nil, self.localCarPlayAddress != nil else { continue }

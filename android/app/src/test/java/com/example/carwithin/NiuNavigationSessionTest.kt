@@ -30,6 +30,8 @@ class NiuNavigationSessionTest {
         override val mtu = 512
         override val target = 0x12
         var connected = true
+        var syncing: Boolean? = null
+        var aborts = 0
         var failInfo = false
         var skipReply = 0
         val order = mutableListOf<Int>()
@@ -38,14 +40,18 @@ class NiuNavigationSessionTest {
         override val navigationModule = object : NiuBleNavigationModule {
             override val checksum = NiuNavigationChecksumCapability(true, false)
             override val taskMtu = 517
+            override val synchronizingBaudRate get() = syncing
             override val supportsV21 = true
             override fun protect(block: ByteArray) = block.map { (it.toInt() xor 0x55).toByte() }.toByteArray()
             override fun unprotect(block: ByteArray) = protect(block)
         }
         override fun isReady() = connected
-        override fun abortTransfer(reason: String) {}
+        override fun abortTransfer(reason: String) { aborts++ }
         override fun beginTransfer(start: NiuBleFileEvent.TransferStart) = error("Expected two controls")
-        val session = NiuBleMixedWriteSession(this, writeCompletionTimeoutMillis = 250L)
+        var now = 0L
+        var expireAt = 0
+        val session = NiuBleMixedWriteSession(this, writeCompletionTimeoutMillis = 250L,
+            clockMillis = { if (expireAt == 0) System.nanoTime() / 1_000_000L else now })
         private var tail = 0
         override fun wake() {
             val write = session.nextWrite() ?: return
@@ -55,6 +61,11 @@ class NiuNavigationSessionTest {
                 navigationModule.unprotect(frame.copyOfRange(3,19))!![1].toInt()
             } else 3
             order += child
+            if (child == expireAt) {
+                now += 4_000L
+                session.onWriteCompleted(write.mode, true)
+                return
+            }
             val payload = if (v21) frame.copyOfRange(7, frame.size-2) else if (child == 3)
                 frame.copyOfRange(1,frame.size-1) else navigationModule.unprotect(frame.copyOfRange(3,19))!!.copyOfRange(2,16)
             if (child == 1) tail = (niuBleBeU32(payload,0).toInt() and 65535) - 1
@@ -116,6 +127,30 @@ class NiuNavigationSessionTest {
             assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
             assertEquals((1..missing).toList(), link.order)
             assertTrue(link.lengths.isEmpty())
+        }
+    }
+
+    @Test fun speedSyncBlocksStartOnlyWhilePending() {
+        val link = Link(21).apply { syncing = true }
+        assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+        assertTrue(link.order.isEmpty())
+        link.syncing = false
+        assertTrue(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+        assertEquals(listOf(1, 2), link.order.take(2))
+    }
+
+    @Test fun photoDeadlineRejectsLateControlAndNeverReleasesData() {
+        for (version in listOf(10, 20, 21)) for (control in 1..2) {
+            val link = Link(version).apply { expireAt = control }
+            assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+            assertEquals((1..control).toList(), link.order)
+            assertTrue(link.lengths.isEmpty())
+            assertFalse(link.session.ready)
+            assertEquals(0, link.session.queuedWrites)
+            assertEquals("图片任务超过 4 秒", link.session.lastAckError)
+            link.session.cancel()
+            assertEquals(1, link.aborts)
+            assertTrue(link.session.nextWrite() == null)
         }
     }
 

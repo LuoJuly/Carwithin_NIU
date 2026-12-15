@@ -107,6 +107,42 @@ internal class NiuBleMixedWriteSession(
     private var controlWritten = false
     private var controlAccepted = false
     private var starting = false
+    internal val hasControlModule get() = module != null
+    internal val synchronizingBaudRate get() = module?.synchronizingBaudRate == true
+    private var photoReserved = false
+    private var photoTimedOut = false
+    private var photoStartedAt: Long? = null
+
+    internal fun reservePhoto(): Boolean = synchronized(lock) {
+        if (photoReserved || starting || !ready) return false
+        photoReserved = true
+        photoTimedOut = false
+        true
+    }
+
+    internal fun finishPhoto(success: Boolean) {
+        val abort = synchronized(lock) {
+            val cancel = !success && photoStartedAt != null && state == State.ACTIVE
+            if (cancel) failLocked("图片任务未完成")
+            photoStartedAt = null
+            photoReserved = false
+            cancel || photoTimedOut
+        }
+        if (abort) abortOnce(lastAckError ?: "图片任务未完成")
+    }
+
+    // One monotonic budget covers both controls, the payload and all retries.
+    private fun remainingPhotoMillis(): Long =
+        photoStartedAt?.let { 4_000L - (clockMillis() - it) } ?: Long.MAX_VALUE
+
+    private fun expiredLocked(): Boolean {
+        if (remainingPhotoMillis() > 0L) return false
+        if (state == State.ACTIVE) {
+            photoTimedOut = true
+            failLocked("图片任务超过 4 秒")
+        }
+        return true
+    }
     override val supportsMixedLegacyRetransmitAcks: Boolean
         get() = protocolVersion in setOf(10, 20)
 
@@ -164,8 +200,10 @@ internal class NiuBleMixedWriteSession(
         if (start.chunkCount != niuBleChunkCount(start.totalBytes, start.payloadBudget)) return false
         if (niuBleNavigationFileInfo(start.metadata, start.totalBytes) == null) return false
         synchronized(lock) {
-            if (starting || !ready || inFlight != null || queue.isNotEmpty()) return false
+            if (starting || !ready || synchronizingBaudRate || inFlight != null || queue.isNotEmpty()) return false
             starting = true
+            abortNotified = false
+            if (photoReserved) photoStartedAt = clockMillis()
             state = State.ACTIVE
             totalChunks = start.chunkCount
             payloadBudget = start.payloadBudget
@@ -284,7 +322,7 @@ internal class NiuBleMixedWriteSession(
             }
         }
         if (!enqueued) {
-            failure?.let { runCatching { provider.abortTransfer(it) } }
+            failure?.let { abortOnce(it) }
             return false
         }
         runCatching { provider.wake() }
@@ -294,7 +332,7 @@ internal class NiuBleMixedWriteSession(
         val completed = awaitTailCompletion()
         if (!completed) {
             val reason = synchronized(lock) { lastError } ?: "组尾写入失败"
-            runCatching { provider.abortTransfer(reason) }
+            abortOnce(reason)
         }
         return completed
     }
@@ -378,7 +416,7 @@ internal class NiuBleMixedWriteSession(
         val completed = awaitRetryWriteCompletion()
         if (!completed) {
             val reason = synchronized(lock) { lastError } ?: "重传写入失败"
-            runCatching { provider.abortTransfer(reason) }
+            abortOnce(reason)
         }
         return completed
     }
@@ -425,6 +463,7 @@ internal class NiuBleMixedWriteSession(
     override fun onWriteCompleted(mode: NiuBleWriteMode, success: Boolean) {
         var failure: String? = null
         synchronized(lock) {
+            if (expiredLocked()) return
             val current = inFlight ?: return
             // A late or foreign callback must not complete the current write. An
             // acknowledged callback for a requested no-response frame is the safe fallback
@@ -464,7 +503,7 @@ internal class NiuBleMixedWriteSession(
             lock.notifyAll()
         }
         if (failure != null) {
-            runCatching { provider.abortTransfer(failure) }
+            abortOnce(failure)
         } else {
             runCatching { provider.wake() }
         }
@@ -576,6 +615,7 @@ internal class NiuBleMixedWriteSession(
 
     override fun receiveAck(timeoutMillis: Long): NiuBleFileAck? {
         synchronized(lock) {
+            if (expiredLocked()) return null
             retryDeliveredAck?.let {
                 retryDeliveredAck = null
                 clearRetryLocked()
@@ -674,7 +714,8 @@ internal class NiuBleMixedWriteSession(
     /** Explicit local cancellation from the host or a disconnected provider. */
     fun cancel(reason: String = "已取消") {
         synchronized(lock) {
-            if (state == State.ACTIVE) state = State.CANCELLED
+            if (state == State.CANCELLED || state == State.FAILED) return
+            state = State.CANCELLED
             queue.clear()
             inFlight = null
             expectedTailIndex = -1
@@ -687,12 +728,24 @@ internal class NiuBleMixedWriteSession(
             lastError = reason
             lock.notifyAll()
         }
+        abortOnce(reason)
+    }
+
+    private var abortNotified = false
+    private fun abortOnce(reason: String) {
+        synchronized(lock) {
+            if (abortNotified) return
+            abortNotified = true
+        }
         runCatching { provider.abortTransfer(reason) }
     }
 
     private fun fail(reason: String) {
-        synchronized(lock) { failLocked(reason) }
-        runCatching { provider.abortTransfer(reason) }
+        synchronized(lock) {
+            if (state != State.ACTIVE) return
+            failLocked(reason)
+        }
+        abortOnce(reason)
     }
 
     private fun failLocked(reason: String) {
@@ -711,7 +764,7 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun providerReadyLocked(): Boolean = try {
-        provider.isReady() && provider.navigationModule === module &&
+        !expiredLocked() && provider.isReady() && provider.navigationModule === module &&
             module?.checksum == checksumCapability && module?.taskMtu == navigationTaskMtu &&
             boundId == provider.connectionId && boundMtu == provider.mtu &&
             boundTarget == provider.target && boundVersion == provider.protocolVersion &&
@@ -722,7 +775,9 @@ internal class NiuBleMixedWriteSession(
 
     private fun waitLocked(millis: Long) {
         try {
-            lock.wait(millis)
+            val remaining = minOf(millis, remainingPhotoMillis())
+            if (remaining > 0L) lock.wait(remaining)
+            expiredLocked()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             failLocked("等待被中断")

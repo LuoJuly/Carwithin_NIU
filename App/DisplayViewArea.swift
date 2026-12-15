@@ -1732,7 +1732,22 @@ enum NiuNetworkReply {
     case rejected
 }
 
+/// Poll only the route chosen by the connected adapter. A cloud flag alone
+/// cannot select the route. The deadline never restarts on a phase change.
+enum NiuNetworkWaitRoute {
+    case hotspot, tcp
+    var budget: TimeInterval { self == .tcp ? 15 : 20 }
+    func delay(first: Bool) -> TimeInterval {
+        self == .tcp ? (first ? 2 : 0.5) : 1
+    }
+}
+
+extension NiuAuthorizedNetworkSetup {
+    var networkWaitRoute: NiuNetworkWaitRoute { .hotspot }
+}
+
 protocol NiuAuthorizedNetworkSetup: AnyObject {
+    var networkWaitRoute: NiuNetworkWaitRoute { get }
     /// A non-secret, recognizable name for the connected vehicle.
     var setupVehicleName: String { get }
     /// Advance only after publishing a fresh response from this setup transaction.
@@ -1962,9 +1977,16 @@ enum NiuProjectionStatusDecoder {
     }
 
     static func decode(_ data: Data) -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
+        decode(data, onProgress: { _ in })
+    }
+
+    /// Progress is emitted only after the entire field has passed structural
+    /// checks. An incomplete report can revoke an address, never supply one.
+    static func decode(_ data: Data, onProgress: (NiuHotspotState) -> Void)
+        -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
         guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
-        guard bytes[0] == 0x4E, bytes[1] == 0x57 else { return .failure(.invalidPrefix) }
+        guard bytes[0] == 0x4E, bytes[1] == 0x57, bytes[2] == 0 else { return .failure(.invalidPrefix) }
 
         var index = 3
         var address: [UInt8]?
@@ -2003,6 +2025,7 @@ enum NiuProjectionStatusDecoder {
             index = start + length
         }
 
+        if let hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
         guard let address, let tcpStatus, let hotspotStatus else {
             return .failure(.missingRequiredField)
         }
@@ -2047,6 +2070,7 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         case missingProvider
         case busy
         case waitingForNetwork
+        case networkFailed
         case waitingForTCP
         case usable(server: String)
         case disconnected
@@ -2056,6 +2080,7 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
             case .missingProvider: return "未接入已授权投影来源"
             case .busy: return "车辆导航忙，暂不可用"
             case .waitingForNetwork: return "等待车辆热点"
+            case .networkFailed: return "仪表入网失败，请检查热点名称与密码。"
             case .waitingForTCP: return "热点已连接，等待 TCP 就绪"
             case .usable(let server): return "可用：\(server)"
             case .disconnected: return "会话已断开"
@@ -2163,7 +2188,9 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
             state = .busy
             return
         }
-        switch NiuProjectionStatusDecoder.decode(NiuProjectionStatusDecoder.field(from: data) ?? data) {
+        var progress: NiuHotspotState = .unknown
+        let field = NiuProjectionStatusDecoder.field(from: data) ?? data
+        switch NiuProjectionStatusDecoder.decode(field, onProgress: { progress = $0 }) {
         case .success(let decoded):
             lastDecodeError = nil
             snapshot = decoded
@@ -2171,7 +2198,11 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         case .failure(let error):
             lastDecodeError = error
             snapshot = nil
-            state = .waitingForNetwork
+            switch progress {
+            case .failed: state = .networkFailed
+            case .connected: state = .waitingForTCP
+            default: state = .waitingForNetwork
+            }
         }
     }
 
@@ -2229,6 +2260,11 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
 
     private func evaluate(_ snapshot: NiuProjectionStatusSnapshot,
                           provider: NiuProjectionEventSource) {
+        if snapshot.hotspotState == .failed {
+            self.snapshot = nil
+            state = .networkFailed
+            return
+        }
         let info = NiuWiFiProjectionInfo(serverIPv4: snapshot.serverIPv4,
                                          hotspotState: snapshot.hotspotState,
                                          tcpReady: provider.isTcpReady(rawStatus: snapshot.tcpStatusRaw))

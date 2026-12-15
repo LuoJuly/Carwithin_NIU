@@ -205,7 +205,17 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
 /** Optional capability on the same authorized source that owns projection status.
  * Implementations must check generation and navigation availability at write time,
  * respect the timeout and report only the matching vehicle acknowledgement. */
+internal enum class NiuNetworkWaitRoute(val budgetMs: Long) {
+    HOTSPOT(20_000L), TCP(15_000L);
+
+    fun delayMs(first: Boolean): Long = when (this) {
+        HOTSPOT -> 1_000L
+        TCP -> if (first) 2_000L else 500L
+    }
+}
+
 internal interface NiuAuthorizedNetworkSetup {
+    val networkWaitRoute: NiuNetworkWaitRoute get() = NiuNetworkWaitRoute.HOTSPOT
     val setupVehicleName: String
     fun supportsSetup(mode: NiuConnectionMode): Boolean
     fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply
@@ -327,12 +337,12 @@ internal fun NiuNetworkSetupDialog(
                 password = ""
                 scope.launch {
                     try {
-                        withTimeout(20_000L) {
+                        withTimeout(25_000L) setup@{
                             status = "等待车辆确认…"
                             val request = attempt.request(service.setupSession(attempt), profile)
                             if (request == null) {
                                 status = "车辆或连接方式已变化，请重新选择。"
-                                return@withTimeout
+                                return@setup
                             }
                             service.resetNiuSetupAddress()
                             val reply = runInterruptible(Dispatchers.IO) {
@@ -346,30 +356,37 @@ internal fun NiuNetworkSetupDialog(
                                 ap = reply.profile
                             } else {
                                 status = "车辆已确认，等待连接网络和 TCP 服务…"
-                                while (attempt.live(service.setupSession(attempt))) {
-                                    val info = runInterruptible(Dispatchers.IO) {
-                                        attempt.session.queryProjectionInfo(1_500L)
+                                val route = attempt.setup.networkWaitRoute
+                                withTimeout(route.budgetMs) waitStatus@{
+                                    var first = true
+                                    while (attempt.live(service.setupSession(attempt))) {
+                                        delay(route.delayMs(first))
+                                        first = false
+                                        if (!attempt.live(service.setupSession(attempt))) break
+                                        val info = runInterruptible(Dispatchers.IO) {
+                                            attempt.session.queryProjectionInfo(1_500L)
+                                        }
+                                        if (!attempt.live(service.setupSession(attempt))) break
+                                        val phase = (attempt.session as? NiuProjectionSessionCoordinator)?.state
+                                        if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
+                                            info?.hotspotState == NiuVehicleHotspotState.FAILED) {
+                                            status = if (phase == NiuProjectionSessionState.BUSY) phase.text else "仪表入网失败，请检查热点名称与密码。"
+                                            return@waitStatus
+                                        }
+                                        status = when {
+                                            phase == NiuProjectionSessionState.WAITING_TCP ||
+                                                (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
+                                                "仪表已入网，等待 TCP 服务就绪…"
+                                            info?.tcpReady == true -> "正在核对仪表 IP 和本机网络…"
+                                            else -> "车辆已确认，等待仪表加入网络…"
+                                        }
+                                        if (service.applyNiuSetupStatus(attempt, info)) {
+                                            status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
+                                            return@waitStatus
+                                        }
                                     }
-                                    if (!attempt.live(service.setupSession(attempt))) break
-                                    val phase = (attempt.session as? NiuProjectionSessionCoordinator)?.state
-                                    if (phase == NiuProjectionSessionState.BUSY || info?.hotspotState == NiuVehicleHotspotState.FAILED) {
-                                        status = if (phase == NiuProjectionSessionState.BUSY) phase.text else "仪表入网失败，请检查热点名称与密码。"
-                                        return@withTimeout
-                                    }
-                                    status = when {
-                                        phase == NiuProjectionSessionState.WAITING_TCP ||
-                                            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
-                                            "仪表已入网，等待 TCP 服务就绪…"
-                                        info?.tcpReady == true -> "正在核对仪表 IP 和本机网络…"
-                                        else -> "车辆已确认，等待仪表加入网络…"
-                                    }
-                                    if (service.applyNiuSetupStatus(attempt, info)) {
-                                        status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
-                                        return@withTimeout
-                                    }
-                                    delay(800L)
+                                    status = "车辆会话已变化，停止等待。"
                                 }
-                                status = "车辆会话已变化，停止等待。"
                             }
                         }
                     } catch (_: TimeoutCancellationException) {

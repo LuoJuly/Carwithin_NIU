@@ -765,6 +765,41 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     private let lock = NSLock()
     private let timeoutQueue = DispatchQueue(label: "carkit.niu.navigation.timeout")
     private var pendingFrames: [PendingFrame] = []
+    // A gated navigation photo owns one deadline, including both control replies.
+    // Per-write timeouts remain independent and never extend this window.
+    private var photo: (id: UUID, deadline: TimeInterval)?
+
+    fileprivate func reservePhoto() throws -> UUID? {
+        guard let controlGate else { return nil }
+        if (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.synchronizingBaudRate == true {
+            throw NiuBLEProjectionError.busy
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard photo == nil, isHealthyLocked(), !writeInFlight, pendingFrames.isEmpty else {
+            throw NiuBLEProjectionError.busy
+        }
+        let id = UUID()
+        photo = (id, clock() + 4)
+        timeoutQueue.asyncAfter(deadline: .now() + 4) { [weak self] in
+            self?.closePhoto(id, success: false, timeout: true)
+        }
+        return id
+    }
+
+    fileprivate func closePhoto(_ id: UUID, success: Bool, timeout: Bool = false) {
+        lock.lock()
+        guard photo?.id == id else { lock.unlock(); return }
+        photo = nil
+        if !success { failLocked(timeout ? .timedOut : .closed) }
+        lock.unlock()
+        if !success { cancelPendingChannelWrite() }
+    }
+
+    private var photoExpiredLocked: Bool {
+        guard let photo else { return false }
+        return clock() >= photo.deadline
+    }
     private var writeInFlight = false
     private var writeToken: UInt64 = 0
     private var inFlightMessage: NiuBLEProjectionMessage?
@@ -1114,6 +1149,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
 
     func invalidate() {
         lock.lock()
+        photo = nil
         currentState = .closed
         writeInFlight = false
         pendingFrames.removeAll()
@@ -1171,11 +1207,12 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         case .closed, .failed:
             return false
         case .idle, .writing:
-            return channel.isReady && channel.connectionGeneration == boundGeneration
+            return !photoExpiredLocked && channel.isReady && channel.connectionGeneration == boundGeneration
         }
     }
 
     private func failLocked(_ error: NiuBLEProjectionNavigationTransportError) {
+        photo = nil
         currentState = .failed(error)
         writeInFlight = false
         inFlightMessage = nil
@@ -1228,6 +1265,12 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             return
         case .idle, .writing:
             break
+        }
+        if photoExpiredLocked {
+            failLocked(.timedOut)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            return
         }
         if let controlGate {
             if controlGate.isNavigationControlGateInvalidated {
@@ -1285,6 +1328,12 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         lock.lock()
         guard writeInFlight, writeToken == token else {
             lock.unlock()
+            return
+        }
+        if photoExpiredLocked {
+            failLocked(.timedOut)
+            lock.unlock()
+            cancelPendingChannelWrite()
             return
         }
         writeInFlight = false
@@ -1426,6 +1475,13 @@ public final class NiuBLEProjectionSender {
     private let groupTailTransport: NiuBLEProjectionGroupTailTransport?
     private let selectiveRetransmitTransport: NiuBLEProjectionSelectiveRetransmitTransport?
     private var boundSessionToken: UInt32?
+    private var photoID: UUID?
+
+    private func endPhoto(success: Bool) {
+        guard let id = photoID else { return }
+        photoID = nil
+        (transport as? NiuBLEProjectionNavigationTransport)?.closePhoto(id, success: success)
+    }
     private var fileData = Data()
     private var payloadBudget = 0
     private var chunkCount = 0
@@ -1478,6 +1534,7 @@ public final class NiuBLEProjectionSender {
     }
 
     deinit {
+        endPhoto(success: false)
         if let reporting = transport as? NiuBLEProjectionWriteReportingTransport {
             reporting.removeWriteCompletionObserver(self)
         }
@@ -1586,6 +1643,7 @@ public final class NiuBLEProjectionSender {
             checksumTarget: configuration.checksumTarget
         )
 
+        photoID = try (transport as? NiuBLEProjectionNavigationTransport)?.reservePhoto()
         self.boundSessionToken = transport.sessionToken
         self.fileData = normalizedData
         self.payloadBudget = effectiveBudget
@@ -1831,6 +1889,7 @@ public final class NiuBLEProjectionSender {
 
     // A new sender session resets the quality ramp to 0.50.
     public func restart() {
+        endPhoto(success: false)
         state = .idle
         jpegQuality = 0.50
         confirmedThroughIndex = nil
@@ -2281,6 +2340,7 @@ public final class NiuBLEProjectionSender {
     }
 
     private func complete(now: TimeInterval) {
+        endPhoto(success: true)
         state = .completed
         jpegQuality = 0.70
         lastCompletedAt = now
@@ -2291,6 +2351,7 @@ public final class NiuBLEProjectionSender {
     }
 
     private func fail(_ error: NiuBLEProjectionError) {
+        endPhoto(success: false)
         state = .failed(error)
         boundSessionToken = nil
         fileData = Data()
@@ -5956,7 +6017,14 @@ protocol NiuBLEAuthorizedNavigationChecksumSource: AnyObject {
 /// (including the real negotiated MTU), and the protected legacy v10/v20
 /// transferStart/metadata payload codec. It never exposes raw writes or grants
 /// authorization. There is deliberately no default implementation.
+extension NiuBLEAuthorizedNavigationModule {
+    var synchronizingBaudRate: Bool? { nil }
+}
+
 protocol NiuBLEAuthorizedNavigationModule: AnyObject {
+    /// Only an explicit pending switch blocks a new photo. A missing signal
+    /// never substitutes for authorization or for either control confirmation.
+    var synchronizingBaudRate: Bool? { get }
     var peerUUID: UUID { get }
     var connectionGeneration: UInt64 { get }
     var protocolVersion: Int { get }
@@ -6079,6 +6147,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     var isReady: Bool { isBound }
+    var synchronizingBaudRate: Bool { module.synchronizingBaudRate == true }
     var peerUUID: UUID { module.peerUUID }
     var connectionEpoch: Int { Int(truncatingIfNeeded: module.connectionGeneration) }
     var protocolVersion: Int { module.protocolVersion }

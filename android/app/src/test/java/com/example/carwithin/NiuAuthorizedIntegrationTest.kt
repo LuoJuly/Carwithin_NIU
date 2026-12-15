@@ -228,6 +228,28 @@ class NiuAuthorizedIntegrationTest {
         }
     }
 
+    @Test fun partialProgressCannotSupplyAnAddressOrSurviveMalformedData() {
+        val provider = ProjectionProvider()
+        val session = NiuProjectionSessionCoordinator(provider, provider.activeGeneration())
+        assertNotNull(session.queryProjectionInfo(1000))
+        for ((raw, phase) in listOf(1 to NiuProjectionSessionState.WAITING_NETWORK,
+            3 to NiuProjectionSessionState.WAITING_TCP, 2 to NiuProjectionSessionState.NETWORK_FAILED)) {
+            val partial = projectionStatus(hotspot = raw).copyOf(5).copyOf(40)
+            provider.setData(partial)
+            assertNull(session.queryProjectionInfo(1000))
+            assertEquals(phase, session.state)
+            partial[39] = 1
+            provider.setData(partial)
+            assertNull(session.queryProjectionInfo(1000))
+            assertEquals(NiuProjectionSessionState.DISCONNECTED, session.state)
+        }
+        assertEquals(20_000L, NiuNetworkWaitRoute.HOTSPOT.budgetMs)
+        assertEquals(1_000L, NiuNetworkWaitRoute.HOTSPOT.delayMs(false))
+        assertEquals(15_000L, NiuNetworkWaitRoute.TCP.budgetMs)
+        assertEquals(2_000L, NiuNetworkWaitRoute.TCP.delayMs(true))
+        assertEquals(500L, NiuNetworkWaitRoute.TCP.delayMs(false))
+    }
+
     @Test fun coordinatorOnlyExposesUsableAfterIdleNetworkTcpAndDecode() {
         val provider = ProjectionProvider()
         assertTrue(NiuAuthorizedIntegration.registerAuthorizedProjectionSource(provider))
@@ -258,7 +280,7 @@ class NiuAuthorizedIntegrationTest {
             provider.setData(projectionStatus(hotspot = 2))
             assertNull(session.queryProjectionInfo(1_000L))
             assertEquals(
-                NiuProjectionSessionState.WAITING_NETWORK,
+                NiuProjectionSessionState.NETWORK_FAILED,
                 NiuAuthorizedIntegration.projectionSourceState(),
             )
 

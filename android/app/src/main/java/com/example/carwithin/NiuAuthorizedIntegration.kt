@@ -73,6 +73,7 @@ internal enum class NiuProjectionSessionState(val text: String) {
     DISCONNECTED("车辆会话已断开或读取无效"),
     BUSY("车辆导航忙，暂不允许读取"),
     WAITING_NETWORK("等待车辆热点连接"),
+    NETWORK_FAILED("仪表入网失败，请检查热点名称与密码。"),
     WAITING_TCP("等待车辆 TCP 投影就绪"),
     USABLE("投影地址可用"),
 }
@@ -120,7 +121,7 @@ internal class NiuProjectionSessionCoordinator(
             }
         val authorizedAfter = runCatching { provider.isAuthorized() }.getOrDefault(false)
         val generationAfter = runCatching { provider.activeGeneration() }.getOrDefault(-1L)
-        if (reply.generation != boundGeneration ||
+        if (stopped || reply.generation != boundGeneration ||
             generationAfter != boundGeneration ||
             !authorizedAfter
         ) {
@@ -131,10 +132,21 @@ internal class NiuProjectionSessionCoordinator(
             state = NiuProjectionSessionState.BUSY
             return null
         }
-        val decoded = when (val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data)) {
+        var progress = NiuVehicleHotspotState.UNKNOWN
+        val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data) { progress = it }
+        if (progress == NiuVehicleHotspotState.FAILED) {
+            state = NiuProjectionSessionState.NETWORK_FAILED
+            return null
+        }
+        val decoded = when (result) {
             is NiuProjectionStatusDecode.Decoded -> result.snapshot
             is NiuProjectionStatusDecode.Invalid -> {
-                state = NiuProjectionSessionState.DISCONNECTED
+                state = when (progress) {
+                    NiuVehicleHotspotState.CONNECTED -> NiuProjectionSessionState.WAITING_TCP
+                    NiuVehicleHotspotState.DISCONNECTED, NiuVehicleHotspotState.CONNECTING ->
+                        NiuProjectionSessionState.WAITING_NETWORK
+                    else -> NiuProjectionSessionState.DISCONNECTED
+                }
                 return null
             }
         }
@@ -147,7 +159,7 @@ internal class NiuProjectionSessionCoordinator(
             state = NiuProjectionSessionState.WAITING_TCP
             return null
         }
-        if (runCatching { provider.activeGeneration() }.getOrDefault(-1L) != boundGeneration ||
+        if (stopped || runCatching { provider.activeGeneration() }.getOrDefault(-1L) != boundGeneration ||
             !runCatching { provider.isAuthorized() }.getOrDefault(false)
         ) {
             state = NiuProjectionSessionState.DISCONNECTED
@@ -489,7 +501,7 @@ internal fun pollNiuProjectionStatus(
             (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady && info.serverAddress != null)
         ) return info
         if (session is NiuProjectionSessionCoordinator &&
-            session.state in setOf(NiuProjectionSessionState.BUSY, NiuProjectionSessionState.DISCONNECTED)
+            session.state in setOf(NiuProjectionSessionState.BUSY, NiuProjectionSessionState.DISCONNECTED, NiuProjectionSessionState.NETWORK_FAILED)
         ) return null
         if (it < 7) pause(minOf(1_200L, (budget - elapsed()).coerceAtLeast(0)))
     }

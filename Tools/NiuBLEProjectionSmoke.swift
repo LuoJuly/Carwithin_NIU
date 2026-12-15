@@ -240,6 +240,7 @@ private final class MockNavigationControlModule: NiuBLEAuthorizedNavigationModul
     var mtu: Int
     var isReady: Bool
     var targetID: Int
+    var synchronizingBaudRate: Bool?
     private(set) var cleanupCount = 0
     private(set) var protectedPayloads: [Data] = []
 
@@ -4950,6 +4951,41 @@ struct NiuBLEProjectionSmoke {
               "module context drift after binding invalidates the gate")
         check((try? driftProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))) == nil,
               "drifting module refuses further semantic encoding")
+
+        do {
+            let deadlineModule = MockNavigationControlModule(context: handoffContext)
+            let holder = NiuBLEAuthorizedNavigationHandoff()
+            _ = holder.resolve(context: handoffContext, moduleFactory: { _ in deadlineModule })
+            let provider = holder.provider!
+            let channel = MockGatedNavigationChannel()
+            channel.provider = provider
+            channel.navigationControlGate = provider
+            var uptime: TimeInterval = 1
+            let transport = NiuBLEProjectionNavigationTransport(channel: channel, now: { uptime })
+            let sender = try! NiuBLEProjectionSender(
+                transport: transport,
+                configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1, acknowledgementTimeout: 8)
+            )
+            deadlineModule.synchronizingBaudRate = true
+            do {
+                try sender.begin(fileData: syntheticPayload(count: 500), width: 345, height: 255, speedKmh: nil, now: 1)
+                check(false, "an explicit pending speed switch blocks photo start")
+            } catch {
+                check(channel.writtenFrames.isEmpty, "no writes during speed sync")
+            }
+            deadlineModule.synchronizingBaudRate = false
+            try! sender.begin(fileData: syntheticPayload(count: 500), width: 345, height: 255, speedKmh: nil, now: 1)
+            uptime = 4.9
+            provider.receiveNavigationNotification(legacyControlReplyFrame(module: deadlineModule, child: 1))
+            check(channel.writtenFrames.count == 2, "first reply releases metadata within budget")
+            uptime = 5
+            provider.receiveNavigationNotification(legacyControlReplyFrame(module: deadlineModule, child: 2))
+            _ = sender.tick(now: uptime)
+            check(transport.state == .failed(.timedOut) && transport.pendingWriteCount == 0 &&
+                  channel.writtenFrames.count == 2 && !sender.isActive,
+                  "late metadata reply cannot extend the photo deadline or release JPEG")
+            holder.invalidate()
+        }
 
         let gateHandoff = NiuBLEAuthorizedNavigationHandoff()
         let gateModule = MockNavigationControlModule(context: handoffContext)
