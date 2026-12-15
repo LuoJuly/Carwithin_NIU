@@ -62,7 +62,7 @@ internal fun NiuBleSection(
     diagnostics: NiuBleDiagnosticLog,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
-    windPace: NiuWindPace? = null,
+    photoOptions: NiuPhotoOptions? = null,
     requestFrames: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -84,7 +84,7 @@ internal fun NiuBleSection(
                 ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
             },
             capabilityProvider = imageHandoff,
-            windEnabled = windPace != null,
+            windEnabled = photoOptions != null,
         )
     }
     DisposableEffect(kqiFactory) {
@@ -111,9 +111,9 @@ internal fun NiuBleSection(
     var liveAuthOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
-    val settings = windPace?.applyTo(baseSettings) ?: baseSettings
+    val settings = photoOptions?.applyTo(baseSettings) ?: baseSettings
     val capture = remember { mutableStateOf<NiuScreenCaptureService.Capture?>(null) }
-    val wantsFrames = streamOpen || (open && windPace != null)
+    val wantsFrames = streamOpen || (open && photoOptions != null)
     DisposableEffect(wantsFrames) {
         if (wantsFrames) requestFrames(true)
         onDispose { if (wantsFrames) requestFrames(false) }
@@ -273,7 +273,7 @@ internal fun NiuBleSection(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilledTonalButton(
+        if (photoOptions != null) FilledTonalButton(
             onClick = { open = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -283,7 +283,7 @@ internal fun NiuBleSection(
             onClick = { previewOpen = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (windPace != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试")
+            Text(if (photoOptions != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试")
         }
         OutlinedButton(
             onClick = { streamOpen = true },
@@ -332,8 +332,8 @@ internal fun NiuBleSection(
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (windPace != null) {
-                        Text("NX 风速 · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。")
+                if (photoOptions != null) {
+                        Text("${photoOptions.model.title} · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。")
                         OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
                             Text("单张图片测试")
                         }

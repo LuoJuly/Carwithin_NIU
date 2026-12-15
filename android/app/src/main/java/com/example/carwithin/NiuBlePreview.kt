@@ -228,6 +228,7 @@ private fun niuBleFinalizePreparedImage(
 internal fun niuBlePrepareNavigationImage(
     raw: ByteArray,
     settings: NiuBleSettings,
+    subsequent: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
     if (raw.size > 32 * 1024 * 1024) return NiuBleImagePreparation.Failed("源文件超过 32 MiB")
@@ -272,8 +273,8 @@ internal fun niuBlePrepareNavigationImage(
         )
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
             val sized = niuBleAdaptiveJpeg(
-                maxBytes = settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes,
-                startQuality = NiuBleAdaptiveFirstQuality,
+                maxBytes = settings.photoMaxBytes,
+                startQuality = settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST) ?: NiuBleAdaptiveFirstQuality,
             ) { quality ->
                 ByteArrayOutputStream().use { stream ->
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) {
@@ -292,7 +293,7 @@ internal fun niuBlePrepareNavigationImage(
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
                 sourceBytes = raw.size,
-                maxBytes = settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes,
+                maxBytes = settings.photoMaxBytes,
                 encode = { retryQuality ->
                     ByteArrayOutputStream().use { stream ->
                         if (output.compress(Bitmap.CompressFormat.JPEG, retryQuality, stream)) {
@@ -372,14 +373,14 @@ internal fun NiuBleImagePreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val adaptive = settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION
-    val firstQuality = if (adaptive) NiuBleAdaptiveFirstQuality else settings.firstQuality
-    val subsequentQuality = if (adaptive) NiuBleAdaptiveSubsequentQuality else settings.subsequentQuality
+    val firstQuality = if (adaptive && settings.photoOptions == null) NiuBleAdaptiveFirstQuality else settings.firstQuality
+    val subsequentQuality = if (adaptive && settings.photoOptions == null) NiuBleAdaptiveSubsequentQuality else settings.subsequentQuality
     var prepared by remember { mutableStateOf<NiuBlePreparedImage?>(null) }
     val firstResult = remember(
-        settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
+        settings.photoOptions, settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
     ) {
         if (adaptive) {
-            niuBleAdaptiveSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight, settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes)
+            niuBleAdaptiveSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight, settings.photoMaxBytes)
         } else {
             NiuBleAdaptiveJpegResult(
                 niuBleSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight),
@@ -389,10 +390,10 @@ internal fun NiuBleImagePreviewDialog(
         }
     }
     val subsequentResult = remember(
-        settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.subsequentQuality,
+        settings.photoOptions, settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.subsequentQuality,
     ) {
         if (adaptive) {
-            niuBleAdaptiveSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight, settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes)
+            niuBleAdaptiveSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight, settings.photoMaxBytes)
         } else {
             NiuBleAdaptiveJpegResult(
                 niuBleSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight),
@@ -403,7 +404,7 @@ internal fun NiuBleImagePreviewDialog(
     }
     var firstFrame by remember { mutableStateOf(true) }
     val sampleResult = if (firstFrame) firstResult else subsequentResult
-    val sampleMaxBytes = if (adaptive) settings.windPace?.maxBytes ?: NiuBleAdaptiveMaxImageBytes else 0
+    val sampleMaxBytes = if (adaptive) settings.photoMaxBytes else 0
     val firstSampleRetry = remember(
         firstResult, settings.imageWidth, settings.imageHeight, sampleMaxBytes, prepared == null,
     ) {
@@ -593,8 +594,8 @@ internal fun NiuBleImagePreviewDialog(
                 )
                 if (adaptive) {
                     Text(
-                        "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$NiuBleAdaptiveFirstQuality、" +
-                            "后续从 Q$NiuBleAdaptiveSubsequentQuality 起，超限时按质量二分收缩。",
+                        "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$firstQuality、" +
+                            "后续从 Q$subsequentQuality 起，超限时按质量二分收缩。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

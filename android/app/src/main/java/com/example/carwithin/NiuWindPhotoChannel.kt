@@ -1,23 +1,5 @@
 package com.example.carwithin
 
-internal enum class NiuWindPace(val label: String, val maxBytes: Int) {
-    COMPATIBLE("兼容", 3500), FAST("快速", 2000);
-
-    fun intervalMs(chunks: Int): Long = when {
-        this == FAST -> 300
-        chunks <= 6 -> 450
-        chunks <= 8 -> 550
-        else -> 650
-    }
-
-    fun applyTo(base: NiuBleSettings) = base.copy(
-        imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION,
-        imageWidth = 345, imageHeight = 255, protocolVersion = 0,
-        payloadLimit = 501, ackGroupSize = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
-        windPace = this,
-    )
-}
-
 // Only the authorized session owns the control key. Never log or save it.
 internal class NiuWindPhotoChannel(
     override val boundContext: NiuLiveConnectionContext,
@@ -53,8 +35,57 @@ internal class NiuWindPhotoChannel(
 }
 
 internal fun niuWindPhotoValid(bytes: ByteArray, settings: NiuBleSettings): Boolean {
-    val limit = settings.windPace?.maxBytes ?: return false
-    return settings.imageWidth == 345 && settings.imageHeight == 255 &&
+    if (settings.photoOptions == null) return false
+    val limit = settings.photoMaxBytes
+    return settings.imageWidth in 64..1024 && settings.imageHeight in 64..1024 &&
         bytes.size in 4..limit && bytes[bytes.size - 2] == 0xff.toByte() && bytes.last() == 0xd9.toByte() &&
-        niuBleJpegPreflight(niuBleInspectJpeg(bytes), 345, 255, bytes.size, limit).sendable
+        niuBleJpegPreflight(niuBleInspectJpeg(bytes), settings.imageWidth, settings.imageHeight, bytes.size, limit).sendable
 }
+
+internal enum class NiuPhotoField(val title: String, val unit: String, val range: IntRange, val initial: Int) {
+    WIDTH("图片宽度", "px", 64..1024, 345),
+    HEIGHT("图片高度", "px", 64..1024, 255),
+    LIMIT("单图上限", "字节", 1024..9216, 9216),
+    FIRST("首图 JPEG 质量", "%", 1..100, 40),
+    NEXT("后续 JPEG 质量", "%", 1..100, 60),
+    INTERVAL("最短发送间隔", "ms", 300..60000, 2035),
+    PAYLOAD("分片载荷上限", "字节", 64..501, 501),
+    GROUP("每组确认片数", "片", 1..30, 30);
+}
+
+internal enum class NiuPhotoModel(val title: String) {
+    WIND("小牛 NX 风速 2025"), PLAY("小牛 NXT Play 2024（玩家版）");
+
+    fun initial(field: NiuPhotoField) = if (this == WIND) field.initial else when (field) {
+        NiuPhotoField.LIMIT -> 3500
+        NiuPhotoField.FIRST, NiuPhotoField.NEXT -> 32
+        NiuPhotoField.INTERVAL -> 450
+        else -> field.initial
+    }
+}
+
+internal data class NiuPhotoOptions(
+    val model: NiuPhotoModel = NiuPhotoModel.WIND,
+    val values: Map<NiuPhotoField, Int> = emptyMap(),
+    val skipSame: Boolean = true,
+    val adaptive: Boolean = model == NiuPhotoModel.PLAY,
+) {
+    operator fun get(field: NiuPhotoField): Int =
+        values[field]?.takeIf { it in field.range } ?: model.initial(field)
+
+    fun intervalMs(chunks: Int): Long {
+        val base = get(NiuPhotoField.INTERVAL)
+        return if (adaptive) base + (if (chunks > 8) 200L else if (chunks > 6) 100L else 0L) else base.toLong()
+    }
+
+    fun applyTo(base: NiuBleSettings) = base.copy(
+        imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION, protocolVersion = 0,
+        imageWidth = get(NiuPhotoField.WIDTH), imageHeight = get(NiuPhotoField.HEIGHT),
+        firstQuality = get(NiuPhotoField.FIRST), subsequentQuality = get(NiuPhotoField.NEXT),
+        payloadLimit = get(NiuPhotoField.PAYLOAD), ackGroupSize = get(NiuPhotoField.GROUP),
+        photoOptions = this,
+    )
+}
+
+internal val NiuBleSettings.photoMaxBytes: Int
+    get() = photoOptions?.get(NiuPhotoField.LIMIT) ?: NiuBleAdaptiveMaxImageBytes

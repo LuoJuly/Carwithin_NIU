@@ -26,7 +26,7 @@ internal fun NiuLivePhotos(
     capture: MutableState<NiuScreenCaptureService.Capture?>,
     onLog: (String) -> Unit,
 ) {
-    val pace = settings.windPace ?: return
+    val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -80,13 +80,15 @@ internal fun NiuLivePhotos(
                         continue
                     }
                     serial = frame.first
-                    val image = withContext(Dispatchers.Default) { niuBlePrepareNavigationImage(frame.second, settings) }
+                    val image = withContext(Dispatchers.Default) {
+                        niuBlePrepareNavigationImage(frame.second, settings, subsequent = count > 0)
+                    }
                     if (image !is NiuBleImagePreparation.Ready) {
                         status = "图片准备失败，已停止"
                         break
                     }
                     val jpeg = image.image.jpeg
-                    if (jpeg.contentEquals(previous)) {
+                    if (options.skipSame && jpeg.contentEquals(previous)) {
                         delay(250)
                         continue
                     }
@@ -108,7 +110,7 @@ internal fun NiuLivePhotos(
                     count++
                     status = "已确认 $count 张 · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
                     if (count == 1 || count % 10 == 0) onLog(status)
-                    delay(maxOf(50L, start + pace.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
+                    delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel

@@ -10,14 +10,20 @@ import org.junit.Test
 
 class NiuBleJpegTest {
     @Test fun windPresetRejectsMismatchedOrOversizeImages() {
-        val settings = NiuWindPace.COMPATIBLE.applyTo(NiuBleSettings())
+        val settings = NiuPhotoOptions(NiuPhotoModel.PLAY).applyTo(NiuBleSettings())
         assertTrue(niuWindPhotoValid(jpeg(), settings))
         assertFalse(niuWindPhotoValid(jpeg(width = 480, height = 272), settings))
         assertFalse(niuWindPhotoValid(jpeg(includeEoi = false), settings))
         assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(3500)), settings))
-        assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(2000)), NiuWindPace.FAST.applyTo(settings)))
-        assertEquals(300L, NiuWindPace.FAST.intervalMs(9))
-        assertEquals(listOf(450L, 550L, 650L), listOf(6, 7, 9).map(NiuWindPace.COMPATIBLE::intervalMs))
+        assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(2000)), NiuPhotoOptions(values = mapOf(NiuPhotoField.LIMIT to 2000)).applyTo(settings)))
+        val options = NiuPhotoOptions(values = mapOf(NiuPhotoField.INTERVAL to 300))
+        assertEquals(300L, options.intervalMs(9))
+        assertEquals(9216, options[NiuPhotoField.LIMIT])
+        assertEquals(2035L, NiuPhotoOptions().intervalMs(11))
+        assertEquals(32, settings.firstQuality)
+        assertEquals(501, settings.payloadLimit)
+        assertEquals(9216, NiuPhotoOptions(values = mapOf(NiuPhotoField.LIMIT to 9217))[NiuPhotoField.LIMIT])
+        assertEquals(listOf(450L, 550L, 650L), listOf(6, 7, 9).map(NiuPhotoOptions(NiuPhotoModel.PLAY)::intervalMs))
     }
 
     @Test fun baseline345x255WithYuv420IsTheOnlyFullyCompatibleProfile() {

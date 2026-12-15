@@ -241,6 +241,14 @@ private final class MockNavigationControlModule: NiuBLEAuthorizedNavigationModul
     var isReady: Bool
     var targetID: Int
     var synchronizingBaudRate: Bool?
+    var hidBacklink: Bool?
+    var baudPreparation = NiuPhotoPreparation.unknown
+    var navigationPreparation = NiuPhotoPreparation.unknown
+    var steps: [String] = []
+    var statusCode: Int?
+    func requestBaudSync() { steps.append("baud") }
+    func requestNavigationStart() { steps.append("nav") }
+    func controlStatus(child: Int, decoded: Data) -> Int? { statusCode }
     private(set) var cleanupCount = 0
     private(set) var protectedPayloads: [Data] = []
 
@@ -499,8 +507,12 @@ struct NiuBLEProjectionSmoke {
             let ended = try channel?.protectNavigationControlPayload(block)
             check(ended == nil && channel?.isReady == false, "ended photo session never reused")
             check(NiuWindPhotoChannel(context: wind, mtu: 0, key: "invalid") == nil, "missing MTU and key rejected")
-            check(NiuWindPace.fast.profile.maximumFileBytes < NiuWindPace.compatible.profile.maximumFileBytes &&
-                  NiuWindPace.compatible.minimumInterval(chunks: 9) > NiuWindPace.compatible.minimumInterval(chunks: 6), "adaptive frame budget")
+            check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
+                  NiuPhotoModel.wind.initial(.interval) == 2035 &&
+                  NiuPhotoModel.play.initial(.limit) == 3500 &&
+                  NiuPhotoModel.play.initial(.first) == 32 &&
+                  NiuPhotoField.delay(chunks: 9, minimum: 450, adaptive: true) == 0.65 &&
+                  NiuPhotoField.delay(chunks: 9, minimum: 300, adaptive: false) == 0.30, "independent photo limits and pacing")
         } catch { check(false, "photo channel setup") }
 
         func expectError(_ name: String,
@@ -4873,6 +4885,33 @@ struct NiuBLEProjectionSmoke {
         try! gatedSender.receive(parsedAck!, now: 0.1)
         check(gatedSender.state == .completed,
               "validated legacy 04 completes the gated image transfer")
+
+        for hid in [true, false] {
+            let start = NiuPhotoStartup()
+            let m = MockNavigationControlModule(context: handoffContext)
+            m.hidBacklink = hid
+            m.baudPreparation = .required
+            m.navigationPreparation = .required
+            for _ in 0..<2 { check(start.blocked(m, request: true) != nil, "wait for preparation") }
+            check(m.steps == (hid ? ["nav"] : ["baud"]), "single preparation request per step")
+            m.baudPreparation = .ready
+            check(start.blocked(m, request: true) != nil, "wait for navigation")
+            m.navigationPreparation = .ready
+            check(start.blocked(m, request: true) == nil, "both stages ready")
+        }
+        for negative in [true, false] {
+            let m = MockNavigationControlModule(context: handoffContext)
+            let p = NiuBLEAuthorizedNavigationModuleProvider(context: handoffContext, module: m)
+            _ = try? p.encodeNavigationMessage(.transferStart(gatedDescriptor))
+            p.navigationWriteStarting(.transferStart(gatedDescriptor))
+            var frame = legacyControlReplyFrame(module: m, child: 1)
+            if negative {
+                frame[1] = 0xCD
+                frame = legacyCheckedFrame(Data(frame.prefix(19)))
+            } else { m.statusCode = 1 }
+            p.receiveNavigationNotification(frame)
+            check(!p.isReady && m.cleanupCount == 1, "negative photo replies stop before metadata")
+        }
 
         // Out-of-order and malformed control replies fail closed.
         let orderModule = MockNavigationControlModule(context: handoffContext)

@@ -135,18 +135,26 @@ internal object NiuBleImageFrame {
      * expected child (01 start or 02 info) are verified.
      */
     fun legacyControlReply(
+        version: Int, target: Int, expectedChild: Int, frame: ByteArray,
+        unprotect: (ByteArray) -> ByteArray?,
+    ): Reply? = if (legacyControlBody(version, target, expectedChild, frame, 0x8D, unprotect) != null)
+        Reply.Accepted else null
+
+    fun legacyControlBody(
         version: Int,
         target: Int,
         expectedChild: Int,
         frame: ByteArray,
+        responseCommand: Int,
         unprotect: (ByteArray) -> ByteArray?,
-    ): Reply? {
+    ): ByteArray? {
         if (version != 10 && version != 20) return null
         if (target !in 0..0xFF) return null
         if (expectedChild != 0x01 && expectedChild != 0x02) return null
         if (frame.size != 20) return null
         if ((frame[0].toInt() and 0xFF) != 0x01) return null
-        if ((frame[1].toInt() and 0xFF) != 0x8D) return null
+        if (responseCommand != 0x8D && responseCommand != 0xCD) return null
+        if ((frame[1].toInt() and 0xFF) != responseCommand) return null
         if ((frame[2].toInt() and 0xFF) != 0x00) return null
         val actualChecksum = checksum(frame, 19).toInt() and 0xFF
         if (actualChecksum != (frame[19].toInt() and 0xFF)) return null
@@ -158,7 +166,7 @@ internal object NiuBleImageFrame {
         if (decoded.size != 16) return null
         if ((decoded[0].toInt() and 0xFF) != target) return null
         if ((decoded[1].toInt() and 0xFF) != expectedChild) return null
-        return Reply.Accepted
+        return decoded
     }
 
     fun chunk(

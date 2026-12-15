@@ -446,14 +446,45 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
-    private lazy var photoPace: UISegmentedControl = {
-        let control = UISegmentedControl(items: [CWL("兼容"), CWL("快速")])
-        control.selectedSegmentIndex = NiuWindPace.selected.rawValue
-        control.addAction(UIAction { [weak control] _ in
-            NiuWindPace.selected = control?.selectedSegmentIndex == 1 ? .fast : .compatible
-        }, for: .valueChanged)
-        return control
-    }()
+    private func choosePhotoModel() {
+        let alert = UIAlertController(title: CWL("蓝牙车型预设"), message: nil, preferredStyle: .alert)
+        for model in NiuPhotoModel.allCases {
+            let name = model.title + (model == .play ? CWL(" · 待验证") : "")
+            alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
+                NiuPhotoModel.current = model
+                self?.reloadVisibleSettings()
+            })
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+    }
+
+    private func editPhotoField(_ field: NiuPhotoField) {
+        let spec = field.spec
+        let message = "\(spec.range.lowerBound)–\(spec.range.upperBound) \(spec.unit) · 默认 \(NiuPhotoModel.current.initial(field)) \(spec.unit)"
+        let alert = UIAlertController(title: CWL(spec.title), message: message, preferredStyle: .alert)
+        let save = UIAlertAction(title: CWL("保存"), style: .default) { [weak self, weak alert] _ in
+            guard let n = Int(alert?.textFields?.first?.text ?? ""), spec.range.contains(n) else { return }
+            UserDefaults.standard.set(n, forKey: field.key)
+            self?.reloadVisibleSettings()
+        }
+        alert.addTextField { input in
+            input.keyboardType = .numberPad
+            input.text = String(field.read())
+            input.addAction(UIAction { [weak input, weak save] _ in
+                save?.isEnabled = spec.range.contains(Int(input?.text ?? "") ?? -1)
+            }, for: .editingChanged)
+        }
+        if field == .interval {
+            alert.addAction(UIAlertAction(title: CWL("快速 300 ms"), style: .default) { [weak self] _ in
+                UserDefaults.standard.set(300, forKey: field.key)
+                self?.reloadVisibleSettings()
+            })
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(save)
+        (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+    }
 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -3889,13 +3920,8 @@ extension ReceiverViewController {
             (CWL("凯越"), [.kove625X, .kove650, .kove450Rally, .kove450R, .kove450RR, .kove450RRManIsland2, .kove450RRHighPerf, .kove800X, .kove800XEasyConn, .kove800XTravel24, .kove800XHard]),
             (CWL("摩托莫里尼"), [.moriniXCape1200])
         ]
-        // 小牛保持单一分组：Wi-Fi 投屏是唯一会改变输出的项，两个蓝牙工具只打开页面。
         var groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
-        groups.insert(ChoiceMenu.Group(title: CWL("小牛"), indices: [HeadUnitOutput.niu.menuIndex, HeadUnitOutput.niuBLE.menuIndex], shortcuts: [
-            ChoiceMenu.Shortcut(title: CWL("蓝牙连接与调试")) { [weak self] in
-                self?.openNiuBluetooth(.diagnostics)
-            }
-        ]), at: 0)
+        groups.insert(ChoiceMenu.Group(title: CWL("小牛"), indices: [HeadUnitOutput.niu.menuIndex, HeadUnitOutput.niuBLE.menuIndex]), at: 0)
         headUnitOutput.groups = groups
         // The menu lists the WiFi output as 投屏; the selected title stays 小牛 Wi-Fi 投屏.
         headUnitOutput.setMenuTitle(CWL("蓝牙投屏（实验）"), forSegmentAt: HeadUnitOutput.niuBLE.menuIndex)
@@ -6733,15 +6759,39 @@ extension ReceiverViewController {
         case .airPlay: return airPlayOutputSections()
         case .tailing: return tailingOutputSections()
         case .niuBLE:
+            let fields = NiuPhotoField.allCases
+            let model = NiuPhotoModel.current
+            let rows = fields.map { field in
+                SettingsRow.action(CWL(field.spec.title), icon: (field.spec.icon, .systemBlue), detail: {
+                    "\(field.read()) \(field.spec.unit)"
+                }) { [weak self] in self?.editPhotoField(field) }
+            }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: CWL("适用于 NX 风速普通版。先启动本机 CarPlay，再进入蓝牙连接与调试，连接并授权后手动发送。仅限停车测试。"), [
-                    .info(CWL("当前预设"), "NX 风速", icon: ("scooter", .systemBlue)),
-                    .info(CWL("发送规格"), "345×255 · JPEG", icon: ("photo", .systemTeal)),
-                    .control(CWL("发送节奏"), icon: ("speedometer", .systemGreen), photoPace),
-                    .info(CWL("动态压缩"), CWL("兼容 3.5 KB · 快速 2 KB"), icon: ("slider.horizontal.3", .systemIndigo)),
-                    .info(CWL("分片长度"), CWL("自适应 · 最多 501 字节"), icon: ("square.stack", .systemBlue)),
-                    .info(CWL("分片校验"), "Sum16 · ACK", icon: ("checkmark.shield", .systemGreen))
+                    footer: (model == .play ? CWL("玩家版参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("先启动本机 CarPlay，再连接并授权仪表。仅限停车测试。"), [
+                    .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
+                        self?.choosePhotoModel()
+                    },
+                    .action(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen), detail: {
+                        NiuPhotoField.adaptive ? CWL("开") : CWL("关")
+                    }) { [weak self] in
+                        NiuPhotoField.adaptive.toggle()
+                        self?.reloadVisibleSettings()
+                    },
+                    .info(CWL("发送规格"), "JPEG · Sum16 · ACK", icon: ("photo", .systemTeal)),
+                    .action(CWL("跳过相同画面"), icon: ("forward.end", .systemGreen), detail: {
+                        NiuPhotoField.skipSame ? CWL("开") : CWL("关")
+                    }) { [weak self] in
+                        NiuPhotoField.skipSame.toggle()
+                        self?.reloadVisibleSettings()
+                    }
+                ]),
+                SettingsSection(CWL("图片与发送参数"),
+                    footer: CWL("JPEG 质量越低压缩越强，单图最多 9 KiB。超限自动降质。分片受 MTU 限制。按片数调节时，7–8 片增加 100 ms，超过 8 片增加 200 ms。收到完整回执后才发送下一张。"), rows + [
+                    .action(CWL("恢复当前车型默认值"), icon: ("arrow.counterclockwise", .systemBlue)) { [weak self] in
+                        NiuPhotoField.reset()
+                        self?.reloadVisibleSettings()
+                    }
                 ]),
                 SettingsSection([
                     .action(CWL("蓝牙连接与调试"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in

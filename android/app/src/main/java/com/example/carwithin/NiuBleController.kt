@@ -996,6 +996,9 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             if (!txGate.isBound) return@post
             if (!session.isBoundTo(connectionToken)) return@post
             // Ephemeral copy for the bound generation only; nothing is stored or logged.
+            if (session is NiuBleMixedWriteSession && session.protocolVersion in setOf(10, 20)) {
+                niuNavigationActivity(value)?.let { diagnostics.record(it) }
+            }
             session.onNotification(value.copyOf())
         }
     }

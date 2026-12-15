@@ -256,6 +256,12 @@ internal enum NiuBLEImageFrame {
                                             expectedChild: Int,
                                             frame: Data,
                                             unprotect: (Data) throws -> Data?) -> Reply? {
+        legacyControlBody(version: version, target: target, expectedChild: expectedChild, frame: frame,
+                          command: 0x8D, unprotect: unprotect) == nil ? nil : .accepted
+    }
+
+    static func legacyControlBody(version: Int, target: Int, expectedChild: Int, frame: Data,
+                                  command: UInt8, unprotect: (Data) throws -> Data?) -> Data? {
         guard version == 10 || version == 20,
               let targetByte = UInt8(exactly: target),
               let child = UInt8(exactly: expectedChild),
@@ -263,7 +269,7 @@ internal enum NiuBLEImageFrame {
         let bytes = [UInt8](frame)
         guard bytes.count == 20,
               bytes[0] == 0x01,
-              bytes[1] == 0x8D,
+              (command == 0x8D || command == 0xCD), bytes[1] == command,
               bytes[2] == 0x00,
               checksum(bytes, count: 19) == bytes[19] else { return nil }
         guard let decoded = try? unprotect(Data(bytes[3..<19])),
@@ -271,7 +277,7 @@ internal enum NiuBLEImageFrame {
         let decodedBytes = [UInt8](decoded)
         guard decodedBytes[0] == targetByte,
               decodedBytes[1] == child else { return nil }
-        return .accepted
+        return decoded
     }
 
     internal static func chunk(version: Int,

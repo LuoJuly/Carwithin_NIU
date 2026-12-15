@@ -771,7 +771,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
 
     fileprivate func reservePhoto() throws -> UUID? {
         guard let controlGate else { return nil }
-        if (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.synchronizingBaudRate == true {
+        if let provider = controlGate as? NiuBLEAuthorizedNavigationModuleProvider, !provider.preparePhoto() {
             throw NiuBLEProjectionError.busy
         }
         lock.lock()
@@ -6019,11 +6019,67 @@ protocol NiuBLEAuthorizedNavigationChecksumSource: AnyObject {
 /// (including the real negotiated MTU), and the protected legacy v10/v20
 /// transferStart/metadata payload codec. It never exposes raw writes or grants
 /// authorization. There is deliberately no default implementation.
+enum NiuPhotoPreparation { case unknown, required, pending, ready, failed }
+
+final class NiuPhotoStartup {
+    private var baudRequested = false
+    private var navigationRequested = false
+
+    func blocked(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
+        if module.synchronizingBaudRate == true { return "蓝牙速率同步中" }
+        if module.hidBacklink != true {
+            if module.baudPreparation == .required && request && !baudRequested {
+                baudRequested = true
+                module.requestBaudSync()
+            }
+            switch module.baudPreparation {
+            case .required, .pending: return "等待蓝牙速率同步，请稍后重试"
+            case .failed: return "蓝牙速率同步失败，请重新连接"
+            default: break
+            }
+        }
+        guard module.isReady else { return "车辆会话不可用" }
+        if module.synchronizingBaudRate == true { return "蓝牙速率同步中" }
+        if module.navigationPreparation == .required && request && !navigationRequested {
+            navigationRequested = true
+            module.requestNavigationStart()
+        }
+        switch module.navigationPreparation {
+        case .required, .pending: return "等待仪表确认导航启动，请稍后重试"
+        case .failed: return "仪表导航启动失败，请重新连接"
+        default: return nil
+        }
+    }
+
+    static func activity(_ data: Data) -> String? {
+        guard data.count == 20 else { return nil }
+        let bytes = [UInt8](data)
+        guard bytes[0] == 1, bytes[2] == 0, bytes.prefix(19).reduce(UInt8(0), &+) == bytes[19] else { return nil }
+        switch bytes[1] {
+        case 0xA1, 0x81: return "导航通道 · 收到读取响应"
+        case 0xA2, 0x82: return "导航通道 · 收到写入响应"
+        default: return nil
+        }
+    }
+}
+
 extension NiuBLEAuthorizedNavigationModule {
+    var hidBacklink: Bool? { nil }
+    var baudPreparation: NiuPhotoPreparation { .unknown }
+    var navigationPreparation: NiuPhotoPreparation { .unknown }
+    func requestBaudSync() {}
+    func requestNavigationStart() {}
+    func controlStatus(child: Int, decoded: Data) -> Int? { nil }
     var synchronizingBaudRate: Bool? { nil }
 }
 
 protocol NiuBLEAuthorizedNavigationModule: AnyObject {
+    var hidBacklink: Bool? { get }
+    var baudPreparation: NiuPhotoPreparation { get }
+    var navigationPreparation: NiuPhotoPreparation { get }
+    func requestBaudSync()
+    func requestNavigationStart()
+    func controlStatus(child: Int, decoded: Data) -> Int?
     /// Only an explicit pending switch blocks a new photo. A missing signal
     /// never substitutes for authorization or for either control confirmation.
     var synchronizingBaudRate: Bool? { get }
@@ -6149,7 +6205,16 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     var isReady: Bool { isBound }
-    var synchronizingBaudRate: Bool { module.synchronizingBaudRate == true }
+    private let startup = NiuPhotoStartup()
+    var onPhotoEvent: ((String) -> Void)?
+    func preparePhoto() -> Bool {
+        guard isBound else { return false }
+        if let reason = startup.blocked(module, request: true) {
+            onPhotoEvent?(reason)
+            return false
+        }
+        return isBound
+    }
     var peerUUID: UUID { module.peerUUID }
     var connectionEpoch: Int { Int(truncatingIfNeeded: module.connectionGeneration) }
     var protocolVersion: Int { module.protocolVersion }
@@ -6202,7 +6267,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     func encodeNavigationMessage(_ message: NiuBLEProjectionMessage) throws -> Data {
-        guard isReady else {
+        guard isReady, startup.blocked(module, request: false) == nil else {
             invalidate()
             throw NiuBLEAuthorizedNavigationModuleError.bindingInvalid
         }
@@ -6312,7 +6377,12 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     func receiveNavigationNotification(_ data: Data) {
-        guard isReady, dispatchedControl == controlState else { return }
+        guard isReady else { return }
+        if module.protocolVersion != 21, let activity = NiuPhotoStartup.activity(data) {
+            onPhotoEvent?(activity)
+            return
+        }
+        guard dispatchedControl == controlState else { return }
         if module.protocolVersion == 21 {
             switch controlState {
             case .awaitingStart:
@@ -6482,20 +6552,25 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     private func handleLegacyControlReply(_ data: Data, expectedChild: Int) {
         let bytes = [UInt8](data)
-        let looksLikeControl = bytes.count >= 2 && bytes[0] == 0x01 && bytes[1] == 0x8D
-        guard looksLikeControl else { return }
-        guard let accepted = NiuBLEImageFrame.legacyControlReply(
-            version: module.protocolVersion,
-            target: module.targetID,
-            expectedChild: expectedChild,
-            frame: data,
-            unprotect: { [module = self.module] protected in
+        guard bytes.count >= 2, bytes[0] == 0x01, bytes[1] == 0x8D || bytes[1] == 0xCD else { return }
+        let stage = expectedChild == 1 ? "开始传输" : "图片信息"
+        guard let decoded = NiuBLEImageFrame.legacyControlBody(
+            version: module.protocolVersion, target: module.targetID, expectedChild: expectedChild,
+            frame: data, command: bytes[1], unprotect: { [module = self.module] protected in
                 try module.unprotectNavigationControlReplyPayload(protected)
-            }),
-            accepted == .accepted else {
+            }) else {
+            if bytes[1] == 0xCD { return }
+            onPhotoEvent?(stage + " · 回执校验失败")
             invalidate()
             return
         }
+        let status = bytes[1] == 0x8D ? module.controlStatus(child: expectedChild, decoded: decoded) : nil
+        guard bytes[1] == 0x8D, status == nil || status == 0 else {
+            onPhotoEvent?(stage + " · 仪表返回异常" + (status.map { "（状态 " + String($0) + "）" } ?? ""))
+            invalidate()
+            return
+        }
+        onPhotoEvent?(stage + (status == nil ? " · 回执匹配，状态码未知" : " · 业务确认成功"))
         switch expectedChild {
         case 0x01:
             controlState = .awaitingInfo
@@ -6705,6 +6780,7 @@ public struct NiuBLEDiagnosticLog {
                                   state: NiuVehicleAuthorizationLogState,
                                   attempt: Int,
                                   reason: NiuVehicleAuthorizationLogReason)
+        case photoStage(String)
         case navigationStream(NiuNavigationStreamLog)
         /// Frame-level diagnostic. Hex is truncated by the caller and never
         /// contains credentials, device names or addresses.
@@ -8498,17 +8574,67 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     func endAuthorizedNavigationModule() { key = nil }
 }
 
-enum NiuWindPace: Int {
-    case compatible, fast
-    static var selected: Self {
-        get { Self(rawValue: UserDefaults.standard.integer(forKey: "niu.photo.pace")) ?? .compatible }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.pace") }
+enum NiuPhotoModel: String, CaseIterable {
+    case wind, play
+    static var current: Self {
+        get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
-    var profile: NiuAdaptiveNavigationImageProfile {
-        .init(maximumFileBytes: self == .fast ? 2000 : 3500, userPayloadLimit: 501)
+    var title: String { self == .play ? "小牛 NXT Play 2024（玩家版）" : "小牛 NX 风速 2025" }
+    func initial(_ field: NiuPhotoField) -> Int {
+        guard self == .play else { return field.spec.initial }
+        switch field {
+        case .limit: return 3500
+        case .first, .next: return 32
+        case .interval: return 450
+        default: return field.spec.initial
+        }
     }
-    func minimumInterval(chunks: Int) -> TimeInterval {
-        if self == .fast { return 0.30 }
-        return chunks <= 6 ? 0.45 : (chunks <= 8 ? 0.55 : 0.65)
+}
+
+enum NiuPhotoField: String, CaseIterable {
+    case width, height, limit, first, next, interval, payload, group
+    var spec: (title: String, unit: String, range: ClosedRange<Int>, initial: Int, icon: String) {
+        switch self {
+        case .width: return ("图片宽度", "px", 64...1024, 345, "arrow.left.and.right")
+        case .height: return ("图片高度", "px", 64...1024, 255, "arrow.up.and.down")
+        case .limit: return ("单图上限", "字节", 1024...9216, 9216, "photo")
+        case .first: return ("首图 JPEG 质量", "%", 1...100, 40, "slider.horizontal.3")
+        case .next: return ("后续 JPEG 质量", "%", 1...100, 60, "slider.horizontal.3")
+        case .interval: return ("最短发送间隔", "ms", 300...60000, 2035, "timer")
+        case .payload: return ("分片载荷上限", "字节", 64...501, 501, "square.stack")
+        case .group: return ("每组确认片数", "片", 1...30, 30, "checkmark.shield")
+        }
+    }
+
+    static var prefix: String { "niu.photo." + NiuPhotoModel.current.rawValue + "." }
+    var key: String { Self.prefix + rawValue }
+    static var adaptive: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? (NiuPhotoModel.current == .play) }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptive") }
+    }
+    static func delay(chunks: Int, minimum: Int, adaptive: Bool) -> TimeInterval {
+        let extra = adaptive ? (chunks > 8 ? 200 : (chunks > 6 ? 100 : 0)) : 0
+        return Double(minimum + extra) / 1000
+    }
+    func read(_ defaults: UserDefaults = .standard) -> Int {
+        let n = defaults.integer(forKey: key)
+        if spec.range.contains(n) { return n }
+        if self == .interval && NiuPhotoModel.current == .wind && defaults.integer(forKey: "niu.photo.pace") == 1 { return 300 }
+        return NiuPhotoModel.current.initial(self)
+    }
+    static var skipSame: Bool {
+        get { !UserDefaults.standard.bool(forKey: prefix + "repeat") }
+        set { UserDefaults.standard.set(!newValue, forKey: prefix + "repeat") }
+    }
+    static func reset(_ defaults: UserDefaults = .standard) {
+        for field in allCases { defaults.removeObject(forKey: field.key) }
+        if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
+        defaults.removeObject(forKey: prefix + "adaptive")
+        defaults.removeObject(forKey: prefix + "repeat")
+    }
+    static func profile(_ defaults: UserDefaults = .standard) -> NiuAdaptiveNavigationImageProfile {
+        .init(width: width.read(defaults), height: height.read(defaults), chunkGroupSize: group.read(defaults),
+              maximumFileBytes: limit.read(defaults), userPayloadLimit: payload.read(defaults))
     }
 }

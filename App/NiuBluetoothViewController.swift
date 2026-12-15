@@ -967,7 +967,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     override func viewDidLoad() {
         super.viewDidLoad()
         title = CWL("蓝牙连接与调试")
-        if windPhotoEnabled { imageProfile = NiuWindPace.selected.profile }
+        if windPhotoEnabled { imageProfile = NiuPhotoField.profile() }
         view.backgroundColor = .systemBackground
         settings = NiuBluetoothSettings.load()
         activeScanDeviceLimit = settings.maximumDevices
@@ -1318,7 +1318,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageStatusLabel.numberOfLines = 0
         imageStatusLabel.text = CWL("图片导航：尚未选择图片。默认 345×255、居中裁切填满、单张不超过 9 KiB（首张从 40% 起、后续从 60% 起自动调质），每 30 片一组；图片通道需要已授权会话。")
 
-        if windPhotoEnabled { imageStatusLabel.text = CWL("NX 风速 · 345×255 · 自动调质 · 完整回执后再发下一帧") }
+        if windPhotoEnabled { imageStatusLabel.text = CWL("\(NiuPhotoModel.current.title) · \(imageProfile.width)×\(imageProfile.height) · 自动调质 · 完整回执后再发下一帧") }
         imagePreviewView.contentMode = .scaleAspectFit
         imagePreviewView.backgroundColor = .black
         imagePreviewView.layer.cornerRadius = 6
@@ -3697,9 +3697,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func preparePickedImage(_ data: Data) {
         imageStatusLabel.text = CWL("正在按当前图片预算自动压缩…")
         let profile = imageProfile
-        let initialQuality = preparedImageCount == 0
-            ? NiuAdaptiveNavigationImageProfile.firstImageQuality
-            : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
+        let quality = preparedImageCount == 0 ? NiuPhotoField.first : .next
+        let initialQuality = windPhotoEnabled ? Double(quality.read()) / 100
+            : (preparedImageCount == 0 ? NiuAdaptiveNavigationImageProfile.firstImageQuality
+                : NiuAdaptiveNavigationImageProfile.subsequentImageQuality)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try NiuAdaptiveNavigationImagePreparer.prepare(data: data,
@@ -3891,7 +3892,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func nextPhoto(_ id: UUID, chunks: Int) {
-        let interval = NiuWindPace.selected.minimumInterval(chunks: chunks)
+        let interval = NiuPhotoField.delay(chunks: chunks, minimum: NiuPhotoField.interval.read(), adaptive: NiuPhotoField.adaptive)
         let wait = max(0.05, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
     }
@@ -3905,11 +3906,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let profile = imageProfile
+        let quality = Double((lastPhoto == nil ? NiuPhotoField.first : .next).read()) / 100
         lastCapture = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let photo = autoreleasepool { () -> NiuBLEPreparedNavigationImage? in
                 guard let image = NiuContinuousNavigationTestViewController.image(from: frame) else { return nil }
-                return try? NiuAdaptiveNavigationImagePreparer.prepare(image: image, profile: profile, initialQuality: 0.45)
+                return try? NiuAdaptiveNavigationImagePreparer.prepare(image: image, profile: profile, initialQuality: quality)
             }
             DispatchQueue.main.async {
                 guard let self, self.livePhotoID == id else { return }
@@ -3919,7 +3921,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     self.endLivePhotos(CWL("图片压缩、格式或通道检查失败，已停止。"))
                     return
                 }
-                if photo.jpegData == self.lastPhoto {
+                if NiuPhotoField.skipSame && photo.jpegData == self.lastPhoto {
                     self.nextPhoto(id, chunks: 1)
                     return
                 }
@@ -4306,6 +4308,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .vehicleAuthorization(let offline, let state, let attempt, let reason):
             let prefix = offline ? CWL("离线车辆认证") : CWL("车辆认证（已授权适配器）")
             return CWL("\(prefix) · \(vehicleAuthorizationStateText(state)) · 尝试 \(attempt) · \(vehicleAuthorizationReasonText(reason))")
+        case .photoStage(let text): return text
         case .navigationStream(let summary):
             let channel = summary.local ? CWL("本地回环") : CWL("真实通道")
             let phase: String
@@ -4473,6 +4476,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let epoch = connectionEpoch
         let generation = UInt32(truncatingIfNeeded: epoch)
         navigationProviderEpoch = provider.connectionEpoch
+        (provider as? NiuBLEAuthorizedNavigationModuleProvider)?.onPhotoEvent = { [weak self] text in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connectionEpoch == epoch else { return }
+                self.appendDiagnosticLog(.photoStage(text))
+            }
+        }
         let channel = NiuBLECoreBluetoothNavigationChannel(
             peripheral: peripheral,
             characteristic: characteristic,

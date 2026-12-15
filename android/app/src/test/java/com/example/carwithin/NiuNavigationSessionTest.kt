@@ -31,6 +31,12 @@ class NiuNavigationSessionTest {
         override val target = 0x12
         var connected = true
         var syncing: Boolean? = null
+        var status = 0
+        var rejection = 0
+        var baud = NiuPhotoPreparation.UNKNOWN
+        var nav = NiuPhotoPreparation.UNKNOWN
+        var hid: Boolean? = null
+        val steps = mutableListOf<String>()
         var aborts = 0
         var failInfo = false
         var skipReply = 0
@@ -41,6 +47,12 @@ class NiuNavigationSessionTest {
             override val checksum = NiuNavigationChecksumCapability(true, false)
             override val taskMtu = 517
             override val synchronizingBaudRate get() = syncing
+            override val baudPreparation get() = baud
+            override val navigationPreparation get() = nav
+            override val hidBacklink get() = hid
+            override fun requestBaudSync() { steps.add("baud") }
+            override fun requestNavigationStart() { steps.add("nav") }
+            override fun controlStatus(child: Int, decoded: ByteArray): Int = status
             override val supportsV21 = true
             override fun protect(block: ByteArray) = block.map { (it.toInt() xor 0x55).toByte() }.toByteArray()
             override fun unprotect(block: ByteArray) = protect(block)
@@ -82,7 +94,7 @@ class NiuNavigationSessionTest {
                     val prefix = byteArrayOf(0x5A,0xA5.toByte(),0,(5+body.size).toByte(),0x8D.toByte(),target.toByte(),child.toByte()) + body
                     prefix + byteArrayOf(prefix.sum().toByte(),0x96.toByte())
                 } else if (child < 3) {
-                    val prefix = frame.copyOf(19).apply { this[1] = 0x8D.toByte() }
+                    val prefix = frame.copyOf(19).apply { this[1] = (if (rejection == child) 0xCD else 0x8D).toByte() }
                     prefix + prefix.sum().toByte()
                 } else {
                     val prefix = byteArrayOf(4) + payload.copyOfRange(0,4) + niuBleEncodeInnerAck(index.toLong(), emptyList())
@@ -91,6 +103,10 @@ class NiuNavigationSessionTest {
                 assertFalse(session.onNotificationForGeneration(reply, 41L))
                 assertFalse(session.onNotificationForGeneration(reply.copyOf(reply.size-1), 42L))
                 if (child != skipReply) {
+                    if (rejection == child || status != 0) {
+                        assertFalse(session.onNotificationForGeneration(reply, 42L))
+                        return
+                    }
                     assertTrue(session.onNotificationForGeneration(reply, 42L))
                     if (child < 3) assertFalse(session.onNotificationForGeneration(reply, 42L))
                 }
@@ -127,6 +143,34 @@ class NiuNavigationSessionTest {
             assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
             assertEquals((1..missing).toList(), link.order)
             assertTrue(link.lengths.isEmpty())
+        }
+    }
+
+    @Test fun prepareOncePerGrantAndRequireReadiness() {
+        for (hid in listOf(false, true)) {
+            val link = Link(20).apply {
+                this.hid = hid
+                baud = NiuPhotoPreparation.REQUIRED
+                nav = NiuPhotoPreparation.REQUIRED
+            }
+            fun attempt() = NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success
+            repeat(2) { assertFalse(attempt()) }
+            assertEquals(if (hid) listOf("nav") else listOf("baud"), link.steps)
+            link.baud = NiuPhotoPreparation.READY
+            assertFalse(attempt())
+            assertEquals(if (hid) listOf("nav") else listOf("baud","nav"), link.steps)
+            assertTrue(link.order.isEmpty())
+            link.nav = NiuPhotoPreparation.READY
+            assertTrue(attempt())
+        }
+    }
+
+    @Test fun negativeControlOrBusinessFailureCannotReleaseData() {
+        for (child in 0..2) {
+            val link = Link(20).apply { rejection = child; status = if (child == 0) 1 else 0 }
+            assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+            assertTrue(link.lengths.isEmpty())
+            assertTrue(link.session.lastAckError.orEmpty().contains("异常"))
         }
     }
 

@@ -103,6 +103,7 @@ internal class NiuBleMixedWriteSession(
     override val navigationTaskMtu = module?.taskMtu
     override val supportsGroupTailBusinessAcks get() = protocolVersion == 21 && module?.supportsV21 == true
     override val supportsMixedLegacyWrites get() = protocolVersion in setOf(10, 20)
+    private val startup = NiuPhotoStartup()
     private var control = 0
     private var controlWritten = false
     private var controlAccepted = false
@@ -219,6 +220,19 @@ internal class NiuBleMixedWriteSession(
             clearRetryLocked()
             lastError = null
         }
+        val blocker = try { module?.let { startup.blocked(it, request = true) } }
+            catch (_: RuntimeException) { "导航准备失败，请重新连接" }
+        if (blocker != null) {
+            synchronized(lock) {
+                starting = false
+                if (state == State.ACTIVE) {
+                    state = State.IDLE
+                    photoStartedAt = null
+                    lastError = blocker
+                }
+            }
+            return false
+        }
         val accepted = try {
             if (module == null) provider.beginTransfer(start)
             else exchange(start, module, 1) && exchange(start, module, 2)
@@ -231,7 +245,9 @@ internal class NiuBleMixedWriteSession(
                 return true
             }
         }
-        fail(if (control == 2) "图片信息未确认或已断线" else "开始传输未确认或已断线")
+        val failure = lastAckError ?: if (control == 2) "图片信息未确认或已断线" else "开始传输未确认或已断线"
+        fail(failure)
+        abortOnce(failure)
         return false
     }
 
@@ -439,6 +455,13 @@ internal class NiuBleMixedWriteSession(
 
     override fun nextWrite(): NiuBleNavigationWrite? = synchronized(lock) {
         if (state != State.ACTIVE || !providerReadyLocked() || inFlight != null) return null
+        if (queue.isEmpty()) return null
+        val blocker = try { module?.let { startup.blocked(it, request = false) } }
+            catch (_: RuntimeException) { "导航状态读取失败" }
+        if (blocker != null) {
+            failLocked(blocker)
+            return null
+        }
         val next = queue.pollFirst() ?: return null
         inFlight = next
         if (next.isTargetedRetry) {
@@ -528,7 +551,22 @@ internal class NiuBleMixedWriteSession(
                 if (control == 0 || controlAccepted || (!controlWritten && inFlight?.index != -control)) return false
                 val expected = control
                 val valid = try {
-                    module?.accepts(boundVersion, boundTarget, expected, payload) == true
+                    val codec = module ?: return false
+                    if (boundVersion == 21) {
+                        codec.accepts(boundVersion, boundTarget, expected, payload)
+                    } else {
+                        val command = payload.getOrNull(1)?.toInt()?.and(255) ?: return false
+                        val body = NiuBleImageFrame.legacyControlBody(
+                            boundVersion, boundTarget, expected, payload, command, codec::unprotect
+                        ) ?: return false
+                        val status = if (command == 0x8D) codec.controlStatus(expected, body) else null
+                        if (command == 0xCD || (status != null && status != 0)) {
+                            val stage = if (expected == 1) "开始传输" else "图片信息"
+                            failLocked("$stage · 仪表返回异常" + (status?.let { "（状态 $it）" } ?: ""))
+                            return false
+                        }
+                        true
+                    }
                 } catch (_: RuntimeException) {
                     failLocked("图片业务回执解析失败")
                     return false

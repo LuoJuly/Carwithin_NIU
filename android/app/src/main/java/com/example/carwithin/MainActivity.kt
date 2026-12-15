@@ -1370,28 +1370,90 @@ class MainActivity : ComponentActivity() {
     private fun Output(service: ProjectionService, state: ProjectionState) {
         if (state.model == InstrumentModel.NIU_BLE) {
             val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
-            var fast by remember { mutableStateOf(prefs.getBoolean("fast", false)) }
-            val pace = if (fast) NiuWindPace.FAST else NiuWindPace.COMPATIBLE
+            var model by remember(prefs) {
+                mutableStateOf(NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND)
+            }
+            var modelOpen by remember { mutableStateOf(false) }
+            val prefix = model.name + "."
+            var options by remember(prefs, model) {
+                val values = NiuPhotoField.entries.associateWith { field ->
+                    val fallback = if (model == NiuPhotoModel.WIND && field == NiuPhotoField.INTERVAL &&
+                        prefs.getBoolean("fast", false)) 300 else model.initial(field)
+                    prefs.getInt(prefix + field.name, fallback)
+                }
+                mutableStateOf(NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", true),
+                    prefs.getBoolean(prefix + "adaptive", model == NiuPhotoModel.PLAY)))
+            }
+            if (modelOpen) AlertDialog(onDismissRequest = { modelOpen = false }, title = { Text("蓝牙车型预设") },
+                text = { Column {
+                    NiuPhotoModel.entries.forEach { item ->
+                        TextButton(onClick = {
+                            model = item
+                            prefs.edit().putString("model", item.name).apply()
+                            modelOpen = false
+                        }) { Text(item.title + if (item == NiuPhotoModel.PLAY) " · 待验证" else "") }
+                    }
+                } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
+            var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏（实验）", headerIcon = R.drawable.niu_nx_wind_pro) {
-                Setting(Icons.Outlined.CheckCircle, Blue, "当前预设", "NX 风速", chevron = false)
+                Setting(Icons.Outlined.CheckCircle, Blue, "车型预设", model.title,
+                    subtitle = if (model == NiuPhotoModel.PLAY) "玩家版参考参数 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
-                Setting(Icons.Outlined.Share, Indigo, "发送规格", "345×255 · JPEG", chevron = false)
-                Rule()
-                Setting(Icons.Outlined.Settings, Blue, "发送节奏", pace.label, selector = true,
-                    subtitle = "兼容 450–650 ms · 快速 300 ms，等待完整回执后继续") {
-                    fast = !fast
-                    prefs.edit().putBoolean("fast", fast).apply()
+                Setting(Icons.Outlined.Settings, Blue, "按片数调整间隔", if (options.adaptive) "开" else "关",
+                    subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
+                    options = options.copy(adaptive = !options.adaptive)
+                    prefs.edit().putBoolean(prefix + "adaptive", options.adaptive).apply()
                 }
                 Rule()
-                Setting(Icons.Outlined.Build, Gray, "动态压缩", "每张最多 ${pace.maxBytes} 字节", chevron = false)
+                Setting(Icons.Outlined.Settings, Blue, "跳过相同画面", if (options.skipSame) "开" else "关", chevron = false) {
+                    options = options.copy(skipSame = !options.skipSame)
+                    prefs.edit().putBoolean(prefix + "skipSame", options.skipSame).apply()
+                }
+            }
+            Group("图片与发送参数") {
+                NiuPhotoField.entries.forEach { field ->
+                    if (field != NiuPhotoField.WIDTH) Rule()
+                    Setting(Icons.Outlined.Build, Indigo, field.title, "${options[field]} ${field.unit}") { editor = field }
+                }
                 Rule()
-                Setting(Icons.Outlined.CheckCircle, Green, "分片校验", "Sum16 · ACK", chevron = false,
-                    subtitle = "按实际 MTU 自动分片，每片最多 501 字节。")
+                Setting(Icons.Outlined.Settings, Blue, "恢复当前车型默认值", "", chevron = false,
+                    subtitle = "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。分片受 MTU 限制，等待完整回执。") {
+                    options = NiuPhotoOptions(model)
+                    val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
+                    if (model == NiuPhotoModel.WIND) edit.remove("fast")
+                    NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
+                    edit.apply()
+                }
+            }
+            editor?.let { field ->
+                var text by remember(field) { mutableStateOf(options[field].toString()) }
+                val number = text.toIntOrNull()?.takeIf { it in field.range }
+                AlertDialog(onDismissRequest = { editor = null }, title = { Text(field.title) }, text = {
+                    Column {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = text, onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) text = it },
+                            suffix = { Text(field.unit) }, singleLine = true, isError = number == null,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                        Text("范围 ${field.range.first}–${field.range.last} · 默认 ${model.initial(field)} ${field.unit}")
+                        if (field == NiuPhotoField.INTERVAL) {
+                            TextButton(onClick = { text = "300" }) { Text("快速 300 ms") }
+                        }
+                    }
+                }, confirmButton = {
+                    TextButton(enabled = number != null, onClick = {
+                        if (number != null) {
+                            options = options.copy(values = options.values + (field to number))
+                            prefs.edit().putInt(prefix + field.name, number).apply()
+                            editor = null
+                        }
+                    }) { Text("保存") }
+                }, dismissButton = { TextButton(onClick = { editor = null }) { Text("取消") } })
             }
             Group("蓝牙连接与调试") {
                 NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
-                    currentPreviewFrame = service::currentPreviewFrame, windPace = pace,
+                    currentPreviewFrame = service::currentPreviewFrame, photoOptions = options,
                     requestFrames = service::requestNiuFrames)
             }
             return

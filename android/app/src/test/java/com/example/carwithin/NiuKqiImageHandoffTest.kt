@@ -631,7 +631,7 @@ class NiuKqiImageHandoffTest {
             val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
             assertTrue(session.usesWindChannel)
             assertTrue(session.ready)
-            val settings = NiuWindPace.COMPATIBLE.applyTo(NiuBleSettings())
+            val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
             assertFalse(NiuBleFileTransfer.transfer(jpeg(width = 480), settings, session).success)
             assertNull(session.nextWrite())
             for (length in listOf(650, 900)) {

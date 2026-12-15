@@ -371,7 +371,7 @@ internal object NiuBleFileTransfer {
         }
         val snapshot = if (session.usesWindChannel) file.copyOf() else file
         if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
-            return failure("NX 风速图片与预设不一致或 JPEG 不完整，未发送")
+            return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
         }
         if (session.synchronizingBaudRate) return failure("正在同步蓝牙速率，请稍后重试")
         if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
