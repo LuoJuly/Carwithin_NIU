@@ -161,7 +161,7 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
     ),
     PHONE_HOTSPOT(
         "手机热点",
-        "仪表加入手机个人热点；先在官方 App 完成连接与配置，本应用不会下发热点设置。",
+        "仪表加入手机个人热点；先在官方 App 完成连接与配置，支持车辆配网的授权会话也可在此确认发送。",
     ),
     CONFIGURED_NETWORK(
         "已配置网络",

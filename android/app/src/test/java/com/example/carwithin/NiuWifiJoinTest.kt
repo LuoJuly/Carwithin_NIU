@@ -24,4 +24,72 @@ class NiuWifiJoinTest {
         assertFalse(NiuJoinProfile("ap", "x".repeat(8) + "\n").valid())
         assertFalse(NiuJoinProfile("ap", "do-not-log").toString().contains("do-not-log"))
     }
+
+    private class Vehicle : NiuAuthorizedVehicleProjectionSession, NiuAuthorizedNetworkSetup {
+        var id = 42L
+        var ready = true
+        override val setupVehicleName = "test"
+        override fun generation() = id
+        override fun isReady() = ready
+        override fun supportsSetup(mode: NiuConnectionMode) = true
+        override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? = null
+        override fun stop() { ready = false }
+        override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long) =
+            NiuNetworkReply.Rejected
+        fun attempt(mode: NiuConnectionMode) = NiuNetworkSetupAttempt(
+            this, mode, InstrumentModel.NIU_NXT_HYPER, this)
+    }
+
+    private val profile = NiuJoinProfile("lab", "test-only")
+
+    @Test fun setupIsSingleUseAndModeSpecific() {
+        val vehicle = Vehicle()
+        for (mode in NiuConnectionMode.entries) {
+            val attempt = vehicle.attempt(mode)
+            assertFalse(attempt.accept(vehicle, NiuNetworkReply.Accepted))
+            assertNull(attempt.request(Vehicle(), profile))
+            when (mode) {
+                NiuConnectionMode.DASHBOARD_WIFI -> {
+                    assertNull(attempt.request(vehicle, profile))
+                    assertSame(NiuNetworkRequest.PrepareDashboard, attempt.request(vehicle, null))
+                    assertTrue(attempt.accept(vehicle, NiuNetworkReply.DashboardReady(profile)))
+                }
+                NiuConnectionMode.WIFI_DIRECT_P2P -> {
+                    assertNull(attempt.request(vehicle, null))
+                    assertNull(attempt.request(vehicle, profile))
+                    continue
+                }
+                else -> {
+                    assertNull(attempt.request(vehicle, NiuJoinProfile("ap", "")))
+                    val request = attempt.request(vehicle, profile)
+                    if (mode == NiuConnectionMode.PHONE_HOTSPOT)
+                        assertTrue(request is NiuNetworkRequest.JoinPhoneHotspot)
+                    else assertTrue(request is NiuNetworkRequest.JoinConfiguredNetwork)
+                    assertTrue(attempt.accept(vehicle, NiuNetworkReply.Accepted))
+                }
+            }
+            assertTrue(attempt.accepted)
+            assertNull(attempt.request(vehicle, profile))
+            assertFalse(attempt.accept(vehicle, NiuNetworkReply.Accepted))
+        }
+    }
+
+    @Test fun staleOrRejectedSetupCannotSucceed() {
+        val vehicle = Vehicle()
+        val stale = vehicle.attempt(NiuConnectionMode.CONFIGURED_NETWORK)
+        assertNotNull(stale.request(vehicle, profile))
+        vehicle.id++
+        assertFalse(stale.accept(vehicle, NiuNetworkReply.Accepted))
+        assertFalse(stale.accepted)
+        val refused = vehicle.attempt(NiuConnectionMode.PHONE_HOTSPOT)
+        assertNotNull(refused.request(vehicle, profile))
+        assertFalse(refused.accept(vehicle, NiuNetworkReply.Rejected))
+        assertFalse(refused.accept(vehicle, NiuNetworkReply.Accepted))
+        val ap = vehicle.attempt(NiuConnectionMode.DASHBOARD_WIFI)
+        assertNotNull(ap.request(vehicle, null))
+        assertFalse(ap.accept(vehicle, NiuNetworkReply.DashboardReady(NiuJoinProfile("open", ""))))
+        val stopped = vehicle.attempt(NiuConnectionMode.PHONE_HOTSPOT)
+        vehicle.stop()
+        assertNull(stopped.request(vehicle, profile))
+    }
 }

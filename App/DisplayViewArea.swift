@@ -1585,6 +1585,89 @@ protocol NiuWiFiProjectionInfoSource: AnyObject {
     func currentWiFiProjectionInfo() -> NiuWiFiProjectionInfo?
 }
 
+/// Separate from the read-only status capability. Only the authorized owner
+/// of the current projection source can opt into transmitting credentials.
+struct NiuNetworkProfile: CustomStringConvertible, CustomDebugStringConvertible {
+    let ssid: String
+    let password: String
+    var description: String { "<Wi-Fi>" }
+    var debugDescription: String { description }
+    var valid: Bool {
+        (1...32).contains(ssid.utf8.count) &&
+        !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !ssid.utf8.contains(0) &&
+        (8...63).contains(password.utf8.count) && password.utf8.allSatisfy { (32...126).contains($0) }
+    }
+}
+
+enum NiuNetworkRequest {
+    case prepareDashboard
+    case joinPhoneHotspot(NiuNetworkProfile)
+    case joinConfiguredNetwork(NiuNetworkProfile)
+}
+
+enum NiuNetworkReply {
+    case dashboardReady(NiuNetworkProfile)
+    case accepted
+    case rejected
+}
+
+protocol NiuAuthorizedNetworkSetup: AnyObject {
+    /// A non-secret, recognizable name for the connected vehicle.
+    var setupVehicleName: String { get }
+    /// Advance only after publishing a fresh response from this setup transaction.
+    var networkStatusRevision: UInt64 { get }
+    func supportsSetup(_ mode: NiuWifiLinkMode) -> Bool
+    /// Must recheck the authorized generation and navigation slot at submission.
+    /// Complete on the main queue only after the matching vehicle reply.
+    func submitNetwork(_ request: NiuNetworkRequest, generation: UInt32,
+                       completion: @escaping (NiuNetworkReply) -> Void)
+    /// Request fresh hotspot/TCP events through the same projection source.
+    func refreshNetworkStatus(generation: UInt32)
+}
+
+final class NiuNetworkSetupAttempt {
+    let mode: NiuWifiLinkMode
+    let generation: UInt32
+    private(set) var submitted = false
+    private(set) var acknowledged = false
+    private var completed = false
+    init(mode: NiuWifiLinkMode, generation: UInt32) {
+        self.mode = mode
+        self.generation = generation
+    }
+
+    func request(_ profile: NiuNetworkProfile?, active: UInt32) -> NiuNetworkRequest? {
+        guard !submitted, generation > 0, generation == active else { return nil }
+        let request: NiuNetworkRequest
+        switch mode {
+        case .instrumentWiFi:
+            guard profile == nil else { return nil }
+            request = .prepareDashboard
+        case .phoneHotspot, .joinedNetwork:
+            guard let profile, profile.valid else { return nil }
+            request = mode == .phoneHotspot ? .joinPhoneHotspot(profile) : .joinConfiguredNetwork(profile)
+        case .wifiDirectP2P: return nil
+        }
+        submitted = true
+        return request
+    }
+
+    func accept(_ reply: NiuNetworkReply, active: UInt32) -> Bool {
+        guard submitted, !completed, generation == active else { return false }
+        completed = true
+        switch (mode, reply) {
+        case (.instrumentWiFi, .dashboardReady(let profile)) where profile.valid:
+            acknowledged = true
+            return true
+        case (.phoneHotspot, .accepted), (.joinedNetwork, .accepted):
+            acknowledged = true
+            return true
+        default: return false
+        }
+    }
+}
+
 enum NiuWiFiProjectionRejection: Equatable, Sendable {
     case noProvider
     case providerNotReady
@@ -1895,6 +1978,16 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         snapshot = nil
         lastDecodeError = nil
         state = .missingProvider
+    }
+
+    var networkSetup: NiuAuthorizedNetworkSetup? {
+        guard isLiveProvider else { return nil }
+        return provider as? NiuAuthorizedNetworkSetup
+    }
+
+    func invalidateNetworkSnapshot() {
+        snapshot = nil
+        state = .waitingForNetwork
     }
 
     /// Re-evaluate the cached field after a mode or local-network change.

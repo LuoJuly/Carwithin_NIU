@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.*
 import java.net.Inet4Address
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -28,7 +29,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Never include passwords in data-class descriptions or the projection settings JSON. */
 internal class NiuJoinProfile(val name: String, val password: String) {
-    fun valid() = name.isNotBlank() && name.toByteArray().size in 1..32 &&
+    fun valid() = name.isNotBlank() && !name.contains('\u0000') && name.toByteArray().size in 1..32 &&
         (password.isEmpty() || (password.length in 8..63 && password.all { it.code in 32..126 }))
 }
 
@@ -170,4 +171,181 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
             }
         }) { Text("保存并启用") }
     }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+}
+
+/** Optional capability on the same authorized source that owns projection status.
+ * Implementations must check generation and navigation availability at write time,
+ * respect the timeout and report only the matching vehicle acknowledgement. */
+internal interface NiuAuthorizedNetworkSetup {
+    val setupVehicleName: String
+    fun supportsSetup(mode: NiuConnectionMode): Boolean
+    fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply
+}
+
+internal sealed interface NiuNetworkRequest {
+    data object PrepareDashboard : NiuNetworkRequest
+    class JoinPhoneHotspot(val profile: NiuJoinProfile) : NiuNetworkRequest
+    class JoinConfiguredNetwork(val profile: NiuJoinProfile) : NiuNetworkRequest
+}
+
+internal sealed interface NiuNetworkReply {
+    class DashboardReady(val profile: NiuJoinProfile) : NiuNetworkReply
+    data object Accepted : NiuNetworkReply
+    data object Rejected : NiuNetworkReply
+}
+
+internal class NiuNetworkSetupAttempt(
+    val session: NiuAuthorizedVehicleProjectionSession,
+    val mode: NiuConnectionMode,
+    val model: InstrumentModel,
+    val setup: NiuAuthorizedNetworkSetup,
+) {
+    val generation = session.generation()
+    val vehicle = setup.setupVehicleName
+    private var submitted = false
+    private var completed = false
+    var accepted = false
+        private set
+
+    fun live(current: NiuAuthorizedVehicleProjectionSession?) = runCatching {
+        generation > 0 && session === current && session.isReady() && session.generation() == generation &&
+            vehicle.isNotBlank() && vehicle == setup.setupVehicleName && setup.supportsSetup(mode) &&
+            networkSetupFor(session) === setup
+    }.getOrDefault(false)
+
+    fun request(current: NiuAuthorizedVehicleProjectionSession?, profile: NiuJoinProfile?): NiuNetworkRequest? {
+        if (submitted || !live(current)) return null
+        val request = when (mode) {
+            NiuConnectionMode.DASHBOARD_WIFI ->
+                if (profile == null) NiuNetworkRequest.PrepareDashboard else return null
+            NiuConnectionMode.WIFI_DIRECT_P2P -> return null
+            else -> {
+                if (profile == null || !profile.valid() || profile.password.isEmpty()) return null
+                if (mode == NiuConnectionMode.PHONE_HOTSPOT) NiuNetworkRequest.JoinPhoneHotspot(profile)
+                else NiuNetworkRequest.JoinConfiguredNetwork(profile)
+            }
+        }
+        submitted = true
+        return request
+    }
+
+    fun accept(current: NiuAuthorizedVehicleProjectionSession?, reply: NiuNetworkReply): Boolean {
+        if (!submitted || completed || !live(current)) return false
+        completed = true
+        accepted = when (mode) {
+            NiuConnectionMode.DASHBOARD_WIFI -> reply is NiuNetworkReply.DashboardReady &&
+                reply.profile.valid() && reply.profile.password.isNotEmpty()
+            NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.CONFIGURED_NETWORK ->
+                reply === NiuNetworkReply.Accepted
+            NiuConnectionMode.WIFI_DIRECT_P2P -> false
+        }
+        return accepted
+    }
+}
+
+internal fun networkSetupFor(session: NiuAuthorizedVehicleProjectionSession) =
+    (session as? NiuProjectionSessionCoordinator)?.networkSetup ?: session as? NiuAuthorizedNetworkSetup
+
+@Composable
+internal fun NiuNetworkSetupDialog(
+    service: ProjectionService, model: InstrumentModel, mode: NiuConnectionMode, dismiss: () -> Unit,
+) {
+    val attempt = remember(model, mode) { service.newNiuNetworkSetup(model, mode) }
+    if (attempt == null) {
+        AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
+            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。手机热点或局域网请先在车辆端配网，再填写仪表 IP。未发送网络信息。") },
+            confirmButton = { TextButton(onClick = dismiss) { Text("知道了") } })
+        return
+    }
+    val dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI
+    val scope = rememberCoroutineScope()
+    var name by remember(attempt) { mutableStateOf("") }
+    var password by remember(attempt) { mutableStateOf("") }
+    var status by remember(attempt) { mutableStateOf("") }
+    var busy by remember(attempt) { mutableStateOf(false) }
+    var sent by remember(attempt) { mutableStateOf(false) }
+    var ap by remember(attempt) { mutableStateOf<NiuJoinProfile?>(null) }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val required = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+        if (it[required] == true) dismiss() else status = "热点已保存。请在系统设置中允许附近设备或定位权限。"
+    }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(mode.title + " · " + attempt.vehicle) },
+        text = {
+            Column {
+                if (!sent && !dashboard) {
+                    Text("先开启手机热点或让手机加入目标网络。只向此车辆发送一次，不保存密码。")
+                    OutlinedTextField(name, { name = it }, label = { Text("网络名称") }, singleLine = true)
+                    OutlinedTextField(password, { password = it }, label = { Text("WPA2 密码") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation())
+                } else if (!sent) Text("请求仪表准备热点并返回网络信息。保存前会再次确认。")
+                ap?.let { Text("绑定仪表热点「" + it.name + "」？启动时会请求加入，不会覆盖已有预设。") }
+                if (status.isNotEmpty()) Text(status)
+            }
+        },
+        confirmButton = {
+            if (!sent) TextButton(onClick = {
+                val profile = if (dashboard) null else NiuJoinProfile(name, password)
+                if (profile != null && (!profile.valid() || password.isEmpty())) {
+                    status = "名称限 1–32 字节，WPA2 密码限 8–63 个可打印 ASCII 字符"
+                    return@TextButton
+                }
+                sent = true
+                busy = true
+                password = ""
+                scope.launch {
+                    try {
+                        withTimeout(20_000L) {
+                            status = "等待车辆确认…"
+                            val request = attempt.request(service.setupSession(attempt), profile)
+                            if (request == null) {
+                                status = "车辆或连接方式已变化，请重新选择。"
+                                return@withTimeout
+                            }
+                            service.resetNiuSetupAddress()
+                            val reply = runInterruptible(Dispatchers.IO) {
+                                if (!attempt.live(service.setupSession(attempt))) NiuNetworkReply.Rejected
+                                else attempt.setup.submitNetwork(request, attempt.generation, 5_000L)
+                            }
+                            if (!attempt.accept(service.setupSession(attempt), reply)) {
+                                status = "车辆未接受配网或会话已变化。"
+                            } else if (reply is NiuNetworkReply.DashboardReady) {
+                                status = ""
+                                ap = reply.profile
+                            } else {
+                                status = "车辆已确认，等待连接网络和 TCP 服务…"
+                                while (attempt.live(service.setupSession(attempt))) {
+                                    val info = runInterruptible(Dispatchers.IO) {
+                                        attempt.session.queryProjectionInfo(1_500L)
+                                    }
+                                    if (service.applyNiuSetupStatus(attempt, info)) {
+                                        status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
+                                        return@withTimeout
+                                    }
+                                    delay(800L)
+                                }
+                                status = "车辆会话已变化，停止等待。"
+                            }
+                        }
+                    } catch (_: TimeoutCancellationException) {
+                        status = "车辆未在时限内确认网络和 TCP 状态，未自动重发。"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        status = "配网未完成，请检查车辆连接。"
+                    } finally { busy = false }
+                }
+            }) { Text(if (dashboard) "请求热点" else "确认发送") }
+            ap?.let { network ->
+                TextButton(onClick = {
+                    val id = niuJoinKey(model, mode)
+                    if (id == null || !attempt.live(service.setupSession(attempt)) || service.hasNiuJoinProfile(id)) {
+                        status = "会话已变化或存在预设，请先核对「启动时加入 Wi-Fi」。"
+                    } else if (runCatching { service.niuJoinStore.save(id, network) }.isSuccess) {
+                        ap = null
+                        permissions.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+                            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    } else status = "未能加密保存仪表热点。"
+                }) { Text("保存并绑定") }
+            }
+        }, dismissButton = { TextButton(onClick = dismiss) { Text(if (busy) "停止等待" else "关闭") } })
 }

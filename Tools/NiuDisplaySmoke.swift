@@ -1289,6 +1289,43 @@ struct NiuDisplaySmoke {
                                                                 localAddresses: ["192.168.1.20"])
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === installed)
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator === installed)
+        let profile = NiuNetworkProfile(ssid: "test", password: "test-only")
+        precondition(!String(reflecting: profile).contains(profile.password))
+        precondition(!NiuNetworkProfile(ssid: String(repeating: "车", count: 11), password: "test-only").valid)
+        precondition(!NiuNetworkProfile(ssid: "ap", password: "short").valid)
+        for mode in NiuWifiLinkMode.allCases {
+            let attempt = NiuNetworkSetupAttempt(mode: mode, generation: 20)
+            precondition(!attempt.accept(.accepted, active: 20))
+            precondition(attempt.request(profile, active: 21) == nil)
+            switch mode {
+            case .instrumentWiFi:
+                precondition(attempt.request(profile, active: 20) == nil)
+                precondition(attempt.request(nil, active: 20) != nil)
+                precondition(attempt.accept(.dashboardReady(profile), active: 20))
+            case .phoneHotspot, .joinedNetwork:
+                precondition(attempt.request(nil, active: 20) == nil)
+                let request = attempt.request(profile, active: 20)
+                switch (mode, request) {
+                case (.phoneHotspot, .some(.joinPhoneHotspot)), (.joinedNetwork, .some(.joinConfiguredNetwork)): break
+                default: preconditionFailure("wrong network request")
+                }
+                precondition(attempt.request(profile, active: 20) == nil)
+                precondition(!attempt.accept(.accepted, active: 21))
+                precondition(attempt.accept(.accepted, active: 20))
+                precondition(!attempt.accept(.accepted, active: 20))
+            case .wifiDirectP2P:
+                precondition(attempt.request(profile, active: 20) == nil)
+            }
+        }
+        let refused = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 20)
+        precondition(refused.request(profile, active: 20) != nil)
+        precondition(!refused.accept(.rejected, active: 20))
+        precondition(!refused.accept(.accepted, active: 20))
+        precondition(installed.networkSetup == nil)
+        installedSource.emit(projectionStatusField(address: [192, 168, 1, 50], tcp: 9, hotspot: 3))
+        precondition(installed.projectionInfoReady)
+        installed.invalidateNetworkSnapshot()
+        precondition(!installed.projectionInfoReady)
         installed.uninstall()
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil)
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil)

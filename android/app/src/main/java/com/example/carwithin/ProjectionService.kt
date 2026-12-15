@@ -737,6 +737,36 @@ class ProjectionService : Service() {
         return true
     }
 
+    internal fun newNiuNetworkSetup(model: InstrumentModel, mode: NiuConnectionMode): NiuNetworkSetupAttempt? {
+        val session = niuValidatedProvider() ?: return null
+        val setup = networkSetupFor(session) ?: return null
+        return runCatching { NiuNetworkSetupAttempt(session, mode, model, setup) }
+            .getOrNull()?.takeIf { it.live(setupSession(it)) }
+    }
+
+    internal fun setupSession(attempt: NiuNetworkSetupAttempt): NiuAuthorizedVehicleProjectionSession? {
+        val current = state.value
+        if (current.model != attempt.model || current.connecting || current.connected ||
+            niuSettings(current.model).connectionMode != attempt.mode) return null
+        return niuValidatedProvider()
+    }
+
+    internal fun resetNiuSetupAddress() = clearLearnedNiuTarget()
+
+    internal fun applyNiuSetupStatus(attempt: NiuNetworkSetupAttempt, info: NiuVehicleProjectionInfo?): Boolean {
+        if (!attempt.accepted || !attempt.live(setupSession(attempt))) return false
+        val result = niuValidateVehicleProjection(info, attempt.mode, attempt.generation,
+            attempt.generation, niuLocalInterfacesForMode(attempt.mode))
+        if (result !is NiuVehicleAddressResult.Valid || !attempt.live(setupSession(attempt))) return false
+        clearLearnedNiuTarget()
+        niuLearnedTarget = result.address
+        niuLearnedMode = attempt.mode
+        niuLearnedModel = attempt.model
+        niuLearnedProvider = attempt.session
+        niuLearnedGeneration = attempt.generation
+        return true
+    }
+
     private fun niuValidatedProvider(): NiuAuthorizedVehicleProjectionSession? {
         val availability = NiuAuthorizedIntegration.projectionAvailability()
         return availability.session?.takeIf { availability.available }

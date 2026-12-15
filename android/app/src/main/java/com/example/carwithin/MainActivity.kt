@@ -1257,6 +1257,10 @@ class MainActivity : ComponentActivity() {
         val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
         val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
+        var configureVehicle by remember(state.model, niu?.connectionMode) { mutableStateOf(false) }
+        if (configureVehicle && niu != null && !state.connected && !state.connecting) {
+            NiuNetworkSetupDialog(service, state.model, niu.connectionMode) { configureVehicle = false }
+        }
         var editJoin by remember(joinId) { mutableStateOf(false) }
         if (editJoin && joinId != null && !state.connected && !state.connecting) {
             NiuWifiJoinDialog(service, joinId) { editJoin = false }
@@ -1307,9 +1311,13 @@ class MainActivity : ComponentActivity() {
                         Setting(Icons.Outlined.Settings, Indigo, "启动时加入 Wi-Fi",
                             if (service.hasNiuJoinProfile(joinId)) "已启用 · 点击修改或移除" else "仅使用当前网络") { editJoin = true }
                     }
+                    if (niu != null && (joinId == null || Build.VERSION.SDK_INT >= 29)) {
+                        Rule()
+                        Setting(Icons.Outlined.Share, Indigo, "车辆 Wi-Fi 配网", "需车辆会话支持") { configureVehicle = true }
+                    }
                     val modeHint = when (niu?.connectionMode) {
                         NiuConnectionMode.PHONE_HOTSPOT ->
-                            "手机热点模式：先在官方 App 连接并配置仪表，再填写仪表在热点中的 IPv4；本应用不会下发热点设置。"
+                            "手机热点模式：先在官方 App 连接并配置仪表，再填写仪表在热点中的 IPv4；支持车辆配网的授权会话也可在此确认发送。"
                         NiuConnectionMode.CONFIGURED_NETWORK ->
                             "已配置网络模式：填写仪表在当前 Wi-Fi/以太网中的 IPv4，只连接同网段网络。"
                         else ->

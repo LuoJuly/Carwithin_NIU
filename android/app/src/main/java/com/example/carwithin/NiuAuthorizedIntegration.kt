@@ -101,6 +101,9 @@ internal class NiuProjectionSessionCoordinator(
         return authorized && generation == boundGeneration
     }
 
+    val networkSetup: NiuAuthorizedNetworkSetup?
+        get() = if (isReady()) provider as? NiuAuthorizedNetworkSetup else null
+
     override fun generation(): Long = if (boundGeneration > 0L) boundGeneration else -1L
 
     override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? {
