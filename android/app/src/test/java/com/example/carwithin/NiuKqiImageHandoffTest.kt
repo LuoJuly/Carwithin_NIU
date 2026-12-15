@@ -177,6 +177,26 @@ class NiuKqiImageHandoffTest {
         reason = "synthetic",
     )
 
+    @Test fun imageDiagnosticSeparatesAuthorizationFromSending() {
+        val state = authorizedState(context()).copy(
+            image = NiuLiveCapabilityState.MISSING,
+            reason = NiuKqiImageControlModuleMissingStatus,
+        )
+        assertEquals("协议 20 · 协商 MTU 247 · 图片通道 适配器未提供", state.imageChannelSummary(247))
+        assertTrue(state.imageChannelSummary(null).contains("MTU 未知"))
+        assertTrue(state.imagePreviewNotice(false, "fallback").contains(NiuKqiImageControlModuleMissingStatus))
+        assertTrue(authorizedState(context()).imagePreviewNotice(false, "未就绪").contains("未就绪"))
+        assertTrue(authorizedState(context()).imagePreviewNotice(true, "").contains("不会自动发送"))
+    }
+
+    @Test fun stoppedSessionDoesNotAdvertisePreviousConnection() {
+        val state = authorizedState(context()).copy(status = NiuLiveAuthorizationStatus.CANCELLED)
+        assertEquals(state.status.text, state.imageChannelSummary(247))
+        val notice = state.imagePreviewNotice(false, "")
+        assertTrue(notice.contains("仅本地预览"))
+        assertTrue(notice.contains("关闭连接页会停止会话"))
+    }
+
     private fun runSingleChunkTransfer(
         mixed: NiuBleMixedWriteSession,
         fakeHost: FakeHost,

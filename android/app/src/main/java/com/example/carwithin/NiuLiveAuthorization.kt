@@ -109,6 +109,22 @@ internal data class NiuLiveAuthorizationState(
     val authorized: Boolean get() = status == NiuLiveAuthorizationStatus.AUTHORIZED
 }
 
+internal fun NiuLiveAuthorizationState.imageChannelSummary(observedMtu: Int?): String {
+    if (!authorized) return status.text
+    val version = context?.protocolVersion?.toString() ?: "未知"
+    val mtu = observedMtu?.takeIf { it in 23..517 }?.toString() ?: "未知"
+    return "协议 $version · 协商 MTU $mtu · 图片通道 ${image.text}"
+}
+
+internal fun NiuLiveAuthorizationState.imagePreviewNotice(available: Boolean, unavailableReason: String): String =
+    when {
+        available -> "图片通道已就绪。预览不会自动发送，请检查图片后手动发送。"
+        authorized && image != NiuLiveCapabilityState.BOUND -> "仅本地预览。$reason"
+        authorized -> "仅本地预览。$unavailableReason"
+        else -> "仅本地预览。${status.text}。请在「小牛蓝牙连接」内完成授权，再点「图片预览」。关闭连接页会停止会话。"
+    }
+
+
 /** What the BLE screen may show once a live authorized session is published. */
 internal data class NiuBleLiveAuthorizationBinding(
     val generation: Long,

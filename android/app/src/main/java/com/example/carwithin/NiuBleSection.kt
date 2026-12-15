@@ -183,8 +183,9 @@ internal fun NiuBleSection(
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
             liveAuthState = next
-            if (next.status != previous.status) {
-                latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}")
+            if (next.status != previous.status || next.image != previous.image) {
+                val detail = if (next.authorized) " · " + next.imageChannelSummary(controller.liveObservedMtu()) else ""
+                latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}$detail")
             }
             val bindingContext = next.context
             if (next.authorized && bindingContext != null) {
@@ -786,7 +787,7 @@ internal fun NiuBleSection(
                     controller.onScreenExit()
                 },
             ) {
-                Text("关闭")
+                Text(if (liveAuthState.active) "关闭并停止会话" else "关闭")
             }
         },
         )
@@ -814,6 +815,8 @@ internal fun NiuBleSection(
             settings,
             state.detectedProtocolVersion,
             localVersionForPreview,
+            liveState = liveAuthState,
+            observedMtu = state.observedMtu,
             onLog = onLog,
         ) { previewOpen = false }
     }

@@ -363,6 +363,8 @@ internal fun NiuBleImagePreviewDialog(
     settings: NiuBleSettings,
     detectedProtocolVersion: Int?,
     localProfileVersion: Int?,
+    liveState: NiuLiveAuthorizationState,
+    observedMtu: Int?,
     onLog: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -555,7 +557,13 @@ internal fun NiuBleImagePreviewDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    "示例图与自定义图都只在本地准备；离线回环不连接车辆。真实发送仅在项目注入已授权、已就绪的适配器时可用。",
+                    liveState.imagePreviewNotice(availability.available, availability.reason),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (availability.available) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                )
+                if (liveState.authorized) Text(
+                    liveState.imageChannelSummary(observedMtu),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
