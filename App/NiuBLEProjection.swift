@@ -8813,8 +8813,6 @@ enum NiuPhotoModel: String, CaseIterable {
         switch field {
         case .limit: return 3500
         case .first: return 50
-        case .next: return 70
-        case .interval: return 2033
         default: return field.spec.initial
         }
     }
@@ -8828,8 +8826,8 @@ enum NiuPhotoField: String, CaseIterable {
         case .height: return ("图片高度", "px", 64...1024, 255, "arrow.up.and.down")
         case .limit: return ("单图上限", "字节", 1024...9216, 9216, "photo")
         case .first: return ("首图 JPEG 质量", "%", 1...100, 40, "slider.horizontal.3")
-        case .next: return ("后续 JPEG 质量", "%", 1...100, 60, "slider.horizontal.3")
-        case .interval: return ("最短发送间隔", "ms", 300...60000, 2035, "timer")
+        case .next: return ("后续 JPEG 质量", "%", 1...100, 30, "slider.horizontal.3")
+        case .interval: return ("最短发送间隔", "ms", 300...60000, 300, "timer")
         case .payload: return ("分片载荷上限", "字节", 64...501, 501, "square.stack")
         case .group: return ("每组确认片数", "片", 1...30, 30, "checkmark.shield")
         }

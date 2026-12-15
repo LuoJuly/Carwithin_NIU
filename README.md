@@ -2,9 +2,9 @@
 
 [English](README.en.md) · **简体中文** · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) [![IPA 1.5.32](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6)
 
-CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和导航图片预览。小牛仪表只接收画面，操作仍在手机上完成。
+CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和蓝牙图片投屏。小牛仪表只接收画面，操作仍在手机上完成。
 
 > 本修改版由 ChatGPT 6.3 Astra 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
 
@@ -30,14 +30,14 @@ Wi-Fi 投屏要求仪表支持 TCP 11119 视频接收。详见[小牛连接方�
 
 ### 蓝牙图片投屏（实验）
 
-在「当前输出 → 小牛 → 蓝牙投屏（实验）→ 蓝牙输出设置」选择车型。停车后进入「设置 → 诊断与实验 → 蓝牙连接与调试」，授权并先测试单张图片。两款预设均待本应用实车出图验证。
+在「当前输出 → 小牛 → 蓝牙投屏（实验）→ 蓝牙输出设置」选择车型。停车后进入「设置 → 诊断与实验 → 蓝牙连接与调试」，授权并先测试单张图片。NX 风速已有实车出图反馈。两款车型的新间隔和画质组合仍待实车验证。
 
 | 车型 | 导航图层 | 默认间隔 | 单图上限 | 首图 / 后续 JPEG 质量 |
 | --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2025（普通版） | 345×255 | 2035 ms | 9216 字节 | 40% / 60% |
-| 小牛 NXT Play 2024（玩家版） | 345×255 | 2033 ms | 3500 字节 | 50% / 70% |
+| 小牛 NX 风速 2025（普通版） | 345×255 | 300 ms | 9216 字节 | 40% / 30% |
+| 小牛 NXT Play 2024（玩家版） | 345×255 | 300 ms | 3500 字节 | 50% / 30% |
 
-普通版采用 NX 风速记录的图片尺寸和发送间隔中位数，年款按车主提供的信息标注。玩家版按图片样本的量化表和发送间隔设置起始值，默认保留重复画面，3500 字节是应用设置的上限。已手动修改的参数可在「蓝牙输出设置」中恢复当前车型默认值。两端可以单独设置宽高、单图上限、质量、最短间隔、分片载荷上限和每组确认片数。JPEG 质量为起始百分比，实际大小随画面变化，超过上限会降低质量，仍超限时停止。实际载荷受 MTU 限制。每张图片等待完整回执，实际间隔可能更长。
+两款预设都缩短了最短发送间隔，降低了后续 JPEG 质量，以减少连续投屏时的等待。普通版默认跳过相同画面，玩家版默认保留重复画面，3500 字节是应用设置的上限。已手动修改的参数可在「蓝牙输出设置」中恢复当前车型默认值。两端可以单独设置宽高、单图上限、质量、最短间隔、分片载荷上限和每组确认片数。JPEG 质量为起始百分比，实际大小随画面变化，超过上限会降低质量，仍超限时停止。实际载荷受 MTU 限制。每张图片等待完整回执，实际间隔可能更长。
 
 ### 其他投屏设备
 
@@ -52,7 +52,7 @@ Wi-Fi 投屏要求仪表支持 TCP 11119 视频接收。详见[小牛连接方�
 | 平台 | 本分支发布包 | 选择文件 |
 | --- | --- | --- |
 | iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
-| Android | [Android 1.1.5（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
+| Android | [Android 1.1.5（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
 > **首次设置**　全新安装默认选择小牛 Wi-Fi 投屏。升级会保留已选输出和已有设置。
 
@@ -74,11 +74,11 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 iPhone 和安卓均进入「设置 → 诊断与实验 → 蓝牙连接与调试」。需要实车图片测试时，先将当前输出切换为「蓝牙投屏（实验）」。允许扫描后点选自己的仪表。设备名称可能重复，请核对短标识。退出此页面会断开本次连接。
 
-iPhone 的「蓝牙投屏（实验）」提供离线图片预览、蓝牙参数和本地文件传输测试。两个蓝牙入口都会保留当前输出选择。实车视频投屏请选「Wi-Fi 投屏」。
+在「蓝牙输出设置」中可以预览和测试发送一张图片。连续投屏会把 CarPlay 或 CarLife 画面转为 JPEG 图片逐张发送。需要连续视频时，请在支持的仪表上使用 Wi-Fi 投屏。
 
 **iPhone 实车调试**　停车后打开「蓝牙连接与调试」，连接自己的仪表并核对小牛服务与收发特征。保持通知关闭，点「仪表通知配置测试」，查看开启和恢复关闭的结果。仪表可能在观察期间没有主动发送数据。
 
-**仪表写入测试**　两端都提供小牛账号登录和车辆认证入口。发送样图还需要当前车辆的导航模块提供目标仪表、传输参数和业务确认。默认构建缺少这一模块，即使显示「车辆认证成功」也不会自动发图。CarPlay 的 MFi 身份只用于 CarPlay。请分别核对系统写入结果、仪表回执和仪表画面。
+**仪表写入测试**　两端都提供小牛账号登录和车辆认证入口。发送样图还需要仪表的蓝牙图片通道就绪并返回业务确认。仅完成车辆认证不会自动发图。CarPlay 的 MFi 身份只用于 CarPlay。请分别核对系统写入结果、仪表回执和仪表画面。
 
 **导出蓝牙日志**　测试后留在当前页面，点「导出蓝牙日志」保存 TXT。日志记录连接、通知、数据长度、写入结果和错误等信息，省略原始报文、设备名称及身份凭据。离开页面前请先导出。
 

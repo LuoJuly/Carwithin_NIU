@@ -78,8 +78,8 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
     HEIGHT("图片高度", "px", 64..1024, 255),
     LIMIT("单图上限", "字节", 1024..9216, 9216),
     FIRST("首图 JPEG 质量", "%", 1..100, 40),
-    NEXT("后续 JPEG 质量", "%", 1..100, 60),
-    INTERVAL("最短发送间隔", "ms", 300..60000, 2035),
+    NEXT("后续 JPEG 质量", "%", 1..100, 30),
+    INTERVAL("最短发送间隔", "ms", 300..60000, 300),
     PAYLOAD("分片载荷上限", "字节", 64..501, 501),
     GROUP("每组确认片数", "片", 1..30, 30);
 }
@@ -90,8 +90,6 @@ internal enum class NiuPhotoModel(val title: String) {
     fun initial(field: NiuPhotoField) = if (this == WIND) field.initial else when (field) {
         NiuPhotoField.LIMIT -> 3500
         NiuPhotoField.FIRST -> 50
-        NiuPhotoField.NEXT -> 70
-        NiuPhotoField.INTERVAL -> 2033
         else -> field.initial
     }
 }

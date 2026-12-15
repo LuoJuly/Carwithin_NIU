@@ -16,19 +16,30 @@ class NiuBleJpegTest {
         assertFalse(niuWindPhotoValid(jpeg(includeEoi = false), settings))
         assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(3500)), settings))
         assertFalse(niuWindPhotoValid(jpeg(entropy = ByteArray(2000)), NiuPhotoOptions(values = mapOf(NiuPhotoField.LIMIT to 2000)).applyTo(settings)))
-        val options = NiuPhotoOptions(values = mapOf(NiuPhotoField.INTERVAL to 300))
-        assertEquals(300L, options.intervalMs(9))
-        assertEquals(9216, options[NiuPhotoField.LIMIT])
-        assertEquals(2035L, NiuPhotoOptions().intervalMs(11))
-        assertEquals(50, settings.firstQuality)
-        assertEquals(70, settings.subsequentQuality)
+    }
+
+    @Test fun photoPresetsKeepModelLimitsAndHonorManualOverrides() {
+        val wind = NiuPhotoOptions()
         val play = NiuPhotoOptions(NiuPhotoModel.PLAY)
+        assertTrue(wind.skipSame)
         assertFalse(play.skipSame)
-        assertFalse(play.adaptive)
-        assertEquals(2033L, play.intervalMs(7))
-        assertEquals(501, settings.payloadLimit)
+        assertEquals(40, wind[NiuPhotoField.FIRST])
+        assertEquals(50, play[NiuPhotoField.FIRST])
+        assertEquals(9216, wind[NiuPhotoField.LIMIT])
+        assertEquals(3500, play[NiuPhotoField.LIMIT])
         assertEquals(9216, NiuPhotoOptions(values = mapOf(NiuPhotoField.LIMIT to 9217))[NiuPhotoField.LIMIT])
-        assertEquals(listOf(2033L, 2133L, 2233L), listOf(6, 7, 9).map(play.copy(adaptive = true)::intervalMs))
+        for (options in listOf(wind, play)) {
+            val settings = options.applyTo(NiuBleSettings())
+            assertEquals(options[NiuPhotoField.FIRST], settings.firstQuality)
+            assertEquals(30, settings.subsequentQuality)
+            assertEquals(501, settings.payloadLimit)
+            assertFalse(options.adaptive)
+            assertEquals(300L, options.intervalMs(11))
+            assertEquals(listOf(300L, 400L, 500L), listOf(6, 7, 9).map(options.copy(adaptive = true)::intervalMs))
+            val manual = options.copy(values = mapOf(NiuPhotoField.INTERVAL to 1500, NiuPhotoField.NEXT to 60))
+            assertEquals(1500L, manual.intervalMs(9))
+            assertEquals(60, manual.applyTo(settings).subsequentQuality)
+        }
     }
 
     @Test fun baseline345x255WithYuv420IsTheOnlyFullyCompatibleProfile() {

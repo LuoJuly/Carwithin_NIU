@@ -582,11 +582,13 @@ struct NiuBLEProjectionSmoke {
             check(ended == nil && channel?.isReady == false, "ended photo session never reused")
             check(NiuWindPhotoChannel(context: wind, mtu: 0, key: "invalid") == nil, "missing MTU and key rejected")
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
-                  NiuPhotoModel.wind.initial(.interval) == 2035 &&
+                  NiuPhotoModel.wind.initial(.first) == 40 &&
+                  NiuPhotoModel.wind.initial(.next) == 30 &&
+                  NiuPhotoModel.wind.initial(.interval) == 300 &&
                   NiuPhotoModel.play.initial(.limit) == 3500 &&
                   NiuPhotoModel.play.initial(.first) == 50 &&
-                  NiuPhotoModel.play.initial(.next) == 70 &&
-                  NiuPhotoModel.play.initial(.interval) == 2033 &&
+                  NiuPhotoModel.play.initial(.next) == 30 &&
+                  NiuPhotoModel.play.initial(.interval) == 300 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 450, adaptive: true) == 0.65 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 300, adaptive: false) == 0.30, "independent photo limits and pacing")
         } catch { check(false, "photo channel setup") }
