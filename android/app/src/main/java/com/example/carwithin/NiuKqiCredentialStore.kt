@@ -31,6 +31,7 @@ internal object NiuVehicleEnvelope {
                 if (it != null) stream.writeUTF(it)
             }
             stream.writeInt(value.protocolVersion)
+            value.vehicleLabel?.let { stream.writeUTF(it) }
         }
         val plain = buffer.toByteArray()
         try {
@@ -52,7 +53,8 @@ internal object NiuVehicleEnvelope {
             return DataInputStream(ByteArrayInputStream(plain)).use { stream ->
                 fun optional() = if (stream.readBoolean()) stream.readUTF() else null
                 val value = NiuKqiCredentials(stream.readUTF(), stream.readUTF(), optional(),
-                    optional(), optional(), stream.readInt())
+                    optional(), optional(), stream.readInt(),
+                    if (stream.available() > 0) stream.readUTF() else null)
                 require(stream.available() == 0 && value.validForStorage())
                 value
             }

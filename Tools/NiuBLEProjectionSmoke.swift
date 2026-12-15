@@ -427,6 +427,10 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
+        let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
+        let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
+        precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
+        precondition(carB.selectionLabel.contains("0002") && !carB.selectionLabel.contains("TEST"))
         let savedPeer = UUID()
         let savedCredential = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test-value",
             bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)

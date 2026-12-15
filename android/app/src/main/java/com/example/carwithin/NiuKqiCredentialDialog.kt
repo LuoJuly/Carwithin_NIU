@@ -39,6 +39,7 @@ import org.json.JSONObject
  */
 @Composable
 internal fun NiuKqiCredentialDialog(
+    standalone: Boolean = false,
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
@@ -52,6 +53,8 @@ internal fun NiuKqiCredentialDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var choices by remember { mutableStateOf<List<NiuKqiBoundVehicle>>(emptyList()) }
+    var cloud by remember { mutableStateOf<NiuKqiCloudSession?>(null) }
 
     fun saveCredential(value: NiuKqiCredentials) {
         busy = true
@@ -102,6 +105,24 @@ internal fun NiuKqiCredentialDialog(
         }
     }
 
+    fun selectVehicle(session: NiuKqiCloudSession, selected: NiuKqiBoundVehicle) {
+        busy = true
+        failed = false
+        message = "正在读取车辆凭据…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                NiuKqiCloud.fetchBySerial(session, selected.sn)
+            }
+            result.onSuccess {
+                saveCredential(it.copy(vehicleLabel = selected.selectionLabel))
+            }.onFailure {
+                busy = false
+                failed = true
+                message = "车辆凭据获取失败，请检查网络和绑定状态。"
+            }
+        }
+    }
+
     fun signIn() {
         if (account.isBlank() || password.isEmpty()) {
             message = "请输入账号和密码"
@@ -109,48 +130,48 @@ internal fun NiuKqiCredentialDialog(
             return
         }
         busy = true
-        message = null
+        message = "正在获取车辆…"
+        failed = false
+        val user = account.trim()
+        val secret = password
+        password = ""
+        val sn = serial.trim()
+        val selectedRegion = region
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                NiuKqiCloud.login(account.trim(), password, region).fold(
-                    onSuccess = { session ->
-                        // 官方 App 只凭账号密码就能显示车型并开始蓝牙投屏；
-                        // 多辆车时要求明确选择，避免覆盖错误的凭据。
-                        val trimmed = serial.trim()
-                        if (trimmed.isEmpty()) {
-                            NiuKqiCloud.fetchBoundVehicles(session).fold(
-                                onSuccess = { vehicles ->
-                                    val first = vehicles.firstOrNull()
-                                    if (vehicles.size > 1) {
-                                        Result.failure(NiuKqiCloudError("绑定了多辆车，请填写目标车辆 SN。"))
-                                    } else if (first == null) {
-                                        Result.failure(NiuKqiCloudError("该账号没有可用的绑定车辆"))
-                                    } else {
-                                        NiuKqiCloud.fetchBySerial(session, first.sn)
-                                    }
-                                },
-                                onFailure = { Result.failure(it) },
-                            )
-                        } else {
-                            NiuKqiCloud.fetchBySerial(session, trimmed)
-                        }
-                    },
-                    onFailure = { Result.failure(it) },
-                )
-            }
-            busy = false
-            result.onSuccess {
-                saveCredential(it)
-            }.onFailure {
-                message = it.message ?: "获取车辆凭据失败"
+            try {
+                val session = withContext(Dispatchers.IO) {
+                    NiuKqiCloud.login(user, secret, selectedRegion).getOrThrow()
+                }
+                val list = if (sn.isEmpty()) withContext(Dispatchers.IO) {
+                    NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
+                } else listOf(NiuKqiBoundVehicle(sn, "指定车辆", ""))
+                when (list.size) {
+                    0 -> {
+                        busy = false
+                        failed = true
+                        message = "未找到绑定车辆，可填写车辆 SN 后重试。"
+                    }
+                    1 -> selectVehicle(session, list.single())
+                    else -> {
+                        cloud = session
+                        choices = list
+                        busy = false
+                        message = null
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                busy = false
                 failed = true
+                message = "登录或车辆列表读取失败，请检查账号、区域和网络。"
             }
         }
     }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("车辆凭据") },
+        title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "登录账号" else "车辆凭据") },
         text = {
             Column(
                 Modifier
@@ -159,70 +180,98 @@ internal fun NiuKqiCredentialDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "仅加密保存当前车辆的蓝牙凭据，不保存账号密码。切换车辆会替换原凭据。多辆车请填写 SN。",
+                    "仅在本机加密保存所选车辆的蓝牙凭据，不保存账号密码或登录令牌。单辆车自动选中，切车会替换旧凭据，不会修改仪表预设。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = accountMode,
-                        onClick = { accountMode = true },
-                        label = { Text("账号登录") },
-                    )
-                    FilterChip(
-                        selected = !accountMode,
-                        onClick = { accountMode = false },
-                        label = { Text("粘贴 JSON") },
-                    )
-                }
-                if (accountMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (choices.isNotEmpty()) {
+                    choices.forEach { vehicle ->
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { cloud?.let { selectVehicle(it, vehicle) } },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(vehicle.selectionLabel) }
+                    }
+                } else {
+                    if (!standalone) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = region == NiuKqiRegion.DOMESTIC,
-                            onClick = { region = NiuKqiRegion.DOMESTIC },
-                            label = { Text("国内") },
+                            enabled = !busy,
+                            selected = accountMode,
+                            onClick = { accountMode = true },
+                            label = { Text("账号登录") },
                         )
                         FilterChip(
-                            selected = region == NiuKqiRegion.OVERSEAS,
-                            onClick = { region = NiuKqiRegion.OVERSEAS },
-                            label = { Text("海外") },
+                            enabled = !busy,
+                            selected = !accountMode,
+                            onClick = { accountMode = false },
+                            label = { Text("粘贴 JSON") },
                         )
                     }
-                    OutlinedTextField(
-                        value = account,
-                        onValueChange = { account = it },
-                        label = { Text("小牛账号") },
-                        singleLine = true,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("密码") },
-                        singleLine = true,
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = serial,
-                        onValueChange = { serial = it },
-                        label = { Text("车辆 SN（单辆车可留空）") },
-                        singleLine = true,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = jsonText,
-                        onValueChange = { jsonText = it },
-                        label = { Text("bleinfo JSON") },
-                        minLines = 6,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (accountMode) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                enabled = !busy,
+                                selected = region == NiuKqiRegion.DOMESTIC,
+                                onClick = { region = NiuKqiRegion.DOMESTIC },
+                                label = { Text("国内") },
+                            )
+                            FilterChip(
+                                enabled = !busy,
+                                selected = region == NiuKqiRegion.OVERSEAS,
+                                onClick = { region = NiuKqiRegion.OVERSEAS },
+                                label = { Text("海外") },
+                            )
+                        }
+                        OutlinedTextField(
+                            value = account,
+                            onValueChange = { account = it },
+                            label = { Text("小牛账号") },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("密码") },
+                            singleLine = true,
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = serial,
+                            onValueChange = { serial = it },
+                            label = { Text("车辆 SN（选填，留空读取车辆列表）") },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = jsonText,
+                            onValueChange = { jsonText = it },
+                            label = { Text("bleinfo JSON") },
+                            minLines = 6,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (standalone) {
+                        Text(NiuKqiCredentialVault.describe(), style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = !busy, onClick = {
+                            busy = true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
+                                busy = false
+                                if (ok) onDismiss() else {
+                                    failed = true
+                                    message = "未完全移除，请重试。"
+                                }
+                            }
+                        }) { Text("移除本机车辆凭据") }
+                    }
                 }
                 message?.let {
                     Text(
@@ -238,10 +287,10 @@ internal fun NiuKqiCredentialDialog(
             }
         },
         confirmButton = {
-            Button(
+            if (choices.isEmpty()) Button(
                 enabled = !busy,
                 onClick = { if (accountMode) signIn() else loadJson() },
-            ) { Text(if (busy) "获取中…" else "获取并保存") }
+            ) { Text(if (busy) "获取中…" else if (accountMode) "登录并获取车辆" else "获取并保存") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }

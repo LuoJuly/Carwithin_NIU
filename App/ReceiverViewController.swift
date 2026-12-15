@@ -4610,6 +4610,13 @@ extension ReceiverViewController {
             var connection: [SettingsRow] = [
                 .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() }
             ]
+            connection.append(.page(CWL("登录账号"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
+                NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("小牛账号")
+            }) { [weak self] in
+                let page = NiuAccountController()
+                page.onChange = { [weak self] in self?.reloadVisibleSettings() }
+                return page
+            })
             if needsNetworkDetails {
                 connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
                     self.running || self.waitingForNetwork ? nil : CWL("添加")

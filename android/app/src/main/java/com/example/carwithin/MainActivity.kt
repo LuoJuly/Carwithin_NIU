@@ -94,6 +94,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -629,6 +630,8 @@ class MainActivity : ComponentActivity() {
                                                     "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表。\n\n" +
                                                     "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。")
                                         }
+                                        Rule()
+                                        NiuAccountSetting()
                                         Rule()
                                         Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络") {
                                             open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
@@ -1901,4 +1904,27 @@ private class PreviewView(
             dragging = false
         }
     }
+}
+
+@Composable
+private fun NiuAccountSetting() {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var open by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    fun refresh() {
+        val record = NiuKqiCredentialVault.current()
+        selected = record?.vehicleLabel ?: record?.bleName ?: record?.maskedMac()
+    }
+    androidx.compose.runtime.LaunchedEffect(context) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            NiuKqiCredentialVault.install(context)
+        }
+        refresh()
+        ready = true
+    }
+    Setting(Icons.Outlined.AccountCircle, Indigo, "登录账号", if (ready) "小牛账号" else "读取中…",
+        enabled = ready, subtitle = selected) { open = true }
+    if (open) NiuKqiCredentialDialog(standalone = true,
+        onDismiss = { refresh(); open = false }, onLoaded = { refresh() })
 }

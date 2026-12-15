@@ -7396,6 +7396,7 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     let bleSign: String?
     let bleName: String?
     let protocolVersion: Int
+    var vehicleLabel: String? = nil
 
     var normalizedMac: String {
         bleMac.replacingOccurrences(of: ":", with: "")
@@ -7762,7 +7763,16 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
     let model: String
 
     var displayName: String {
-        model.isEmpty ? name : "\(name) · \(model)"
+        model.isEmpty || model == name ? name : "\(name) · \(model)"
+    }
+    var selectionLabel: String {
+        let tail = sn.count > 4 ? String(sn.suffix(4)) : "****"
+        return "\(displayName) · SN …\(tail)"
+    }
+
+    static func unique(_ vehicles: [Self]) -> [Self] {
+        var seen = Set<String>()
+        return vehicles.filter { !$0.sn.isEmpty && seen.insert($0.sn).inserted }
     }
 }
 
@@ -7846,7 +7856,7 @@ enum NiuKqiCloud {
             let model = firstString(in: item, keys: ["model", "vehicleModel", "skuName", "vehicleType", "seriesName"]) ?? ""
             vehicles.append(NiuKqiBoundVehicle(sn: sn, name: name, model: model))
         }
-        return vehicles
+        return NiuKqiBoundVehicle.unique(vehicles)
     }
 
     private static func firstArray(in data: [String: Any]) -> [[String: Any]] {
@@ -8004,13 +8014,19 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return saved.credential
     }
 
+    func selectedVehicle() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let value = read().0?.credential else { return nil }
+        return value.vehicleLabel ?? value.bleName ?? value.maskedMac
+    }
+
     func describe() -> String {
         lock.lock(); defer { lock.unlock() }
         let (record, status) = read()
         guard let credentials = record?.credential else {
             return status == errSecItemNotFound ? "未载入车辆凭据" : "无法读取钥匙串，请解锁或重新导入"
         }
-        return "已保存 \(credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
+        return "已保存 \(credentials.vehicleLabel ?? credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
     }
 }
 

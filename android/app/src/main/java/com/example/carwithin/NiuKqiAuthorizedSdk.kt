@@ -58,7 +58,7 @@ internal object NiuKqiCredentialVault {
     fun describe(): String = synchronized(lock) {
         if (unavailable) return@synchronized "无法读取加密凭据，请移除后重新导入"
         credentials?.let {
-            "已载入 ${it.bleName ?: "车辆"} · ${it.maskedMac()} · 协议 ${it.protocolVersion}"
+            "已载入 ${it.vehicleLabel ?: it.bleName ?: "车辆"} · ${it.maskedMac()} · 协议 ${it.protocolVersion}"
         } ?: "未载入车辆凭据"
     }
 }

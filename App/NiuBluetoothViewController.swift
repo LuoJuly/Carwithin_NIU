@@ -5,6 +5,197 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Shared by Settings and the BLE sheet. Opening the account page does not open Bluetooth.
+final class NiuAccountController: UIViewController {
+    var beforeChange: (() -> Void)?
+    var onChange: (() -> Void)?
+    private let account = UITextField()
+    private let password = UITextField()
+    private let serial = UITextField()
+    private let region = UISegmentedControl(items: [CWL("国内"), CWL("海外")])
+    private let stack = UIStackView()
+    private let vehicles = UIStackView()
+    private let status = UILabel()
+    private let saved = UILabel()
+    private let login = UIButton(type: .system)
+    private let remove = UIButton(type: .system)
+    private var task: Task<Void, Never>?
+    private var session: NiuKqiCloudSession?
+    private var busy = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("登录账号")
+        view.backgroundColor = .systemGroupedBackground
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 14
+        scroll.addSubview(stack)
+        let guide = scroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -28),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
+        ])
+        saved.font = .preferredFont(forTextStyle: .headline)
+        saved.numberOfLines = 0
+        stack.addArrangedSubview(saved)
+        region.selectedSegmentIndex = 0
+        region.addTarget(self, action: #selector(resetSelection), for: .valueChanged)
+        stack.addArrangedSubview(region)
+        account.placeholder = CWL("小牛账号")
+        account.textContentType = .username
+        password.placeholder = CWL("密码")
+        password.textContentType = .password
+        password.isSecureTextEntry = true
+        serial.placeholder = CWL("车辆 SN（选填，留空读取车辆列表）")
+        for field in [account, password, serial] {
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.borderStyle = .roundedRect
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            field.addTarget(self, action: #selector(resetSelection), for: .editingChanged)
+            stack.addArrangedSubview(field)
+        }
+        login.configuration = .filled()
+        login.setTitle(CWL("登录并获取车辆"), for: .normal)
+        login.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .touchUpInside)
+        stack.addArrangedSubview(login)
+        status.numberOfLines = 0
+        status.font = .preferredFont(forTextStyle: .subheadline)
+        stack.addArrangedSubview(status)
+        vehicles.axis = .vertical
+        vehicles.spacing = 8
+        stack.addArrangedSubview(vehicles)
+        let note = UILabel()
+        note.text = CWL("单辆车自动选中。多辆车请按车型和 SN 尾号选择。仅在本机钥匙串保存所选车辆的蓝牙凭据，不保存账号密码或登录令牌。切车会替换旧凭据，不会改动仪表预设。")
+        note.textColor = .secondaryLabel
+        note.numberOfLines = 0
+        note.font = .preferredFont(forTextStyle: .footnote)
+        stack.addArrangedSubview(note)
+        remove.setTitle(CWL("移除本机车辆凭据"), for: .normal)
+        remove.setTitleColor(.systemRed, for: .normal)
+        remove.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.resetSelection()
+            self.beforeChange?()
+            let ok = NiuKqiCredentialVault.shared.clear()
+            self.status.text = ok ? CWL("本机凭据已移除") : CWL("未能移除，请解锁后重试。")
+            self.refresh()
+            self.onChange?()
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(remove)
+        refresh()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        task?.cancel()
+        password.text = ""
+        resetSelection()
+        setBusy(false)
+    }
+
+    private func refresh() { saved.text = NiuKqiCredentialVault.shared.describe() }
+    @objc private func resetSelection() {
+        session = nil
+        vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        status.text = nil
+    }
+
+    private func setBusy(_ value: Bool) {
+        busy = value
+        for control: UIControl in [account, password, serial, login, remove, region] {
+            control.isEnabled = !value
+        }
+        vehicles.isUserInteractionEnabled = !value
+    }
+
+    private func signIn() {
+        guard !busy else { return }
+        view.endEditing(true)
+        resetSelection()
+        let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pass = password.text ?? ""
+        let sn = serial.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
+        password.text = ""
+        setBusy(true)
+        status.text = CWL("正在获取车辆…")
+        task = Task { @MainActor [weak self] in
+            do {
+                let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
+                try Task.checkCancellation()
+                let list: [NiuKqiBoundVehicle]
+                if sn.isEmpty { list = try await NiuKqiCloud.fetchBoundVehicles(cloud) }
+                else { list = [NiuKqiBoundVehicle(sn: sn, name: CWL("指定车辆"), model: "")] }
+                guard let self, !Task.isCancelled else { return }
+                self.setBusy(false)
+                guard let first = list.first else {
+                    self.status.text = CWL("未找到绑定车辆，可填写车辆 SN 后重试。")
+                    return
+                }
+                self.session = cloud
+                if list.count == 1 { self.chooseVehicle(first); return }
+                self.status.text = CWL("选择要使用的车辆")
+                for vehicle in list {
+                    let button = UIButton(type: .system)
+                    var config = UIButton.Configuration.tinted()
+                    config.title = vehicle.selectionLabel
+                    config.titleLineBreakMode = .byWordWrapping
+                    config.buttonSize = .large
+                    button.configuration = config
+                    button.contentHorizontalAlignment = .leading
+                    button.addAction(UIAction { [weak self] _ in self?.chooseVehicle(vehicle) }, for: .touchUpInside)
+                    self.vehicles.addArrangedSubview(button)
+                }
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.setBusy(false)
+                self.status.text = CWL("登录或车辆列表读取失败，请检查账号、区域和网络。")
+            }
+        }
+    }
+
+    private func chooseVehicle(_ vehicle: NiuKqiBoundVehicle) {
+        guard !busy, let session else { return }
+        setBusy(true)
+        status.text = CWL("正在保存车辆凭据…")
+        task = Task { @MainActor [weak self] in
+            do {
+                var credentials = try await NiuKqiCloud.fetchBySerial(session, sn: vehicle.sn)
+                guard let self, !Task.isCancelled else { return }
+                credentials.vehicleLabel = vehicle.selectionLabel
+                self.beforeChange?()
+                guard NiuKqiCredentialVault.shared.store(credentials) else {
+                    self.status.text = CWL("保存失败，请检查钥匙串权限或车辆信息。")
+                    self.setBusy(false)
+                    return
+                }
+                self.resetSelection()
+                self.setBusy(false)
+                self.refresh()
+                self.onChange?()
+                self.status.text = CWL("凭据已保存，连接对应车辆后可启动授权。")
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.setBusy(false)
+                self.status.text = CWL("车辆凭据获取失败，请确认车辆和账号绑定状态。")
+            }
+        }
+    }
+}
+
 private enum NiuBLENotificationPhase: Equatable {
     case off
     case subscribing
@@ -403,7 +594,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var kqiAuthTimeout: Timer?
     private var instructionPending: ((NiuInstructionResult) -> Void)?
     private var instructionTimer: Timer?
-    private var credentialLoadID: UUID?
     private weak var liveCredentialButton: UIButton?
     private var navigationGeneration: UInt32 = 0
 
@@ -1555,74 +1745,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func presentKqiCredentialImport() {
-        let alert = UIAlertController(
-            title: CWL("车辆凭据"),
-            message: CWL("仅将当前车辆的蓝牙凭据保存至本机钥匙串，不保存账号密码。切换车辆会替换原凭据。多辆车请填写 SN。"),
-            preferredStyle: .alert
-        )
-        alert.addTextField { $0.placeholder = CWL("小牛账号") }
-        alert.addTextField {
-            $0.placeholder = CWL("密码")
-            $0.isSecureTextEntry = true
-        }
-        alert.addTextField { $0.placeholder = CWL("车辆 SN（单辆车可留空）") }
-        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("移除本机车辆凭据"), style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            self.credentialLoadID = nil
-            self.stopLiveVehicleSession()
-            let removed = NiuKqiCredentialVault.shared.clear()
-            self.updateCredentialButtonTitle()
-            self.setStatus(removed ? CWL("已移除本机车辆凭据。") : CWL("移除失败，请解锁后重试。"))
-        })
-        alert.addAction(UIAlertAction(title: CWL("获取并保存"), style: .default) { [weak self, weak alert] _ in
-            guard let self, let fields = alert?.textFields, fields.count == 3 else { return }
-            let operation = UUID()
-            self.credentialLoadID = operation
-            let account = fields[0].text ?? ""
-            let password = fields[1].text ?? ""
-            let serial = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    let session = try await NiuKqiCloud.login(
-                        account: account, password: password, region: .domestic
-                    )
-                    // Never silently select the first of several vehicles.
-                    let resolvedSerial: String
-                    if serial.isEmpty {
-                        let vehicles = try await NiuKqiCloud.fetchBoundVehicles(session)
-                        guard vehicles.count <= 1 else { throw NiuKqiError.message("绑定了多辆车，请填写目标车辆 SN。") }
-                        guard let vehicle = vehicles.first else {
-                            throw NiuKqiError.message("该账号没有可用的绑定车辆")
-                        }
-                        resolvedSerial = vehicle.sn
-                        self.setStatus(CWL("已识别车辆：\(vehicle.displayName)"))
-                    } else {
-                        resolvedSerial = serial
-                    }
-                    let credentials = try await NiuKqiCloud.fetchBySerial(session, sn: resolvedSerial)
-                    guard self.credentialLoadID == operation, !self.isDisposed else { return }
-                    self.stopLiveVehicleSession()
-                    guard NiuKqiCredentialVault.shared.store(credentials) else {
-                        throw NiuKqiError.message("未保存新凭据，请检查车辆信息和本机钥匙串权限。")
-                    }
-                    self.updateCredentialButtonTitle()
-                    self.setStatus(CWL("车辆凭据已载入：\(credentials.maskedMac)"))
-                } catch {
-                    guard self.credentialLoadID == operation, !self.isDisposed else { return }
-                    self.setStatus(CWL("车辆凭据获取失败：\(error.localizedDescription)"))
-                    let failure = UIAlertController(
-                        title: CWL("获取失败"),
-                        message: error.localizedDescription,
-                        preferredStyle: .alert
-                    )
-                    failure.addAction(UIAlertAction(title: CWL("好"), style: .default))
-                    self.present(failure, animated: true)
-                }
-            }
-        })
-        present(alert, animated: true)
+        let account = NiuAccountController()
+        account.beforeChange = { [weak self] in self?.stopLiveVehicleSession() }
+        account.onChange = { [weak self] in self?.updateCredentialButtonTitle() }
+        account.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            systemItem: .done, primaryAction: UIAction { [weak account] _ in
+                account?.dismiss(animated: true)
+            })
+        present(UINavigationController(rootViewController: account), animated: true)
     }
 
     private func liveSessionGate() -> NiuLiveVehicleStartGate {

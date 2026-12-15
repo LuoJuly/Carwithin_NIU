@@ -37,7 +37,8 @@ internal data class NiuKqiBoundVehicle(
     val name: String,
     val model: String,
 ) {
-    val displayName: String get() = if (model.isBlank()) name else "$name · $model"
+    val displayName: String get() = if (model.isBlank() || name == model) name else "$name · $model"
+    val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
 }
 
 internal object NiuKqiCloud {
@@ -141,7 +142,7 @@ internal object NiuKqiCloud {
                     ?: ""
                 NiuKqiBoundVehicle(sn = sn, name = name, model = model)
             }
-            Result.success(vehicles)
+            Result.success(vehicles.distinctBy { it.sn })
         } catch (error: NiuKqiCloudError) {
             Result.failure(error)
         } catch (error: RuntimeException) {
