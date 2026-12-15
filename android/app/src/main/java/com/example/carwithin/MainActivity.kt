@@ -924,6 +924,19 @@ class MainActivity : ComponentActivity() {
                                     releaseDetails = AndroidReleaseDetails(release)
                                 }
                                 Page.DIAGNOSTICS -> {
+                                    service?.let { current ->
+                                        val options = remember(current, state.model) {
+                                            if (state.model == InstrumentModel.NIU_BLE) {
+                                                val prefs = current.getSharedPreferences("niu_photo", MODE_PRIVATE)
+                                                loadPhotoOptions(prefs, selectedPhotoModel(prefs))
+                                            } else null
+                                        }
+                                        Group("小牛") {
+                                            NiuBleSection(diagnostics = current.niuBleLog, onLog = current::record,
+                                                currentPreviewFrame = current::currentPreviewFrame, photoOptions = options,
+                                                requestFrames = current::requestNiuFrames, showConnection = true)
+                                        }
+                                    }
                                     Group("CarLife") {
                                         Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "仅连接 CarLife", enabled = !state.carLifeRunning && service != null) {
                                             service?.startCarLife()
@@ -1366,23 +1379,31 @@ class MainActivity : ComponentActivity() {
         else Spacer(Modifier.size(24.dp))
     }
 
+    private fun selectedPhotoModel(prefs: android.content.SharedPreferences) =
+        NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND
+
+    private fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: NiuPhotoModel): NiuPhotoOptions {
+        val prefix = model.name + "."
+        val values = NiuPhotoField.entries.associateWith { field ->
+            val fallback = if (model == NiuPhotoModel.WIND && field == NiuPhotoField.INTERVAL &&
+                prefs.getBoolean("fast", false)) 300 else model.initial(field)
+            prefs.getInt(prefix + field.name, fallback)
+        }
+        return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
+            prefs.getBoolean(prefix + "adaptive", false))
+    }
+
     @Composable
     private fun Output(service: ProjectionService, state: ProjectionState) {
         if (state.model == InstrumentModel.NIU_BLE) {
             val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
             var model by remember(prefs) {
-                mutableStateOf(NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND)
+                mutableStateOf(selectedPhotoModel(prefs))
             }
             var modelOpen by remember { mutableStateOf(false) }
             val prefix = model.name + "."
             var options by remember(prefs, model) {
-                val values = NiuPhotoField.entries.associateWith { field ->
-                    val fallback = if (model == NiuPhotoModel.WIND && field == NiuPhotoField.INTERVAL &&
-                        prefs.getBoolean("fast", false)) 300 else model.initial(field)
-                    prefs.getInt(prefix + field.name, fallback)
-                }
-                mutableStateOf(NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", true),
-                    prefs.getBoolean(prefix + "adaptive", model == NiuPhotoModel.PLAY)))
+                mutableStateOf(loadPhotoOptions(prefs, model))
             }
             if (modelOpen) AlertDialog(onDismissRequest = { modelOpen = false }, title = { Text("蓝牙车型预设") },
                 text = { Column {
@@ -1398,7 +1419,7 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏（实验）", headerIcon = R.drawable.niu_nx_wind_pro) {
                 Setting(Icons.Outlined.CheckCircle, Blue, "车型预设", model.title,
-                    subtitle = if (model == NiuPhotoModel.PLAY) "玩家版参考参数 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
+                    subtitle = if (model == NiuPhotoModel.PLAY) "玩家版 · 本应用待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
                 Setting(Icons.Outlined.Settings, Blue, "按片数调整间隔", if (options.adaptive) "开" else "关",
                     subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
@@ -1450,11 +1471,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Text("保存") }
                 }, dismissButton = { TextButton(onClick = { editor = null }) { Text("取消") } })
-            }
-            Group("蓝牙连接与调试") {
-                NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
-                    currentPreviewFrame = service::currentPreviewFrame, photoOptions = options,
-                    requestFrames = service::requestNiuFrames)
             }
             return
         }

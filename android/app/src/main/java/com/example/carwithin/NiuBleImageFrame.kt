@@ -253,6 +253,21 @@ internal object NiuBleImageFrame {
         return frame
     }
 
+    fun controlFailure21(frame: ByteArray, target: Int, child: Int): String? {
+        fun byte(i: Int) = frame[i].toInt() and 255
+        val size = frame.size
+        if (child !in 1..2 || size !in 9..10 || byte(0) != 0x5A || byte(1) != 0xA5 ||
+            byte(2) != 0 || byte(3) != size - 4 || byte(5) != target || byte(6) != child ||
+            byte(size - 1) != TAIL_BYTE || checksum(frame, size - 2) != frame[size - 2]) return null
+        val stage = if (child == 1) "开始传输" else "图片信息"
+        if (byte(4) == 0xCD) {
+            val detail = if (size == 10) " 0x%02X".format(java.util.Locale.ROOT, byte(7)) else ""
+            return "$stage · 仪表异常回执 CD$detail"
+        }
+        if (byte(4) != REPLY_COMMAND || size != 10 || byte(7) == 0) return null
+        return "$stage · 仪表返回异常（状态 ${byte(7)}）"
+    }
+
     private fun reply21(
         target: Int,
         frame: ByteArray,
@@ -279,7 +294,7 @@ internal object NiuBleImageFrame {
         if (actualChecksum != byte(size - 2)) return null
 
         return when (expectedSubtype) {
-            0x01, 0x02 -> Reply.Accepted
+            0x01, 0x02 -> if (size == 9 || (size == 10 && byte(7) == 0)) Reply.Accepted else null
             0x03 -> {
                 if (size != 27) return null
                 val echoed = readUInt32(frame, 7)

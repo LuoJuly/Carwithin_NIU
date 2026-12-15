@@ -510,7 +510,9 @@ struct NiuBLEProjectionSmoke {
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.interval) == 2035 &&
                   NiuPhotoModel.play.initial(.limit) == 3500 &&
-                  NiuPhotoModel.play.initial(.first) == 32 &&
+                  NiuPhotoModel.play.initial(.first) == 50 &&
+                  NiuPhotoModel.play.initial(.next) == 70 &&
+                  NiuPhotoModel.play.initial(.interval) == 2033 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 450, adaptive: true) == 0.65 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 300, adaptive: false) == 0.30, "independent photo limits and pacing")
         } catch { check(false, "photo channel setup") }
@@ -4898,6 +4900,31 @@ struct NiuBLEProjectionSmoke {
             check(start.blocked(m, request: true) != nil, "wait for navigation")
             m.navigationPreparation = .ready
             check(start.blocked(m, request: true) == nil, "both stages ready")
+        }
+        do {
+            let m = MockNavigationControlModule(context: handoffContext)
+            let startup = NiuPhotoStartup()
+            m.baudPreparation = .pending
+            check(startup.blocked(m, request: true) != nil && startup.waiting, "await speed")
+            m.baudPreparation = .unknown
+            check(startup.blocked(m, request: true) != nil && !startup.waiting, "lost speed confirmation")
+            m.baudPreparation = .ready
+            m.navigationPreparation = .pending
+            check(startup.blocked(m, request: true) != nil && startup.waiting, "await navigation")
+            m.navigationPreparation = .ready
+            check(startup.blocked(m, request: true) == nil && !startup.waiting, "resume on confirmation")
+        }
+        for command in [UInt8(0xCD), UInt8(0x8D)] {
+            let prefix = Data([0x5A, 0xA5, 0, 6, command, 0x12, 2, 6])
+            var frame = legacyCheckedFrame(prefix)
+            frame.append(0x96)
+            check(NiuBLEImageFrame.controlFailure21(frame, target: 0x12, child: 2) != nil, "control error")
+            check(NiuBLEImageFrame.reply(version: 21, target: 0x12, frame: frame, expectedSubtype: 2,
+                                         expectedIndex: nil) == nil, "never release on negative status")
+            check(NiuBLEImageFrame.controlFailure21(frame, target: 0x12, child: 1) == nil, "wrong phase")
+            check(NiuBLEImageFrame.controlFailure21(frame, target: 0x25, child: 2) == nil, "wrong target")
+            frame[7] = 0
+            check(NiuBLEImageFrame.controlFailure21(frame, target: 0x12, child: 2) == nil, "bad checksum")
         }
         for negative in [true, false] {
             let m = MockNavigationControlModule(context: handoffContext)

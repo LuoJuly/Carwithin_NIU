@@ -6024,28 +6024,44 @@ enum NiuPhotoPreparation { case unknown, required, pending, ready, failed }
 final class NiuPhotoStartup {
     private var baudRequested = false
     private var navigationRequested = false
+    private var baudExpected = false
+    private var navigationExpected = false
+    private(set) var waiting = false
+
+    private func pending(_ reason: String) -> String {
+        waiting = true
+        return reason
+    }
 
     func blocked(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
-        if module.synchronizingBaudRate == true { return "蓝牙速率同步中" }
+        waiting = false
+        guard module.isReady else { return "车辆会话不可用" }
+        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
         if module.hidBacklink != true {
+            if module.baudPreparation == .required || module.baudPreparation == .pending { baudExpected = true }
             if module.baudPreparation == .required && request && !baudRequested {
                 baudRequested = true
                 module.requestBaudSync()
             }
             switch module.baudPreparation {
-            case .required, .pending: return "等待蓝牙速率同步，请稍后重试"
+            case .required, .pending: return pending("等待蓝牙速率同步")
+            case .unknown where baudExpected: return "蓝牙速率确认丢失，请重新连接"
             case .failed: return "蓝牙速率同步失败，请重新连接"
             default: break
             }
         }
         guard module.isReady else { return "车辆会话不可用" }
-        if module.synchronizingBaudRate == true { return "蓝牙速率同步中" }
+        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
+        if module.navigationPreparation == .required || module.navigationPreparation == .pending { navigationExpected = true }
         if module.navigationPreparation == .required && request && !navigationRequested {
             navigationRequested = true
             module.requestNavigationStart()
         }
+        guard module.isReady else { return "车辆会话不可用" }
+        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
         switch module.navigationPreparation {
-        case .required, .pending: return "等待仪表确认导航启动，请稍后重试"
+        case .required, .pending: return pending("等待仪表确认导航启动")
+        case .unknown where navigationExpected: return "导航启动确认丢失，请重新连接"
         case .failed: return "仪表导航启动失败，请重新连接"
         default: return nil
         }
@@ -6207,6 +6223,14 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     var isReady: Bool { isBound }
     private let startup = NiuPhotoStartup()
     var onPhotoEvent: ((String) -> Void)?
+    var isPreparingPhoto: Bool { startup.waiting && isBound }
+
+    func pollPhotoPreparation() -> String? {
+        guard isBound else { return "车辆授权会话已变化" }
+        let reason = startup.blocked(module, request: true)
+        return isBound ? reason : "车辆授权会话已变化"
+    }
+
     func preparePhoto() -> Bool {
         guard isBound else { return false }
         if let reason = startup.blocked(module, request: true) {
@@ -6517,6 +6541,11 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     /// exact expected subtype may advance. A stale data reply (subtype 03/04)
     /// is ignored; a malformed control reply fails closed.
     private func handleV21ControlReply(_ data: Data, expectedSubtype: Int) {
+        if let error = NiuBLEImageFrame.controlFailure21(data, target: module.targetID, child: expectedSubtype) {
+            onPhotoEvent?(error)
+            invalidate()
+            return
+        }
         let bytes = [UInt8](data)
         guard bytes.count >= 7,
               bytes[0] == 0x5A,
@@ -6566,7 +6595,8 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         }
         let status = bytes[1] == 0x8D ? module.controlStatus(child: expectedChild, decoded: decoded) : nil
         guard bytes[1] == 0x8D, status == nil || status == 0 else {
-            onPhotoEvent?(stage + " · 仪表返回异常" + (status.map { "（状态 " + String($0) + "）" } ?? ""))
+            let detail = status.map { "（状态 " + String($0) + "）" } ?? "（CD 回执）"
+            onPhotoEvent?(stage + " · 仪表返回异常" + detail)
             invalidate()
             return
         }
@@ -8585,8 +8615,9 @@ enum NiuPhotoModel: String, CaseIterable {
         guard self == .play else { return field.spec.initial }
         switch field {
         case .limit: return 3500
-        case .first, .next: return 32
-        case .interval: return 450
+        case .first: return 50
+        case .next: return 70
+        case .interval: return 2033
         default: return field.spec.initial
         }
     }
@@ -8610,7 +8641,7 @@ enum NiuPhotoField: String, CaseIterable {
     static var prefix: String { "niu.photo." + NiuPhotoModel.current.rawValue + "." }
     var key: String { Self.prefix + rawValue }
     static var adaptive: Bool {
-        get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? (NiuPhotoModel.current == .play) }
+        get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptive") }
     }
     static func delay(chunks: Int, minimum: Int, adaptive: Bool) -> TimeInterval {
@@ -8624,7 +8655,7 @@ enum NiuPhotoField: String, CaseIterable {
         return NiuPhotoModel.current.initial(self)
     }
     static var skipSame: Bool {
-        get { !UserDefaults.standard.bool(forKey: prefix + "repeat") }
+        get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? (NiuPhotoModel.current == .play)) }
         set { UserDefaults.standard.set(!newValue, forKey: prefix + "repeat") }
     }
     static func reset(_ defaults: UserDefaults = .standard) {

@@ -849,6 +849,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let imageStopButton = UIButton(type: .system)
     private let imageStatusLabel = UILabel()
     private let imagePreviewView = UIImageView()
+    private var imagePreparationID: UUID?
     private var imageTransferTimer: DispatchWorkItem?
     private var imageTransferGeneration = 0
     private var isLocalLoopbackRunning = false
@@ -1048,7 +1049,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         ])
 
         noticeLabel.text = windPhotoEnabled
-            ? CWL("NX 风速 · 连接仪表并开启通知后，手动启动真实车辆授权。先测试一张图片，确认仪表出图再开启连续发送。")
+            ? NiuPhotoModel.current.title + CWL(" · 连接仪表并开启通知后，手动启动车辆授权。先测试一张图片，确认仪表出图再开启连续发送。")
             : CWL("可扫描、连接和查看通知。使用内置图片通道时，请先将当前输出切换到小牛蓝牙投屏。")
         noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
         noticeLabel.textColor = .secondaryLabel
@@ -2519,7 +2520,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func openSettings() {
-        if livePhotoID != nil { stopImageTransfer() }
+        if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
         let eligibleProfile = connectedDeviceHash == nil ? localProfile : nil
         let controller = NiuBluetoothSettingsViewController(
             settings: settings,
@@ -3779,7 +3780,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             fileChecksumPolicy: authorizedFileChecksumPolicy)
         let hasImage = preparedImage != nil
         let formatCompatible = preparedImage?.inspection.isCompatible ?? false
-        let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil
+        let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil && imagePreparationID == nil
         livePhotoButton.isEnabled = idle && readiness.usableBytes != nil && !isLocalLoopbackRunning
             && currentProjectionFrameProvider != nil
         imageContinuousButton.isEnabled = idle
@@ -3858,8 +3859,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.inspection.width ?? image.width)×\(image.inspection.height ?? image.height)，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。"),
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        let epoch = connectionEpoch
+        let confirmed = navigationProvider
         alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
-            self?.sendPreparedImageOnce()
+            guard let self, let confirmed, self.connectionEpoch == epoch,
+                  self.navigationProvider === confirmed, self.isNavigationProviderLive(confirmed) else { return }
+            self.sendPreparedImageOnce()
         })
         present(alert, animated: true)
     }
@@ -3930,13 +3935,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.imagePreviewView.isHidden = false
                 self.lastPhoto = photo.jpegData
                 self.sendPreparedImageOnce()
-                if !self.authorizedIntegration.isTransferActive { self.endLivePhotos() }
+                if !self.authorizedIntegration.isTransferActive && self.imagePreparationID == nil { self.endLivePhotos() }
             }
         }
     }
 
     private func sendPreparedImageOnce() {
-        guard let image = preparedImage else { return }
+        guard imagePreparationID == nil, !authorizedIntegration.isTransferActive,
+              let image = preparedImage else { return }
         guard image.inspection.isCompatible else {
             imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(image.inspection.reason ?? image.inspection.detail) 未发送。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
@@ -3952,6 +3958,59 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             updateImageTransferControls(preserveStatus: true)
             return
         }
+        if let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider {
+            let id = UUID()
+            imagePreparationID = id
+            waitForPhotoPreparation(id, provider: provider, epoch: connectionEpoch,
+                                    deadline: ProcessInfo.processInfo.systemUptime + 4, previous: nil)
+        } else {
+            transmitPreparedImage(image)
+        }
+    }
+
+    private func waitForPhotoPreparation(_ id: UUID, provider: NiuBLEAuthorizedNavigationModuleProvider,
+                                         epoch: Int, deadline: TimeInterval, previous: String?) {
+        guard imagePreparationID == id else { return }
+        func stop(_ reason: String) {
+            imagePreparationID = nil
+            appendDiagnosticLog(.photoStage(reason))
+            endLivePhotos(CWL(reason))
+        }
+        guard !isDisposed, viewIfLoaded?.window != nil, connectionEpoch == epoch,
+              navigationProvider === provider, isNavigationProviderLive(provider),
+              !authorizedIntegration.isTransferActive, let image = preparedImage else {
+            stop("车辆会话已变化，未发送图片")
+            return
+        }
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            stop((previous ?? "导航准备") + "超时，未发送图片")
+            return
+        }
+        if let reason = provider.pollPhotoPreparation() {
+            guard provider.isPreparingPhoto else { stop(reason); return }
+            if previous != reason {
+                appendDiagnosticLog(.photoStage(reason))
+                imageStatusLabel.text = CWL(reason)
+                updateImageTransferControls(preserveStatus: true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.waitForPhotoPreparation(id, provider: provider, epoch: epoch,
+                                              deadline: deadline, previous: reason)
+            }
+            return
+        }
+        guard imagePreparationID == id else { return }
+        guard connectionEpoch == epoch, navigationProvider === provider, isNavigationProviderLive(provider) else {
+            stop("车辆会话已变化，未发送图片")
+            return
+        }
+        imagePreparationID = nil
+        if previous != nil { appendDiagnosticLog(.photoStage("导航准备完成")) }
+        transmitPreparedImage(image)
+        if !authorizedIntegration.isTransferActive && livePhotoID != nil { endLivePhotos() }
+    }
+
+    private func transmitPreparedImage(_ image: NiuBLEPreparedNavigationImage) {
         do {
             try authorizedIntegration.sendImage(image,
                                                 profile: imageProfile,
@@ -4027,6 +4086,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func stopImageTransfer() {
+        if imagePreparationID != nil {
+            imagePreparationID = nil
+            endLivePhotos(CWL("图片准备已取消。"))
+        }
         if livePhotoID != nil { endLivePhotos(CWL("连续发送已停止。")) }
         guard authorizedIntegration.isTransferActive else { return }
         authorizedIntegration.stop()
@@ -5256,7 +5319,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func suspendForBackground() {
-        if livePhotoID != nil { stopImageTransfer() }
+        if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
         stopScan()
         resetNotificationState(disable: true)
         kqiNavigationHandoff.invalidate()
@@ -5269,7 +5332,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
-        if livePhotoID != nil { stopImageTransfer() }
+        if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
         isDisposed = true
         connectionEpoch += 1
         scanWorkItem?.cancel(); scanWorkItem = nil

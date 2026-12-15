@@ -58,8 +58,9 @@ internal enum class NiuPhotoModel(val title: String) {
 
     fun initial(field: NiuPhotoField) = if (this == WIND) field.initial else when (field) {
         NiuPhotoField.LIMIT -> 3500
-        NiuPhotoField.FIRST, NiuPhotoField.NEXT -> 32
-        NiuPhotoField.INTERVAL -> 450
+        NiuPhotoField.FIRST -> 50
+        NiuPhotoField.NEXT -> 70
+        NiuPhotoField.INTERVAL -> 2033
         else -> field.initial
     }
 }
@@ -67,8 +68,8 @@ internal enum class NiuPhotoModel(val title: String) {
 internal data class NiuPhotoOptions(
     val model: NiuPhotoModel = NiuPhotoModel.WIND,
     val values: Map<NiuPhotoField, Int> = emptyMap(),
-    val skipSame: Boolean = true,
-    val adaptive: Boolean = model == NiuPhotoModel.PLAY,
+    val skipSame: Boolean = model != NiuPhotoModel.PLAY,
+    val adaptive: Boolean = false,
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)

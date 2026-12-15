@@ -56,29 +56,46 @@ internal enum class NiuPhotoPreparation { UNKNOWN, REQUIRED, PENDING, READY, FAI
 internal class NiuPhotoStartup {
     private var baudRequested = false
     private var navigationRequested = false
+    private var baudExpected = false
+    private var navigationExpected = false
+
+    var waiting = false
+        private set
+    private fun pending(reason: String): String {
+        waiting = true
+        return reason
+    }
+
+    private val unconfirmed = setOf(NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING)
 
     // Never infer readiness from an unrelated read/write reply. Requests are scoped
     // to one grant, with completion reported by the module on the next check.
     @Synchronized fun blocked(module: NiuBleNavigationModule, request: Boolean): String? {
-        if (module.synchronizingBaudRate == true) return "蓝牙速率同步中"
+        waiting = false
+        if (module.synchronizingBaudRate == true) return pending("蓝牙速率同步中")
         if (module.hidBacklink != true) {
+            if (module.baudPreparation in unconfirmed) baudExpected = true
             if (module.baudPreparation == NiuPhotoPreparation.REQUIRED && request && !baudRequested) {
                 baudRequested = true
                 module.requestBaudSync()
             }
             when (module.baudPreparation) {
-                NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING -> return "等待蓝牙速率同步，请稍后重试"
+                NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING -> return pending("等待蓝牙速率同步")
                 NiuPhotoPreparation.FAILED -> return "蓝牙速率同步失败，请重新连接"
-                else -> Unit
+                NiuPhotoPreparation.UNKNOWN -> if (baudExpected) return "蓝牙速率确认丢失，请重新连接"
+                NiuPhotoPreparation.READY -> Unit
             }
         }
-        if (module.synchronizingBaudRate == true) return "蓝牙速率同步中"
+        if (module.synchronizingBaudRate == true) return pending("蓝牙速率同步中")
+        if (module.navigationPreparation in unconfirmed) navigationExpected = true
         if (module.navigationPreparation == NiuPhotoPreparation.REQUIRED && request && !navigationRequested) {
             navigationRequested = true
             module.requestNavigationStart()
         }
+        if (module.synchronizingBaudRate == true) return pending("蓝牙速率同步中")
         return when (module.navigationPreparation) {
-            NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING -> "等待仪表确认导航启动，请稍后重试"
+            NiuPhotoPreparation.UNKNOWN -> if (navigationExpected) "导航启动确认丢失，请重新连接" else null
+            NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING -> pending("等待仪表确认导航启动")
             NiuPhotoPreparation.FAILED -> "仪表导航启动失败，请重新连接"
             else -> null
         }

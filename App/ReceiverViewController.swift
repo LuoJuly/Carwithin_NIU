@@ -2345,7 +2345,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private func refreshNetworkSummary() {
         let name = ssidField.text ?? ""
-        connectionHelp.isHidden = false
+        let hideWiFi = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
+        connectionHelp.isHidden = hideWiFi
+        networkSummary.isHidden = hideWiFi
+        if hideWiFi {
+            networkSummary.text = nil
+            return
+        }
         if needsNetworkDetails, !name.isEmpty {
             networkSummary.text = CWL("CarPlay Wi-Fi 预设：{1}", [String(describing: name)])
         } else if needsNetworkDetails {
@@ -6792,11 +6798,6 @@ extension ReceiverViewController {
                         NiuPhotoField.reset()
                         self?.reloadVisibleSettings()
                     }
-                ]),
-                SettingsSection([
-                    .action(CWL("蓝牙连接与调试"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in
-                        self?.openNiuBluetooth(.projectionExperiment)
-                    }
                 ])
             ]
         case .niu:
@@ -7575,7 +7576,13 @@ extension ReceiverViewController {
 
     private func diagnosticsPage() -> SettingsPageController {
         page(CWL("诊断与实验")) { [unowned self] in
-            experimentSections() + [diagnosticsSection()]
+            [
+                SettingsSection([
+                    .action(CWL("蓝牙连接与调试"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in
+                        self?.openNiuBluetooth(.diagnostics)
+                    }
+                ])
+            ] + experimentSections() + [diagnosticsSection()]
         }
     }
 

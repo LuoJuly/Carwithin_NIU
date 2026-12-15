@@ -373,7 +373,6 @@ internal object NiuBleFileTransfer {
         if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
             return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
         }
-        if (session.synchronizingBaudRate) return failure("正在同步蓝牙速率，请稍后重试")
         if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
         var success = false
         return try {
@@ -495,6 +494,14 @@ internal object NiuBleFileTransfer {
             height = settings.imageHeight,
             length = file.size,
         )
+        if (session is NiuBleMixedWriteSession && session.hasControlModule) {
+            val reason = session.awaitPhotoPreparation(isCancelled) { diagnostics?.record(it) }
+            if (reason != null) {
+                diagnostics?.record(reason)
+                return failure(reason)
+            }
+            if (isCancelled() || !valid()) return failure("图片准备已取消或会话失效")
+        }
         diagnostics?.record("首图控制 · 协议 $version · MTU $mtu · JPEG ${file.size} 字节 · $chunks 片 · 载荷上限 $budget 字节 · 每组 ${settings.ackGroupSize} 片")
         if (!session.send(
                 NiuBleFileEvent.TransferStart(

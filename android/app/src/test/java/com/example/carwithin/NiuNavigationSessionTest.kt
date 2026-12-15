@@ -165,6 +165,46 @@ class NiuNavigationSessionTest {
         }
     }
 
+    @Test fun automaticallyContinueAfterConfirmedPreparation() {
+        val link = Link(20).apply {
+            baud = NiuPhotoPreparation.REQUIRED
+            nav = NiuPhotoPreparation.REQUIRED
+        }
+        val result = NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session, isCancelled = {
+            if (link.steps == listOf("baud")) link.baud = NiuPhotoPreparation.READY
+            if (link.steps == listOf("baud", "nav")) link.nav = NiuPhotoPreparation.READY
+            false
+        })
+        assertTrue(result.success)
+        assertEquals(listOf("baud", "nav"), link.steps)
+        assertEquals(listOf(1, 2), link.order.take(2))
+    }
+
+    @Test fun lostPreparationOrCancellationStopsBeforeFirstControl() {
+        for (cancel in listOf(true, false)) {
+            val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED }
+            val result = NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session, isCancelled = {
+                if (link.steps.isNotEmpty()) link.baud = NiuPhotoPreparation.UNKNOWN
+                cancel && link.steps.isNotEmpty()
+            })
+            assertFalse(result.success)
+            assertTrue(link.order.isEmpty())
+        }
+    }
+
+    @Test fun validatedStatusIsBoundToCommandAndTarget() {
+        for (command in listOf(0xCD, 0x8D)) {
+            val prefix = byteArrayOf(0x5A, 0xA5.toByte(), 0, 6, command.toByte(), 0x12, 2, 6)
+            val frame = prefix + byteArrayOf(prefix.sum().toByte(), 0x96.toByte())
+            assertTrue(NiuBleImageFrame.controlFailure21(frame, 0x12, 2)?.contains("图片信息") == true)
+            assertNull(NiuBleImageFrame.reply(21, 0x12, frame, 2, null))
+            assertNull(NiuBleImageFrame.controlFailure21(frame, 0x25, 2))
+            assertNull(NiuBleImageFrame.controlFailure21(frame, 0x12, 1))
+            frame[7] = 0
+            assertNull(NiuBleImageFrame.controlFailure21(frame, 0x12, 2))
+        }
+    }
+
     @Test fun negativeControlOrBusinessFailureCannotReleaseData() {
         for (child in 0..2) {
             val link = Link(20).apply { rejection = child; status = if (child == 0) 1 else 0 }

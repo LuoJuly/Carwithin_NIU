@@ -20,10 +20,15 @@ class NiuBleJpegTest {
         assertEquals(300L, options.intervalMs(9))
         assertEquals(9216, options[NiuPhotoField.LIMIT])
         assertEquals(2035L, NiuPhotoOptions().intervalMs(11))
-        assertEquals(32, settings.firstQuality)
+        assertEquals(50, settings.firstQuality)
+        assertEquals(70, settings.subsequentQuality)
+        val play = NiuPhotoOptions(NiuPhotoModel.PLAY)
+        assertFalse(play.skipSame)
+        assertFalse(play.adaptive)
+        assertEquals(2033L, play.intervalMs(7))
         assertEquals(501, settings.payloadLimit)
         assertEquals(9216, NiuPhotoOptions(values = mapOf(NiuPhotoField.LIMIT to 9217))[NiuPhotoField.LIMIT])
-        assertEquals(listOf(450L, 550L, 650L), listOf(6, 7, 9).map(NiuPhotoOptions(NiuPhotoModel.PLAY)::intervalMs))
+        assertEquals(listOf(2033L, 2133L, 2233L), listOf(6, 7, 9).map(play.copy(adaptive = true)::intervalMs))
     }
 
     @Test fun baseline345x255WithYuv420IsTheOnlyFullyCompatibleProfile() {

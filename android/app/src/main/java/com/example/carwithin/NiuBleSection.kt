@@ -63,6 +63,7 @@ internal fun NiuBleSection(
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     photoOptions: NiuPhotoOptions? = null,
+    showConnection: Boolean = false,
     requestFrames: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -273,7 +274,7 @@ internal fun NiuBleSection(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (photoOptions != null) FilledTonalButton(
+        if (showConnection) FilledTonalButton(
             onClick = { open = true },
             modifier = Modifier.fillMaxWidth(),
         ) {

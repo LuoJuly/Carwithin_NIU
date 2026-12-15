@@ -111,6 +111,28 @@ internal class NiuBleMixedWriteSession(
     internal val hasControlModule get() = module != null
     internal val usesWindChannel get() = module is NiuWindPhotoChannel
     internal val synchronizingBaudRate get() = module?.synchronizingBaudRate == true
+
+    // Called only on the file worker. Never hold the BLE lock while invoking the adapter.
+    internal fun awaitPhotoPreparation(cancelled: () -> Boolean, report: (String) -> Unit): String? {
+        val codec = module ?: return null
+        val deadline = System.nanoTime() + minOf(writeCompletionTimeoutMillis, 4000L) * 1_000_000L
+        var last: String? = null
+        while (true) {
+            if (cancelled() || Thread.currentThread().isInterrupted) return "图片准备已取消"
+            if (!ready) return "车辆授权会话已变化"
+            if (last != null && System.nanoTime() >= deadline) return "$last 超时，未发送图片"
+            val reason = try {
+                startup.blocked(codec, request = true) ?: return if (ready) null else "车辆授权会话已变化"
+            } catch (_: RuntimeException) { return "导航准备失败，请重新连接" }
+            if (reason != last) report(reason)
+            last = reason
+            if (!startup.waiting) return reason
+            try { Thread.sleep(40) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return "图片准备已取消"
+            }
+        }
+    }
     private var photoReserved = false
     private var photoTimedOut = false
     private var photoStartedAt: Long? = null
@@ -553,6 +575,10 @@ internal class NiuBleMixedWriteSession(
                 val valid = try {
                     val codec = module ?: return false
                     if (boundVersion == 21) {
+                        NiuBleImageFrame.controlFailure21(payload, boundTarget, expected)?.let {
+                            failLocked(it)
+                            return false
+                        }
                         codec.accepts(boundVersion, boundTarget, expected, payload)
                     } else {
                         val command = payload.getOrNull(1)?.toInt()?.and(255) ?: return false
@@ -562,7 +588,7 @@ internal class NiuBleMixedWriteSession(
                         val status = if (command == 0x8D) codec.controlStatus(expected, body) else null
                         if (command == 0xCD || (status != null && status != 0)) {
                             val stage = if (expected == 1) "开始传输" else "图片信息"
-                            failLocked("$stage · 仪表返回异常" + (status?.let { "（状态 $it）" } ?: ""))
+                            failLocked("$stage · 仪表返回异常" + (status?.let { "（状态 $it）" } ?: "（CD 回执）"))
                             return false
                         }
                         true

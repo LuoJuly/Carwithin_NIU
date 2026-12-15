@@ -364,6 +364,22 @@ internal enum NiuBLEImageFrame {
         return frame
     }
 
+    // Only attribute an error to this transfer after the entire envelope matches.
+    static func controlFailure21(_ data: Data, target: Int, child: Int) -> String? {
+        let b = [UInt8](data)
+        guard (1...2).contains(child), (9...10).contains(b.count),
+              b[0] == 0x5A, b[1] == 0xA5, b[2] == 0, Int(b[3]) == b.count - 4,
+              Int(b[5]) == target, Int(b[6]) == child, b.last == tailByte,
+              checksum(b, count: b.count - 2) == b[b.count - 2] else { return nil }
+        let stage = child == 1 ? "开始传输" : "图片信息"
+        if b[4] == 0xCD {
+            let detail = b.count == 10 ? String(format: " 0x%02X", Int(b[7])) : ""
+            return stage + " · 仪表异常回执 CD" + detail
+        }
+        guard b[4] == replyCommand, b.count == 10, b[7] != 0 else { return nil }
+        return stage + " · 仪表返回异常（状态 " + String(b[7]) + "）"
+    }
+
     private static func reply21(target: UInt8,
                                 frame: Data,
                                 expectedSubtype: Int,
@@ -395,6 +411,7 @@ internal enum NiuBLEImageFrame {
 
         switch subtype {
         case 0x01, 0x02:
+            guard bytes.count == 9 || (bytes.count == 10 && bytes[7] == 0) else { return nil }
             return .accepted
         case 0x03:
             guard bytes.count == 27,
