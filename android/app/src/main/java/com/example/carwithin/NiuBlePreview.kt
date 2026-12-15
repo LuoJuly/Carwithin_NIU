@@ -701,43 +701,40 @@ internal fun NiuBleImagePreviewDialog(
                         transferStatus = "文件传输 · 仅本地回环：正在传输 ${jpeg.size} 字节…"
                         val transferVersion = effectiveVersion
                         scope.launch {
-                            val outcome = withContext(Dispatchers.Default) {
-                                val loopback = NiuBleLocalLoopbackSession(
-                                    mtu = settings.mtu,
-                                    protocolVersion = transferVersion,
-                                    dropOneChunk = true,
-                                )
-                                val result = NiuBleFileTransfer.transfer(
-                                    file = jpeg,
-                                    settings = settings,
-                                    session = loopback,
-                                    verifyReassembled = {
-                                        loopback.assembledBytes()?.contentEquals(jpeg) == true
-                                    },
-                                    isCancelled = { cancelRequested || !scope.isActive },
-                                )
-                                result to loopback.simulatedLosses
+                            val report = withContext(Dispatchers.Default) {
+                                val lines = mutableListOf<String>()
+                                for (losses in 0..2) {
+                                    val peer = NiuBleLocalLoopbackSession(
+                                        mtu = settings.mtu, protocolVersion = transferVersion,
+                                        dropOneChunk = losses == 1, dropTwoChunks = losses == 2,
+                                    )
+                                    val result = NiuBleFileTransfer.transfer(
+                                        file = jpeg, settings = settings, session = peer,
+                                        verifyReassembled = { peer.assembledBytes()?.contentEquals(jpeg) == true },
+                                        isCancelled = { cancelRequested || !scope.isActive },
+                                    )
+                                    val label = if (losses == 0) "无丢片" else "模拟丢 ${losses} 片"
+                                    val status = when {
+                                        result.skipped -> "跳过（${result.reason}）"
+                                        !result.success || !result.integrity -> "失败（${result.reason ?: "重组不一致"}）"
+                                        peer.simulatedLosses != losses -> "跳过（分片数不足）"
+                                        result.retransmits != losses -> "失败（重传次数异常）"
+                                        else -> "通过 · ${result.chunks} 片 · ACK ${result.ackGroups} 组 · 补 ${result.retransmits} 片"
+                                    }
+                                    lines += "$label · $status"
+                                    if (!result.success || cancelRequested) break
+                                }
+                                lines.joinToString("\n")
                             }
-                            val result = outcome.first
-                            val losses = outcome.second
-                            transferStatus = when {
-                                result.skipped -> "文件传输 · 仅本地回环：已跳过（${result.reason}）"
-                                result.success -> "文件传输 · 仅本地回环：成功\n" +
-                                    "JPEG ${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · " +
-                                    "重传 ${result.retransmits} 片 · 模拟丢失 $losses 片 · 完整性：一致"
-                                else -> "文件传输 · 仅本地回环：失败（${result.reason}）"
-                            }
-                            onLog(
-                                "蓝牙图片回环：${if (result.success) "成功" else if (result.skipped) "跳过" else "失败"} · " +
-                                    "${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK",
-                            )
+                            transferStatus = "单图离线测试 · JPEG ${jpeg.size} 字节 · 未发送到车辆\n$report"
+                            onLog("蓝牙单图离线测试 · ${jpeg.size} 字节 · " + report.replace("\n", " / "))
                             transferBusy = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !transferBusy && jpeg.isNotEmpty(),
                 ) {
-                    Text(if (transferBusy) "本地回环传输中…" else "本地文件传输测试")
+                    Text(if (transferBusy) "本地回环传输中…" else "单张图片测试（离线）")
                 }
                 OutlinedButton(
                     onClick = {
@@ -819,7 +816,7 @@ internal fun NiuBleImagePreviewDialog(
                     }) { Text("停止/取消传输") }
                 }
                 Text(
-                    transferStatus ?: "本地回环不连接车辆、不读写 BLE、不发送网络数据；会模拟丢失 1 片以验证选择性重传。",
+                    transferStatus ?: "本地回环不连接车辆、不读写 BLE、不发送网络数据；依次检查正常传输、丢 1 片和丢 2 片后的图片重组。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

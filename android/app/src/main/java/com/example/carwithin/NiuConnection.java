@@ -101,6 +101,17 @@ final class NiuConnection implements AutoCloseable {
         replyLogger = logger;
     }
 
+    // Delay even the TCP handshake until the encoder has produced a self-contained picture.
+    boolean startWithFirstFrame(byte[] frame) throws IOException {
+        checkHealth();
+        if (!Avc.hasNal(frame, 5) || !Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8)) return false;
+        start();
+        send(frame);
+        return true;
+    }
+
+    boolean navigationRequested() { return startSent; }
+
     void start() throws IOException {
         try {
             if (route == null) throw new IOException("小牛仪表路由不可用");
@@ -132,7 +143,8 @@ final class NiuConnection implements AutoCloseable {
                 startReader();
             }
         } catch (IOException | RuntimeException error) {
-            closeSocket();
+            if (startSent && !closed) stopAndClose();
+            else closeSocket();
             throw error;
         }
     }
@@ -162,7 +174,7 @@ final class NiuConnection implements AutoCloseable {
         } else {
             packets = NiuProtocol.videoPackets(framed, checksum);
         }
-        if (packets.isEmpty()) return;
+        if (packets.isEmpty()) throw new IOException("视频分片为空，未写入仪表");
         synchronized (writeLock) {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
@@ -233,6 +245,7 @@ final class NiuConnection implements AutoCloseable {
                 throw new IOException("小牛投屏启动被中断", interrupted);
             }
         }
+        if (failure != null) throw failure;
         throw new IOException("小牛投屏会话已停止");
     }
 
@@ -448,7 +461,7 @@ final class NiuConnection implements AutoCloseable {
 
     private void writeStop() throws IOException {
         synchronized (writeLock) {
-            if (out == null || socket.isClosed()) return;
+            if (!startSent || out == null || socket.isClosed()) return;
             out.write(NiuProtocol.stop());
         }
     }

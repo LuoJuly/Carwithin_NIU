@@ -491,7 +491,7 @@ internal fun NiuSettingsDialog(
                                 hotspotText = value.filter { it.isDigit() || it == '.' }.take(15)
                                 touched()
                             },
-                            label = { Text("手机热点中的仪表 IPv4（必填）") },
+                            label = { Text("手机热点中的仪表 IPv4（留空自动发现）") },
                             placeholder = { Text("例如 192.168.43.2") },
                             singleLine = true,
                             enabled = !locked,
@@ -520,7 +520,7 @@ internal fun NiuSettingsDialog(
                             configuredText = value.filter { it.isDigit() || it == '.' }.take(15)
                             touched()
                         },
-                        label = { Text("已连接网络中的仪表 IPv4（必填）") },
+                        label = { Text("已连接网络中的仪表 IPv4（留空自动发现）") },
                         placeholder = { Text("例如 192.168.1.23") },
                         singleLine = true,
                         enabled = !locked,
@@ -532,7 +532,7 @@ internal fun NiuSettingsDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text("三种手动目标分别保存，切换模式不会覆盖其他模式；目标需与本机对应接口同网段。拒绝 0.0.0.0、回环、组播、广播和本机地址。不做 DNS。",
+                Text("三种手动目标分别保存，切换模式不会覆盖其他模式；目标需与本机对应接口同网段。拒绝 0.0.0.0、回环、组播、广播和本机地址。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ||
@@ -549,18 +549,18 @@ internal fun NiuSettingsDialog(
                             !addressStatus.busy &&
                             draft.connectionMode == initial.connectionMode &&
                             draftManual.isEmpty(),
-                    ) { Text(if (addressStatus.busy) "正在读取…" else "从车辆读取地址") }
+                    ) { Text(if (addressStatus.busy) "正在查找…" else "查找仪表 IP") }
                     if (draft.connectionMode != initial.connectionMode) {
-                        Text("请先保存连接方式，再读取车辆地址。",
+                        Text("请先保存连接方式，再查找仪表 IP。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error)
                     } else if (draftManual.isNotEmpty()) {
-                        Text("手动 IPv4 优先；清除手动值并保存后才从车辆读取。",
+                        Text("手动 IPv4 优先；清除手动值并保存后可自动发现。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
-                        "读取的是车辆已解码的投影信息（TCP IPv4、热点状态、TCP 就绪）；需要项目注入已就绪的车辆蓝牙会话。" +
+                        "启动时优先从车辆会话读取地址。没有地址服务时尝试发现局域网中的仪表，需确认后使用。仪表须已入网且支持状态上报或服务广播。" +
                             "手动 IPv4 优先，读取到的地址只在本次运行使用、不写入偏好，也不会静默改用网关。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

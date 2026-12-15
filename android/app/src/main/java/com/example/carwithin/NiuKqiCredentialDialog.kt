@@ -1,6 +1,21 @@
 package com.example.carwithin
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,10 +58,13 @@ internal fun NiuKqiCredentialDialog(
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
+    var confirmRemove by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(NiuKqiCredentialVault.current()) }
+    val focus = LocalFocusManager.current
     var accountMode by remember { mutableStateOf(true) }
     var account by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var serial by remember { mutableStateOf("") }
     var region by remember { mutableStateOf(NiuKqiRegion.DOMESTIC) }
     var jsonText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -59,11 +77,17 @@ internal fun NiuKqiCredentialDialog(
     fun saveCredential(value: NiuKqiCredentials) {
         busy = true
         scope.launch {
-            val saved = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
+            val stored = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
             busy = false
-            if (saved) {
+            if (stored) {
                 onLoaded(value)
-                onDismiss()
+                if (!standalone) onDismiss() else {
+                    saved = value
+                    cloud = null
+                    choices = emptyList()
+                    message = "已更新本机车辆凭据"
+                    failed = false
+                }
             } else {
                 message = "保存失败，请检查车辆凭据或移除旧凭据后重试。"
                 failed = true
@@ -111,7 +135,9 @@ internal fun NiuKqiCredentialDialog(
         message = "正在读取车辆凭据…"
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                NiuKqiCloud.fetchBySerial(session, selected.sn)
+                NiuKqiCloud.fetchBySerial(session, selected.sn).map { credentials ->
+                    NiuKqiCloud.withFeatures(session, selected, credentials)
+                }
             }
             result.onSuccess {
                 saveCredential(it.copy(vehicleLabel = selected.selectionLabel))
@@ -124,6 +150,9 @@ internal fun NiuKqiCredentialDialog(
     }
 
     fun signIn() {
+        if (busy) return
+        focus.clearFocus()
+        showPassword = false
         if (account.isBlank() || password.isEmpty()) {
             message = "请输入账号和密码"
             failed = true
@@ -135,7 +164,6 @@ internal fun NiuKqiCredentialDialog(
         val user = account.trim()
         val secret = password
         password = ""
-        val sn = serial.trim()
         val selectedRegion = region
         scope.launch {
             var signedIn = false
@@ -144,14 +172,14 @@ internal fun NiuKqiCredentialDialog(
                     NiuKqiCloud.login(user, secret, selectedRegion).getOrThrow()
                 }
                 signedIn = true
-                val list = if (sn.isEmpty()) withContext(Dispatchers.IO) {
+                val list = withContext(Dispatchers.IO) {
                     NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
-                } else listOf(NiuKqiBoundVehicle(sn, "指定车辆", ""))
+                }
                 when (list.size) {
                     0 -> {
                         busy = false
                         failed = true
-                        message = "未找到绑定车辆，可填写车辆 SN 后重试。"
+                        message = "此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。"
                     }
                     1 -> selectVehicle(session, list.single())
                     else -> {
@@ -166,12 +194,34 @@ internal fun NiuKqiCredentialDialog(
             } catch (_: Exception) {
                 busy = false
                 failed = true
-                message = if (signedIn) "账户已登录，读取车辆列表失败。请重试或填写车辆 SN。"
+                message = if (signedIn) "账户已登录，但未能读取车辆列表。请检查网络后重试。"
                     else "登录失败，请检查账号、密码、区域和网络。"
             }
         }
     }
 
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("移除本机车辆凭据？") },
+            text = { Text("下次使用蓝牙需重新登录。小牛账号绑定和仪表预设会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    busy = true
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
+                        busy = false
+                        if (ok) onDismiss() else {
+                            failed = true
+                            message = "未完全移除，请重试。"
+                        }
+                    }
+                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } },
+        )
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "小牛账户登录（实验）" else "车辆凭据") },
@@ -182,11 +232,10 @@ internal fun NiuKqiCredentialDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    "仅在本机加密保存所选车辆的蓝牙凭据，不保存账号密码或登录令牌。单辆车自动选中，切车会替换旧凭据，不会修改仪表预设。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (choices.isNotEmpty()) {
+                    Text("按车型和 SN 尾号选择，仪表预设将保留。", style = MaterialTheme.typography.bodyMedium)
+                }
                 if (choices.isNotEmpty()) {
                     choices.forEach { vehicle ->
                         androidx.compose.material3.OutlinedButton(
@@ -211,17 +260,19 @@ internal fun NiuKqiCredentialDialog(
                         )
                     }
                     if (accountMode) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 enabled = !busy,
+                                modifier = Modifier.weight(1f),
                                 selected = region == NiuKqiRegion.DOMESTIC,
-                                onClick = { region = NiuKqiRegion.DOMESTIC },
+                                onClick = { region = NiuKqiRegion.DOMESTIC; message = null },
                                 label = { Text("国内") },
                             )
                             FilterChip(
                                 enabled = !busy,
+                                modifier = Modifier.weight(1f),
                                 selected = region == NiuKqiRegion.OVERSEAS,
-                                onClick = { region = NiuKqiRegion.OVERSEAS },
+                                onClick = { region = NiuKqiRegion.OVERSEAS; message = null },
                                 label = { Text("海外") },
                             )
                         }
@@ -229,6 +280,9 @@ internal fun NiuKqiCredentialDialog(
                             value = account,
                             onValueChange = { account = it },
                             label = { Text("小牛账号") },
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = { Icon(Icons.Outlined.AccountCircle, null) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true,
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
@@ -239,16 +293,16 @@ internal fun NiuKqiCredentialDialog(
                             label = { Text("密码") },
                             singleLine = true,
                             enabled = !busy,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = serial,
-                            onValueChange = { serial = it },
-                            label = { Text("车辆 SN（选填，留空读取车辆列表）") },
-                            singleLine = true,
-                            enabled = !busy,
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                            trailingIcon = {
+                                TextButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
+                                    Text(if (showPassword) "隐藏" else "显示")
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { signIn() }),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
@@ -261,19 +315,34 @@ internal fun NiuKqiCredentialDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (standalone) {
-                        Text(NiuKqiCredentialVault.describe(), style = MaterialTheme.typography.bodySmall)
-                        TextButton(enabled = !busy, onClick = {
-                            busy = true
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
-                                busy = false
-                                if (ok) onDismiss() else {
-                                    failed = true
-                                    message = "未完全移除，请重试。"
+                    Text("登录后自动读取绑定车辆，仅在本机加密保存所选车辆的蓝牙凭据和投屏能力。切换车辆会替换旧凭据。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (standalone) saved?.let { vehicle ->
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Outlined.CheckCircle, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text("本机已保存", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text(vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac(), style = MaterialTheme.typography.titleMedium)
+                                Text("账号车辆配置", style = MaterialTheme.typography.labelMedium)
+                                Text("仪表分辨率 · " + (vehicle.panelSize ?: "未知"), style = MaterialTheme.typography.bodyMedium)
+                                NiuKqiCloud.projectionLabels.forEach { (key, title) ->
+                                    val supported = vehicle.projectionFeatures[key]
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(title, style = MaterialTheme.typography.bodyMedium)
+                                        Text(when (supported) { true -> "支持"; false -> "不支持"; null -> "未知" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (supported == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Text("云端配置仅供参考。手机热点需单独验证，改装仪表以实测为准。",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = { confirmRemove = true }, enabled = !busy) {
+                                    Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)
                                 }
                             }
-                        }) { Text("移除本机车辆凭据") }
+                        }
                     }
                 }
                 message?.let {
@@ -296,7 +365,7 @@ internal fun NiuKqiCredentialDialog(
             ) { Text(if (busy) "获取中…" else if (accountMode) "登录并获取车辆" else "获取并保存") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(if (standalone && saved != null) "完成" else "取消") }
         },
     )
 }

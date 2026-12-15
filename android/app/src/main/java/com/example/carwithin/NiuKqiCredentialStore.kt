@@ -32,6 +32,16 @@ internal object NiuVehicleEnvelope {
             }
             stream.writeInt(value.protocolVersion)
             value.vehicleLabel?.let { stream.writeUTF(it) }
+            val flags = value.projectionFeatures.filterKeys { it in NiuKqiCloud.projectionLabels }
+            if (flags.isNotEmpty() || value.panelSize != null) {
+                if (value.vehicleLabel == null) stream.writeUTF("")
+                stream.writeByte(flags.size)
+                flags.forEach { (key, supported) ->
+                    stream.writeUTF(key)
+                    stream.writeBoolean(supported)
+                }
+                value.panelSize?.let { stream.writeUTF(it) }
+            }
         }
         val plain = buffer.toByteArray()
         try {
@@ -54,7 +64,17 @@ internal object NiuVehicleEnvelope {
                 fun optional() = if (stream.readBoolean()) stream.readUTF() else null
                 val value = NiuKqiCredentials(stream.readUTF(), stream.readUTF(), optional(),
                     optional(), optional(), stream.readInt(),
-                    if (stream.available() > 0) stream.readUTF() else null)
+                    if (stream.available() > 0) stream.readUTF().ifBlank { null } else null,
+                    if (stream.available() > 0) buildMap {
+                        val count = stream.readUnsignedByte()
+                        require(count in 0..NiuKqiCloud.projectionLabels.size && (count > 0 || stream.available() > 0))
+                        repeat(count) {
+                            val name = stream.readUTF()
+                            require(name in NiuKqiCloud.projectionLabels && name !in this)
+                            put(name, stream.readBoolean())
+                        }
+                    } else emptyMap(),
+                    if (stream.available() > 0) requireNotNull(NiuKqiCloud.screenSize(stream.readUTF())) else null)
                 require(stream.available() == 0 && value.validForStorage())
                 value
             }

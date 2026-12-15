@@ -183,6 +183,26 @@ class MainActivity : ComponentActivity() {
             projection = null
         }
     }
+    private val initialNetworkAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        wifiPermissionDenied = !hasWifiPermission()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            android.widget.Toast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestInitialNetworkAccess() {
+        val key = "niu.initialNetworkAccess.v1"
+        if (hostPreferences.getBoolean(key, false)) return
+        val missing = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing += Manifest.permission.ACCESS_COARSE_LOCATION
+            missing += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !hasWifiPermission()) missing += Manifest.permission.NEARBY_WIFI_DEVICES
+        hostPreferences.edit().putBoolean(key, true).apply()
+        if (missing.isNotEmpty()) initialNetworkAccess.launch(missing.toTypedArray())
+    }
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (hasWifiPermission()) {
             wifiPermissionDenied = false
@@ -298,6 +318,7 @@ class MainActivity : ComponentActivity() {
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
         CarLifeShortcut.publish(this)
+        if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) requestInitialNetworkAccess()
     }
 
     override fun onResume() {
@@ -376,6 +397,24 @@ class MainActivity : ComponentActivity() {
         var releaseError by remember { mutableStateOf<String?>(null) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+        if (service != null) {
+            val addresses by service.niuAddressChoices.collectAsState()
+            if (addresses.isNotEmpty()) {
+                AlertDialog(
+                    onDismissRequest = { service.chooseNiuDashboard(null) },
+                    title = { Text("确认仪表 IP") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text("仅选择你能确认的仪表。局域网服务名称不能证明设备身份。地址只用于本次连接。")
+                            addresses.forEach { ip ->
+                                TextButton(onClick = { service.chooseNiuDashboard(ip) }) { Text(ip) }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { service.chooseNiuDashboard(null) }) { Text("取消") } },
+                )
+            }
+        }
         val pageState = rememberSaveableStateHolder()
         LaunchedEffect(resumed, state.pictureReady, state.fullAmapPending) {
             if (resumed && state.pictureReady && state.fullAmapPending && service != null) {
@@ -1350,9 +1389,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val modeHint = when (niu?.connectionMode) {
                         NiuConnectionMode.PHONE_HOTSPOT ->
-                            "手机热点模式：先在官方 App 连接并配置仪表，再填写仪表在热点中的 IPv4；支持车辆配网的授权会话也可在此确认发送。"
+                            "先开手机热点并让仪表加入，仪表 IP 留空时尝试自动发现。也可填写仪表分到的 IPv4。"
                         NiuConnectionMode.CONFIGURED_NETWORK ->
-                            "已配置网络模式：填写仪表在当前 Wi-Fi/以太网中的 IPv4，只连接同网段网络。"
+                            "手机和仪表需接入同一局域网。仪表 IP 留空时尝试自动发现，也可手填同网段 IPv4。"
                         else ->
                             "仪表 Wi-Fi（原有）：可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接；留空目标时使用当前网关。"
                     }

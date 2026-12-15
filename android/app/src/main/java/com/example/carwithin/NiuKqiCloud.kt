@@ -31,7 +31,7 @@ internal data class NiuKqiCloudSession(
     val appId: String,
 )
 
-/** 账号绑定的一辆车，用于在未填 SN 时自动选择。 */
+/** 账号绑定的一辆车，用于登录后的车辆选择。 */
 internal data class NiuKqiBoundVehicle(
     val sn: String,
     val name: String,
@@ -92,6 +92,62 @@ internal object NiuKqiCloud {
         return Result.failure(lastError ?: NiuKqiCloudError("登录失败"))
     }
 
+    private val featureTypes = mapOf("16" to "cast_navigation", "17" to "wifi_navigation",
+        "18" to "bluetooth_pic_navigation", "52" to "sup_conf_network", "54" to "p2p_navigation")
+    val projectionLabels = linkedMapOf(
+        "cast_navigation" to "导航投屏",
+        "wifi_navigation" to "Wi-Fi 导航",
+        "bluetooth_pic_navigation" to "蓝牙图片导航",
+        "bluetooth_navigation" to "蓝牙导航提示",
+        "p2p_navigation" to "Wi-Fi 直连",
+        "sup_conf_network" to "车辆网络配置",
+    )
+
+    internal fun projectionFeatures(data: JSONObject): Map<String, Boolean> {
+        val flags = mutableMapOf<String, Boolean>()
+        val conflicts = mutableSetOf<String>()
+        fun ingest(row: JSONObject, id: String? = null) {
+            val names = listOfNotNull(
+                firstString(row, "featureName", "feature_name")?.takeIf { it in projectionLabels },
+                featureTypes[row.optString("featureType")], featureTypes[row.optString("feature_type")],
+                id?.let { featureTypes[it] }
+            ).distinct()
+            if (names.size != 1) { conflicts.addAll(names); return }
+            val supported = when ((row.opt("isSupport") ?: row.opt("is_support"))?.toString()?.lowercase()) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> return
+            }
+            val key = names.single()
+            if (flags.put(key, supported)?.let { it != supported } == true) conflicts += key
+        }
+        data.optJSONArray("features")?.let { rows ->
+            for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { ingest(it) }
+        }
+        data.optJSONObject("featureDic")?.let { dict ->
+            for (id in featureTypes.keys) dict.optJSONObject(id)?.let { ingest(it, id) }
+        }
+        return flags - conflicts
+    }
+
+    fun screenSize(raw: String?): String? {
+        val size = raw?.trim()?.lowercase()?.replace('×', 'x') ?: return null
+        if (!size.matches(Regex("[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"))) return null
+        return size.replace('x', '×')
+    }
+
+    /** Only persist recognized capabilities and the panel size, never the complete reply. */
+    fun withFeatures(session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle,
+                     credentials: NiuKqiCredentials): NiuKqiCredentials {
+        if (!vehicle.sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return credentials
+        return try {
+            val data = request("GET", session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
+                token = session.token, timeout = 4500)
+            credentials.copy(projectionFeatures = projectionFeatures(data),
+                panelSize = screenSize(firstString(data, "screen_resolution", "screenResolution")))
+        } catch (_: Exception) { credentials }
+    }
+
     fun fetchBySerial(session: NiuKqiCloudSession, sn: String): Result<NiuKqiCredentials> {
         if (sn.isBlank()) return Result.failure(NiuKqiCloudError("车辆 SN 为空"))
         return try {
@@ -124,9 +180,7 @@ internal object NiuKqiCloud {
         }
     }
 
-    /**
-     * 账号绑定的车辆列表。SN 留空时用这个列表自动解析要查询的车辆。
-     */
+    /** 获取当前账号绑定的所有车辆。 */
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {
             val response = request(
@@ -200,11 +254,14 @@ internal object NiuKqiCloud {
         token: String? = null,
         form: Map<String, String>? = null,
         keepEnvelope: Boolean = false,
+        timeout: Int = TIMEOUT_MILLIS,
     ): JSONObject {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = TIMEOUT_MILLIS
-            readTimeout = TIMEOUT_MILLIS
+            connectTimeout = timeout
+            readTimeout = timeout
+            instanceFollowRedirects = false
+            useCaches = false
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("X-No-Encrypt", "1")
             setRequestProperty("Accept", "application/json")

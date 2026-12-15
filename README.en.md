@@ -64,7 +64,7 @@ For local CarPlay on a protected network, enter the password once even when alre
 
 To request a network when projection starts, select **启动时加入 Wi-Fi** in NIU output settings. iOS uses a saved Wi-Fi preset and requires Hotspot Configuration and Access Wi-Fi Information in the signing profile. Android 10 or later can request an open or WPA2 network by name. The system may ask for confirmation. The original manual flow remains the default.
 
-For a phone hotspot or a shared network, connect the dashboard first. A manual IPv4 address takes priority. If left blank, the app checks the current authorized session for a temporary dashboard address. Enter it manually if the service is unavailable. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
+For a phone hotspot or a shared network, connect the dashboard first. A manual IPv4 address takes priority. If the field is blank, the app asks the authorized vehicle session first. With no address provider, it tries local discovery. Confirm the candidate IP for this session only. If none appears, enter the address manually. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
 
 ## NIU video settings
 

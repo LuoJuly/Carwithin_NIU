@@ -651,6 +651,7 @@ internal class NiuBleLocalLoopbackSession(
     override val connectionId: Long = 1L,
     private val dropOneChunk: Boolean = false,
     private val mixedLegacy: Boolean = false,
+    private val dropTwoChunks: Boolean = false,
 ) : NiuBleFileSession {
     override var ready: Boolean = true
         private set
@@ -662,7 +663,7 @@ internal class NiuBleLocalLoopbackSession(
     private var metadata: ByteArray? = null
     private var fileInfo: ByteArray? = null
     private var pendingAck: NiuBleFileAck? = null
-    private var dropPending = dropOneChunk
+    private val dropped = mutableSetOf<Int>()
     private val chunks = linkedMapOf<Int, ByteArray>()
 
     /** Ordered write modes and payload sizes requested by the sender, for offline tests. */
@@ -698,14 +699,16 @@ internal class NiuBleLocalLoopbackSession(
                 payloadBudget = event.payloadBudget
                 groupSize = event.groupSize
                 chunks.clear()
+                dropped.clear()
+                simulatedLosses = 0
                 pendingAck = null
                 lastAckError = null
             }
             is NiuBleFileEvent.DataChunk -> {
                 writeModes += event.writeMode
                 writePayloadSizes += event.payload.size
-                if (dropPending) {
-                    dropPending = false
+                val simulated = if (dropTwoChunks) 2 else if (dropOneChunk) 1 else 0
+                if (event.index in 0 until simulated && dropped.add(event.index)) {
                     simulatedLosses++
                 } else if (event.index in 0 until chunkCount &&
                     event.payload.isNotEmpty() &&

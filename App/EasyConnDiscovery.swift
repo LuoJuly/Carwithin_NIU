@@ -156,3 +156,71 @@ struct EasyConnInstrumentQR {
         return fields
     }
 }
+
+// Local DNS-SD hints only. The service must resolve on the current link and be confirmed.
+final class NiuDashboardDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    private var browsers: [NetServiceBrowser] = []
+    private var services: [NetService] = []
+    private var addresses: [ObjectIdentifier: Set<String>] = [:]
+    private var finish: ((Set<String>) -> Void)?
+    private var timeout: DispatchWorkItem?
+
+    func start(_ completed: @escaping (Set<String>) -> Void) {
+        finish = completed
+        for type in ["_niu._tcp.", "_niu-link._tcp.", "_niu-go._tcp."] {
+            let browser = NetServiceBrowser()
+            browsers.append(browser)
+            browser.delegate = self
+            browser.searchForServices(ofType: type, inDomain: "local.")
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let done = self.finish else { return }
+            let found = Set(self.addresses.values.flatMap { $0 })
+            self.stop()
+            done(found)
+        }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: work)
+    }
+
+    func stop() {
+        timeout?.cancel()
+        timeout = nil
+        finish = nil
+        browsers.forEach { $0.delegate = nil; $0.stop() }
+        services.forEach { $0.delegate = nil; $0.stop() }
+        browsers.removeAll()
+        services.removeAll()
+        addresses.removeAll()
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        guard finish != nil, services.count < 24 else { return }
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 3)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        services.removeAll { item in
+            guard item.name == service.name, item.type == service.type, item.domain == service.domain else { return false }
+            item.delegate = nil
+            item.stop()
+            addresses.removeValue(forKey: ObjectIdentifier(item))
+            return true
+        }
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard sender.port == 11119, services.contains(where: { $0 === sender }) else { return }
+        for data in sender.addresses ?? [] where data.count >= MemoryLayout<sockaddr_in>.size {
+            var address = sockaddr_in()
+            _ = withUnsafeMutableBytes(of: &address) { data.copyBytes(to: $0) }
+            guard address.sin_family == sa_family_t(AF_INET) else { continue }
+            var bytes = address.sin_addr
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &bytes, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            addresses[ObjectIdentifier(sender), default: []].insert(String(cString: text))
+        }
+    }
+}

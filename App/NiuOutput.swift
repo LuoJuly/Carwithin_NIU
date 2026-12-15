@@ -258,11 +258,18 @@ final class NiuOutput: @unchecked Sendable {
                         if active { Thread.sleep(forTimeInterval: 2) }
                         continue
                     }
+                    // Never switch the dashboard to an empty source. Keep the exact
+                    // prepared IDR through the optional START acknowledgement.
+                    guard let first = prepareFirstPicture(), active else { return }
+                    guard case .address(let verified) = resolveLocalAddress(), verified == local else { continue }
                     let began = ProcessInfo.processInfo.systemUptime
+                    let previousFrames = framesSent
+                    var navigationRequested = false
                     do {
                         let socket = try TailingSocket.create()
                         try socket.connect(localIP: local, remoteIP: targetAddress,
                                            port: NiuProtocol.port, timeout: 4)
+                        guard active else { socket.close(); return }
                         if settings.strictStart {
                             // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
                             try socket.write(NiuProtocol.start)
@@ -270,31 +277,31 @@ final class NiuOutput: @unchecked Sendable {
                             // 旧握手保持原样：05/09 → 350 ms → 05/07。
                             try socket.write(NiuProtocol.handshake)
                             Thread.sleep(forTimeInterval: 0.35)
+                            guard active else { socket.close(); return }
                             try socket.write(NiuProtocol.start)
                         }
+                        navigationRequested = true
                         let generation = install(socket)
                         guard active else {
-                            discardSocket()
+                            finishNavigation()
                             break
                         }
                         lastProblem = nil
                         lock.withLock { refreshing = false }
                         onLog("小牛投屏：已连接 \(local) → \(targetAddress):\(NiuProtocol.port)")
-                        // 新连接的第一帧必须是 IDR，仪表才能独立开始解码。
-                        queue.sync { [self] in
-                            encoder?.invalidate()
-                            encoder = nil
-                            lastKeyframe = -.infinity
-                            lastSentHash = nil
-                            lastSentAt = -.infinity
-                            lastSentWasKeyframe = false
-                        }
                         startReader(socket, generation: generation)
-                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "仪表已连接，等待 CarPlay 画面…")
-                        try pump(socket, generation: generation)
+                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "仪表已连接，正在发送首帧…")
+                        try pump(socket, generation: generation, first: first)
                         break
                     } catch {
                         let isRefreshing = lock.withLock { refreshing }
+                        if active, !isRefreshing, navigationRequested, framesSent == previousFrames {
+                            finishNavigation()
+                            let reason = "导航启动或首帧写入失败，已停止自动重试：" + error.localizedDescription
+                            report(reason)
+                            onLog(reason)
+                            return
+                        }
                         if active, !isRefreshing {
                             let message = error.localizedDescription
                             if lastProblem != message {
@@ -305,8 +312,13 @@ final class NiuOutput: @unchecked Sendable {
                         }
                     }
                     discardSocket()
-                    if ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
+                    if framesSent > previousFrames && ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
                     if active {
+                        guard retry < 5 else {
+                            report("小牛仪表重连 5 次未恢复，请检查网络并重新启动投屏。")
+                            onLog("小牛投屏：已停止自动重连")
+                            return
+                        }
                         let delay = NiuMapCadence.retryDelay(attempt: retry)
                         retry = min(5, retry + 1)
                         onLog("小牛 TCP 已断开，\(delay) 秒后重新检查网络并连接")
@@ -515,7 +527,44 @@ final class NiuOutput: @unchecked Sendable {
             return allowed
         }
 
-        private func pump(_ socket: TailingSocket, generation: Int) throws {
+        private func finishNavigation() {
+            guard let current = takeSocket() else { return }
+            try? current.write(NiuProtocol.end, timeout: 0.5)
+            current.close()
+        }
+
+        private func prepareFirstPicture() -> H264EncodedFrame? {
+            report("正在准备小牛投屏首帧，尚未启动仪表投屏…")
+            queue.sync { [self] in
+                encoder?.invalidate()
+                encoder = nil
+                lastKeyframe = -.infinity
+                lastSentHash = nil
+                lastSentAt = -.infinity
+                lastSentWasKeyframe = false
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 15
+            while active && ProcessInfo.processInfo.systemUptime < deadline {
+                let first: H264EncodedFrame? = queue.sync { [self] in
+                    guard active, !waitingForIDR, latest != nil,
+                          let frame = encode(at: ProcessInfo.processInfo.systemUptime),
+                          frame.isKeyframe, H264AnnexB.containsNAL(type: 5, in: frame.data) else { return nil }
+                    return frame
+                }
+                if let first { return first }
+                requestKeyframeThrottled()
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+            if active {
+                let reason = "15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源并重新启动。"
+                report(reason)
+                onLog(reason)
+            }
+            return nil
+        }
+
+        private func pump(_ socket: TailingSocket, generation: Int, first: H264EncodedFrame) throws {
+            var pending: H264EncodedFrame? = first
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
             while active {
@@ -566,7 +615,7 @@ final class NiuOutput: @unchecked Sendable {
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
                 let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
                     autoreleasepool {
-                        let frame = encode(at: now)
+                        let frame = pending ?? encode(at: now)
                         return (frame, scheduledFrameRate(at: now))
                     }
                 }
@@ -589,6 +638,7 @@ final class NiuOutput: @unchecked Sendable {
                     case .countdown:
                         packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
                     }
+                    if pending != nil && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
                     if !packets.isEmpty {
                         if settings.fragmentedWrite {
                             // 逐片 write 并留 1 ms：部分仪表固件对整帧大突发会丢尾部，
@@ -605,6 +655,10 @@ final class NiuOutput: @unchecked Sendable {
                             for packet in packets { buffer.append(packet) }
                             try socket.write(buffer, timeout: 2)
                             bytesSent += buffer.count
+                        }
+                        if pending != nil {
+                            pending = nil
+                            onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节，等待仪表显示")
                         }
                         framesSent += 1
                         maxFrameBytes = max(maxFrameBytes, frame.data.count)
@@ -1009,7 +1063,12 @@ final class NiuOutput: @unchecked Sendable {
                 waitingForIDR = true
                 lock.withLock { decoded = nil; decodeError = nil }
             }
-            if let current = takeSocket() { current.close() }
+            if let current = takeSocket() {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    try? current.write(NiuProtocol.end, timeout: 0.5)
+                    current.close()
+                }
+            }
             onLog("小牛投屏：重连仪表（深度刷新）")
         }
 
@@ -1027,10 +1086,7 @@ final class NiuOutput: @unchecked Sendable {
                 acceptingFrames = false
                 startGate.cancel()
             }
-            if let current = takeSocket() {
-                try? current.write(NiuProtocol.end, timeout: 0.5)
-                current.close()
-            }
+            finishNavigation()
             decoder?.invalidate()
             decoder = nil
             encoder?.invalidate()

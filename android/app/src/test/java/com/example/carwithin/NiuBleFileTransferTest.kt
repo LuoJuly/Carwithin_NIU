@@ -45,6 +45,19 @@ class NiuBleFileTransferTest {
         assertEquals(12, loopback.transferMetadata!!.size)
     }
 
+    @Test fun staticImageTwoLostChunksRecoverExactly() {
+        for (size in listOf(500, 9216)) {
+            val file = ByteArray(size) { it.toByte() }
+            val peer = NiuBleLocalLoopbackSession(100, 21, dropTwoChunks = true)
+            val result = NiuBleFileTransfer.transfer(file, settings(), peer) {
+                peer.assembledBytes()?.contentEquals(file) == true
+            }
+            assertTrue(result.reason ?: "integrity", result.success && result.integrity)
+            assertEquals(2, peer.simulatedLosses)
+            assertEquals(2, result.retransmits)
+        }
+    }
+
     @Test fun deliberateMissingFragmentIsRetransmittedAndVerified() {
         val file = ByteArray(500) { it.toByte() }
         val loopback = NiuBleLocalLoopbackSession(

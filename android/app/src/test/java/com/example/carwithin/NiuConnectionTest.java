@@ -65,10 +65,32 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void noStartUntilParameterSetsAndIdrThenFirstFrameAndStop() throws Exception {
+        byte[] picture = new byte[]{0,0,0,1,0x67,1,0,0,0,1,0x68,2,0,0,0,1,0x65,3};
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            for (byte[] packet : NiuProtocol.videoPackets(picture, true)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2_000)) {
+                assertFalse(connection.startWithFirstFrame(new byte[]{0,0,1,0x41,1}));
+                assertFalse(connection.startWithFirstFrame(new byte[]{0,0,1,0x65,1}));
+                assertFalse(connection.navigationRequested());
+                assertTrue(connection.startWithFirstFrame(picture));
+                assertTrue(connection.navigationRequested());
+            }
+        });
+    }
+
     @Test public void strictStartTimesOutWithoutAck() throws Exception {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);
-            sleep(1_000);
+            socket.setSoTimeout(2000);
+            assertFrame(in, NiuProtocol.stop());
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(
                 route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT, port, 200)) {

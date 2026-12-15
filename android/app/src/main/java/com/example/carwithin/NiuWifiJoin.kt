@@ -27,9 +27,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal const val NIU_SSID_EXAMPLE = "NIU Link+ XXXXXX"
+
+internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean): String =
+    existing ?: if (!hidden && id.endsWith("." + NiuConnectionMode.DASHBOARD_WIFI.name)) NIU_SSID_EXAMPLE else ""
+
 /** Never include passwords in data-class descriptions or the projection settings JSON. */
 internal class NiuJoinProfile(val name: String, val password: String) {
-    fun valid() = name.isNotBlank() && !name.contains('\u0000') && name.toByteArray().size in 1..32 &&
+    fun valid() = name != NIU_SSID_EXAMPLE && name.isNotBlank() && !name.contains('\u0000') && name.toByteArray().size in 1..32 &&
         (password.isEmpty() || (password.length in 8..63 && password.all { it.code in 32..126 }))
 }
 
@@ -39,6 +44,9 @@ internal fun niuJoinKey(model: InstrumentModel, mode: NiuConnectionMode): String
     else null
 
 internal class NiuJoinStore(private val prefs: SharedPreferences) {
+    fun exampleHidden(id: String) = prefs.getBoolean("$id.hideExample", false)
+    fun hideExample(id: String) { prefs.edit().putBoolean("$id.hideExample", true).apply() }
+
     private fun key(create: Boolean): SecretKey {
         val alias = "niu-wifi-join-v1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -135,7 +143,8 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
 @Composable
 internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: () -> Unit) {
     val previous = remember(id) { runCatching { service.niuJoinStore.read(id) } }
-    var name by remember(id) { mutableStateOf(previous.getOrNull()?.name.orEmpty()) }
+    var name by remember(id) { mutableStateOf(niuSuggestedSsid(id, previous.getOrNull()?.name,
+        previous.isFailure || service.niuJoinStore.exampleHidden(id))) }
     var password by remember(id) { mutableStateOf("") }
     var open by remember(id) { mutableStateOf(previous.getOrNull()?.password?.isEmpty() == true) }
     var issue by remember(id) { mutableStateOf(if (previous.isFailure) "请重新配置或移除无法读取的预设" else "") }
@@ -160,12 +169,18 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
         Column {
             Text("仅用于当前小牛车型和连接方式。系统可能要求确认。密码由 Android 密钥库保护，不会写入车辆。")
             TextButton(onClick = { scan = true }) { Text("从 Wi-Fi 二维码填入") }
-            OutlinedTextField(name, { name = it }, label = { Text("准确的 Wi-Fi 名称") }, singleLine = true)
+            OutlinedTextField(name, {
+                if (it.isEmpty()) service.niuJoinStore.hideExample(id)
+                name = it
+                issue = ""
+            }, label = { Text("准确的 Wi-Fi 名称") }, singleLine = true)
+            if (name == NIU_SSID_EXAMPLE) Text("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。")
             if (!open) OutlinedTextField(password, { password = it }, label = { Text("WPA2 密码") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation())
             TextButton(onClick = { open = !open }) { Text(if (open) "✓ 开放网络" else "使用开放网络") }
             if (issue.isNotEmpty()) Text(issue, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = {
+                service.niuJoinStore.hideExample(id)
                 service.niuJoinStore.save(id, null)
                 dismiss()
             }) { Text("移除预设，仅使用当前网络") }
@@ -173,7 +188,9 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
     }, confirmButton = {
         TextButton(onClick = {
             val profile = NiuJoinProfile(name, if (open) "" else password)
-            if (!profile.valid() || (!open && password.isEmpty())) {
+            if (name == NIU_SSID_EXAMPLE) {
+                issue = "请填写实际 Wi-Fi 名称"
+            } else if (!profile.valid() || (!open && password.isEmpty())) {
                 issue = "名称限 1–32 字节，WPA2 密码限 8–63 个可打印 ASCII 字符"
             } else if (runCatching { service.niuJoinStore.save(id, profile) }.isFailure) {
                 issue = "无法加密保存，请使用系统 Wi-Fi 设置"
@@ -265,7 +282,7 @@ internal fun NiuNetworkSetupDialog(
     val attempt = remember(model, mode) { service.newNiuNetworkSetup(model, mode) }
     if (attempt == null) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
-            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。手机热点或局域网请先在车辆端配网，再填写仪表 IP。未发送网络信息。") },
+            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。手机热点或局域网请先在车辆端配网，再查找或手填仪表 IP。未发送网络信息。") },
             confirmButton = { TextButton(onClick = dismiss) { Text("知道了") } })
         return
     }

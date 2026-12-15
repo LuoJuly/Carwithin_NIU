@@ -123,6 +123,7 @@ internal class NiuKqiAuthorizedSdkSession(
 
     override fun capabilities(): NiuAuthorizedSdkCapabilities {
         if (!isAuthorized()) return NiuAuthorizedSdkCapabilities()
+        NiuAuthorizedAddressFeed.bind(this)
         return runCatching { capabilityProvider.capabilitiesFor(context) }
             .getOrDefault(NiuAuthorizedSdkCapabilities())
     }
@@ -223,6 +224,7 @@ internal class NiuKqiAuthorizedSdkSession(
             activeToken = 0L
             activeRequest = null
         }
+        NiuAuthorizedAddressFeed.clear(this)
     }
 
     private fun sameAttempt(

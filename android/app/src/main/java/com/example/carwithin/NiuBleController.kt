@@ -976,8 +976,11 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     null -> Unit
                 }
             }
-            val session = navigationSession ?: return@post
             if (!notifyTracker.state.listening) return@post
+            if (auth == null && value.size >= 2 && value[0] == 0x4e.toByte() && value[1] == 0x57.toByte()) {
+                liveConnectionContext()?.let { NiuAuthorizedAddressFeed.observe(it, value) }
+            }
+            val session = navigationSession ?: return@post
             if (!txGate.isBound) return@post
             if (!session.isBoundTo(connectionToken)) return@post
             // Ephemeral copy for the bound generation only; nothing is stored or logged.

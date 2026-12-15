@@ -9,6 +9,42 @@ class NiuVehicleEnvelopeTest {
         null, "试验车辆", 20)
     private fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
+    @Test fun projectionFeaturesAreExplicitOptionalAndBoundToSavedVehicle() {
+        val response = org.json.JSONObject("""{"features":[
+            {"featureName":"wifi_navigation","isSupport":true},
+            {"feature_name":"bluetooth_pic_navigation","is_support":0},
+            {"featureName":"sup_conf_network","isSupport":1},
+            {"featureName":"p2p_navigation","isSupport":true},
+            {"featureName":"p2p_navigation","isSupport":false},
+            {"featureName":"bluetooth_navigation","isSupport":"maybe"},
+            {"featureName":"unrelated","isSupport":true}
+        ]}""")
+        val flags = NiuKqiCloud.projectionFeatures(response)
+        assertEquals(mapOf("wifi_navigation" to true, "bluetooth_pic_navigation" to false,
+            "sup_conf_network" to true), flags)
+        val k = key()
+        for (entry in listOf(value, value.copy(vehicleLabel = "Test"), value.copy(vehicleLabel = "Test", projectionFeatures = flags))) {
+            assertEquals(entry, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(entry, k), k))
+        }
+        assertTrue(NiuKqiCloud.projectionFeatures(org.json.JSONObject()).isEmpty())
+    }
+
+    @Test fun numericFeaturesAndPanelSize() {
+        val info = org.json.JSONObject("""{"features":[{"featureType":16,"isSupport":true},
+            {"feature_type":"17","is_support":1},{"featureType":52,"isSupport":false}],
+            "featureDic":{"17":{"isSupport":0},"18":{"isSupport":1},"54":{"isSupport":true}}}""")
+        val flags = NiuKqiCloud.projectionFeatures(info)
+        assertEquals(mapOf("cast_navigation" to true, "bluetooth_pic_navigation" to true,
+            "sup_conf_network" to false, "p2p_navigation" to true), flags)
+        assertEquals("800×480", NiuKqiCloud.screenSize("800x480"))
+        assertNull(NiuKqiCloud.screenSize("invalid"))
+        val k = key()
+        for (entry in listOf(value.copy(panelSize = "800×480"),
+            value.copy(panelSize = "480×272", projectionFeatures = flags))) {
+            assertEquals(entry, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(entry, k), k))
+        }
+    }
+
     @Test fun domesticVehiclesUseSerialAndModelFromItems() {
         val cars = NiuKqiCloud.parseBoundVehicles(org.json.JSONObject("""{"data":{"items":[
             {"sn_id":" TEST0001 ","scooter_name":"A","sku_name":"NX","product_type":"B"},

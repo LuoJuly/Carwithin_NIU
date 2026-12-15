@@ -131,7 +131,7 @@ internal class NiuProjectionSessionCoordinator(
             state = NiuProjectionSessionState.BUSY
             return null
         }
-        val decoded = when (val result = niuDecodeProjectionStatus(reply.data)) {
+        val decoded = when (val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data)) {
             is NiuProjectionStatusDecode.Decoded -> result.snapshot
             is NiuProjectionStatusDecode.Invalid -> {
                 state = NiuProjectionSessionState.DISCONNECTED

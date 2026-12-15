@@ -2371,7 +2371,8 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
     }
 
     private var confirmedThrough: Int?
-    private var dropped = false
+    var dropSecondChunk = false
+    private var dropped = Set<UInt16>()
     private var acknowledgementPackets: [PendingAcknowledgement] = []
 
     private(set) var ackGroupCount = 0
@@ -2431,7 +2432,7 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
             chunks.removeAll()
             seenIndices.removeAll()
             confirmedThrough = nil
-            dropped = false
+            dropped.removeAll()
             acknowledgementPackets.removeAll()
             ackGroupCount = 0
             retransmissionCount = 0
@@ -2475,9 +2476,9 @@ final class NiuBLEProjectionLoopbackPeer: NiuBLEProjectionTransport {
             } else {
                 seenIndices.insert(index)
             }
-            if simulateDropAt == index, !dropped {
-                dropped = true
-                simulatedDropIndex = index
+            if (simulateDropAt == index || (dropSecondChunk && index == 1)),
+               dropped.insert(index).inserted {
+                if simulatedDropIndex == nil { simulatedDropIndex = index }
                 return
             }
             chunks[index] = payload
@@ -2551,11 +2552,13 @@ public enum NiuBLEProjectionLoopback {
                            payloadLimit: Int?,
                            chunkGroupSize: Int,
                            busyTimeout: TimeInterval,
-                           simulateDropAt: UInt16? = nil) -> NiuBLEProjectionLoopbackResult {
+                           simulateDropAt: UInt16? = nil,
+                           dropSecondChunk: Bool = false) -> NiuBLEProjectionLoopbackResult {
         let peer = NiuBLEProjectionLoopbackPeer(mtu: mtu,
                                                 protocolVersion: protocolVersion,
                                                 expectedData: fileData,
                                                 simulateDropAt: simulateDropAt)
+        peer.dropSecondChunk = dropSecondChunk
         let configuration = NiuBLEProjectionConfiguration(
             minimumFileBytes: minimumFileBytes,
             maximumFileBytes: maximumFileBytes,
@@ -7397,6 +7400,8 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     let bleName: String?
     let protocolVersion: Int
     var vehicleLabel: String? = nil
+    var projectionFeatures: [String: Bool]? = nil
+    var panelSize: String? = nil
 
     var normalizedMac: String {
         bleMac.replacingOccurrences(of: ":", with: "")
@@ -7779,6 +7784,15 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
 /// Read-only cloud calls needed to obtain the caller's own vehicle credentials.
 /// The plaintext password is hashed with MD5 once and never stored.
 enum NiuKqiCloud {
+    private final class DirectRequest: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     private static let appIds = ["niu_8xt1afu6", "niu_ktdrr960"]
     private static let userAgent =
         "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
@@ -7820,6 +7834,66 @@ enum NiuKqiCloud {
         throw lastError ?? NiuKqiError.message("登录失败")
     }
 
+    static let projectionLabels = [
+        ("cast_navigation", "导航投屏"),
+        ("wifi_navigation", "Wi-Fi 导航"),
+        ("bluetooth_pic_navigation", "蓝牙图片导航"),
+        ("bluetooth_navigation", "蓝牙导航提示"),
+        ("p2p_navigation", "Wi-Fi 直连"),
+        ("sup_conf_network", "车辆网络配置")
+    ]
+
+    static func projectionFeatures(_ data: [String: Any]) -> [String: Bool] {
+        let types = ["16": "cast_navigation", "17": "wifi_navigation", "18": "bluetooth_pic_navigation",
+                     "52": "sup_conf_network", "54": "p2p_navigation"]
+        var flags = [String: Bool]()
+        var conflicts = Set<String>()
+        func ingest(_ row: [String: Any], id: String? = nil) {
+            var names = Set<String>()
+            if let key = firstString(in: row, keys: ["featureName", "feature_name"]),
+               projectionLabels.contains(where: { $0.0 == key }) { names.insert(key) }
+            if let id, let key = types[id] { names.insert(key) }
+            for field in ["featureType", "feature_type"] {
+                if let raw = row[field], let key = types[String(describing: raw)] { names.insert(key) }
+            }
+            guard names.count == 1, let key = names.first else { conflicts.formUnion(names); return }
+            guard let value = row["isSupport"] ?? row["is_support"] else { return }
+            let supported: Bool
+            switch String(describing: value).lowercased() {
+            case "1", "true": supported = true
+            case "0", "false": supported = false
+            default: return
+            }
+            if let previous = flags.updateValue(supported, forKey: key), previous != supported {
+                conflicts.insert(key)
+            }
+        }
+        for case let row as [String: Any] in (data["features"] as? [Any] ?? []) { ingest(row) }
+        if let dict = data["featureDic"] as? [String: Any] {
+            for id in types.keys {
+                if let row = dict[id] as? [String: Any] { ingest(row, id: id) }
+            }
+        }
+        for key in conflicts { flags.removeValue(forKey: key) }
+        return flags
+    }
+
+    static func screenSize(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                .replacingOccurrences(of: "×", with: "x"),
+              value.range(of: "^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$", options: .regularExpression) != nil else { return nil }
+        return value.replacingOccurrences(of: "x", with: "×")
+    }
+
+    static func fetchFeatures(_ session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle) async
+        -> (flags: [String: Bool], panel: String?) {
+        guard vehicle.sn.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
+              let data = try? await request(method: "GET",
+                 url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
+                 token: session.token, timeout: 4.5) else { return ([:], nil) }
+        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])))
+    }
+
     static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
         guard !sn.isEmpty else { throw NiuKqiError.message("车辆 SN 为空") }
         let data = try await request(
@@ -7840,7 +7914,7 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: mac)
     }
 
-    /// Return all bound vehicles for selection when no SN was supplied.
+    /// Return all vehicles bound to the signed-in account.
     static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
         let response = try await request(
             method: "GET",
@@ -7906,13 +7980,14 @@ enum NiuKqiCloud {
                                 url: String,
                                 token: String? = nil,
                                 form: [String: String]? = nil,
-                                keepEnvelope: Bool = false) async throws -> [String: Any] {
+                                keepEnvelope: Bool = false,
+                                timeout: TimeInterval = 15) async throws -> [String: Any] {
         guard let target = URL(string: url) else {
             throw NiuKqiError.message("无效的云端地址")
         }
         var request = URLRequest(url: target)
         request.httpMethod = method
-        request.timeoutInterval = 15
+        request.timeoutInterval = timeout
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("1", forHTTPHeaderField: "X-No-Encrypt")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -7924,9 +7999,19 @@ enum NiuKqiCloud {
                 .joined(separator: "&")
                 .data(using: .utf8)
         }
-        let (body, response) = try await URLSession.shared.data(for: request)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: configuration, delegate: DirectRequest(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NiuKqiError.message("云端未返回 HTTP 响应")
+        }
+        guard !(300...399).contains(http.statusCode) else {
+            throw NiuKqiError.message("云端地址发生跳转，请检查区域或网络。")
         }
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             throw NiuKqiError.message("服务器返回了非 JSON 内容（HTTP \(http.statusCode)）")
@@ -8011,6 +8096,16 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let saved = read().0, saved.permits(id) else { return nil }
         return saved.credential
+    }
+
+    func selectedPanelSize() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return read().0?.credential.panelSize
+    }
+
+    func selectedFeatures() -> [String: Bool] {
+        lock.lock(); defer { lock.unlock() }
+        return read().0?.credential.projectionFeatures ?? [:]
     }
 
     func selectedVehicle() -> String? {

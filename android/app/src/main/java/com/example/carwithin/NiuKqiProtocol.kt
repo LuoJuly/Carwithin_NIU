@@ -24,6 +24,8 @@ internal data class NiuKqiCredentials(
     val bleName: String? = null,
     val protocolVersion: Int = 20,
     val vehicleLabel: String? = null,
+    val projectionFeatures: Map<String, Boolean> = emptyMap(),
+    val panelSize: String? = null,
 ) {
     val normalizedMac: String
         get() = bleMac.replace(":", "").replace("-", "").lowercase()

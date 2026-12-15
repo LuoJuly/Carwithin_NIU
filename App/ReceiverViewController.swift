@@ -82,6 +82,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let networkSummary = UILabel()
     private let locationManager = CLLocationManager()
     private var awaitingNetworkPermission = false
+    private let niuExampleSSID = NiuNetworkProfile.exampleSSID
+    private let niuSSIDHiddenKey = "niu.dashboardSSID.exampleHidden"
     private var activeWiFiForm: UUID?
     /// Wi-Fi form that asked to open this App's Settings; consumed once on the next activation.
     private var settingsReturnWiFiForm: UUID?
@@ -351,6 +353,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let generation: UInt32
         let sourceIdentity: ObjectIdentifier
     }
+    private var dashboardSearch: NiuDashboardDiscovery?
+    private var localDashboard: (ip: String, mode: NiuWifiLinkMode, link: NiuLocalLinkCandidate, epoch: UUID?)?
     private var transientNiuTarget: TransientNiuTarget?
     private weak var transientNiuSource: NiuWiFiProjectionInfoSource?
     private let niuMotionRefreshSwitch = UISwitch()
@@ -365,19 +369,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let manual = link.target(for: link.mode)
         let transient = manual.isEmpty ? transientNiuAddress(for: link.mode) : nil
         let resolved = link.resolution(for: link.mode, transient: transient)
+        let autoDiscover = manual.isEmpty && transient == nil &&
+            (link.mode == .phoneHotspot || link.mode == .joinedNetwork)
         let targetText: String
         if let resolved {
             targetText = resolved.usesP2PFallback
                 ? resolved.value + CWL("（直连默认）")
                 : resolved.value + (transient == nil ? "" : CWL("（仅本次读取）"))
         } else {
-            targetText = CWL("未填写仪表 IP")
+            targetText = autoDiscover ? CWL("启动时自动发现") : CWL("未填写仪表 IP")
         }
         var status = CWL("等待启动 CarPlay · {1} · {2} · {3} kbps · 源 {4} · {5} · 仪表 IP：{6}", [
             niuSendSummary(settings), settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
         ])
-        if let problem = link.validation(for: link.mode, transient: transient).message {
+        if !autoDiscover, let problem = link.validation(for: link.mode, transient: transient).message {
             status += " · " + problem
         }
         updateNiuStatus(status)
@@ -858,6 +864,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidAppear(animated)
         if !running { modeChanged() }
         runPendingProjectionCommand()
+        requestInitialWiFiPermission()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
@@ -1523,7 +1530,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let ssid = ssidField.text ?? ""
         let channelText = channelField.text ?? ""
         let channel = channelText.isEmpty ? UInt8(36) : UInt8(channelText)
-        guard !ssid.isEmpty, ssid.utf8.count <= 32, let channel, (1...196).contains(channel) else {
+        guard ssid != niuExampleSSID, !ssid.isEmpty, ssid.utf8.count <= 32, let channel, (1...196).contains(channel) else {
             passwordStatus.text = CWL("请输入有效的 Wi-Fi 名称和 1–196 的兼容信道。"); return false
         }
         let password = openNetworkSwitch.isOn ? "" : (passwordField.text ?? "")
@@ -2214,7 +2221,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// One-shot: a form left blank before opening Settings reads the current name after returning.
     private func readWiFiNameAfterSettingsReturn(for form: UUID) {
         guard activeWiFiForm == form, !running, !waitingForNetwork,
-              (ssidField.text ?? "").isEmpty, (passwordField.text ?? "").isEmpty,
+              ((ssidField.text ?? "").isEmpty || ssidField.text == niuExampleSSID), (passwordField.text ?? "").isEmpty,
               !ssidField.isFirstResponder, !passwordField.isFirstResponder else { return }
         refreshCurrentNetwork(requestPermission: true, manualRequest: true)
     }
@@ -2222,6 +2229,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         settingsNavigation?.view.endEditing(true)
         alert(CWL("如何查看 Wi-Fi 密码"), CWL("App 无法读取系统保存的 Wi-Fi 密码。请在 iPhone「设置」→「无线局域网」中点当前网络右侧的 ⓘ，点「密码」，通过 Face ID 或 Touch ID 验证后复制密码，再回到这里粘贴到密码栏。iOS 18 及以上还可在「密码」App 的「无线局域网」中查看。"))
     }
+    private func requestInitialWiFiPermission() {
+        let key = "niu.foregroundLocationPrompt.v1"
+        guard !UserDefaults.standard.bool(forKey: key), !running, !waitingForNetwork,
+              presentedViewController == nil else { return }
+        #if DEBUG
+        guard !ProcessInfo.processInfo.arguments.contains(where: {
+            $0.hasPrefix("--test-") || $0 == "--open-settings"
+        }) else { return }
+        #endif
+        UserDefaults.standard.set(true, forKey: key)
+        guard locationManager.authorizationStatus == .notDetermined else { return }
+        locationManager.requestWhenInUseAuthorization()
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
@@ -2236,7 +2257,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if authorization == .notDetermined, requestPermission {
             awaitingNetworkPermission = true; locationManager.requestWhenInUseAuthorization(); return
         }
-        guard authorization == .authorizedWhenInUse || authorization == .authorizedAlways else {
+        guard (authorization == .authorizedWhenInUse || authorization == .authorizedAlways),
+              locationManager.accuracyAuthorization == .fullAccuracy else {
             if requestPermission {
                 passwordStatus.text = manualRequest
                     ? CWL("读取当前 Wi-Fi 名称需要允许定位并开启精确位置；也可以手动填写名称和密码。")
@@ -2516,11 +2538,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let link = NiuWifiLinkSettings.load()
                 if (link.mode == .phoneHotspot || link.mode == .joinedNetwork),
                    link.target(for: link.mode).isEmpty, transientNiuAddress(for: link.mode) == nil {
-                    // Reads only the live session's current snapshot, never a saved endpoint.
                     if let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource {
                         if waitForNiuProjectionInfo(source, link: link) { return }
+                        readNiuVehicleAddressFromSession(startingMode: link.mode)
+                    } else {
+                        discoverNiuDashboard(start: true)
+                        return
                     }
-                    readNiuVehicleAddressFromSession(startingMode: link.mode)
                 }
             }
             guard let address = localCarPlayAddress else {
@@ -2763,8 +2787,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
-    private func niuSetupNote(_ message: String) {
-        let alert = UIAlertController(title: CWL("车辆 Wi-Fi 配网"), message: message, preferredStyle: .alert)
+    private func niuSetupNote(_ message: String, title: String = CWL("车辆 Wi-Fi 配网")) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
     }
@@ -2780,7 +2804,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup),
               source.projectionConnectionGeneration > 0, setup.supportsSetup(mode),
               !setup.setupVehicleName.isEmpty else {
-            niuSetupNote(CWL("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」；手机热点或局域网请先在车辆端配网，再填写仪表 IP。未发送网络信息。"))
+            niuSetupNote(CWL("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」；手机热点或局域网请先在车辆端配网，再查找或手填仪表 IP。未发送网络信息。"))
             return
         }
         let attempt = NiuNetworkSetupAttempt(mode: mode, generation: source.projectionConnectionGeneration)
@@ -3149,6 +3173,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+        cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
         niuJoinRequest = nil
@@ -3908,7 +3933,7 @@ extension ReceiverViewController {
         niuLinkGuidanceLabel.text = mode.guidance
         niuAddressField.placeholder = mode == .instrumentWiFi
             ? CWL("留空使用网关")
-            : (mode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1") : CWL("仪表在该网络中的 IPv4"))
+            : (mode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1") : CWL("留空自动发现"))
         niuAddressField.accessibilityLabel = CWL("仪表 IP 地址") + " · " + mode.title
     }
 
@@ -3926,6 +3951,7 @@ extension ReceiverViewController {
         link.select(mode: selected)
         link.saveMode()
         // 车辆读取的地址只属于原方式/原会话；切换后立即失效。
+        cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
         niuAddressField.text = link.target(for: selected)
@@ -3946,6 +3972,7 @@ extension ReceiverViewController {
     /// NX 车型显式选择时自动切到直连 P2P；切到其他车型时只在 P2P 是自动选择的情况下恢复旧方式。
     /// 每个方式的目标地址各自保存，手动选择过的连接方式不会被覆盖。
     private func applyNiuModelLinkSelection(_ model: NiuModelIdentity?) {
+        cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
         var link = NiuWifiLinkSettings.load()
@@ -4084,6 +4111,15 @@ extension ReceiverViewController {
 
     /// Revalidates the transient vehicle snapshot before a start or status read.
     private func transientNiuAddress(for mode: NiuWifiLinkMode) -> String? {
+        if let target = localDashboard, target.mode == mode,
+           NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil,
+           dashboardLink(target.ip, mode) == target.link {
+            if let epoch = target.epoch {
+                guard let hint = NiuBluetoothViewController.liveDashboardHint(),
+                      hint.epoch == epoch, hint.ip == target.ip else { return nil }
+            }
+            return target.ip
+        }
         guard let snapshot = transientNiuTarget,
               snapshot.mode == mode,
               let source = transientNiuSource,
@@ -4103,6 +4139,113 @@ extension ReceiverViewController {
             localAddresses: locals)
         guard case .usable(let server) = result, server == snapshot.address else { return nil }
         return server
+    }
+
+    private func cancelDashboardSearch() {
+        dashboardSearch?.stop()
+        dashboardSearch = nil
+        localDashboard = nil
+    }
+
+    private func dashboardLink(_ ip: String, _ mode: NiuWifiLinkMode) -> NiuLocalLinkCandidate? {
+        NiuDiscoveredDashboard.link(for: ip, mode: mode, candidates: dashboardLinks())
+    }
+
+    private func dashboardLinks() -> [NiuLocalLinkCandidate] {
+        ReceiverConfiguration.localIPv4Interfaces().map {
+            NiuLocalLinkCandidate(interface: $0.name, address: $0.address, prefixLength: $0.prefixLength)
+        }
+    }
+
+    private func discoverNiuDashboard(start: Bool) {
+        guard !running, !waitingForNetwork, dashboardSearch == nil else { return }
+        niuAddressField.resignFirstResponder()
+        let link = NiuWifiLinkSettings.load()
+        let mode = link.mode
+        guard mode == .phoneHotspot || mode == .joinedNetwork else {
+            niuSetupNote(CWL("仅手机热点和已配置网络需要查找仪表 IP。"), title: CWL("查找仪表 IP"))
+            return
+        }
+        guard link.target(for: mode).isEmpty else {
+            if !start { niuSetupNote(CWL("手填地址优先。清空仪表 IP 后再查找。"), title: CWL("查找仪表 IP")) }
+            return
+        }
+        if !start, NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource != nil {
+            readNiuVehicleAddressFromSession()
+            niuSetupNote(niuStatus.text ?? CWL("当前车辆没有上报地址。"), title: CWL("查找仪表 IP"))
+            return
+        }
+        let links = dashboardLinks()
+        let browser = NiuDashboardDiscovery()
+        localDashboard = nil
+        dashboardSearch = browser
+        let message = CWL("正在查找仪表 IP…")
+        if start {
+            waitingForNetwork = true
+            modeControl.isEnabled = false
+            setEditing(false)
+            statusLabel.text = message
+            startButton.setTitle(CWL("取消连接"), for: .normal)
+        }
+        updateNiuStatus(message)
+        reloadVisibleSettings()
+        browser.start { [weak self, weak browser] addresses in
+            guard let self, let browser, self.dashboardSearch === browser else { return }
+            func finish(_ message: String) {
+                self.dashboardSearch = nil
+                self.updateNiuStatus(message)
+                if start { self.failNiuJoin(message) }
+                else { self.reloadVisibleSettings(); self.niuSetupNote(message, title: CWL("查找仪表 IP")) }
+            }
+            guard self.outputMode == .niu, NiuWifiLinkSettings.load() == link,
+                  UIApplication.shared.applicationState == .active else {
+                finish(CWL("网络设置或应用状态已变化，请重试。"))
+                return
+            }
+            let hint = NiuBluetoothViewController.liveDashboardHint()
+            var found = addresses
+            if let hint { found.insert(hint.ip) }
+            let choices = found.sorted().compactMap { ip -> (String, NiuLocalLinkCandidate)? in
+                guard let local = NiuDiscoveredDashboard.link(for: ip, mode: mode, candidates: links),
+                      self.dashboardLink(ip, mode) == local else { return nil }
+                return (ip, local)
+            }
+            guard !choices.isEmpty else {
+                finish(CWL("未发现仪表。请确认仪表已入网并允许本地网络访问，或手动填写仪表 IPv4。"))
+                return
+            }
+            let alert = UIAlertController(title: CWL("确认仪表 IP"),
+                message: CWL("请核对仪表地址。局域网服务名称不能证明设备身份，地址只用于本次连接。"), preferredStyle: .alert)
+            for (ip, local) in choices {
+                let epoch = hint?.ip == ip ? hint?.epoch : nil
+                alert.addAction(UIAlertAction(title: ip, style: .default) { _ in
+                    guard self.dashboardSearch === browser else { return }
+                    self.localDashboard = (ip, mode, local, epoch)
+                    guard self.outputMode == .niu, NiuWifiLinkSettings.load() == link,
+                          self.transientNiuAddress(for: mode) == ip else {
+                        self.localDashboard = nil
+                        finish(CWL("网络或车辆状态已变化，请重新查找。"))
+                        return
+                    }
+                    self.dashboardSearch = nil
+                    self.refreshNiuIdleStatus()
+                    self.reloadVisibleSettings()
+                    if start {
+                        self.waitingForNetwork = false
+                        self.modeControl.isEnabled = true
+                        self.setEditing(true)
+                        self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                        self.continuingNiuJoin = true
+                        self.toggleReceiver()
+                        self.continuingNiuJoin = false
+                    }
+                })
+            }
+            alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in
+                if self.dashboardSearch === browser { finish(CWL("已取消查找仪表。")) }
+            })
+            (self.settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+        }
     }
 
     private func showNiuLocalInterfaces() {
@@ -4141,7 +4284,12 @@ extension ReceiverViewController {
         UserDefaults.standard.set(tailingSevenAddressField.text ?? "", forKey: "tailingSevenAddress")
         // 只写当前连接方式自己的键；原有仪表 Wi-Fi 的 niuAddress 不会被其他方式覆盖。
         var niuLink = NiuWifiLinkSettings.load()
+        let previousTarget = niuLink.target(for: niuLink.mode)
         niuLink.setTarget(niuAddressField.text ?? "", for: niuLink.mode)
+        if previousTarget != niuLink.target(for: niuLink.mode) {
+            cancelDashboardSearch()
+            transientNiuTarget = nil
+        }
         niuLink.saveTarget(for: niuLink.mode)
         refreshVideoOutputSummary()
     }
@@ -5874,10 +6022,14 @@ extension ReceiverViewController {
         let previous = (ssidField.text, passwordField.text, channelField.text,
                         openNetworkSwitch.isOn, passwordLoadedForSSID, passwordStatus.text)
         let isAdding = adding && editable
+        let suggestName = isAdding && outputMode == .niu && selectedNiuLinkMode == .instrumentWiFi
+            && !UserDefaults.standard.bool(forKey: niuSSIDHiddenKey)
         if isAdding {
-            ssidField.text = ""; passwordField.text = ""; channelField.text = "36"
+            ssidField.text = suggestName ? niuExampleSSID : ""
+            passwordField.text = ""; channelField.text = "36"
             openNetworkSwitch.isOn = false; passwordLoadedForSSID = nil; passwordStatus.text = nil
         }
+        ssidField.clearButtonMode = .whileEditing
         activeWiFiForm = form
         let title = isAdding ? CWL("添加 Wi-Fi") : editable ? CWL("编辑 Wi-Fi") : CWL("Wi-Fi 与网络")
         let controller = page(title) { [unowned self] in
@@ -5912,7 +6064,8 @@ extension ReceiverViewController {
             let footer = editingLockedFooter ?? (editable
                 ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。返回时若名称和密码仍为空，会自动读取当前 Wi-Fi 名称并复用本 App 已保存的密码；iOS 不向 App 提供系统 Wi-Fi 密码。返回自动保存，同名网络会更新原预设，兼容信道通常保持 36。")
                 : CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"))
-            sections.append(SettingsSection(footer: footer, fields))
+            let hint = suggestName ? CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。") + "\n" : ""
+            sections.append(SettingsSection(footer: hint + footer, fields))
             if editable, passwordStatus.text?.isEmpty == false { sections.append(SettingsSection([.note(passwordStatus)])) }
             return sections
         }
@@ -5922,7 +6075,10 @@ extension ReceiverViewController {
             self.settingsReturnWiFiForm = nil
             self.awaitingNetworkPermission = false
             guard editable, !self.running, !self.waitingForNetwork else { return }
-            let hasName = !(self.ssidField.text ?? "").isEmpty
+            if suggestName && (self.ssidField.text ?? "").isEmpty {
+                UserDefaults.standard.set(true, forKey: self.niuSSIDHiddenKey)
+            }
+            let hasName = !(self.ssidField.text ?? "").isEmpty && self.ssidField.text != self.niuExampleSSID
             if hasName, self.saveCurrentWiFiPreset() {
                 self.refreshNetworkSummary()
                 if WiFiCredentials.isTemporary(for: self.ssidField.text ?? "") {
@@ -6345,7 +6501,7 @@ extension ReceiverViewController {
                 ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；不改保存设置）")
                 : ""
             return [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点需先在系统设置开启热点并让仪表加入（部分仪表需先用官方 App 预配置 Wi-Fi）；已配置网络适用于随车路由或家用局域网；iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。不会扫描或猜测设备，也不会自动使用网关（原有模式留空除外）。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点和已配置网络需先让仪表入网。IP 留空时尝试自动发现，手填优先。iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。仅仪表 Wi-Fi 留空时使用网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
                     .control(CWL("连接方式"), icon: ("wifi.router", .systemGreen), niuLinkModeControl),
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
                     .action(CWL("启动时加入 Wi-Fi"), icon: ("wifi.circle", .systemGreen), detail: { [unowned self] in
@@ -6355,13 +6511,14 @@ extension ReceiverViewController {
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
                         ? CWL("留空使用网关")
                         : (selectedNiuLinkMode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1")
-                            : CWL("仪表在该网络中的 IPv4")), icon: ("network", .systemBlue)),
+                            : CWL("留空自动发现")), icon: ("network", .systemBlue)),
                     .action(CWL("车辆 Wi-Fi 配网"), icon: ("wifi.router", .systemTeal), detail: { CWL("需车辆会话支持") }) { [unowned self] in
                         self.configureNiuNetwork()
                     },
-                    .action(CWL("从车辆读取地址（手动）"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("需已授权车辆适配器；仅本次生效") }) { [unowned self] in
-                        self.readNiuVehicleAddressFromSession()
-                    },
+                    .action(CWL("查找仪表 IP"), icon: ("magnifyingglass", .systemBlue), detail: { [unowned self] in
+                        if self.dashboardSearch != nil { return CWL("正在查找…") }
+                        return self.transientNiuAddress(for: self.selectedNiuLinkMode) ?? CWL("手机热点和已配置网络 · 仅本次")
+                    }) { [unowned self] in self.discoverNiuDashboard(start: false) },
                     .action(CWL("查看本机可用地址"), icon: ("network.badge.shield.half.filled", .systemTeal)) { [unowned self] in
                         self.showNiuLocalInterfaces()
                     },

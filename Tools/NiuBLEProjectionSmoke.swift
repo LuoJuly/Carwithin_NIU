@@ -427,6 +427,27 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
+        let reportedFeatures: [[String: Any]] = [
+            ["featureName": "wifi_navigation", "isSupport": true],
+            ["feature_name": "bluetooth_pic_navigation", "is_support": 0],
+            ["featureName": "p2p_navigation", "isSupport": "1"],
+            ["featureName": "p2p_navigation", "isSupport": false],
+            ["featureName": "sup_conf_network", "isSupport": "unknown"],
+            ["featureName": "other", "isSupport": true]
+        ]
+        precondition(NiuKqiCloud.projectionFeatures(["features": reportedFeatures]) ==
+            ["wifi_navigation": true, "bluetooth_pic_navigation": false])
+        precondition(NiuKqiCloud.projectionFeatures([:]).isEmpty)
+        let numericInfo: [String: Any] = [
+            "features": [["featureType": 16, "isSupport": 1], ["featureType": 17, "isSupport": 1],
+                         ["featureType": 52, "isSupport": 0]],
+            "featureDic": ["17": ["isSupport": 0], "18": ["isSupport": 1], "54": ["isSupport": 1]]
+        ]
+        precondition(NiuKqiCloud.projectionFeatures(numericInfo) == [
+            "cast_navigation": true, "bluetooth_pic_navigation": true,
+            "sup_conf_network": false, "p2p_navigation": true])
+        precondition(NiuKqiCloud.screenSize("800x480") == "800×480")
+        precondition(NiuKqiCloud.screenSize("invalid") == nil)
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
             ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
             ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]
@@ -1100,6 +1121,14 @@ struct NiuBLEProjectionSmoke {
         check(droppedLoopback.ackGroupCount == 3,
               "loopback selective retransmit does not add an ACK group")
 
+        let twoLost = NiuBLEProjectionLoopback.run(
+            fileData: loopbackPayload, width: 345, height: 255,
+            mtu: 100, protocolVersion: 21, minimumFileBytes: 1,
+            payloadLimit: nil, chunkGroupSize: 30, busyTimeout: 0.2,
+            simulateDropAt: 0, dropSecondChunk: true
+        )
+        check(twoLost.completed && twoLost.integrityVerified && twoLost.retransmissionCount == 2,
+              "static image recovers two missing chunks")
         let regressionLoopback = NiuBLEProjectionLoopback.run(
             fileData: syntheticPayload(count: 12345), width: 345, height: 255,
             mtu: 100, protocolVersion: 21, minimumFileBytes: 1,

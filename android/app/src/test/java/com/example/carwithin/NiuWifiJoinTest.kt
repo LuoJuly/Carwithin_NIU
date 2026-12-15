@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun exampleIsEditableButNeverAnActualNetwork() {
+        val ap = niuJoinKey(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.DASHBOARD_WIFI)!!
+        val lan = niuJoinKey(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.CONFIGURED_NETWORK)!!
+        assertEquals("NIU Link+ XXXXXX", niuSuggestedSsid(ap, null, false))
+        assertEquals("", niuSuggestedSsid(ap, null, true))
+        assertEquals("", niuSuggestedSsid(lan, null, false))
+        assertEquals("existing", niuSuggestedSsid(ap, "existing", false))
+        assertFalse(NiuJoinProfile(NIU_SSID_EXAMPLE, "").valid())
+        assertTrue(NiuJoinProfile("NIU Link+ 123ABC", "").valid())
+    }
+
     @Test fun profilesStaySeparate() {
         val model = InstrumentModel.NIU_NXT_HYPER
         val ap = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)

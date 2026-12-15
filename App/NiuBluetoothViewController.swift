@@ -11,12 +11,14 @@ final class NiuAccountController: UIViewController {
     var onChange: (() -> Void)?
     private let account = UITextField()
     private let password = UITextField()
-    private let serial = UITextField()
     private let region = UISegmentedControl(items: [CWL("国内"), CWL("海外")])
     private let stack = UIStackView()
     private let vehicles = UIStackView()
     private let status = UILabel()
     private let saved = UILabel()
+    private let summary = UIStackView()
+    private let features = UIStackView()
+    private let reveal = UIButton(type: .system)
     private let login = UIButton(type: .system)
     private let remove = UIButton(type: .system)
     private var task: Task<Void, Never>?
@@ -47,54 +49,130 @@ final class NiuAccountController: UIViewController {
             stack.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -28),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
         ])
+        func card(_ section: UIStackView) {
+            section.axis = .vertical
+            section.spacing = 12
+            section.isLayoutMarginsRelativeArrangement = true
+            section.directionalLayoutMargins = .init(top: 16, leading: 16, bottom: 16, trailing: 16)
+            section.backgroundColor = .secondarySystemGroupedBackground
+            section.layer.cornerRadius = 18
+            section.layer.cornerCurve = .continuous
+            stack.addArrangedSubview(section)
+        }
+        func caption(_ text: String, symbol: String) -> UIStackView {
+            let label = UILabel()
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.textColor = .secondaryLabel
+            label.text = text
+            label.numberOfLines = 0
+            let icon = UIImageView(image: UIImage(systemName: symbol))
+            icon.tintColor = .secondaryLabel
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            let row = UIStackView(arrangedSubviews: [icon, label])
+            row.alignment = .center
+            row.spacing = 8
+            return row
+        }
+        let form = UIStackView()
+        card(form)
+        form.addArrangedSubview(caption(CWL("账号区域"), symbol: "globe"))
         saved.font = .preferredFont(forTextStyle: .headline)
         saved.numberOfLines = 0
-        stack.addArrangedSubview(saved)
         region.selectedSegmentIndex = 0
         region.addTarget(self, action: #selector(resetSelection), for: .valueChanged)
-        stack.addArrangedSubview(region)
+        form.addArrangedSubview(region)
         account.placeholder = CWL("小牛账号")
         account.textContentType = .username
         password.placeholder = CWL("密码")
         password.textContentType = .password
         password.isSecureTextEntry = true
-        serial.placeholder = CWL("车辆 SN（选填，留空读取车辆列表）")
-        for field in [account, password, serial] {
+        account.returnKeyType = .next
+        account.addAction(UIAction { [weak self] _ in self?.password.becomeFirstResponder() }, for: .editingDidEndOnExit)
+        password.returnKeyType = .go
+        password.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .editingDidEndOnExit)
+        reveal.frame = CGRect(x: 0, y: 0, width: 46, height: 46)
+        reveal.tintColor = .secondaryLabel
+        reveal.setImage(UIImage(systemName: "eye"), for: .normal)
+        reveal.accessibilityLabel = CWL("显示密码")
+        reveal.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.password.isSecureTextEntry.toggle()
+            self.updateReveal()
+        }, for: .touchUpInside)
+        password.rightView = reveal
+        password.rightViewMode = .always
+        for field in [account, password] {
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
-            field.borderStyle = .roundedRect
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.backgroundColor = .tertiarySystemFill
+            field.layer.cornerRadius = 12
+            field.leftViewMode = .always
+            let icon = UIImageView(image: UIImage(systemName: field === account ? "person" : "lock"))
+            icon.tintColor = .secondaryLabel
+            icon.contentMode = .center
+            icon.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+            field.leftView = icon
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
             field.addTarget(self, action: #selector(resetSelection), for: .editingChanged)
-            stack.addArrangedSubview(field)
+            form.addArrangedSubview(field)
         }
-        login.configuration = .filled()
+        var style = UIButton.Configuration.filled()
+        style.cornerStyle = .large
+        style.buttonSize = .large
+        login.configuration = style
         login.setTitle(CWL("登录并获取车辆"), for: .normal)
         login.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .touchUpInside)
-        stack.addArrangedSubview(login)
+        form.addArrangedSubview(login)
         status.numberOfLines = 0
         status.font = .preferredFont(forTextStyle: .subheadline)
-        stack.addArrangedSubview(status)
+        status.textColor = .secondaryLabel
+        status.isHidden = true
+        form.addArrangedSubview(status)
         vehicles.axis = .vertical
         vehicles.spacing = 8
-        stack.addArrangedSubview(vehicles)
+        form.addArrangedSubview(vehicles)
+        vehicles.isHidden = true
         let note = UILabel()
-        note.text = CWL("单辆车自动选中。多辆车请按车型和 SN 尾号选择。仅在本机钥匙串保存所选车辆的蓝牙凭据，不保存账号密码或登录令牌。切车会替换旧凭据，不会改动仪表预设。")
+        note.text = CWL("自动读取绑定车辆。仅在本机钥匙串保存所选车辆的蓝牙凭据和投屏能力，不保存密码或登录令牌。切换车辆会替换旧凭据。")
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         note.font = .preferredFont(forTextStyle: .footnote)
         stack.addArrangedSubview(note)
+        card(summary)
+        summary.addArrangedSubview(caption(CWL("本机已保存"), symbol: "checkmark.shield"))
+        summary.addArrangedSubview(saved)
+        summary.addArrangedSubview(caption(CWL("账号车辆配置"), symbol: "list.bullet"))
+        features.axis = .vertical
+        features.spacing = 10
+        summary.addArrangedSubview(features)
+        let detail = UILabel()
+        detail.text = CWL("云端配置仅供参考。手机热点需单独验证，改装仪表以实测为准。")
+        detail.font = .preferredFont(forTextStyle: .footnote)
+        detail.textColor = .secondaryLabel
+        detail.numberOfLines = 0
+        summary.addArrangedSubview(detail)
         remove.setTitle(CWL("移除本机车辆凭据"), for: .normal)
         remove.setTitleColor(.systemRed, for: .normal)
         remove.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.resetSelection()
-            self.beforeChange?()
-            let ok = NiuKqiCredentialVault.shared.clear()
-            self.status.text = ok ? CWL("本机凭据已移除") : CWL("未能移除，请解锁后重试。")
-            self.refresh()
-            self.onChange?()
+            let alert = UIAlertController(title: CWL("移除本机车辆凭据？"),
+                message: CWL("下次使用蓝牙需重新登录。小牛账号绑定和仪表预设会保留。"), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            alert.addAction(UIAlertAction(title: CWL("移除"), style: .destructive) { [weak self] _ in
+                guard let self else { return }
+                self.resetSelection()
+                self.beforeChange?()
+                let ok = NiuKqiCredentialVault.shared.clear()
+                self.status.isHidden = false
+                self.status.text = ok ? CWL("本机凭据已移除") : CWL("未能移除，请解锁后重试。")
+                self.refresh()
+                self.onChange?()
+            })
+            self.present(alert, animated: true)
         }, for: .touchUpInside)
-        stack.addArrangedSubview(remove)
+        summary.addArrangedSubview(remove)
         refresh()
     }
 
@@ -102,20 +180,58 @@ final class NiuAccountController: UIViewController {
         super.viewDidDisappear(animated)
         task?.cancel()
         password.text = ""
+        password.isSecureTextEntry = true
+        updateReveal()
         resetSelection()
         setBusy(false)
     }
 
-    private func refresh() { saved.text = NiuKqiCredentialVault.shared.describe() }
+    private func updateReveal() {
+        let secure = password.isSecureTextEntry
+        reveal.setImage(UIImage(systemName: secure ? "eye" : "eye.slash"), for: .normal)
+        reveal.accessibilityLabel = secure ? CWL("显示密码") : CWL("隐藏密码")
+    }
+
+    private func refresh() {
+        let vault = NiuKqiCredentialVault.shared
+        saved.text = vault.selectedVehicle()
+        summary.isHidden = saved.text == nil
+        features.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard !summary.isHidden else { return }
+        let panel = UILabel()
+        panel.font = .preferredFont(forTextStyle: .subheadline)
+        panel.numberOfLines = 0
+        panel.text = CWL("仪表分辨率") + " · " + (vault.selectedPanelSize() ?? CWL("未知"))
+        features.addArrangedSubview(panel)
+        let flags = vault.selectedFeatures()
+        for (key, title) in NiuKqiCloud.projectionLabels {
+            let name = UILabel()
+            name.text = CWL(title)
+            name.numberOfLines = 0
+            let label = UILabel()
+            label.text = flags[key].map { $0 ? CWL("支持") : CWL("不支持") } ?? CWL("未知")
+            label.textColor = flags[key] == true ? .systemGreen : .secondaryLabel
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            name.font = .preferredFont(forTextStyle: .subheadline)
+            label.font = name.font
+            let row = UIStackView(arrangedSubviews: [name, label])
+            row.spacing = 12
+            features.addArrangedSubview(row)
+        }
+    }
     @objc private func resetSelection() {
         session = nil
         vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        vehicles.isHidden = true
+        status.isHidden = true
         status.text = nil
     }
 
     private func setBusy(_ value: Bool) {
         busy = value
-        for control: UIControl in [account, password, serial, login, remove, region] {
+        login.configuration?.showsActivityIndicator = value
+        if value { status.isHidden = false }
+        for control: UIControl in [account, password, reveal, login, remove, region] {
             control.isEnabled = !value
         }
         vehicles.isUserInteractionEnabled = !value
@@ -127,9 +243,10 @@ final class NiuAccountController: UIViewController {
         resetSelection()
         let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password.text ?? ""
-        let sn = serial.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
         password.text = ""
+        password.isSecureTextEntry = true
+        updateReveal()
         setBusy(true)
         status.text = CWL("正在获取车辆…")
         task = Task { @MainActor [weak self] in
@@ -138,18 +255,17 @@ final class NiuAccountController: UIViewController {
                 let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
                 try Task.checkCancellation()
                 signedIn = true
-                let list: [NiuKqiBoundVehicle]
-                if sn.isEmpty { list = try await NiuKqiCloud.fetchBoundVehicles(cloud) }
-                else { list = [NiuKqiBoundVehicle(sn: sn, name: CWL("指定车辆"), model: "")] }
+                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
                 guard let self, !Task.isCancelled else { return }
                 self.setBusy(false)
                 guard let first = list.first else {
-                    self.status.text = CWL("未找到绑定车辆，可填写车辆 SN 后重试。")
+                    self.status.text = CWL("此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。")
                     return
                 }
                 self.session = cloud
                 if list.count == 1 { self.chooseVehicle(first); return }
-                self.status.text = CWL("选择要使用的车辆")
+                self.vehicles.isHidden = false
+                self.status.text = CWL("按车型和 SN 尾号选择车辆")
                 for vehicle in list {
                     let button = UIButton(type: .system)
                     var config = UIButton.Configuration.tinted()
@@ -165,7 +281,7 @@ final class NiuAccountController: UIViewController {
                 guard let self, !Task.isCancelled else { return }
                 self.setBusy(false)
                 self.status.text = signedIn
-                    ? CWL("账户已登录，读取车辆列表失败。请重试或填写车辆 SN。")
+                    ? CWL("账户已登录，但未能读取车辆列表。请检查网络后重试。")
                     : CWL("登录失败，请检查账号、密码、区域和网络。")
             }
         }
@@ -178,6 +294,10 @@ final class NiuAccountController: UIViewController {
         task = Task { @MainActor [weak self] in
             do {
                 var credentials = try await NiuKqiCloud.fetchBySerial(session, sn: vehicle.sn)
+                try Task.checkCancellation()
+                let info = await NiuKqiCloud.fetchFeatures(session, vehicle: vehicle)
+                credentials.projectionFeatures = info.flags
+                credentials.panelSize = info.panel
                 guard let self, !Task.isCancelled else { return }
                 credentials.vehicleLabel = vehicle.selectionLabel
                 self.beforeChange?()
@@ -190,6 +310,7 @@ final class NiuAccountController: UIViewController {
                 self.setBusy(false)
                 self.refresh()
                 self.onChange?()
+                self.status.isHidden = false
                 self.status.text = CWL("凭据已保存，连接对应车辆后可启动授权。")
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -897,7 +1018,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         settingsButton.addAction(UIAction { [weak self] _ in self?.openSettings() }, for: .touchUpInside)
 
-        loopbackButton.setTitle(CWL("本地文件传输测试"), for: .normal)
+        loopbackButton.setTitle(CWL("单张图片测试（离线）"), for: .normal)
         loopbackButton.setTitleColor(.systemBlue, for: .normal)
         loopbackButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
         loopbackButton.layer.borderColor = UIColor.systemBlue.cgColor
@@ -909,7 +1030,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         loopbackStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         loopbackStatusLabel.textColor = .secondaryLabel
         loopbackStatusLabel.numberOfLines = 0
-        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：尚未运行（将模拟 1 片丢失）。")
+        loopbackStatusLabel.text = CWL("依次检查正常传输、丢 1 片和丢 2 片后的图片重组。不会连接车辆。")
 
         localDashboardStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         localDashboardStatusLabel.textColor = .secondaryLabel
@@ -1916,9 +2037,25 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         )
     }
 
+    private static weak var addressOwner: NiuBluetoothViewController?
+    private var addressEpoch = UUID()
+    private var addressObservation: (ip: String, time: TimeInterval)?
+
+    /// Passive status only. No raw control writes or inferred TCP-ready flag.
+    static func liveDashboardHint() -> (ip: String, epoch: UUID)? {
+        guard let owner = addressOwner,
+              owner.liveSessionController.state.isAuthorized, owner.liveSessionBindingMatches(),
+              let value = owner.addressObservation,
+              ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return nil }
+        return (value.ip, owner.addressEpoch)
+    }
+
     private func installLiveSessionCapabilities() {
         guard liveSessionBindingMatches(),
               liveSessionController.session != nil else { return }
+        addressEpoch = UUID()
+        addressObservation = nil
+        Self.addressOwner = self
         // Only sources resolved and published at the verified grant are used. A
         // pre-handshake snapshot or an unvalidated session property never binds.
         let capabilities = liveSessionController.capabilities
@@ -1966,6 +2103,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func detachLiveSessionCapabilities() {
+        if Self.addressOwner === self { Self.addressOwner = nil }
+        addressObservation = nil
         if let source = liveAttachedNavigationSource,
            let current = navigationProvider,
            (current as AnyObject) === source {
@@ -4855,6 +4994,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 }
             }
         }
+        if let raw = characteristic.value, kqiAuth == nil, Self.addressOwner === self,
+           liveSessionController.state.isAuthorized, liveSessionBindingMatches(),
+           let value = NiuProjectionStatusDecoder.field(from: raw) {
+            addressObservation = nil
+            if case .success(let snapshot) = NiuProjectionStatusDecoder.decode(value),
+               snapshot.hotspotState == .connected {
+                addressObservation = (snapshot.serverIPv4, ProcessInfo.processInfo.systemUptime)
+            }
+        }
         if let value = characteristic.value, let transport = navigationTransport {
             transport.deliverNotification(value, generation: navigationGeneration)
         }
@@ -5006,7 +5154,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         isLoopbackRunning = false
         previewFirstJPEGData = nil
         loopbackButton.isEnabled = true
-        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：尚未运行（将模拟 1 片丢失）。")
+        loopbackStatusLabel.text = CWL("依次检查正常传输、丢 1 片和丢 2 片后的图片重组。不会连接车辆。")
         let current = settings
         guard let sample = sampleNavigationImage(width: current.jpegWidth, height: current.jpegHeight) else {
             previewStack.addArrangedSubview(makePlaceholder(CWL("无法生成示例导航图。")))
@@ -5079,40 +5227,51 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let generation = previewGeneration
         let resolution = previewProtocolResolution()
         let version = resolution.version
-        let dropIndex: UInt16? = data.isEmpty ? nil : 0
         isLoopbackRunning = true
         loopbackButton.isEnabled = false
-        loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：正在传输 \(data.count) 字节…（协议 \(resolution.label)）")
+        loopbackStatusLabel.text = CWL("正在测试单张 JPEG 的分片与重组…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = NiuBLEProjectionLoopback.run(
-                fileData: data,
-                width: UInt16(current.jpegWidth),
-                height: UInt16(current.jpegHeight),
-                mtu: current.mtu,
-                protocolVersion: version,
-                minimumFileBytes: current.minimumImageLength,
-                payloadLimit: current.payloadLimit > 0 ? current.payloadLimit : nil,
-                chunkGroupSize: current.ackGroupSize,
-                busyTimeout: TimeInterval(current.busyTimeoutMilliseconds) / 1000,
-                simulateDropAt: dropIndex
-            )
-            DispatchQueue.main.async {
+            var lines = [String]()
+            var passed = 0
+            var pieces = 0
+            for losses in 0...2 {
+                let result = NiuBLEProjectionLoopback.run(
+                    fileData: data, width: UInt16(current.jpegWidth), height: UInt16(current.jpegHeight),
+                    mtu: current.mtu, protocolVersion: version, minimumFileBytes: current.minimumImageLength,
+                    payloadLimit: current.payloadLimit > 0 ? current.payloadLimit : nil,
+                    chunkGroupSize: current.ackGroupSize,
+                    busyTimeout: TimeInterval(current.busyTimeoutMilliseconds) / 1000,
+                    simulateDropAt: losses == 0 ? nil : 0, dropSecondChunk: losses == 2
+                )
+                let label = losses == 0 ? CWL("无丢片") : CWL("模拟丢 \(losses) 片")
+                guard result.completed && result.integrityVerified else {
+                    let reason = result.error.map { String(describing: $0) } ?? CWL("重组不一致")
+                    lines.append(label + CWL(" · 失败（\(reason)）"))
+                    break
+                }
+                pieces = Int(result.chunkCount)
+                if pieces < losses {
+                    lines.append(label + CWL(" · 跳过（分片数不足）"))
+                } else if Int(result.retransmissionCount) != losses {
+                    lines.append(label + CWL(" · 失败（重传次数异常）"))
+                } else {
+                    passed += 1
+                    lines.append(label + CWL(" · 通过 · \(pieces) 片 · ACK \(result.ackGroupCount) 组 · 补 \(losses) 片"))
+                }
+            }
+            let report = CWL("单图离线测试 · JPEG \(data.count) 字节 · 未发送到车辆") + "\n" + lines.joined(separator: "\n")
+            DispatchQueue.main.async { [weak self, pieces, passed] in
                 guard let self, self.previewGeneration == generation else { return }
                 self.isLoopbackRunning = false
                 self.loopbackButton.isEnabled = true
-                self.loopbackStatusLabel.text = self.loopbackStatus(result, protocolLabel: resolution.label)
+                self.loopbackStatusLabel.text = report
+                self.appendDiagnosticLog(.test(kind: .navigationImage, state: passed == 3 ? .succeeded : .failed,
+                                               packets: pieces, bytes: data.count))
             }
         }
     }
 
-    private func loopbackStatus(_ result: NiuBLEProjectionLoopbackResult, protocolLabel: String) -> String {
-        let drop = result.simulatedDropIndex.map { " · 模拟丢失 #\($0) 已重传" } ?? ""
-        if result.completed, result.integrityVerified {
-            return CWL("文件传输 · 仅本地回环：成功 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致 · 协议 \(protocolLabel)\(drop)")
-        }
-        let reason = result.error.map { String(describing: $0) } ?? CWL("未完成或完整性不一致")
-        return CWL("文件传输 · 仅本地回环：失败 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性未通过 · 协议 \(protocolLabel) · \(reason)")
-    }
+
 
     private func sampleNavigationImage(width: Int, height: Int) -> UIImage? {
         guard width > 0, height > 0 else { return nil }

@@ -252,6 +252,21 @@ internal sealed interface NiuProjectionStatusDecode {
     data class Invalid(val reason: String) : NiuProjectionStatusDecode
 }
 
+/** Accept only a complete field or an explicit field returned by the current authorized session.
+ * Null means unrelated traffic. A recognized but invalid field invalidates the previous hint. */
+internal fun niuStatusField(input: ByteArray): ByteArray? {
+    if (input.size >= 2 && input[0] == 0x4e.toByte() && input[1] == 0x57.toByte()) return input
+    if (input.size !in 1..4096) return null
+    val raw = input.decodeToString().trim()
+    val value = if (raw.startsWith("{")) {
+        val envelope = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
+        if (!envelope.has("db_wifi_projection_info")) return null
+        envelope.opt("db_wifi_projection_info") as? String ?: return byteArrayOf()
+    } else if (raw.startsWith("4e57", ignoreCase = true)) raw else return null
+    if (value.length != 80 || !value.matches(Regex("[0-9a-fA-F]{80}"))) return byteArrayOf()
+    return ByteArray(40) { i -> value.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+}
+
 /**
  * Decodes only the verified projection STATUS FIELD already delivered by an authorized
  * provider. Format: 40 bytes, ASCII "NW", reserved zero byte, then unordered tag/value

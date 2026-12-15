@@ -34,6 +34,17 @@ struct NiuDisplaySmoke {
         navigationBindingValidator()
         bluetoothSettings()
         niuWifiLinkSettings()
+        let hotspot = NiuLocalLinkCandidate(interface: "bridge100", address: "192.168.5.1", prefixLength: 28)
+        let wifi = NiuLocalLinkCandidate(interface: "en0", address: "10.0.0.2")
+        let links = [hotspot, wifi]
+        precondition(NiuDiscoveredDashboard.link(for: "192.168.5.2", mode: .phoneHotspot, candidates: links) == hotspot)
+        precondition(NiuDiscoveredDashboard.link(for: "10.0.0.3", mode: .joinedNetwork, candidates: links) == wifi)
+        for host in ["192.168.5.0", "192.168.5.1", "192.168.5.15", "192.168.5.17", "10.0.0.3", "224.0.0.1"] {
+            precondition(NiuDiscoveredDashboard.link(for: host, mode: .phoneHotspot, candidates: links) == nil)
+        }
+        precondition(NiuDiscoveredDashboard.link(for: "192.168.5.2", mode: .phoneHotspot, candidates: links + [hotspot]) == nil)
+        precondition(NiuDiscoveredDashboard.link(for: "10.0.0.3", mode: .instrumentWiFi, candidates: links) == nil)
+        precondition(NiuDiscoveredDashboard.link(for: "10.0.0.3", mode: .wifiDirectP2P, candidates: links) == nil)
         wifiProjectionGate()
         projectionSessionCoordinator()
         localDashboardProfile()
@@ -1064,6 +1075,12 @@ struct NiuDisplaySmoke {
         }
         precondition(snapshot.serverIPv4 == "192.168.1.50")
         precondition(snapshot.tcpStatusRaw == 9)
+        let fieldHex = valid.map { String(format: "%02x", $0) }.joined()
+        let envelope = try! JSONSerialization.data(withJSONObject: ["db_wifi_projection_info": fieldHex])
+        precondition(NiuProjectionStatusDecoder.field(from: envelope) == valid)
+        precondition(NiuProjectionStatusDecoder.field(from: Data(fieldHex.utf8)) == valid)
+        precondition(NiuProjectionStatusDecoder.field(from: Data("{}".utf8)) == nil)
+        precondition(NiuProjectionStatusDecoder.field(from: Data("4e57".utf8)) == Data())
         precondition(snapshot.hotspotState == .connected)
         precondition(snapshot.ignoredFieldCount == 1)
 
@@ -1301,6 +1318,8 @@ struct NiuDisplaySmoke {
         precondition(!String(reflecting: profile).contains(profile.password))
         precondition(!NiuNetworkProfile(ssid: String(repeating: "车", count: 11), password: "test-only").valid)
         precondition(!NiuNetworkProfile(ssid: "ap", password: "short").valid)
+        precondition(!NiuNetworkProfile(ssid: NiuNetworkProfile.exampleSSID, password: "test-only").valid)
+        precondition(NiuNetworkProfile(ssid: "NIU Link+ 123ABC", password: "test-only").valid)
         for mode in NiuWifiLinkMode.allCases {
             let attempt = NiuNetworkSetupAttempt(mode: mode, generation: 20)
             precondition(!attempt.accept(.accepted, active: 20))

@@ -1126,9 +1126,9 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("原有流程：iPhone 加入仪表自身热点（如 NIU Link+）或与仪表同一局域网。仪表 IP 留空时仍按原有逻辑尝试当前网关，默认行为不变。")
         case .phoneHotspot:
-            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi），然后填写仪表在热点网段中的 IPv4。已接入已授权适配器时，可点设置里的「从车辆读取地址」手动查询一次（仅本次生效，不会自动保存）；手填 IP 优先，留空时启动会读取当前授权会话的状态。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
+            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi）。IP 留空时启动会尝试读取车辆状态或发现局域网服务，手填优先。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
         case .joinedNetwork:
-            return CWL("适用于随车路由或家用局域网：iPhone 先加入该网络，再填写仪表的 IPv4。已接入已授权适配器时，可点「从车辆读取地址」手动查询一次（仅本次生效）；手填 IP 优先，留空时启动会读取当前授权会话的状态。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
+            return CWL("适用于随车路由或家用局域网：手机和仪表先加入同一网络。IP 留空时尝试读取车辆状态或发现局域网服务，手填优先。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
         case .wifiDirectP2P:
             return CWL("仪表是 Wi-Fi Direct（P2P）主设备，视频走 11119。iOS 不创建 P2P 群组。若仪表已开放兼容的 Wi-Fi 网络，可绑定预设请求加入，或在系统设置手动连接。仪表 IP 留空时默认使用 192.168.1.1。NX 风速 Pro 2026 直连时使用严格启动、时间戳＋倒计数和 CRC16。")
         }
@@ -1424,6 +1424,21 @@ enum NiuLocalLinkPolicy {
     }
 }
 
+enum NiuDiscoveredDashboard {
+    static func link(for ip: String, mode: NiuWifiLinkMode, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
+        guard mode == .phoneHotspot || mode == .joinedNetwork, NiuIPv4.isValid(ip),
+              let octets = NiuIPv4.octets(ip), !candidates.contains(where: { $0.address == ip }) else { return nil }
+        let matches = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
+            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole &&
+            NiuIPv4.sameSubnet($0.address, ip, prefixLength: $0.prefixLength)
+        }
+        guard matches.count == 1, let match = matches.first else { return nil }
+        let hostMask = (1 << (32 - match.prefixLength)) - 1
+        let host = octets.reduce(0) { ($0 << 8) | $1 } & hostMask
+        return host == 0 || host == hostMask ? nil : match
+    }
+}
+
 /// Pure startup preflight: which saved mode can use which local interface now.
 /// It reuses the same policy as the running output so startup cannot wait on en0
 /// while a tethering interface is the only eligible one.
@@ -1620,12 +1635,13 @@ protocol NiuWiFiProjectionInfoSource: AnyObject {
 /// Separate from the read-only status capability. Only the authorized owner
 /// of the current projection source can opt into transmitting credentials.
 struct NiuNetworkProfile: CustomStringConvertible, CustomDebugStringConvertible {
+    static let exampleSSID = "NIU Link+ XXXXXX"
     let ssid: String
     let password: String
     var description: String { "<Wi-Fi>" }
     var debugDescription: String { description }
     var valid: Bool {
-        (1...32).contains(ssid.utf8.count) &&
+        ssid != Self.exampleSSID && (1...32).contains(ssid.utf8.count) &&
         !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !ssid.utf8.contains(0) &&
         (8...63).contains(password.utf8.count) && password.utf8.allSatisfy { (32...126).contains($0) }
@@ -1843,6 +1859,34 @@ struct NiuProjectionStatusSnapshot: Equatable, Sendable {
 enum NiuProjectionStatusDecoder {
     static let fieldLength = 40
 
+    // nil is unrelated traffic. A malformed status value must invalidate any previous hint.
+    static func field(from input: Data) -> Data? {
+        if input.starts(with: [0x4e, 0x57]) { return input }
+        guard (1...4096).contains(input.count),
+              let raw = String(data: input, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return nil }
+        let value: String
+        if raw.hasPrefix("{") {
+            guard let envelope = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
+                  let field = envelope["db_wifi_projection_info"] else { return nil }
+            guard let hex = field as? String else { return Data() }
+            value = hex
+        } else {
+            guard raw.prefix(4).lowercased() == "4e57" else { return nil }
+            value = raw
+        }
+        let bytes = Array(value.utf8)
+        guard bytes.count == fieldLength * 2 else { return Data() }
+        var result = Data()
+        for i in stride(from: 0, to: bytes.count, by: 2) {
+            let pair = bytes[i..<(i + 2)]
+            guard pair.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                  let byte = UInt8(String(decoding: pair, as: UTF8.self), radix: 16) else { return Data() }
+            result.append(byte)
+        }
+        return result
+    }
+
     static func decode(_ data: Data) -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
         guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
@@ -2045,7 +2089,7 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
             state = .busy
             return
         }
-        switch NiuProjectionStatusDecoder.decode(data) {
+        switch NiuProjectionStatusDecoder.decode(NiuProjectionStatusDecoder.field(from: data) ?? data) {
         case .success(let decoded):
             lastDecodeError = nil
             snapshot = decoded

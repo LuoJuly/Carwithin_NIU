@@ -188,12 +188,8 @@ public final class MirrorSession {
                 width=geometry.width();height=geometry.height();fps=geometry.fps();bitrate=geometry.bitrate();
                 listener.stats(model+" 已协商 "+width+"×"+height+"，等待画面");
             } else if(niuLink!=null) {
-                listener.stats("正在连接小牛仪表 11119…");
-                niuLink.start();
+                listener.stats("正在准备小牛投屏首帧，尚未请求仪表切换画面…");
                 if (niuMap) NiuMapSpeed.INSTANCE.start(context, this);
-                listener.log("小牛 TCP "+route.local().getHostAddress()+" → "+route.remote().getHostAddress()+":11119（Wi-Fi Network 绑定）");
-                listener.stats("小牛仪表已连接 "+width+"×"+height+"，等待画面");
-                listener.linkReady();
             } else if(pxc!=null) {
                 pxc.start();
                 width=pxc.mediaWidth();height=pxc.mediaHeight();
@@ -307,7 +303,11 @@ public final class MirrorSession {
                 if(zx!=null) zx.checkHealth();
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
-                if(niuLink!=null) niuLink.checkHealth();
+                if(niuLink!=null) {
+                    niuLink.checkHealth();
+                    if (packets[0] == 0 && now - began >= 15_000L)
+                        throw new IllegalStateException("15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源");
+                }
                 long nowNs=SystemClock.elapsedRealtimeNanos();
                 boolean niuFrame=niuLink!=null;
                 boolean sourceFresh=source.hasFreshFrame();
@@ -444,7 +444,12 @@ public final class MirrorSession {
                         packets[0]++;
                         bytes[0]+=data.length;
                     } else if(niuLink!=null) {
-                        niuLink.send(data);
+                        if (packets[0] == 0) {
+                            if (!niuLink.startWithFirstFrame(data)) continue;
+                            nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
+                            listener.log("小牛 TCP 首帧已写入，共 "+data.length+" 字节，等待仪表显示");
+                            listener.linkReady();
+                        } else niuLink.send(data);
                         packets[0]++;
                         bytes[0]+=data.length;
                     } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
@@ -463,7 +468,7 @@ public final class MirrorSession {
                     }
                 }
                 now=SystemClock.elapsedRealtime();
-                if(niuBeatEnabled && now>=nextNiuBeat) {
+                if(niuBeatEnabled && packets[0]>0 && now>=nextNiuBeat) {
                     niuLink.heartbeat();
                     nextNiuBeat=now+niuBeatMs;
                 }
@@ -527,7 +532,9 @@ public final class MirrorSession {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
-                    if(e instanceof IOException)
+                    if (niuLink.navigationRequested() && packets[0] == 0)
+                        closeReason="导航启动或首帧写入失败，已停止自动重试："+e.getMessage();
+                    else if(e instanceof IOException)
                         transportFailure="小牛投屏连接中断："+e.getClass().getSimpleName()+" / "+e.getMessage();
                     else
                         closeReason="小牛投屏失败："+e.getClass().getSimpleName()+" / "+e.getMessage();
