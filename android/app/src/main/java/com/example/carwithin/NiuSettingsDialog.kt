@@ -236,6 +236,9 @@ internal fun NiuSettingsDialog(
                     fpsExpanded = false
                     touched()
                 }
+                if (draft.fps == NIU_MAP_FPS) {
+                    Text("前台按定位速度调整发送间隔（170–500 ms）。无已有定位权限、后台或速度无效时为 500 ms，不保存位置。")
+                }
                 NiuDropdownRow(
                     label = "CarLife 源帧率",
                     value = draft.sourceFrameRateLabel,

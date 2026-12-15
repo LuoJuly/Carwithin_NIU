@@ -49,8 +49,17 @@ internal enum class NiuQuality(val title: String, val bitsPerPixel: Double) {
 
 /** 0 selects the dynamic 10–60 FPS schedule; the other values are fixed send rates. */
 internal const val NIU_DYNAMIC_FPS = 0
+internal const val NIU_MAP_FPS = 6
+
+internal fun niuMapIntervalMs(speedKmh: Double?): Long = when {
+    speedKmh == null || !speedKmh.isFinite() || speedKmh <= 0 || speedKmh > 30 -> 500L
+    speedKmh <= 10 -> 170L
+    speedKmh <= 20 -> 200L
+    speedKmh <= 25 -> 250L
+    else -> 320L
+}
 internal val niuFrameRates = listOf(10, 13, 15, 20, 30, 40, 50, 60)
-internal val niuFrameRateOptions = listOf(NIU_DYNAMIC_FPS) + niuFrameRates
+internal val niuFrameRateOptions = listOf(NIU_DYNAMIC_FPS, NIU_MAP_FPS) + niuFrameRates
 internal val niuFragmentDelays = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100)
 internal val niuAutoRefreshOptions =
     listOf(0, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 8000, 10000, 15000, 20000, 30000, 60000, 120000, 300000)
@@ -115,6 +124,7 @@ internal fun niuSpsLevelLabel(level: Int): String = when (level) {
 }
 
 internal fun niuFrameRateLabel(fps: Int): String = when (fps) {
+    NIU_MAP_FPS -> "地图节拍（2–6 FPS）"
     NIU_DYNAMIC_FPS -> "动态（10–60 FPS）"
     15 -> "15 FPS（小牛 APP 原版）"
     else -> "$fps FPS"
@@ -302,7 +312,7 @@ internal data class NiuSettings(
     /** Validates user-edited values. Storage-safe fallbacks are applied by [sanitizedFor]. */
     fun validationMessage(model: InstrumentModel): String? {
         sizeProblem()?.let { return it }
-        if (fps != NIU_DYNAMIC_FPS && fps !in niuFrameRates) return "帧率不在可选范围内。"
+        if (fps !in niuFrameRateOptions) return "帧率不在可选范围内。"
         if (!autoBitrate && fixedMbps !in niuFixedBitrateMbps) return "固定码率需在 1–6 Mbps 之间。"
         if (gopSeconds !in niuGopSeconds) return "关键帧间隔需为 1 或 2 秒。"
         if (spsLevel !in niuSpsLevels) return "H.264 等级不在可选范围内。"
@@ -336,7 +346,7 @@ internal data class NiuSettings(
         }
 
         return next.copy(
-            fps = next.fps.takeIf { it == NIU_DYNAMIC_FPS || it in niuFrameRates } ?: 60,
+            fps = next.fps.takeIf { it in niuFrameRateOptions } ?: 60,
             fixedMbps = next.fixedMbps.takeIf { it in niuFixedBitrateMbps } ?: 6,
             gopSeconds = next.gopSeconds.takeIf { it in niuGopSeconds } ?: 1,
             spsLevel = next.spsLevel.takeIf { it in niuSpsLevels } ?: 0,

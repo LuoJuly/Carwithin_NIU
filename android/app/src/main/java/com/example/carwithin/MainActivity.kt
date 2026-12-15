@@ -301,6 +301,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        NiuMapSpeed.foreground(true)
         resumed = true
         projection?.resumeAntBattery()
         unrestricted = isUnrestricted()
@@ -339,6 +340,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
+        NiuMapSpeed.foreground(false)
         super.onPause()
     }
 

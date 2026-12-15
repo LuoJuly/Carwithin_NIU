@@ -8,6 +8,7 @@ import java.util.ArrayDeque
  * only builds validated JPEG data chunks and never invents a control payload or wire ACK.
  */
 internal interface NiuBleMixedWriteProvider {
+    val navigationModule: NiuBleNavigationModule? get() = null
     /** Positive live BLE generation captured at authorization time. */
     val connectionId: Long
     /** Observed ATT MTU, never an estimate. */
@@ -93,7 +94,19 @@ internal class NiuBleMixedWriteSession(
     override val connectionId: Long get() = provider.connectionId
     override val mtu: Int get() = provider.mtu
     override val protocolVersion: Int get() = provider.protocolVersion
-    override val supportsMixedLegacyWrites: Boolean get() = true
+    private val module = provider.navigationModule
+    private val boundId = provider.connectionId
+    private val boundMtu = provider.mtu
+    private val boundTarget = provider.target
+    private val boundVersion = provider.protocolVersion
+    override val checksumCapability = module?.checksum
+    override val navigationTaskMtu = module?.taskMtu
+    override val supportsGroupTailBusinessAcks get() = protocolVersion == 21 && module?.supportsV21 == true
+    override val supportsMixedLegacyWrites get() = protocolVersion in setOf(10, 20)
+    private var control = 0
+    private var controlWritten = false
+    private var controlAccepted = false
+    private var starting = false
     override val supportsMixedLegacyRetransmitAcks: Boolean
         get() = protocolVersion in setOf(10, 20)
 
@@ -137,7 +150,12 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun begin(start: NiuBleFileEvent.TransferStart): Boolean {
-        if (provider.protocolVersion !in setOf(10, 20)) return false
+        if (!provider.hasNavigationProfile()) return false
+        if (module != null && (start.fileChecksum?.target != provider.target ||
+            start.fileChecksum.protocolVersion != protocolVersion ||
+            start.fileChecksum.kind != checksumCapability?.kind ||
+            start.totalBytes > 9 * 1024 || start.groupSize > NiuBleImageFrame.MAX_CHUNKS_PER_GROUP ||
+            start.payloadBudget > mtu - 3 - (if (protocolVersion == 21) 15 else 8))) return false
         if (provider.target !in 0..0xFF) return false
         if (provider.mtu !in 23..517) return false
         if (start.chunkCount <= 0 || start.payloadBudget <= 0 || start.groupSize <= 0) return false
@@ -146,7 +164,8 @@ internal class NiuBleMixedWriteSession(
         if (start.chunkCount != niuBleChunkCount(start.totalBytes, start.payloadBudget)) return false
         if (niuBleNavigationFileInfo(start.metadata, start.totalBytes) == null) return false
         synchronized(lock) {
-            if (inFlight != null || queue.isNotEmpty()) return false
+            if (starting || !ready || inFlight != null || queue.isNotEmpty()) return false
+            starting = true
             state = State.ACTIVE
             totalChunks = start.chunkCount
             payloadBudget = start.payloadBudget
@@ -162,19 +181,51 @@ internal class NiuBleMixedWriteSession(
             lastError = null
         }
         val accepted = try {
-            provider.beginTransfer(start)
+            if (module == null) provider.beginTransfer(start)
+            else exchange(start, module, 1) && exchange(start, module, 2)
         } catch (_: RuntimeException) {
             false
         }
-        if (!accepted) {
-            fail("受保护的控制帧启动失败")
+        synchronized(lock) {
+            if (accepted && state == State.ACTIVE && providerReadyLocked()) {
+                starting = false
+                return true
+            }
+        }
+        fail(if (control == 2) "图片信息未确认或已断线" else "开始传输未确认或已断线")
+        return false
+    }
+
+    private fun exchange(start: NiuBleFileEvent.TransferStart, codec: NiuBleNavigationModule, child: Int): Boolean {
+        val frame = codec.controlFrame(start, child) ?: return false
+        synchronized(lock) {
+            if (!ready || state != State.ACTIVE || frame.size > mtu - 3) return false
+            control = child
+            controlWritten = false
+            controlAccepted = false
+            queue.addLast(PendingWrite(-child, frame, NiuBleWriteMode.ACKNOWLEDGED, false))
+        }
+        val deadline = clockMillis() + writeCompletionTimeoutMillis
+        provider.wake()
+        synchronized(lock) {
+            while (state == State.ACTIVE && providerReadyLocked()) {
+                val remaining = deadline - clockMillis()
+                if (remaining <= 0) return false
+                if (controlWritten && controlAccepted) {
+                    control = 0
+                    return true
+                }
+                waitLocked(remaining)
+            }
             return false
         }
-        return true
     }
 
     private fun enqueue(chunk: NiuBleFileEvent.DataChunk): Boolean {
-        val targetedRetry = synchronized(lock) { chunk.index in sentIndexes }
+        val targetedRetry = synchronized(lock) {
+            if (starting) return false
+            chunk.index in sentIndexes
+        }
         if (targetedRetry) return enqueueTargetedRetry(chunk)
         var isTail = false
         var enqueued = false
@@ -207,7 +258,7 @@ internal class NiuBleMixedWriteSession(
                 retransmit = retransmit,
                 payload = chunk.payload,
             ) ?: return false
-            if (!niuBleIsValidatedLegacyChunk(frame)) return false
+            if (protocolVersion != 21 && !niuBleIsValidatedLegacyChunk(frame)) return false
             val requestedMode = if (isTail) NiuBleWriteMode.ACKNOWLEDGED else chunk.writeMode
             val mode = niuBleAuthorizedWriteMode(
                 requested = requestedMode,
@@ -271,7 +322,7 @@ internal class NiuBleMixedWriteSession(
     private fun enqueueTargetedRetry(chunk: NiuBleFileEvent.DataChunk): Boolean {
         synchronized(lock) {
             if (state != State.ACTIVE || !providerReadyLocked()) return false
-            if (protocolVersion !in setOf(10, 20)) return false
+            if (!supportsGroupTailBusinessAcks && !supportsMixedLegacyRetransmitAcks) return false
             if (chunk.index !in 0 until totalChunks) return false
             if (chunk.payload.isEmpty() || chunk.payload.size > payloadBudget) return false
             if (chunk.payload.size > NiuBleLegacyMaxPayload) return false
@@ -289,9 +340,9 @@ internal class NiuBleMixedWriteSession(
                 retransmit = true,
                 payload = chunk.payload,
             ) ?: return false
-            if (!niuBleIsValidatedLegacyChunk(frame)) return false
+            if (protocolVersion != 21 && !niuBleIsValidatedLegacyChunk(frame)) return false
             if (niuBleIsValidatedLegacyJpegChunk(frame)) return false
-            if ((frame[0].toInt() and 0xFF) != NiuBleLegacyRetransmitAckCommand) return false
+            if (protocolVersion != 21 && (frame[0].toInt() and 0xFF) != NiuBleLegacyRetransmitAckCommand) return false
             val mode = niuBleAuthorizedWriteMode(
                 requested = NiuBleWriteMode.ACKNOWLEDGED,
                 protocolVersion = protocolVersion,
@@ -386,6 +437,8 @@ internal class NiuBleMixedWriteSession(
             if (!success) {
                 failure = "写入失败"
                 failLocked("写入失败")
+            } else if (current.index < 0) {
+                controlWritten = current.index == -control
             } else if (current.isTargetedRetry) {
                 if (current.index != retryExpectedIndex) {
                     failure = "重传状态不一致"
@@ -431,6 +484,12 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             if (generation != connectionId || state != State.ACTIVE) return false
             if (!providerReadyLocked()) return false
+            if (starting) {
+                if (control == 0 || controlAccepted || (!controlWritten && inFlight?.index != -control)) return false
+                controlAccepted = module?.accepts(protocolVersion, provider.target, control, payload) == true
+                if (controlAccepted) lock.notifyAll()
+                return controlAccepted
+            }
             if (retryExpectedIndex >= 0) return onRetryNotificationLocked(payload)
             val expected = expectedTailIndex
             if (expected < 0 || groupSize <= 0) return false
@@ -438,12 +497,17 @@ internal class NiuBleMixedWriteSession(
             if (tailCompleted && ackDeadline >= 0L && clockMillis() > ackDeadline) return false
             if (tailCompleted && deliveredAck != null) return false
             val groupStart = (expected / groupSize) * groupSize
-            return when (val decoded = niuBleDecodeLegacyChunkAck(
+            val ack = if (protocolVersion == 21) {
+                val reply = NiuBleImageFrame.reply(21, provider.target, payload, 3, expected)
+                    as? NiuBleImageFrame.Reply.Chunk ?: return false
+                niuBleDecodeInnerAck(reply.field, connectionId, expected.toLong(), groupStart, expected)
+            } else niuBleDecodeLegacyChunkAck(
                 frame = payload,
                 connectionId = connectionId,
                 expectedThroughIndex = expected,
                 groupStart = groupStart,
-            )) {
+            )
+            return when (val decoded = ack) {
                 is NiuBleInnerAckResult.Rejected -> {
                     lastError = decoded.reason
                     false
@@ -476,11 +540,16 @@ internal class NiuBleMixedWriteSession(
         }
         if (retryInFlight && retryEarlyAck != null) return false
         if (retryCompleted && retryDeliveredAck != null) return false
-        return when (val decoded = niuBleDecodeLegacyRetransmitAck(
+        val ack = if (protocolVersion == 21) {
+            if (NiuBleImageFrame.reply(21, provider.target, payload, 4, expected)
+                !is NiuBleImageFrame.Reply.Retransmit) return false
+            NiuBleInnerAckResult.Accepted(NiuBleFileAck(connectionId, expected, emptyList()), 0)
+        } else niuBleDecodeLegacyRetransmitAck(
             frame = payload,
             connectionId = connectionId,
             expectedIndex = expected,
-        )) {
+        )
+        return when (val decoded = ack) {
             is NiuBleInnerAckResult.Rejected -> {
                 lastError = decoded.reason
                 false
@@ -634,7 +703,11 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun providerReadyLocked(): Boolean = try {
-        provider.isReady()
+        provider.isReady() && provider.navigationModule === module &&
+            module?.checksum == checksumCapability && module?.taskMtu == navigationTaskMtu &&
+            boundId == provider.connectionId && boundMtu == provider.mtu &&
+            boundTarget == provider.target && boundVersion == provider.protocolVersion &&
+            provider.hasNavigationProfile()
     } catch (_: RuntimeException) {
         false
     }

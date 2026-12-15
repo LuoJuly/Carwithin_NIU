@@ -149,6 +149,7 @@ public final class MirrorSession {
             : profile.isNiuNx2025() ? NiuProtocol.FORMAT_TIMESTAMP_OFFSET : NiuProtocol.FORMAT_COUNTDOWN;
         NiuConnection niuLink = profile.niuTcp() && route!=null
             ? new NiuConnection(route, niuFormat, niuOptions) : null;
+        boolean niuMap = niuLink != null && profile.fps() == NiuSettingsKt.NIU_MAP_FPS;
         if (niuLink != null) niuLink.setReplyLogger(listener::log);
         shouqu=sq;
         ZxmotoConnection zx = (profile.transport()==StreamProfile.Transport.ZXMOTO_820R_TCP || profile.zxmoto500rr()) && route!=null
@@ -189,6 +190,7 @@ public final class MirrorSession {
             } else if(niuLink!=null) {
                 listener.stats("正在连接小牛仪表 11119…");
                 niuLink.start();
+                if (niuMap) NiuMapSpeed.INSTANCE.start(context, this);
                 listener.log("小牛 TCP "+route.local().getHostAddress()+" → "+route.remote().getHostAddress()+":11119（Wi-Fi Network 绑定）");
                 listener.stats("小牛仪表已连接 "+width+"×"+height+"，等待画面");
                 listener.linkReady();
@@ -384,7 +386,9 @@ public final class MirrorSession {
                         long captured=source.captureStartedNs(),ready=source.readyNs();
                         inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame()));submitted++;
                         source.submitted();lastSubmittedAt=now;
-                        if(niuFrame)niuNextFrameNs=FramePacing.niuNextDeadline(nowNs,niuNextFrameNs,niuTargetFps);
+                        if (niuFrame) niuNextFrameNs = niuMap
+                            ? nowNs + NiuMapSpeed.INSTANCE.intervalNanos()
+                            : FramePacing.niuNextDeadline(nowNs,niuNextFrameNs,niuTargetFps);
                         else nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
                 }
@@ -536,6 +540,7 @@ public final class MirrorSession {
             }
         }
         finally {
+            if (niuMap) NiuMapSpeed.INSTANCE.stop(this);
             if(sq!=null){sq.close();shouqu=null;}
             if(kove!=null){kove.close();kove450RR=null;}
             if(zx!=null){if(stopped)zx.finish();else zx.close();zxmoto=null;}

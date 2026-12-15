@@ -1,0 +1,115 @@
+package com.example.carwithin
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class NiuNavigationSessionTest {
+    @Test fun cadenceAndLimits() {
+        assertEquals(listOf(500L,500L,500L,500L,170L,170L,200L,200L,250L,250L,320L,320L,500L),
+            listOf(null,Double.NaN,-1.0,0.0,1.0,10.0,10.1,20.0,20.1,25.0,25.1,30.0,31.0).map(::niuMapIntervalMs))
+        assertTrue(NIU_MAP_FPS in niuFrameRateOptions)
+        val bytes = "123456789".toByteArray()
+        assertEquals(NiuNavigationChecksumListing(477, 0x4B37, 0x2DFD2D88L), niuBleNavigationChecksumListing(bytes))
+        assertNull(NiuNavigationChecksumCapability.UNKNOWN.resolve(21, bytes))
+        for (v3 in listOf(true,false)) {
+            val c = NiuNavigationChecksumCapability(v3,true).resolve(20, bytes)!!
+            assertEquals(if (v3) 0x12 else 0x25, c.target)
+            assertEquals(0x2D88L, c.valueFor(20))
+        }
+        fun budget(m: Int, v: Int, g: Int) =
+            (niuBleNavigationBudget(m,v,g) as? NiuBleNavigationBudgetResult.Usable)?.budget
+        assertEquals(501, budget(517,20,514))
+        assertEquals(185, budget(512,21,200))
+        assertEquals(227, budget(247,21,509))
+        assertNull(budget(22,21,509))
+        assertNull(budget(512,20,8))
+    }
+
+    private class Link(override val protocolVersion: Int) : NiuBleMixedWriteProvider {
+        override val connectionId = 42L
+        override val mtu = 512
+        override val target = 0x12
+        var connected = true
+        var failInfo = false
+        val order = mutableListOf<Int>()
+        val lengths = mutableListOf<Int>()
+        val headers = mutableListOf<ByteArray>()
+        override val navigationModule = object : NiuBleNavigationModule {
+            override val checksum = NiuNavigationChecksumCapability(true, false)
+            override val taskMtu = 517
+            override val supportsV21 = true
+            override fun protect(block: ByteArray) = block.map { (it.toInt() xor 0x55).toByte() }.toByteArray()
+            override fun unprotect(block: ByteArray) = protect(block)
+        }
+        override fun isReady() = connected
+        override fun abortTransfer(reason: String) {}
+        override fun beginTransfer(start: NiuBleFileEvent.TransferStart) = error("Expected two controls")
+        val session = NiuBleMixedWriteSession(this, writeCompletionTimeoutMillis = 250L)
+        private var tail = 0
+        override fun wake() {
+            val write = session.nextWrite() ?: return
+            val frame = write.frame
+            val v21 = protocolVersion == 21
+            val child = if (v21) frame[6].toInt() else if (frame[0].toInt() == 1) {
+                navigationModule.unprotect(frame.copyOfRange(3,19))!![1].toInt()
+            } else 3
+            order += child
+            val payload = if (v21) frame.copyOfRange(7, frame.size-2) else if (child == 3)
+                frame.copyOfRange(1,frame.size-1) else navigationModule.unprotect(frame.copyOfRange(3,19))!!.copyOfRange(2,16)
+            if (child == 1) tail = (niuBleBeU32(payload,0).toInt() and 65535) - 1
+            val index = if (child == 3) niuBleBeU32(payload,0).toInt() else -1
+            if (child == 3) lengths += payload.size - 6 else headers += payload
+            if (child == 2 && failInfo) {
+                connected = false
+                session.onWriteCompleted(write.mode, true)
+                return
+            }
+            if (child != 3 || index == tail) {
+                val reply = if (v21) {
+                    val body = if (child == 3) payload.copyOfRange(0,4) + niuBleEncodeInnerAck(index.toLong(), emptyList()) else byteArrayOf()
+                    val prefix = byteArrayOf(0x5A,0xA5.toByte(),0,(5+body.size).toByte(),0x8D.toByte(),target.toByte(),child.toByte()) + body
+                    prefix + byteArrayOf(prefix.sum().toByte(),0x96.toByte())
+                } else if (child < 3) {
+                    val prefix = frame.copyOf(19).apply { this[1] = 0x8D.toByte() }
+                    prefix + prefix.sum().toByte()
+                } else {
+                    val prefix = byteArrayOf(4) + payload.copyOfRange(0,4) + niuBleEncodeInnerAck(index.toLong(), emptyList())
+                    prefix + prefix.sum().toByte()
+                }
+                assertFalse(session.onNotificationForGeneration(reply, 41L))
+                assertFalse(session.onNotificationForGeneration(reply.copyOf(reply.size-1), 42L))
+                assertTrue(session.onNotificationForGeneration(reply, 42L))
+            }
+            session.onWriteCompleted(write.mode,true)
+        }
+    }
+
+    @Test fun consecutiveImagesRequireFreshControlsAndMetadata() {
+        for (version in listOf(10,20,21)) {
+            val link = Link(version)
+            for (length in listOf(8086,3180)) {
+                val data = ByteArray(length) { it.toByte() }
+                val result = NiuBleFileTransfer.transfer(data, NiuBleSettings(), link.session)
+                assertTrue(result.reason, result.success)
+                assertEquals(length, link.lengths.sum())
+                val chunks = link.lengths.size
+                assertEquals(listOf(1,2) + List(chunks) { 3 }, link.order)
+                assertEquals(length.toLong(), niuBleBeU32(link.headers.last(), 6))
+                assertEquals(niuBleSum16(data).toLong(), result.checksumValue)
+                if (length == 8086 && version < 21) {
+                    assertEquals(17, chunks)
+                    assertEquals(70, link.lengths.last())
+                }
+                link.order.clear()
+                link.lengths.clear()
+            }
+        }
+    }
+
+    @Test fun disconnectDuringInfoDoesNotSendJpeg() {
+        val link = Link(21).apply { failInfo = true }
+        assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+        assertEquals(listOf(1,2), link.order)
+        assertFalse(link.session.ready)
+    }
+}

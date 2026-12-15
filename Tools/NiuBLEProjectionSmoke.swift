@@ -2010,7 +2010,28 @@ struct NiuBLEProjectionSmoke {
             wheelRouter: NiuWheelRouter(settings: NiuWheelSettings(enabled: true)),
             transportProvider: { integrationPeer }
         )
-        check(integration.imageReadiness(imageProfile) == .ready(usableBytes: 227),
+        let filePolicy = NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
+        let checkData = Data("123456789".utf8)
+        let fileChecks = NiuBLEFileChecksumPolicy.diagnostics(checkData)
+        check(fileChecks.sum16 == 477 && fileChecks.crc16Modbus == 0x4B37 &&
+              fileChecks.reflectedCRC32 == 0x2DFD2D88, "whole file checksums")
+        check(NiuBLEFileChecksumPolicy(versionTableV3: nil, versionTableV4: true) == nil,
+              "unknown target cannot authorize a checksum policy")
+        for v3 in [false, true] {
+            for v4 in [false, true] {
+                let policy = NiuBLEFileChecksumPolicy(versionTableV3: v3, versionTableV4: v4)
+                let expected: UInt32 = v4 ? 0x2DFD2D88 : (v3 ? 477 : 0x4B37)
+                check(policy.target == (v3 ? 0x12 : 0x25) &&
+                      policy.value(for: checkData, protocolVersion: 21) == expected &&
+                      policy.value(for: checkData, protocolVersion: 20) == (expected & 0xffff),
+                      "target and checksum selected independently")
+            }
+        }
+        check(imageProfile.usableBytes(mtuSize: 247, protocolVersion: 21, gattWriteLimit: 100) == 85,
+              "actual write limit clamps v21 payload")
+        check(integration.imageReadiness(imageProfile) == .missingFileChecksumCapability,
+              "require an explicit file policy")
+        check(integration.imageReadiness(imageProfile, fileChecksumPolicy: filePolicy) == .ready(usableBytes: 227),
               "mock integration readiness uses the task MTU")
         integration.setBusinessSessionBound(true)
         check(integration.handleDecodedWheelCommand(source: .dbPngV3, appCommand: 2)
@@ -2032,6 +2053,7 @@ struct NiuBLEProjectionSmoke {
         try! integration.sendImage(preparedImage,
                                    profile: imageProfile,
                                    acknowledgementTimeout: 1,
+                                   fileChecksumPolicy: filePolicy,
                                    now: 0)
         var integrationNow: TimeInterval = 1
         var integrationSteps = 0
@@ -2056,7 +2078,7 @@ struct NiuBLEProjectionSmoke {
 
         let staleAckPeer = MockPeer(mtu: 247, protocolVersion: 21)
         let staleIntegration = NiuBLEAuthorizedIntegration(transportProvider: { staleAckPeer })
-        try! staleIntegration.sendImage(preparedImage, profile: imageProfile, now: 0)
+        try! staleIntegration.sendImage(preparedImage, profile: imageProfile, fileChecksumPolicy: filePolicy, now: 0)
         do {
             try staleIntegration.receive(NiuBLEProjectionAcknowledgement(
                 sessionToken: staleAckPeer.sessionToken &+ 1,
@@ -2110,6 +2132,7 @@ struct NiuBLEProjectionSmoke {
             try strictValidIntegration.sendImage(strictValidImage,
                                                  profile: imageProfile,
                                                  requireCompatibleHeader: true,
+                                                 fileChecksumPolicy: filePolicy,
                                                  now: 0)
             check(strictValidIntegration.isTransferActive,
                   "strict real-send gate accepts compatible baseline 4:2:0 header")

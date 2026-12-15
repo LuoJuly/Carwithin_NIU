@@ -61,7 +61,7 @@ For local CarPlay on a protected network, enter the password once even when alre
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 
-For a phone hotspot or a shared network, connect the dashboard first and enter its IPv4 address. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
+For a phone hotspot or a shared network, connect the dashboard first. A manual IPv4 address takes priority. If left blank, the app checks the current authorized session for a temporary dashboard address. Enter it manually if the service is unavailable. Android can also use a Wi-Fi Direct group owner. On iOS, enter the peer address on an existing connection. Public builds do not include a vehicle session for automatic provisioning.
 
 ## NIU video settings
 
@@ -85,11 +85,13 @@ If the dashboard accepts navigation but stays blank, check the video dimensions 
 
 The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New profiles request **H.264 at 60 FPS, 6 Mbps, with a one-second keyframe interval**. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved rates are retained. Select the standard preset again to apply its defaults before customizing.
 
+**Map cadence (2–6 FPS)** uses speed while the app is in the foreground with an existing location grant. It schedules frames every 500 ms when speed is unavailable.
+
 Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the target rate when the picture stays still and raises it during sustained changes. With the source rate set to **Auto**, the app requests 30 FPS for fixed output up to 30 FPS and 60 FPS for higher or dynamic output.
 
 | Independent control | Options |
 | --- | --- |
-| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, or Dynamic (10–60 FPS) |
+| Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
 | Top margin | Adjust independently under Display Area. New sizes start full screen. |
 | Keyframe interval | 1 or 2 seconds. A refresh can trigger a keyframe sooner. |
@@ -109,7 +111,7 @@ On iOS, open Settings → Current Output → 小牛. Choose 蓝牙投屏（实�
 
 **iPhone dashboard diagnostics**  While parked, connect to your dashboard and check the NIU service and characteristic pair. With notifications off, tap 仪表通知配置测试 to request notifications, observe traffic and restore the off state. A quiet dashboard may send no packets during this interval.
 
-**Navigation write test**  仪表写入测试 requires an authorized NIU session to send a sample image. The public IPA has no such session. A CarPlay MFi identity cannot provide it. A GATT write confirmation, a dashboard acknowledgment and a visible image each require separate verification.
+**Navigation write test**  Both apps include NIU sign-in and vehicle authentication. Sending a sample image also requires a navigation module for the current vehicle to provide the dashboard target, transfer settings and acknowledgments. The default builds lack that module. A CarPlay MFi identity applies only to CarPlay. Check the GATT write result, dashboard acknowledgment and visible image separately.
 
 **Export**  Tap 导出蓝牙日志 to save a TXT report before leaving the diagnostics screen. It records connection events, notification counts, lengths, write results and errors. Raw data, device names and credentials are excluded.
 
@@ -127,7 +129,7 @@ Open Bluetooth settings (蓝牙参数) without scanning. All 16 fields are indep
 
 **Local dashboard profile** Once the app detects a NIU service and both matching characteristics, tap 记住当前仪表 to remember it. On the next scan, tap the marked device to reconnect. The phone stores one profile with a hashed local device identifier, the inferred version and a navigation preference. The preference only changes guidance. Replace the profile when switching dashboards or tap 忘记仪表 to clear it.
 
-The preview defaults to a 345×255 JPEG. A manual version overrides automatic selection. Auto uses live detection and can use the saved version while disconnected. Version 21 is the fallback example. Preview overrides leave the actual MTU and device protocol unchanged. The app has no authorized vehicle session for sending Bluetooth images. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [APK findings](docs/小牛GO投屏与仪表适配.md) in Chinese.
+The preview defaults to a 345×255 JPEG. A manual version overrides automatic selection. Auto uses live detection and can use the saved version while disconnected. Version 21 is the fallback example. Preview overrides leave the actual MTU and device protocol unchanged. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [dashboard setup guide](docs/小牛GO投屏与仪表适配.md) in Chinese.
 
 In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only. Live Bluetooth image delivery remains unavailable. Use Wi-Fi for projection.
 

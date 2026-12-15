@@ -2505,6 +2505,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if modeControl.selectedSegmentIndex == 1 {
             guard let identity else { return }
+            if outputMode == .niu {
+                let link = NiuWifiLinkSettings.load()
+                if (link.mode == .phoneHotspot || link.mode == .joinedNetwork),
+                   link.target(for: link.mode).isEmpty, transientNiuAddress(for: link.mode) == nil {
+                    // Reads only the live session's current snapshot, never a saved endpoint.
+                    readNiuVehicleAddressFromSession(startingMode: link.mode)
+                }
+            }
             guard let address = localCarPlayAddress else {
                 if outputMode == .niu, let problem = niuPreflightTargetProblem {
                     log(CWL("无法启动小牛投屏：") + problem)
@@ -2811,6 +2819,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+        transientNiuTarget = nil
+        transientNiuSource = nil
         if !preservingProjectionActivity { endProjectionActivity() }
         handlebarBluetooth.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
@@ -3631,12 +3641,12 @@ extension ReceiverViewController {
     /// 明确的手动动作：从已授权的车辆会话读取 `db_wifi_projection_info`。
     /// 这是缓存快照，不做人工超时；读取值只保留为本次临时目标，不写入手动字段、
     /// 不保存，并在每次启动/使用时按来源、代次、方式和本机网络重新校验。
-    private func readNiuVehicleAddressFromSession() {
+    private func readNiuVehicleAddressFromSession(startingMode: NiuWifiLinkMode? = nil) {
         guard !running else {
             log(CWL("小牛投屏：停止 CarPlay 后再从车辆读取地址。"))
             return
         }
-        let mode = selectedNiuLinkMode
+        let mode = startingMode ?? selectedNiuLinkMode
         guard mode == .phoneHotspot || mode == .joinedNetwork else {
             log(CWL("小牛投屏：只有手机热点或已配置网络可从车辆读取地址。"))
             return
@@ -3659,7 +3669,8 @@ extension ReceiverViewController {
             localAddresses: locals)
         switch result {
         case .usable(let server):
-            guard selectedNiuLinkMode == mode,
+            guard (startingMode == nil ? selectedNiuLinkMode : NiuWifiLinkSettings.load().mode) == mode,
+                  NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
                   source.projectionConnectionGeneration == generation,
                   source.projectionInfoReady else {
                 log(CWL("小牛投屏：读取期间连接方式或车辆会话已变化，已丢弃本次地址。"))
@@ -3687,6 +3698,7 @@ extension ReceiverViewController {
         guard let snapshot = transientNiuTarget,
               snapshot.mode == mode,
               let source = transientNiuSource,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
               ObjectIdentifier(source as AnyObject) == snapshot.sourceIdentity,
               source.projectionInfoReady,
               source.projectionConnectionGeneration == snapshot.generation else {
@@ -4887,7 +4899,7 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().frameRate == rate }
                 return row
             }
-            return [SettingsSection(footer: CWL("动态（10–60 FPS）：静止时约 10 FPS 抽样检测并跳过重复画面，画面变化时 30 FPS，连续变化（如拖动地图）最高 60 FPS，且受解析后的「CarPlay 源帧率」上限约束；静止时仍按关键帧间隔补帧。动态只调整发送节奏，不会触发「自动刷新画面」或「大变化后刷新画面」。标准预设默认 60 FPS；小牛 APP 原版为 15 FPS，13 FPS 仅作低码率参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(footer: CWL("地图节拍（2–6 FPS）仅在前台使用已获授权的定位速度，间隔 170–500 ms。无权限、后台或速度无效时为 500 ms，不保存位置。\n动态（10–60 FPS）：静止时约 10 FPS 抽样检测并跳过重复画面，画面变化时 30 FPS，连续变化（如拖动地图）最高 60 FPS，且受解析后的「CarPlay 源帧率」上限约束；静止时仍按关键帧间隔补帧。动态只调整发送节奏，不会触发「自动刷新画面」或「大变化后刷新画面」。标准预设默认 60 FPS；小牛 APP 原版为 15 FPS，13 FPS 仅作低码率参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。修改后下次启动 CarPlay 生效。"), rows)]
         }
     }
 

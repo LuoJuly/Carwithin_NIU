@@ -1,11 +1,126 @@
 import Foundation
 
+/// File-level checksum algorithm for the complete JPEG byte sequence. This is
+/// deliberately separate from the per-frame additive checksum: a frame checksum
+/// protects one wire frame, a file checksum protects the assembled image and is
+/// carried in the transfer-start metadata.
+internal enum NiuBLEFileChecksumAlgorithm: Equatable {
+    case sum16
+    case crc16Modbus
+    case reflectedCRC32
+}
+
+/// The three file checksum values for one byte sequence, used only for local
+/// offline diagnostics. Listing them never selects one and never grants a live
+/// transfer capability.
+internal struct NiuBLEFileChecksumValues: Equatable {
+    internal let sum16: UInt32
+    internal let crc16Modbus: UInt32
+    internal let reflectedCRC32: UInt32
+}
+
+/// Explicit version-table capability supplied by an authorized navigation
+/// module. V3 and V4 are two independent booleans; an unknown value stays nil
+/// and callers must block instead of guessing.
+public struct NiuBLEFileChecksumPolicy: Equatable {
+    public let versionTableV3: Bool
+    public let versionTableV4: Bool
+
+    public init?(versionTableV3: Bool?, versionTableV4: Bool?) {
+        guard let versionTableV3, let versionTableV4 else { return nil }
+        self.versionTableV3 = versionTableV3
+        self.versionTableV4 = versionTableV4
+    }
+
+    public init(versionTableV3: Bool, versionTableV4: Bool) {
+        self.versionTableV3 = versionTableV3
+        self.versionTableV4 = versionTableV4
+    }
+
+    /// Authorized transfer target implied by the V3 version table only.
+    public var target: Int { versionTableV3 ? 0x12 : 0x25 }
+
+    /// V4 selects the reflected CRC32; otherwise V3 selects sum16 and the
+    /// default is CRC16/MODBUS.
+    internal var algorithm: NiuBLEFileChecksumAlgorithm {
+        if versionTableV4 { return .reflectedCRC32 }
+        return versionTableV3 ? .sum16 : .crc16Modbus
+    }
+
+    /// Value for the complete file. v2.1 reports 32 bits; legacy v10/v20 keep
+    /// only the low 16 bits. nil for an unsupported protocol version.
+    internal func value(for data: Data, protocolVersion: Int) -> UInt32? {
+        guard protocolVersion == 10 || protocolVersion == 20 || protocolVersion == 21 else {
+            return nil
+        }
+        let raw: UInt32
+        switch algorithm {
+        case .sum16:
+            raw = NiuBLEFileChecksum.sum16(data)
+        case .crc16Modbus:
+            raw = NiuBLEFileChecksum.crc16Modbus(data)
+        case .reflectedCRC32:
+            raw = NiuBLEFileChecksum.reflectedCRC32(data)
+        }
+        return protocolVersion >= 21 ? raw : raw & 0xFFFF
+    }
+
+    internal static func diagnostics(_ data: Data) -> NiuBLEFileChecksumValues {
+        NiuBLEFileChecksumValues(sum16: NiuBLEFileChecksum.sum16(data),
+                                 crc16Modbus: NiuBLEFileChecksum.crc16Modbus(data),
+                                 reflectedCRC32: NiuBLEFileChecksum.reflectedCRC32(data))
+    }
+}
+
+/// Pure file checksum primitives. CRC32 uses the reflected polynomial
+/// 0xEDB88320 with initial value 0 and no final XOR; CRC16/MODBUS starts at
+/// 0xFFFF with the reflected polynomial 0xA001.
+internal enum NiuBLEFileChecksum {
+    internal static let crc32Polynomial: UInt32 = 0xEDB8_8320
+    internal static let crc16ModbusPolynomial: UInt32 = 0xA001
+
+    internal static func sum16(_ data: Data) -> UInt32 {
+        var total: UInt32 = 0
+        for byte in data {
+            total = (total + UInt32(byte)) & 0xFFFF
+        }
+        return total
+    }
+
+    internal static func crc16Modbus(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) == 1
+                    ? (crc >> 1) ^ crc16ModbusPolynomial
+                    : crc >> 1
+            }
+        }
+        return crc & 0xFFFF
+    }
+
+    internal static func reflectedCRC32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) == 1
+                    ? (crc >> 1) ^ crc32Polynomial
+                    : crc >> 1
+            }
+        }
+        return crc
+    }
+}
+
 /// Pure NIU navigation-JPEG protocol framing for protocol versions 10, 20 and 21.
 ///
 /// This file is deliberately transport-neutral. It only builds image-transfer
 /// command envelopes and decodes the matching replies. It never opens a radio,
 /// authenticates, derives keys or sends vehicle control. Callers must supply an
-/// authorized one-byte target id and an externally computed file checksum.
+/// authorized one-byte target id and a file checksum whose V3/V4 version-table
+/// capability was explicitly provided by the authorized module.
 ///
 /// Versions 10 and 20 use the legacy JPEG data-chunk frame and its reply. Their
 /// start/info control blocks are session-protected, so `start` and `info` return nil

@@ -11,6 +11,10 @@ import Foundation
 @main
 struct NiuDisplaySmoke {
     static func main() {
+        let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
+        precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
+                     [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])
+        precondition((0...5).map { NiuMapCadence.retryDelay(attempt: $0) } == [0.5, 1, 2, 4, 8, 8])
         let suite = "CarWithin.NiuDisplaySmoke"
         guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("无法创建测试 UserDefaults") }
         defaults.removePersistentDomain(forName: suite)

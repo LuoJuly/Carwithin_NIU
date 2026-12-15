@@ -332,13 +332,23 @@ public enum NiuBLEProjectionInnerAckCodec {
 public enum NiuBLEProjectionChecksum: Equatable {
     // Type 1: sum of bytes modulo 65536.
     case sum16
+    // CRC16/MODBUS: reflected 0xA001, initial 0xFFFF, no final XOR. The wire
+    // type byte is not asserted by this app, so `type` reports 0 for it.
+    case crc16Modbus
     // Type 2: reflected CRC32, init 0, xorout 0, caller-negotiated polynomial.
     // There is deliberately no default polynomial; do not guess it.
     case reflectedCRC32(polynomial: UInt32)
 
+    /// Explicit NIU V4 reflected CRC32. The polynomial is stated by the
+    /// authorized version-table capability, never inferred from the vehicle.
+    public static let niuV4ReflectedCRC32 = NiuBLEProjectionChecksum.reflectedCRC32(
+        polynomial: NiuBLEFileChecksum.crc32Polynomial
+    )
+
     public var type: UInt8 {
         switch self {
         case .sum16: return 1
+        case .crc16Modbus: return 0
         case .reflectedCRC32: return 2
         }
     }
@@ -346,11 +356,9 @@ public enum NiuBLEProjectionChecksum: Equatable {
     public func value(for data: Data) -> UInt32 {
         switch self {
         case .sum16:
-            var total: UInt32 = 0
-            for byte in data {
-                total = (total + UInt32(byte)) & 0xFFFF
-            }
-            return total
+            return NiuBLEFileChecksum.sum16(data)
+        case .crc16Modbus:
+            return NiuBLEFileChecksum.crc16Modbus(data)
         case .reflectedCRC32(let polynomial):
             var crc: UInt32 = 0
             for byte in data {
@@ -367,6 +375,23 @@ public enum NiuBLEProjectionChecksum: Equatable {
         }
     }
 }
+
+extension NiuBLEFileChecksumPolicy {
+    /// Exact algorithm selected by the explicitly supplied V3/V4 booleans.
+    var projectionChecksum: NiuBLEProjectionChecksum {
+        switch algorithm {
+        case .sum16: return .sum16
+        case .crc16Modbus: return .crc16Modbus
+        case .reflectedCRC32: return .niuV4ReflectedCRC32
+        }
+    }
+
+    /// File-checksum value for the complete JPEG at the bound protocol version.
+    func projectionValue(for data: Data, protocolVersion: Int) -> UInt32? {
+        value(for: data, protocolVersion: protocolVersion)
+    }
+}
+
 
 public enum NiuBLEProjectionFraming {
     /// Legacy v10/v20 JPEG data is capped at 501 bytes regardless of a larger
@@ -408,17 +433,22 @@ public struct NiuBLEProjectionTransferDescriptor: Equatable {
     public let payloadBudget: Int
     public let checksumType: UInt8
     public let checksumValue: UInt32
+    /// Authorized V3-derived target (0x12/0x25) when the caller supplied an
+    /// explicit version-table policy; nil keeps the pre-existing target path.
+    public let checksumTarget: Int?
 
     public init(metadata: NiuBLEProjectionMetadata,
                 chunkCount: UInt16,
                 payloadBudget: Int,
                 checksumType: UInt8,
-                checksumValue: UInt32) {
+                checksumValue: UInt32,
+                checksumTarget: Int? = nil) {
         self.metadata = metadata
         self.chunkCount = chunkCount
         self.payloadBudget = payloadBudget
         self.checksumType = checksumType
         self.checksumValue = checksumValue
+        self.checksumTarget = checksumTarget
     }
 
     /// Canonical local 13-byte navigation file info for this descriptor.
@@ -647,6 +677,13 @@ enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringCon
     }
 }
 
+/// Optional transport capability exposing the observed with-response GATT
+/// write capacity. It is used only to clamp the task-MTU budget further down;
+/// a missing or zero value keeps the existing transport-derived budget.
+protocol NiuBLEProjectionWriteCapacitySource: AnyObject {
+    var observedMaximumWriteLength: Int { get }
+}
+
 /// Optional transport capability used by the sender to learn when the group tail
 /// frame has actually completed on the radio. A transport that does not support
 /// this keeps the legacy "timeout starts at enqueue" behavior.
@@ -700,7 +737,8 @@ protocol NiuBLEProjectionSelectiveRetransmitTransport: AnyObject {
 final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                                                  NiuBLEProjectionWriteReportingTransport,
                                                  NiuBLEProjectionGroupTailTransport,
-                                                 NiuBLEProjectionSelectiveRetransmitTransport {
+                                                 NiuBLEProjectionSelectiveRetransmitTransport,
+                                                 NiuBLEProjectionWriteCapacitySource {
     enum State: Equatable {
         case idle
         case writing
@@ -761,9 +799,14 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     var mtu: Int { channel.mtu }
     var protocolVersion: Int { channel.protocolVersion }
     var observedMaximumWriteLength: Int { boundMaximumWriteLength }
-    var usesAcknowledgedGroupTails: Bool { protocolVersion < 21 }
+    /// True for both legacy and v2.1: the group tail is always an acknowledged
+    /// data chunk, never a synthetic confirm frame. Legacy interior chunks may
+    /// still use unacknowledged writes; v2.1 keeps every chunk acknowledged and
+    /// never uses the legacy mixed-write format.
+    var usesAcknowledgedGroupTails: Bool { protocolVersion < 21 || controlGate != nil }
     var supportsSelectiveRetransmit: Bool {
-        guard protocolVersion == 10 || protocolVersion == 20,
+        guard protocolVersion == 10 || protocolVersion == 20 ||
+              (protocolVersion == 21 && controlGate is NiuBLEAuthorizedNavigationModuleProvider),
               let selectiveChannel = channel as? NiuBLEProjectionSelectiveRetransmitChannel else {
             return false
         }
@@ -951,7 +994,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     func sendSelectiveRetransmit(index: UInt16,
                                  payload: Data,
                                  writeCompletion: @escaping (Result<TimeInterval, Error>) -> Void) throws {
-        guard protocolVersion == 10 || protocolVersion == 20,
+        guard protocolVersion == 10 || protocolVersion == 20 ||
+              (protocolVersion == 21 && controlGate is NiuBLEAuthorizedNavigationModuleProvider),
               !payload.isEmpty,
               let selectiveChannel = channel as? NiuBLEProjectionSelectiveRetransmitChannel,
               selectiveChannel.supportsSelectiveRetransmit else {
@@ -967,7 +1011,14 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             lock.unlock()
             throw NiuBLEProjectionNavigationTransportError.invalidFrame
         }
-        guard isValidLegacyRetransmitFrame(frame, index: index, payload: payload) else {
+        let validFrame: Bool
+        if protocolVersion == 21, let source = controlGate as? NiuBLEAuthorizedNavigationTargetSource {
+            validFrame = NiuBLEImageFrame.chunk(version: 21, target: source.navigationTargetID,
+                                                index: Int(index), retransmit: true, payload: payload) == frame
+        } else {
+            validFrame = isValidLegacyRetransmitFrame(frame, index: index, payload: payload)
+        }
+        guard validFrame else {
             lock.lock()
             failLocked(.invalidFrame)
             lock.unlock()
@@ -1290,6 +1341,18 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     }
 }
 
+extension NiuBLEProjectionNavigationTransport: NiuBLEProjectionControlStageSource, NiuBLENavigationTaskLimits {
+    var navigationTaskMTU: Int? {
+        (controlGate as? NiuBLENavigationTaskLimits)?.navigationTaskMTU
+    }
+
+    /// Forwards only the injected module's real control stage, if the gate
+    /// exposes one. A channel without a stage reports idle.
+    var controlStage: NiuBLEProjectionControlStage {
+        (controlGate as? NiuBLEProjectionControlStageSource)?.controlStage ?? .idle
+    }
+}
+
 public struct NiuBLEProjectionConfiguration {
     public var minimumFileBytes: Int
     public var maximumFileBytes: Int
@@ -1304,6 +1367,9 @@ public struct NiuBLEProjectionConfiguration {
     /// replaces the legacy framing deduction instead of being capped by it, so
     /// the same overhead is never subtracted twice.
     public var explicitPayloadBudget: Int?
+    /// Authorized V3-derived target carried into the transfer descriptor. nil
+    /// means no version-table capability was supplied for this transfer.
+    public var checksumTarget: Int?
 
     public init(minimumFileBytes: Int = 2048,
                 maximumFileBytes: Int = 256 * 1024,
@@ -1312,7 +1378,8 @@ public struct NiuBLEProjectionConfiguration {
                 acknowledgementTimeout: TimeInterval = 5,
                 checksum: NiuBLEProjectionChecksum = .sum16,
                 maxPayloadBudget: Int? = nil,
-                explicitPayloadBudget: Int? = nil) {
+                explicitPayloadBudget: Int? = nil,
+                checksumTarget: Int? = nil) {
         self.minimumFileBytes = minimumFileBytes
         self.maximumFileBytes = maximumFileBytes
         self.chunkGroupSize = chunkGroupSize
@@ -1321,6 +1388,7 @@ public struct NiuBLEProjectionConfiguration {
         self.checksum = checksum
         self.maxPayloadBudget = maxPayloadBudget
         self.explicitPayloadBudget = explicitPayloadBudget
+        self.checksumTarget = checksumTarget
     }
 }
 
@@ -1392,8 +1460,7 @@ public final class NiuBLEProjectionSender {
            groupAware.usesAcknowledgedGroupTails {
             self.groupTailTransport = groupAware
             if let selective = transport as? NiuBLEProjectionSelectiveRetransmitTransport,
-               selective.supportsSelectiveRetransmit,
-               transport.protocolVersion == 10 || transport.protocolVersion == 20 {
+               selective.supportsSelectiveRetransmit {
                 self.selectiveRetransmitTransport = selective
             } else {
                 self.selectiveRetransmitTransport = nil
@@ -1471,11 +1538,24 @@ public final class NiuBLEProjectionSender {
             budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
         }
         var effectiveBudget = budget
+        // The observed GATT with-response limit is a physical ceiling that is
+        // independent of the task MTU: never build a frame larger than one write.
+        if let capacity = transport as? NiuBLEProjectionWriteCapacitySource {
+            let observed = capacity.observedMaximumWriteLength
+            guard observed >= 0 else { throw NiuBLEProjectionError.invalidTransport }
+            if observed > 0 {
+                let frameOverhead = transport.protocolVersion >= 21 ? 15 : 8
+                effectiveBudget = min(effectiveBudget, max(0, observed - frameOverhead))
+            }
+        }
         if let groupTailTransport, groupTailTransport.observedMaximumWriteLength > 8 {
             // The real mixed transport clamps to the observed with-response
             // capacity minus the 8-byte legacy protocol header.
             effectiveBudget = min(effectiveBudget,
                                   groupTailTransport.observedMaximumWriteLength - 8)
+        }
+        if transport.protocolVersion == 21 {
+            effectiveBudget = min(effectiveBudget, NiuBLEImageFrame.maximumFrameBytes - 15)
         }
         guard effectiveBudget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
@@ -1501,7 +1581,8 @@ public final class NiuBLEProjectionSender {
             chunkCount: UInt16(count),
             payloadBudget: effectiveBudget,
             checksumType: checksum.type,
-            checksumValue: checksum.value(for: normalizedData)
+            checksumValue: checksum.value(for: normalizedData),
+            checksumTarget: configuration.checksumTarget
         )
 
         self.boundSessionToken = transport.sessionToken
@@ -2718,28 +2799,44 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
 
     /// Exact usable JPEG bytes per chunk. Returns nil for a nonpositive budget or
     /// an unsupported protocol, so callers fail closed instead of sending.
+    /// `gattWriteLimit` is the observed with-response capacity; 0 means unknown,
+    /// a negative value is invalid and rejected.
     public static func usableBytes(mtuSize: Int,
                                    protocolVersion: Int,
-                                   userLimit: Int = 0) -> Int? {
+                                   userLimit: Int = 0,
+                                   gattWriteLimit: Int = 0) -> Int? {
         guard mtuSize > 0, supportedProtocolVersions.contains(protocolVersion) else { return nil }
+        guard gattWriteLimit >= 0 else { return nil }
         let overhead = protocolVersion >= 21 ? v21Overhead : legacyOverhead
+        let frameOverhead = protocolVersion >= 21 ? 15 : 8
         let frameCap = protocolVersion >= 21 ? v21MaximumPayload : legacyMaximumPayload
-        let budget = min(mtuSize - overhead, frameCap)
+        var budget = min(mtuSize - overhead, frameCap)
+        if gattWriteLimit > 0 {
+            budget = min(budget, gattWriteLimit - frameOverhead)
+        }
         guard budget > 0 else { return nil }
         if userLimit < 0 { return nil }
         if userLimit > 0 { return min(userLimit, budget) }
         return budget
     }
 
-    public func usableBytes(mtuSize: Int, protocolVersion: Int) -> Int? {
+    public func usableBytes(mtuSize: Int,
+                            protocolVersion: Int,
+                            gattWriteLimit: Int = 0) -> Int? {
         Self.usableBytes(mtuSize: mtuSize,
                          protocolVersion: protocolVersion,
-                         userLimit: userPayloadLimit)
+                         userLimit: userPayloadLimit,
+                         gattWriteLimit: gattWriteLimit)
     }
 
-    public func chunkCount(byteLength: Int, mtuSize: Int, protocolVersion: Int) -> Int? {
+    public func chunkCount(byteLength: Int,
+                           mtuSize: Int,
+                           protocolVersion: Int,
+                           gattWriteLimit: Int = 0) -> Int? {
         guard byteLength > 0,
-              let budget = usableBytes(mtuSize: mtuSize, protocolVersion: protocolVersion) else {
+              let budget = usableBytes(mtuSize: mtuSize,
+                                       protocolVersion: protocolVersion,
+                                       gattWriteLimit: gattWriteLimit) else {
             return nil
         }
         return NiuBLEProjectionFraming.chunkCount(byteLength: byteLength, payloadBudget: budget)
@@ -2753,9 +2850,13 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
 
     public func configuration(mtuSize: Int,
                               protocolVersion: Int,
-                              acknowledgementTimeout: TimeInterval = 5) throws -> NiuBLEProjectionConfiguration {
+                              acknowledgementTimeout: TimeInterval = 5,
+                              fileChecksumPolicy: NiuBLEFileChecksumPolicy? = nil,
+                              gattWriteLimit: Int = 0) throws -> NiuBLEProjectionConfiguration {
         guard isValid,
-              let usable = usableBytes(mtuSize: mtuSize, protocolVersion: protocolVersion) else {
+              let usable = usableBytes(mtuSize: mtuSize,
+                                       protocolVersion: protocolVersion,
+                                       gattWriteLimit: gattWriteLimit) else {
             throw NiuBLEProjectionError.invalidTransport
         }
         return NiuBLEProjectionConfiguration(
@@ -2764,9 +2865,10 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
             chunkGroupSize: chunkGroupSize,
             maxRetriesPerGroup: 3,
             acknowledgementTimeout: max(0.2, acknowledgementTimeout),
-            checksum: .sum16,
+            checksum: fileChecksumPolicy?.projectionChecksum ?? .sum16,
             maxPayloadBudget: nil,
-            explicitPayloadBudget: usable
+            explicitPayloadBudget: usable,
+            checksumTarget: fileChecksumPolicy?.target
         )
     }
 }
@@ -3534,7 +3636,9 @@ public enum NiuBLEIntegrationReadiness: Equatable, Sendable {
     case ready(usableBytes: Int)
     case noAuthorizedSession
     case sessionNotReady
+    case missingFileChecksumCapability
     case unsupportedProtocol(Int)
+    case invalidWriteLimit(Int)
     case invalidBudget(mtu: Int, protocolVersion: Int)
     case invalidProfile
 
@@ -3546,13 +3650,17 @@ public enum NiuBLEIntegrationReadiness: Equatable, Sendable {
     public var detail: String {
         switch self {
         case .ready(let bytes):
-            return "已授权通道就绪：每片有效载荷 \(bytes) 字节（来自会话协商 MTU）"
+            return "已授权通道就绪：每片有效载荷 \(bytes) 字节（任务 MTU、GATT 写上限、帧上限与用户限制取最小）"
         case .noAuthorizedSession:
             return "未接入已授权导航适配器：不会写入任何特征。"
         case .sessionNotReady:
             return "已授权会话未就绪或已断开：停止发送。"
+        case .missingFileChecksumCapability:
+            return "授权模块未提供 V3/V4 版本表能力：无法确定文件校验与目标，已阻止发送（不猜测）。"
         case .unsupportedProtocol(let version):
             return "协议 \(version) 不在自适应图片配置支持范围（10/20/21）。"
+        case .invalidWriteLimit(let limit):
+            return "GATT 可写上限 \(limit) 非法，已拒绝发送。"
         case .invalidBudget(let mtu, let version):
             return "会话 MTU \(mtu) 减去协议 \(version) 开销后没有可用载荷，已拒绝发送。"
         case .invalidProfile:
@@ -3604,6 +3712,67 @@ public struct NiuBLETransferResult: Equatable, Sendable {
     }
 }
 
+/// Visible stage of the authorized control handshake, sourced only from the
+/// injected module. It is never inferred from a GATT write result.
+public enum NiuBLEProjectionControlStage: Equatable, Sendable {
+    case idle
+    case awaitingStart
+    case awaitingInfo
+    case ready
+    case invalidated
+
+    public var label: String {
+        switch self {
+        case .idle: return "控制空闲"
+        case .awaitingStart: return "等待传输开始确认"
+        case .awaitingInfo: return "等待图片信息确认"
+        case .ready: return "控制已确认，可发数据"
+        case .invalidated: return "控制已失效"
+        }
+    }
+}
+
+public enum NiuBLEProjectionTransferStage: String, Equatable, Sendable {
+    case startQueued
+    case startAccepted
+    case infoAccepted
+    case groupConfirmed
+    case retransmitRequested
+    case completed
+    case failed
+    case cancelled
+    case staleReplyRejected
+    case blocked
+}
+
+/// Bounded, non-sensitive stage record. It carries only counts, indices and
+/// timings; a successful GATT write is never reported as an instrument display.
+public struct NiuBLEProjectionTransferEvent: Equatable, Sendable {
+    public let stage: NiuBLEProjectionTransferStage
+    public let at: TimeInterval
+    public let elapsed: TimeInterval
+    public let byteCount: Int
+    public let chunkCount: Int
+    public let index: UInt16?
+    public let missingCount: Int
+
+    public init(stage: NiuBLEProjectionTransferStage,
+                at: TimeInterval,
+                elapsed: TimeInterval,
+                byteCount: Int,
+                chunkCount: Int,
+                index: UInt16? = nil,
+                missingCount: Int = 0) {
+        self.stage = stage
+        self.at = at
+        self.elapsed = elapsed
+        self.byteCount = byteCount
+        self.chunkCount = chunkCount
+        self.index = index
+        self.missingCount = missingCount
+    }
+}
+
 /// Narrowly typed in-process integration for an explicitly injected authorized
 /// session. It owns the wheel router and one image transfer at a time, gates
 /// readiness from the injected transport, and stops/cancels without touching a
@@ -3616,8 +3785,13 @@ public final class NiuBLEAuthorizedIntegration {
     private var activeSender: NiuBLEProjectionSender?
     private var activeTransport: NiuBLEProjectionTransport?
     private var activeByteCount = 0
+    private var begunAt: TimeInterval?
+    public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
+    private static let maximumTraceEvents = 64
 
     public private(set) var lastResult: NiuBLETransferResult?
+    /// Bounded stage/confirmation/rejection history for the current transfer.
+    public private(set) var trace: [NiuBLEProjectionTransferEvent] = []
 
     public init(wheelRouter: NiuWheelRouter = NiuWheelRouter(),
                 transportProvider: @escaping () -> NiuBLEProjectionTransport? = { nil },
@@ -3651,53 +3825,76 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public static func readiness(profile: NiuAdaptiveNavigationImageProfile,
-                                 transport: NiuBLEProjectionTransport?) -> NiuBLEIntegrationReadiness {
+                                 transport: NiuBLEProjectionTransport?,
+                                 fileChecksumPolicy: NiuBLEFileChecksumPolicy? = nil) -> NiuBLEIntegrationReadiness {
         guard let transport else { return .noAuthorizedSession }
         guard transport.isConnected else { return .sessionNotReady }
+        guard fileChecksumPolicy != nil else { return .missingFileChecksumCapability }
         guard profile.isValid else { return .invalidProfile }
         guard NiuAdaptiveNavigationImageProfile.supportedProtocolVersions.contains(transport.protocolVersion) else {
             return .unsupportedProtocol(transport.protocolVersion)
         }
-        guard let usable = profile.usableBytes(mtuSize: transport.mtu,
-                                               protocolVersion: transport.protocolVersion) else {
+        let observed = (transport as? NiuBLEProjectionWriteCapacitySource)?.observedMaximumWriteLength ?? 0
+        guard observed >= 0 else { return .invalidWriteLimit(observed) }
+        guard let usable = profile.usableBytes(mtuSize: (transport as? NiuBLENavigationTaskLimits)?.navigationTaskMTU ?? transport.mtu,
+                                               protocolVersion: transport.protocolVersion,
+                                               gattWriteLimit: observed) else {
             return .invalidBudget(mtu: transport.mtu, protocolVersion: transport.protocolVersion)
         }
         return .ready(usableBytes: usable)
     }
 
-    public func imageReadiness(_ profile: NiuAdaptiveNavigationImageProfile) -> NiuBLEIntegrationReadiness {
-        Self.readiness(profile: profile, transport: transportProvider())
+    public func imageReadiness(_ profile: NiuAdaptiveNavigationImageProfile,
+                               fileChecksumPolicy: NiuBLEFileChecksumPolicy? = nil) -> NiuBLEIntegrationReadiness {
+        Self.readiness(profile: profile,
+                       transport: transportProvider(),
+                       fileChecksumPolicy: fileChecksumPolicy)
     }
 
     public func sendImage(_ image: NiuBLEPreparedNavigationImage,
                           profile: NiuAdaptiveNavigationImageProfile,
                           acknowledgementTimeout: TimeInterval = 5,
                           requireCompatibleHeader: Bool = false,
+                          fileChecksumPolicy: NiuBLEFileChecksumPolicy? = nil,
                           now: TimeInterval) throws {
         guard activeSender == nil else { throw NiuBLEIntegrationError.busy }
+        trace.removeAll(keepingCapacity: true)
+        begunAt = now
+        lastControlStage = .idle
         guard image.isValid, image.width == profile.width, image.height == profile.height,
               image.byteCount <= profile.maximumFileBytes else {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.invalidImage
         }
         if requireCompatibleHeader, !image.inspection.isCompatible {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.invalidImage
         }
         guard let transport = transportProvider() else {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.notReady(.noAuthorizedSession)
         }
-        let readiness = Self.readiness(profile: profile, transport: transport)
+        let readiness = Self.readiness(profile: profile,
+                                       transport: transport,
+                                       fileChecksumPolicy: fileChecksumPolicy)
         guard case .ready(let usable) = readiness else {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.notReady(readiness)
         }
+        let observed = (transport as? NiuBLEProjectionWriteCapacitySource)?.observedMaximumWriteLength ?? 0
         let configuration: NiuBLEProjectionConfiguration
         do {
-            configuration = try profile.configuration(mtuSize: transport.mtu,
+            configuration = try profile.configuration(mtuSize: (transport as? NiuBLENavigationTaskLimits)?.navigationTaskMTU ?? transport.mtu,
                                                       protocolVersion: transport.protocolVersion,
-                                                      acknowledgementTimeout: acknowledgementTimeout)
+                                                      acknowledgementTimeout: acknowledgementTimeout,
+                                                      fileChecksumPolicy: fileChecksumPolicy,
+                                                      gattWriteLimit: observed)
         } catch let error as NiuBLEProjectionError {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.projection(error)
         }
         guard configuration.explicitPayloadBudget == usable else {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.projection(.invalidTransport)
         }
         let sender: NiuBLEProjectionSender
@@ -3709,12 +3906,15 @@ public final class NiuBLEAuthorizedIntegration {
                              speedKmh: nil,
                              now: now)
         } catch let error as NiuBLEProjectionError {
+            recordBlocked(at: now)
             throw NiuBLEIntegrationError.projection(error)
         }
         activeSender = sender
         activeTransport = transport
         activeByteCount = image.byteCount
         lastResult = nil
+        appendTrace(.startQueued, at: now)
+        refreshControlStage(at: now)
     }
 
     public func receive(_ acknowledgement: NiuBLEProjectionAcknowledgement,
@@ -3727,15 +3927,27 @@ public final class NiuBLEAuthorizedIntegration {
             sessionToken: transport.sessionToken,
             chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0
         ) else {
+            appendTrace(.staleReplyRejected, at: now, index: acknowledgement.confirmedThroughIndex)
             throw NiuBLEIntegrationError.rejectedAcknowledgement
         }
         do {
             try sender.receive(acknowledgement, now: now)
         } catch let error as NiuBLEProjectionError {
-            finishIfDone(sender)
+            finishIfDone(sender, at: now, error: error)
             throw NiuBLEIntegrationError.projection(error)
         }
-        finishIfDone(sender)
+        if !acknowledgement.missingIndices.isEmpty {
+            appendTrace(.retransmitRequested,
+                        at: now,
+                        index: acknowledgement.confirmedThroughIndex,
+                        missingCount: acknowledgement.missingIndices.count)
+        } else {
+            appendTrace(.groupConfirmed,
+                        at: now,
+                        index: acknowledgement.confirmedThroughIndex)
+        }
+        refreshControlStage(at: now)
+        finishIfDone(sender, at: now, error: nil)
     }
 
     public func receiveChunkAcknowledgement(_ acknowledgement: NiuBLEProjectionChunkAcknowledgement,
@@ -3748,35 +3960,37 @@ public final class NiuBLEAuthorizedIntegration {
             sessionToken: transport.sessionToken,
             chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0
         ) else {
+            appendTrace(.staleReplyRejected, at: now, index: acknowledgement.index)
             throw NiuBLEIntegrationError.rejectedAcknowledgement
         }
         do {
             try sender.receiveChunkAcknowledgement(acknowledgement, now: now)
         } catch let error as NiuBLEProjectionError {
-            finishIfDone(sender)
+            finishIfDone(sender, at: now, error: error)
             throw NiuBLEIntegrationError.projection(error)
         }
-        finishIfDone(sender)
+        appendTrace(.groupConfirmed, at: now, index: acknowledgement.index)
+        finishIfDone(sender, at: now, error: nil)
     }
 
     public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState? {
         guard let sender = activeSender else { return nil }
+        refreshControlStage(at: now)
         let state = sender.tick(now: now)
-        finishIfDone(sender)
+        finishIfDone(sender, at: now, error: nil)
         return state
     }
 
     public func stop() {
         guard let sender = activeSender else { return }
+        appendTrace(.cancelled, at: ProcessInfo.processInfo.systemUptime)
         lastResult = NiuBLETransferResult(completed: false,
                                           cancelled: true,
                                           byteCount: activeByteCount,
                                           chunkCount: Int(sender.lastTransferDescriptor?.chunkCount ?? 0),
                                           payloadBudget: sender.lastTransferDescriptor?.payloadBudget ?? 0,
                                           error: nil)
-        activeSender = nil
-        activeTransport = nil
-        activeByteCount = 0
+        clearActiveTransfer()
     }
 
     private func deliver(_ handling: NiuWheelHandling) -> NiuWheelHandling {
@@ -3786,26 +4000,79 @@ public final class NiuBLEAuthorizedIntegration {
         return handling
     }
 
-    private func finishIfDone(_ sender: NiuBLEProjectionSender) {
+    private func finishIfDone(_ sender: NiuBLEProjectionSender,
+                              at now: TimeInterval,
+                              error: NiuBLEProjectionError?) {
         guard sender === activeSender, !sender.isActive else { return }
-        let error: NiuBLEProjectionError?
-        if case .failed(let known) = sender.state {
-            error = known
+        let knownError: NiuBLEProjectionError?
+        if let error {
+            knownError = error
+        } else if case .failed(let failure) = sender.state {
+            knownError = failure
         } else if sender.state == .completed {
-            error = nil
+            knownError = nil
         } else {
-            error = .disconnected
+            knownError = .disconnected
         }
+        appendTrace(knownError == nil ? .completed : .failed, at: now)
         lastResult = NiuBLETransferResult(
-            completed: sender.state == .completed,
+            completed: knownError == nil,
             byteCount: activeByteCount,
             chunkCount: Int(sender.lastTransferDescriptor?.chunkCount ?? 0),
             payloadBudget: sender.lastTransferDescriptor?.payloadBudget ?? 0,
-            error: error
+            error: knownError
         )
+        clearActiveTransfer()
+    }
+
+    private func clearActiveTransfer() {
         activeSender = nil
         activeTransport = nil
         activeByteCount = 0
+        begunAt = nil
+    }
+
+    private func recordBlocked(at now: TimeInterval) {
+        appendTrace(.blocked, at: now)
+    }
+
+    /// Records the two authorized control confirmations as they actually occur.
+    /// The stage comes from the injected module gate, never from a successful
+    /// GATT write or from the handshake result.
+    private func refreshControlStage(at now: TimeInterval) {
+        guard let source = activeTransport as? NiuBLEProjectionControlStageSource else { return }
+        let stage = source.controlStage
+        guard stage != lastControlStage else { return }
+        lastControlStage = stage
+        switch stage {
+        case .awaitingInfo:
+            appendTrace(.startAccepted, at: now)
+        case .ready:
+            appendTrace(.infoAccepted, at: now)
+        case .idle, .awaitingStart, .invalidated:
+            break
+        }
+    }
+
+    private func appendTrace(_ stage: NiuBLEProjectionTransferStage,
+                             at now: TimeInterval,
+                             index: UInt16? = nil,
+                             missingCount: Int = 0) {
+        let start = begunAt ?? now
+        let descriptor = activeSender?.lastTransferDescriptor
+        let event = NiuBLEProjectionTransferEvent(
+            stage: stage,
+            at: now,
+            elapsed: max(0, now - start),
+            byteCount: activeByteCount > 0 ? activeByteCount : Int(descriptor?.metadata.byteLength ?? 0),
+            chunkCount: Int(descriptor?.chunkCount ?? 0),
+            index: index,
+            missingCount: missingCount
+        )
+        trace.append(event)
+        if trace.count > Self.maximumTraceEvents {
+            trace.removeFirst(trace.count - Self.maximumTraceEvents)
+        }
     }
 }
 
@@ -5662,6 +5929,24 @@ protocol NiuBLEAuthorizedNavigationTargetSource: AnyObject {
     var navigationTargetID: Int { get }
 }
 
+/// Explicit opt-in for v2.1 authorized navigation control. A module returns
+/// true only when it really provides v2.1 start/info replies matching the
+/// existing plain v2.1 envelope. Without this capability v2.1 stays blocked and
+/// the legacy protected-control format is never reused.
+protocol NiuBLENavigationTaskLimits: AnyObject {
+    var navigationTaskMTU: Int? { get }
+}
+
+protocol NiuBLEAuthorizedNavigationV21Module: AnyObject {
+    var supportsV21NavigationControl: Bool { get }
+}
+
+/// Explicit V3/V4 version-table capability from the authorized module. Both
+/// booleans must be real; nil means unknown and blocks the image transfer.
+protocol NiuBLEAuthorizedNavigationChecksumSource: AnyObject {
+    var fileChecksumPolicy: NiuBLEFileChecksumPolicy? { get }
+}
+
 /// Optional trusted typed SDK navigation control module for one exact live
 /// connection. It owns the authorized target id, the live binding facts
 /// (including the real negotiated MTU), and the protected legacy v10/v20
@@ -5714,6 +5999,12 @@ protocol NiuBLEProjectionNavigationControlGate: AnyObject {
     func setNavigationControlGateChangeHandler(_ handler: (() -> Void)?)
 }
 
+/// Read-only control stage for local diagnostics. It reports only what the
+/// injected module has actually confirmed.
+protocol NiuBLEProjectionControlStageSource: AnyObject {
+    var controlStage: NiuBLEProjectionControlStage { get }
+}
+
 /// Concrete legacy v10/v20 wrapper around one ready authorized module. It owns
 /// the protected control framing/sequencing via existing helpers, reuses
 /// NiuBLEImageFrame legacy chunk encoding, parses strict legacy 04 and 05
@@ -5723,7 +6014,14 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     NiuBLEAuthorizedNavigationAckSource,
     NiuBLEAuthorizedNavigationRetransmitAckSource,
     NiuBLEAuthorizedNavigationTargetSource,
-    NiuBLEProjectionNavigationControlGate {
+    NiuBLEAuthorizedNavigationChecksumSource,
+    NiuBLEProjectionNavigationControlGate,
+    NiuBLEProjectionControlStageSource, NiuBLENavigationTaskLimits {
+
+    let navigationTaskMTU: Int?
+    private let boundPolicy: NiuBLEFileChecksumPolicy?
+    private let boundTarget: Int
+    private let boundMTU: Int
 
     enum ControlState: Equatable {
         case idle
@@ -5745,6 +6043,10 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
          module: NiuBLEAuthorizedNavigationModule) {
         self.context = context
         self.module = module
+        self.navigationTaskMTU = (module as? NiuBLENavigationTaskLimits)?.navigationTaskMTU
+        self.boundPolicy = (module as? NiuBLEAuthorizedNavigationChecksumSource)?.fileChecksumPolicy
+        self.boundTarget = module.targetID
+        self.boundMTU = module.mtu
         guard Self.bindingMatches(context: context, module: module) else {
             invalidated = true
             controlState = .invalidated
@@ -5755,6 +6057,9 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     var isBound: Bool {
         !invalidated && controlState != .invalidated
+            && boundMTU == module.mtu && boundTarget == module.targetID
+            && navigationTaskMTU == (module as? NiuBLENavigationTaskLimits)?.navigationTaskMTU
+            && boundPolicy == (module as? NiuBLEAuthorizedNavigationChecksumSource)?.fileChecksumPolicy
             && Self.bindingMatches(context: context, module: module)
     }
 
@@ -5765,9 +6070,33 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     var mtu: Int { module.mtu }
     var navigationTargetID: Int { module.targetID }
 
+    /// True only for a module that explicitly opts in to v2.1 navigation
+    /// control and is bound at v2.1.
+    private var isV21Control: Bool {
+        module.protocolVersion == 21
+            && (module as? NiuBLEAuthorizedNavigationV21Module)?.supportsV21NavigationControl == true
+    }
+
+    var controlStage: NiuBLEProjectionControlStage {
+        guard isReady else { return .invalidated }
+        switch controlState {
+        case .idle: return .idle
+        case .awaitingStart: return .awaitingStart
+        case .awaitingInfo: return .awaitingInfo
+        case .ready: return .ready
+        case .invalidated: return .invalidated
+        }
+    }
+
+    /// V3/V4 booleans supplied by the exact bound module; nil (unknown) blocks
+    /// the authorized image path instead of guessing a checksum or target.
+    var fileChecksumPolicy: NiuBLEFileChecksumPolicy? {
+        guard isReady else { return nil }
+        return (module as? NiuBLEAuthorizedNavigationChecksumSource)?.fileChecksumPolicy
+    }
+
     var isNavigationControlGateInvalidated: Bool {
-        invalidated || controlState == .invalidated
-            || !Self.bindingMatches(context: context, module: module)
+        !isBound
     }
 
     func setNavigationControlGateChangeHandler(_ handler: (() -> Void)?) {
@@ -5796,15 +6125,34 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             guard controlState == .idle || controlState == .ready else {
                 throw NiuBLEAuthorizedNavigationModuleError.invalidState
             }
-            guard let checksum = UInt16(exactly: descriptor.checksumValue),
-                  let frame = NiuBLEImageFrame.legacyStart(
-                      version: module.protocolVersion,
-                      target: module.targetID,
-                      chunkCount: Int(descriptor.chunkCount),
-                      checksum: checksum,
-                      protect: { [module = self.module] payload in
-                          try module.protectNavigationControlPayload(payload)
-                      }) else {
+            if let expectedTarget = descriptor.checksumTarget,
+               expectedTarget != module.targetID {
+                throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
+            }
+            let frame: Data?
+            if module.protocolVersion == 21 {
+                guard isV21Control else {
+                    throw NiuBLEAuthorizedNavigationModuleError.bindingInvalid
+                }
+                frame = NiuBLEImageFrame.start(version: 21,
+                                               target: module.targetID,
+                                               chunkCount: Int(descriptor.chunkCount),
+                                               fileChecksum: descriptor.checksumValue)
+            } else {
+                guard let checksum = legacyChecksum(for: descriptor),
+                      let legacyFrame = NiuBLEImageFrame.legacyStart(
+                          version: module.protocolVersion,
+                          target: module.targetID,
+                          chunkCount: Int(descriptor.chunkCount),
+                          checksum: checksum,
+                          protect: { [module = self.module] payload in
+                              try module.protectNavigationControlPayload(payload)
+                          }) else {
+                    throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
+                }
+                frame = legacyFrame
+            }
+            guard let frame else {
                 throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
             }
             activeDescriptor = descriptor
@@ -5817,15 +6165,28 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
                   controlState == .awaitingStart || controlState == .awaitingInfo else {
                 throw NiuBLEAuthorizedNavigationModuleError.invalidState
             }
-            guard let frame = NiuBLEImageFrame.legacyInfo(
-                version: module.protocolVersion,
-                target: module.targetID,
-                width: Int(metadata.width),
-                height: Int(metadata.height),
-                jpegLength: Int(metadata.byteLength),
-                protect: { [module = self.module] payload in
-                    try module.protectNavigationControlPayload(payload)
-                }) else {
+            let frame: Data?
+            if module.protocolVersion == 21 {
+                guard isV21Control else {
+                    throw NiuBLEAuthorizedNavigationModuleError.bindingInvalid
+                }
+                frame = NiuBLEImageFrame.info(version: 21,
+                                              target: module.targetID,
+                                              width: Int(metadata.width),
+                                              height: Int(metadata.height),
+                                              jpegLength: Int(metadata.byteLength))
+            } else {
+                frame = NiuBLEImageFrame.legacyInfo(
+                    version: module.protocolVersion,
+                    target: module.targetID,
+                    width: Int(metadata.width),
+                    height: Int(metadata.height),
+                    jpegLength: Int(metadata.byteLength),
+                    protect: { [module = self.module] payload in
+                        try module.protectNavigationControlPayload(payload)
+                    })
+            }
+            guard let frame else {
                 throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
             }
             return frame
@@ -5853,8 +6214,29 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         }
     }
 
+    /// Legacy v10/v20 start carries a 16-bit file checksum. A descriptor from an
+    /// explicit V3/V4 policy is already reduced to 16 bits by the policy; any
+    /// other configuration must fit exactly instead of being silently cut.
+    private func legacyChecksum(for descriptor: NiuBLEProjectionTransferDescriptor) -> UInt16? {
+        if descriptor.checksumTarget != nil {
+            return UInt16(truncatingIfNeeded: descriptor.checksumValue)
+        }
+        return UInt16(exactly: descriptor.checksumValue)
+    }
+
     func receiveNavigationNotification(_ data: Data) {
         guard isReady else { return }
+        if module.protocolVersion == 21 {
+            switch controlState {
+            case .awaitingStart:
+                handleV21ControlReply(data, expectedSubtype: 0x01)
+            case .awaitingInfo:
+                handleV21ControlReply(data, expectedSubtype: 0x02)
+            case .idle, .ready, .invalidated:
+                return
+            }
+            return
+        }
         switch controlState {
         case .awaitingStart:
             handleLegacyControlReply(data, expectedChild: 0x01)
@@ -5871,6 +6253,28 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
               controlState == .ready,
               UInt32(truncatingIfNeeded: context.connectionGeneration) == sessionToken else {
             return nil
+        }
+        if module.protocolVersion == 21 {
+            let bytes = [UInt8](data)
+            guard bytes.count == 27, bytes[6] == 0x03 else { return nil }
+            let echoed = Self.bigEndianUInt32(bytes, offset: 7)
+            guard let index = UInt16(exactly: echoed),
+                  case .chunk(let decodedIndex, let field) = NiuBLEImageFrame.reply(
+                      version: 21,
+                      target: module.targetID,
+                      frame: data,
+                      expectedSubtype: 0x03,
+                      expectedIndex: Int(index)),
+                  decodedIndex == Int(index),
+                  let group = try? NiuBLEProjectionInnerAckCodec.decodeGroup(field,
+                                                                             group: 0...index) else {
+                return nil
+            }
+            return NiuBLEProjectionInnerAck(echoedIndex: echoed,
+                                             status: group.status,
+                                             missingIndices: group.missingIndices)
+                .semanticAcknowledgement(sessionToken: sessionToken,
+                                         confirmedThroughIndex: index)
         }
         let bytes = [UInt8](data)
         guard bytes.count == 20, bytes[0] == 0x04 else { return nil }
@@ -5906,6 +6310,22 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             return nil
         }
         let bytes = [UInt8](data)
+        if module.protocolVersion == 21 {
+            guard bytes.count == 14, bytes[6] == 0x04 else { return nil }
+            let echoed = Self.bigEndianUInt32(bytes, offset: 7)
+            guard let index = UInt16(exactly: echoed),
+                  case .retransmit(let decodedIndex) = NiuBLEImageFrame.reply(
+                      version: 21,
+                      target: module.targetID,
+                      frame: data,
+                      expectedSubtype: 0x04,
+                      expectedIndex: Int(index)),
+                  decodedIndex == Int(index) else {
+                return nil
+            }
+            return NiuBLEProjectionChunkAcknowledgement(sessionToken: sessionToken,
+                                                        index: index)
+        }
         guard bytes.count == 20, bytes[0] == 0x05 else { return nil }
         let echoed = Self.bigEndianUInt32(bytes, offset: 1)
         guard let index = UInt16(exactly: echoed) else { return nil }
@@ -5933,6 +6353,43 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         let handler = gateChangeHandler
         gateChangeHandler = nil
         handler?()
+    }
+
+    /// Strict v2.1 control reply: only a plain reply for this target with the
+    /// exact expected subtype may advance. A stale data reply (subtype 03/04)
+    /// is ignored; a malformed control reply fails closed.
+    private func handleV21ControlReply(_ data: Data, expectedSubtype: Int) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 7,
+              bytes[0] == 0x5A,
+              bytes[1] == 0xA5,
+              bytes[4] == 0x8D,
+              bytes[5] == UInt8(truncatingIfNeeded: module.targetID) else {
+            return
+        }
+        guard bytes[6] == UInt8(truncatingIfNeeded: expectedSubtype) else { return }
+        guard bytes.count == 9 || (bytes.count == 10 && bytes[7] == 0) else {
+            invalidate()
+            return
+        }
+        guard NiuBLEImageFrame.reply(version: 21,
+                                     target: module.targetID,
+                                     frame: data,
+                                     expectedSubtype: expectedSubtype,
+                                     expectedIndex: nil) == .accepted else {
+            invalidate()
+            return
+        }
+        switch expectedSubtype {
+        case 0x01:
+            controlState = .awaitingInfo
+        case 0x02:
+            controlState = .ready
+        default:
+            invalidate()
+            return
+        }
+        gateChangeHandler?()
     }
 
     private func handleLegacyControlReply(_ data: Data, expectedChild: Int) {
@@ -5971,15 +6428,30 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     private static func bindingMatches(context: NiuLiveVehicleConnectionContext,
                                        module: NiuBLEAuthorizedNavigationModule) -> Bool {
+        let supportedVersion = context.protocolVersion == 10
+            || context.protocolVersion == 20
+            || context.protocolVersion == 21
         guard module.isReady,
               context.connectionGeneration > 0,
-              context.protocolVersion == 10 || context.protocolVersion == 20,
+              supportedVersion,
               module.peerUUID == context.peerIdentifier,
               module.connectionGeneration == context.connectionGeneration,
               module.protocolVersion == context.protocolVersion,
               (23...517).contains(module.mtu),
               (0...255).contains(module.targetID) else {
             return false
+        }
+        if let task = (module as? NiuBLENavigationTaskLimits)?.navigationTaskMTU,
+           !(23...517).contains(task) { return false }
+        if let policy = (module as? NiuBLEAuthorizedNavigationChecksumSource)?.fileChecksumPolicy,
+           policy.target != module.targetID { return false }
+        if module.protocolVersion == 21 {
+            // v2.1 needs an explicit navigation-control capability; the legacy
+            // protected-control format never substitutes for it.
+            guard (module as? NiuBLEAuthorizedNavigationV21Module)?
+                .supportsV21NavigationControl == true else {
+                return false
+            }
         }
         return true
     }
@@ -6024,7 +6496,9 @@ final class NiuBLEAuthorizedNavigationHandoff {
         guard hostBindingIsCurrent(),
               !hasForeignNavigationProvider(),
               context.connectionGeneration > 0,
-              context.protocolVersion == 10 || context.protocolVersion == 20,
+              context.protocolVersion == 10
+                || context.protocolVersion == 20
+                || context.protocolVersion == 21,
               let moduleFactory else {
             return nil
         }

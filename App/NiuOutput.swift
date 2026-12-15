@@ -1,6 +1,58 @@
 import CoreImage
 import Foundation
 import VideoToolbox
+import CoreLocation
+import UIKit
+
+/// Read only speed from an existing foreground grant. No coordinate history or permission prompt.
+private final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sample: (Date, Double)?
+    private var manager: CLLocationManager?
+
+    func interval() -> TimeInterval {
+        let speed: Double? = lock.withLock {
+            guard let (date, value) = sample, (0...5).contains(-date.timeIntervalSinceNow) else { return nil }
+            return value
+        }
+        return Double(NiuMapCadence.milliseconds(speedKmh: speed)) / 1000
+    }
+
+    @MainActor func start() {
+        guard manager == nil else { return }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil)
+        manager = CLLocationManager()
+        manager?.delegate = self
+        resume()
+    }
+
+    @MainActor @objc private func resume() {
+        guard let manager, UIApplication.shared.applicationState == .active else { return }
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: manager.startUpdatingLocation()
+        default: pause()
+        }
+    }
+
+    @objc private func pause() {
+        manager?.stopUpdatingLocation()
+        lock.withLock { sample = nil }
+    }
+
+    func stop() {
+        NotificationCenter.default.removeObserver(self)
+        manager?.delegate = nil
+        pause()
+        manager = nil
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard manager === self.manager, let fix = locations.last else { return }
+        lock.withLock { sample = fix.speed >= 0 ? (fix.timestamp, fix.speed * 3.6) : nil }
+    }
+}
 
 /// 小牛 Wi-Fi 投屏：TCP 11119 的 H.264 仪表推流。
 ///
@@ -176,8 +228,15 @@ final class NiuOutput: @unchecked Sendable {
                 onLog("小牛投屏：\(problem)")
                 return
             }
+            if settings.frameRate == .map {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.active else { return }
+                    self.mapSpeed.start()
+                }
+            }
             report("正在连接小牛仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
+                var retry = 0
                 var lastProblem: String?
                 while active {
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
@@ -199,6 +258,7 @@ final class NiuOutput: @unchecked Sendable {
                         if active { Thread.sleep(forTimeInterval: 2) }
                         continue
                     }
+                    let began = ProcessInfo.processInfo.systemUptime
                     do {
                         let socket = try TailingSocket.create()
                         try socket.connect(localIP: local, remoteIP: targetAddress,
@@ -230,7 +290,7 @@ final class NiuOutput: @unchecked Sendable {
                             lastSentWasKeyframe = false
                         }
                         startReader(socket, generation: generation)
-                        report("仪表已连接，等待 CarPlay 画面…")
+                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "仪表已连接，等待 CarPlay 画面…")
                         try pump(socket, generation: generation)
                         break
                     } catch {
@@ -245,7 +305,16 @@ final class NiuOutput: @unchecked Sendable {
                         }
                     }
                     discardSocket()
-                    if active { Thread.sleep(forTimeInterval: 1.5) }
+                    if ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
+                    if active {
+                        let delay = NiuMapCadence.retryDelay(attempt: retry)
+                        retry = min(5, retry + 1)
+                        onLog("小牛 TCP 已断开，\(delay) 秒后重新检查网络并连接")
+                        let until = ProcessInfo.processInfo.systemUptime + delay
+                        while active && ProcessInfo.processInfo.systemUptime < until {
+                            Thread.sleep(forTimeInterval: 0.1)
+                        }
+                    }
                 }
             }
         }
@@ -302,6 +371,7 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        private let mapSpeed = NiuMapSpeed()
         private var active: Bool { lock.withLock { !cancelled } }
 
         private func install(_ socket: TailingSocket) -> Int {
@@ -482,7 +552,9 @@ final class NiuOutput: @unchecked Sendable {
                     Thread.sleep(forTimeInterval: min(next - now, 0.02))
                     continue
                 }
-                if !automatic {
+                if settings.frameRate == .map {
+                    next = now + mapSpeed.interval()
+                } else if !automatic {
                     // 固定档保持原有累计节拍，行为与之前完全一致。
                     next += 1.0 / Double(settings.frameRate.rawValue)
                     if next < now { next = now }
@@ -562,7 +634,7 @@ final class NiuOutput: @unchecked Sendable {
                     if automatic {
                         report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · 动态 · 目标 \(target) FPS · 实际 \(actualText) FPS · 源上限 \(settings.effectiveFrameRate) FPS")
                     } else {
-                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.rawValue) FPS")
+                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.summary)")
                     }
                     let (skipped, requests) = lock.withLock { (skippedStatic, keyframeRequests) }
                     let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
@@ -941,6 +1013,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         func cancel() {
+            DispatchQueue.main.async { [mapSpeed] in mapSpeed.stop() }
             lock.withLock {
                 cancelled = true
                 acceptingFrames = false
@@ -971,6 +1044,7 @@ final class NiuOutput: @unchecked Sendable {
 enum NiuFrameRate: Int, CaseIterable, Sendable {
     /// 动态（10–60 FPS）：静止约 10 FPS、变化 30 FPS、连续变化最高 60 FPS，并受源帧率上限约束。
     case automatic = 0
+    case map = 6
     case fps10 = 10
     case fps13 = 13
     case fps15 = 15
@@ -982,6 +1056,7 @@ enum NiuFrameRate: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
+        case .map: CWL("地图节拍（2–6 FPS）")
         case .automatic: CWL("动态（10–60 FPS）")
         case .fps13: "13 FPS"
         case .fps15: CWL("15 FPS（小牛 APP 原版）")
@@ -991,6 +1066,7 @@ enum NiuFrameRate: Int, CaseIterable, Sendable {
     /// 状态栏/规格摘要：动态档显示范围和名称，任何地方都不出现 0 FPS。
     var summary: String {
         switch self {
+        case .map: CWL("地图节拍（2–6 FPS）")
         case .automatic: CWL("动态（10–60 FPS）")
         default: "\(rawValue) FPS"
         }

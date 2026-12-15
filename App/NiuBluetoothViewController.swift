@@ -114,7 +114,8 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
     var supportsSelectiveRetransmit: Bool {
         guard isReady else { return false }
         let version = provider.protocolVersion
-        return (version == 10 || version == 20)
+        return (version == 10 || version == 20 ||
+                (version == 21 && provider is NiuBLEAuthorizedNavigationModuleProvider))
             && provider is NiuBLEAuthorizedNavigationAckSource
             && provider is NiuBLEAuthorizedNavigationRetransmitAckSource
     }
@@ -148,7 +149,7 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
                     payload: payload
                 ),
                 retransmit.count == normal.count,
-                retransmit.first == 0x05 else {
+                (provider.protocolVersion == 21 || retransmit.first == 0x05) else {
                 throw NiuBLECoreBluetoothNavigationChannelError.invalidFrame
             }
             return retransmit
@@ -471,6 +472,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var imageTransferGeneration = 0
     private var isLocalLoopbackRunning = false
     private var preparedImageCount = 0
+
+    /// Explicit V3/V4 version-table capability from the currently injected
+    /// provider. It is consulted at send time only; a provider without it keeps
+    /// the image path blocked instead of guessing a checksum or target.
+    private var authorizedFileChecksumPolicy: NiuBLEFileChecksumPolicy? {
+        (navigationProvider as? NiuBLEAuthorizedNavigationChecksumSource)?.fileChecksumPolicy
+    }
 
     /// CarPlay knob sink for the same wheel direction handler; the owning
     /// receiver gates it to a running NIU output.
@@ -3368,6 +3376,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var parts: [String] = []
         parts.append(CWL("格式预检：\(inspection.verdict)"))
         parts.append(CWL("JPEG 头：\(inspection.detail)"))
+        let sums = NiuBLEFileChecksumPolicy.diagnostics(image.jpegData)
+        parts.append(String(format: "JPEG · SUM16 %04X · CRC16 %04X · CRC32 %08X",
+                            sums.sum16, sums.crc16Modbus, sums.reflectedCRC32))
         if inspection.isHeaderValid, let reason = inspection.reason {
             parts.append(CWL("原因：\(reason)"))
         }
@@ -3400,7 +3411,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func updateImageTransferControls(preserveStatus: Bool = false) {
         guard isViewLoaded else { return }
-        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        let readiness = authorizedIntegration.imageReadiness(
+            imageProfile,
+            fileChecksumPolicy: authorizedFileChecksumPolicy)
         let hasImage = preparedImage != nil
         let formatCompatible = preparedImage?.inspection.isCompatible ?? false
         imageSendButton.isEnabled = hasImage && formatCompatible && readiness.usableBytes != nil
@@ -3457,7 +3470,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func confirmImageSend() {
         guard let image = preparedImage else { return }
-        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        let readiness = authorizedIntegration.imageReadiness(
+            imageProfile,
+            fileChecksumPolicy: authorizedFileChecksumPolicy)
         guard image.inspection.isCompatible else {
             let channelNote = readiness.usableBytes == nil
                 ? CWL("；发送通道也不可用：\(readiness.detail)")
@@ -3490,7 +3505,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             updateImageTransferControls(preserveStatus: true)
             return
         }
-        let readiness = authorizedIntegration.imageReadiness(imageProfile)
+        let readiness = authorizedIntegration.imageReadiness(imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy)
         guard readiness.usableBytes != nil else {
             imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：\(readiness.detail) 未发送。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
@@ -3503,6 +3518,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                 profile: imageProfile,
                                                 acknowledgementTimeout: max(0.2, TimeInterval(settings.busyTimeoutMilliseconds) / 1000),
                                                 requireCompatibleHeader: true,
+                                                fileChecksumPolicy: authorizedFileChecksumPolicy,
                                                 now: ProcessInfo.processInfo.systemUptime)
         } catch {
             imageStatusLabel.text = CWL("图片发送未开始：{1}", [String(describing: error)])
@@ -3528,7 +3544,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             _ = self.authorizedIntegration.tick(now: ProcessInfo.processInfo.systemUptime)
             if self.authorizedIntegration.isTransferActive {
-                self.imageStatusLabel.text = CWL("图片传输中… 等待仪表确认。")
+                let stage = self.authorizedIntegration.lastControlStage
+                self.imageStatusLabel.text = stage == .ready
+                    ? CWL("图片传输中，等待仪表分片确认")
+                    : CWL(stage.label)
                 self.scheduleImageTransferTick(generation: generation)
             } else {
                 self.finishImageTransfer()

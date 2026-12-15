@@ -12,6 +12,8 @@ internal sealed interface NiuBleFileEvent {
         val payloadBudget: Int,
         val groupSize: Int,
         val writeMode: NiuBleWriteMode = NiuBleWriteMode.ACKNOWLEDGED,
+        /** Whole-JPEG checksum from an explicitly authorized V3/V4 capability. */
+        val fileChecksum: NiuNavigationFileChecksum? = null,
     ) : NiuBleFileEvent
 
     data class DataChunk(
@@ -306,6 +308,16 @@ internal interface NiuBleFileSession {
      */
     val supportsMixedLegacyRetransmitAcks: Boolean get() = false
 
+    /**
+     * True only for the restricted V21 session whose group-end JPEG frame itself requests
+     * the business ACK. No synthetic confirmation command is sent for this session.
+     */
+    val supportsGroupTailBusinessAcks: Boolean get() = false
+
+    /** Explicit V3/V4 checksum capability; null keeps an adapter on its existing path. */
+    val navigationTaskMtu: Int? get() = null
+    val checksumCapability: NiuNavigationChecksumCapability? get() = null
+
     fun send(event: NiuBleFileEvent): Boolean
 
     /**
@@ -326,6 +338,12 @@ internal data class NiuBleTransferResult(
     val integrity: Boolean,
     val reason: String? = null,
     val skipped: Boolean = false,
+    val durationMillis: Long = 0L,
+    val stage: String? = null,
+    val lastAckThrough: Int? = null,
+    val checksumKind: NiuNavigationChecksumKind? = null,
+    val checksumValue: Long? = null,
+    val checksumTarget: Int? = null,
 )
 
 /**
@@ -347,6 +365,8 @@ internal object NiuBleFileTransfer {
         isCancelled: () -> Boolean = { false },
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
+        val startedAt = System.nanoTime()
+        fun elapsedMillis(): Long = (System.nanoTime() - startedAt) / 1_000_000L
         if (file.isEmpty()) return failure("图片为空")
         if (isCancelled()) return failure("传输已取消")
         settings.validationMessage()?.let { return failure("设置无效：$it") }
@@ -363,7 +383,13 @@ internal object NiuBleFileTransfer {
         val mtu = sessionMtu
         val version = sessionVersion
         val calculated = settings.payloadBudgetFor(mtu, version)
-        val budget = if (settings.payloadLimit > 0) {
+        val taskMtu = session.navigationTaskMtu
+        val budget = if (taskMtu != null) {
+            when (val limits = niuBleNavigationBudget(taskMtu, version, mtu - 3, settings.payloadLimit)) {
+                is NiuBleNavigationBudgetResult.Usable -> minOf(calculated, limits.budget)
+                is NiuBleNavigationBudgetResult.Rejected -> return failure(limits.reason)
+            }
+        } else if (settings.payloadLimit > 0) {
             minOf(settings.payloadLimit, calculated)
         } else {
             calculated
@@ -372,10 +398,17 @@ internal object NiuBleFileTransfer {
         if (settings.ackGroupSize <= 0) return failure("确认组大小无效")
         val chunks = niuBleChunkCount(file.size, budget)
         if (chunks <= 0 || chunks > MAX_CHUNKS) return failure("分片数超出上限")
+        val checksumCapability = session.checksumCapability
+        val fileChecksum = checksumCapability?.resolve(version, file)
+        if (checksumCapability != null && fileChecksum == null) {
+            return failure("缺少明确的 V3/V4 整图校验能力，已拒绝发送")
+        }
 
         fun valid() = session.ready &&
             session.connectionId == connectionId &&
             session.mtu == mtu &&
+            session.navigationTaskMtu == taskMtu &&
+            session.checksumCapability == checksumCapability &&
             session.protocolVersion == version
 
         fun payload(index: Int): ByteArray {
@@ -413,7 +446,8 @@ internal object NiuBleFileTransfer {
             session.supportsMixedLegacyWrites &&
             budget + 8 <= NiuBleImageFrame.MAX_FRAME_BYTES &&
             budget + 8 <= mtu - 3
-        val targetedRetransmit = mixedLegacy && session.supportsMixedLegacyRetransmitAcks
+        val v21Tails = version == 21 && session.supportsGroupTailBusinessAcks
+        val targetedRetransmit = v21Tails || (mixedLegacy && session.supportsMixedLegacyRetransmitAcks)
 
         fun chunkMode(part: Int, groupEnd: Int): NiuBleWriteMode =
             if (mixedLegacy && part != groupEnd) {
@@ -440,10 +474,11 @@ internal object NiuBleFileTransfer {
                     chunkCount = chunks,
                     payloadBudget = budget,
                     groupSize = settings.ackGroupSize,
+                    fileChecksum = fileChecksum,
                     writeMode = NiuBleWriteMode.ACKNOWLEDGED,
                 ),
             )
-        ) return failure("发送传输开始失败")
+        ) return failure((session as? NiuBleMixedWriteSession)?.lastAckError ?: "发送传输开始失败")
 
         var ackGroups = 0
         var retransmits = 0
@@ -470,7 +505,7 @@ internal object NiuBleFileTransfer {
 
             if (isCancelled()) return failure("传输已取消")
             if (!valid()) return failure("文件会话已断开或身份变化")
-            var ack = if (mixedLegacy) {
+            var ack = if (mixedLegacy || v21Tails) {
                 awaitBusinessAck(groupEnd)
             } else {
                 requestAck(groupEnd)
@@ -569,6 +604,12 @@ internal object NiuBleFileTransfer {
             ackGroups = ackGroups,
             retransmits = retransmits,
             integrity = integrity,
+            durationMillis = elapsedMillis(),
+            stage = "分组已确认",
+            lastAckThrough = chunks - 1,
+            checksumKind = fileChecksum?.kind,
+            checksumValue = fileChecksum?.valueFor(version),
+            checksumTarget = fileChecksum?.target,
         )
     }
 

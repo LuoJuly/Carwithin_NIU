@@ -649,7 +649,11 @@ internal fun NiuBleImagePreviewDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    preflightText,
+                    preflightText + remember(jpeg) {
+                        val sums = niuBleNavigationChecksumListing(jpeg)
+                        "\n整图候选校验（仅预览）· Sum16 %04X · MODBUS %04X · CRC32 %08X"
+                            .format(sums.sum16, sums.crc16Modbus, sums.crc32)
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (jpegPreflight.sendable) {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -768,7 +772,7 @@ internal fun NiuBleImagePreviewDialog(
                             }
                             transferStatus = when {
                                 result.skipped -> "已授权图片传输：已跳过（${result.reason}）"
-                                result.success -> "已授权图片传输：适配器报告成功\n" +
+                                result.success -> "已授权图片传输：分组已确认，出图需实车核对 · " + result.durationMillis + " ms\n" +
                                     "JPEG ${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · " +
                                     "重传 ${result.retransmits} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}"
                                 else -> "已授权图片传输：失败（${result.reason}）"

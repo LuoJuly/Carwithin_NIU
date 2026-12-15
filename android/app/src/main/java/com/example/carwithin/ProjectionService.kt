@@ -160,6 +160,7 @@ class ProjectionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val receiver = Executors.newSingleThreadExecutor()
     private val sender = Executors.newSingleThreadExecutor()
+    private var addressRequest = 0L
     private val niuQuery = Executors.newSingleThreadExecutor()
     private val mutableState = MutableStateFlow(ProjectionState())
     internal val state = mutableState.asStateFlow()
@@ -661,6 +662,8 @@ class ProjectionService : Service() {
     }
 
     private fun clearLearnedNiuTarget() {
+        addressRequest++
+        if (niuVehicleAddressState.value.busy) publishNiuVehicleAddress("已取消读取仪表地址", false)
         niuLearnedTarget = null
         niuLearnedMode = null
         niuLearnedModel = null
@@ -707,6 +710,11 @@ class ProjectionService : Service() {
      */
     private fun connectNiuAp(startTestPattern: Boolean? = null): Boolean {
         val niu = niuSettings(state.value.model)
+        val mode = niu.connectionMode
+        if ((mode == NiuConnectionMode.PHONE_HOTSPOT || mode == NiuConnectionMode.CONFIGURED_NETWORK) &&
+            niuModeTarget(niu).isBlank() && startTestPattern == null) {
+            return requestNiuVehicleAddress(niu, mode, automatic = true)
+        }
         val attempt = when (niu.connectionMode) {
             NiuConnectionMode.DASHBOARD_WIFI -> niuDashboardWifiRoute(niu)
             NiuConnectionMode.PHONE_HOTSPOT -> niuHotspotRoute(niuModeTarget(niu))
@@ -938,7 +946,9 @@ class ProjectionService : Service() {
         mode: NiuConnectionMode,
         automatic: Boolean,
     ): Boolean {
+        if (niuVehicleAddressState.value.busy) return false
         val model = state.value.model
+        val manual = niu.targetOverride(mode)
         val availability = NiuAuthorizedIntegration.projectionAvailability()
         val session = availability.session
         if (!availability.available || session == null) {
@@ -957,6 +967,14 @@ class ProjectionService : Service() {
         }
         publishNiuVehicleAddress("正在从车辆读取投影信息…", true)
         if (automatic) mutableState.update { it.copy(output = "正在从车辆读取仪表地址…") }
+        val request = ++addressRequest
+        main.postDelayed({
+            if (request != addressRequest) return@postDelayed
+            addressRequest++
+            val message = "仪表地址读取超时，请手动填写 IPv4 后重试。"
+            publishNiuVehicleAddress(message, false)
+            if (automatic) mutableState.update { it.copy(output = message) }
+        }, 4_000L)
         niuQuery.execute {
             val startedAt = SystemClock.elapsedRealtime()
             val info = runCatching { session.queryProjectionInfo(3_000L) }.getOrNull()
@@ -975,7 +993,10 @@ class ProjectionService : Service() {
                 )
             }
             main.post {
+                if (request != addressRequest) return@post
+                addressRequest++
                 if (state.value.model != model ||
+                    niuSettings(model).targetOverride(mode) != manual ||
                     niuSettings(state.value.model).connectionMode != mode
                 ) {
                     publishNiuVehicleAddress("车型或连接方式已切换，已丢弃读取结果。", false)
@@ -1229,6 +1250,7 @@ class ProjectionService : Service() {
         }
         val delay = (500L shl niuReconnectAttempts).coerceAtMost(8000L)
         niuReconnectAttempts++
+        record("小牛 TCP 重连 $niuReconnectAttempts/5，等待 $delay ms")
         main.postDelayed({
             if (token != niuReconnectToken || state.value.model != model || output != null) return@postDelayed
             if (!testPattern && source !== activeSource) return@postDelayed
@@ -1656,11 +1678,9 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止") {
         niuReconnectToken++
-        val session = output ?: return
         val niu = state.value.model.usesNiu
-        if (niu) {
-            clearLearnedNiuTarget()
-        }
+        if (niu) clearLearnedNiuTarget()
+        val session = output ?: return
         output = null
         session.stop()
         val wheel = niuWheelIntegration
@@ -1873,6 +1893,7 @@ class ProjectionService : Service() {
         p2p.close()
         receiver.shutdownNow()
         sender.shutdown()
+        clearLearnedNiuTarget()
         niuQuery.shutdownNow()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()

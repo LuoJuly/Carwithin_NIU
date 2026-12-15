@@ -158,7 +158,7 @@ internal class NiuKqiImageHandoff(
                 imageUnavailableReason = NiuKqiImageConnectionUnavailableStatus,
             )
         }
-        if (context.protocolVersion !in setOf(10, 20)) {
+        if (context.protocolVersion !in setOf(10, 20, 21)) {
             return NiuAuthorizedSdkCapabilities(
                 imageUnavailableReason = NiuKqiImageProtocolUnavailableStatus,
             )
@@ -287,7 +287,7 @@ internal class NiuKqiImageHandoff(
             id == context.generation &&
             id > 0L &&
             protocol == context.protocolVersion &&
-            protocol in setOf(10, 20) &&
+            provider.hasNavigationProfile() &&
             providerMtu == mtu &&
             providerMtu in 23..517 &&
             target in 0..0xFF &&
@@ -312,13 +312,14 @@ private class NiuKqiWakingProvider(
     override val mtu: Int get() = delegate.mtu
     override val protocolVersion: Int get() = delegate.protocolVersion
     override val target: Int get() = delegate.target
+    override val navigationModule = delegate.navigationModule
 
     override fun isReady(): Boolean =
-        !stopped && matchesContext() &&
+        !stopped && delegate.navigationModule === navigationModule && matchesContext() &&
             runCatching { delegate.isReady() }.getOrDefault(false)
 
     override fun beginTransfer(start: NiuBleFileEvent.TransferStart): Boolean =
-        !stopped && matchesContext() &&
+        !stopped && delegate.navigationModule === navigationModule && matchesContext() &&
             runCatching { delegate.beginTransfer(start) }.getOrDefault(false)
 
     override fun abortTransfer(reason: String) {
@@ -343,7 +344,7 @@ private class NiuKqiWakingProvider(
             context.generation > 0L &&
             context.peer.isNotBlank() &&
             protocolVersion == context.protocolVersion &&
-            protocolVersion in setOf(10, 20) &&
+            delegate.hasNavigationProfile() &&
             mtu == observedMtu &&
             mtu in 23..517 &&
             target in 0..0xFF
