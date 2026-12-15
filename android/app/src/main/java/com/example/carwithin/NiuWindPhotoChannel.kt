@@ -29,6 +29,37 @@ internal class NiuWindPhotoChannel(
     }
     override fun protect(block: ByteArray) = transform(block, false)
     override fun unprotect(block: ByteArray) = transform(block, true)
+    // Only these two navigation operations are allowed before the first photo.
+    enum class Preparation(val label: String, val command: Int) {
+        ENTER("进入图片导航", 0x22), STATUS("读取导航状态", 0x21);
+
+        fun reply(frame: ByteArray): Boolean? {
+            if (frame.size != 20 || frame[0].toInt() != 1 || frame[2].toInt() != 0 ||
+                frame.take(19).sum().toByte() != frame[19]) return null
+            val op = frame[1].toInt() and 255
+            return when (op) {
+                command + 0x80, command + 0x60 -> true
+                command + 0xA0, command + 0xC0 -> false
+                else -> null
+            }
+        }
+    }
+
+    fun prepareFrame(stage: Preparation): ByteArray? {
+        if (protocolVersion != 20) return null
+        val body = ByteArray(16)
+        body[0] = 0x44
+        if (stage == Preparation.ENTER) {
+            body[2] = 4
+            body[6] = 12
+        } else {
+            body[2] = 5
+        }
+        val encrypted = protect(body) ?: return null
+        val frame = byteArrayOf(1, stage.command.toByte(), 0) + encrypted
+        return frame + frame.sum().toByte()
+    }
+
     override fun beginTransfer(start: NiuBleFileEvent.TransferStart) = false // two control replies required
     override fun abortTransfer(reason: String) { stopped = true }
     override fun wake() = Unit // routed by NiuKqiImageHandoff

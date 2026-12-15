@@ -2427,11 +2427,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshNiuBLECard() {
         let visible = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
         niuBLECard.isHidden = !visible
-        blePresetButton.isHidden = !visible
+        let selection = NiuBLEPreset.selected.map { $0.name + (visible ? CWL(" · 自动连接") : "") } ?? CWL("未选择")
+        blePresetButton.setTitle(CWL("蓝牙预设：") + selection + "  ›", for: .normal)
         guard visible else { removeBLEConnection(); return }
         bleRefreshButton.isEnabled = running && displayedVideo && projectionBluetooth?.canRefreshOutput == true
-        let selection = NiuBLEPreset.selected.map { $0.name + CWL(" · 自动连接") } ?? CWL("未选择")
-        blePresetButton.setTitle(CWL("蓝牙预设：") + selection + "  ›", for: .normal)
         let source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
         let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
         niuBLECardStatus.text = [NiuPhotoModel.current.title,

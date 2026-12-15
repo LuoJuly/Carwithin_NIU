@@ -790,8 +790,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     fileprivate func closePhoto(_ id: UUID, success: Bool, timeout: Bool = false) {
         lock.lock()
         guard photo?.id == id else { lock.unlock(); return }
-        photo = nil
-        if !success { failLocked(timeout ? .timedOut : .closed) }
+        if success { photo = nil } else { failLocked(timeout ? .timedOut : .closed) }
         lock.unlock()
         if !success { cancelPendingChannelWrite() }
     }
@@ -1212,6 +1211,19 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     }
 
     private func failLocked(_ error: NiuBLEProjectionNavigationTransportError) {
+        if error == .timedOut, photo != nil,
+           let provider = controlGate as? NiuBLEAuthorizedNavigationModuleProvider,
+           let report = provider.onPhotoEvent {
+            let stage: String
+            switch provider.controlState {
+            case .awaitingStart: stage = "开始传输"
+            case .awaitingInfo: stage = "图片信息"
+            case .ready: stage = "图片分片或补发"
+            default: stage = "图片准备"
+            }
+            let reason = writeInFlight ? "等待系统写入完成" : "未收到下一步业务确认"
+            timeoutQueue.async { report(stage + " · " + reason + "，图片任务超时，请重新连接并授权") }
+        }
         photo = nil
         currentState = .failed(error)
         writeInFlight = false
@@ -1392,6 +1404,10 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
 }
 
 extension NiuBLEProjectionNavigationTransport: NiuBLEProjectionControlStageSource, NiuBLENavigationTaskLimits {
+    var usesWindChannel: Bool {
+        (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.usesWindChannel == true
+    }
+
     var navigationTaskMTU: Int? {
         (controlGate as? NiuBLENavigationTaskLimits)?.navigationTaskMTU
     }
@@ -2924,6 +2940,12 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
                                        gattWriteLimit: gattWriteLimit) else {
             throw NiuBLEProjectionError.invalidTransport
         }
+        return configuration(usable: usable, acknowledgementTimeout: acknowledgementTimeout,
+                             fileChecksumPolicy: fileChecksumPolicy)
+    }
+
+    fileprivate func configuration(usable: Int, acknowledgementTimeout: TimeInterval,
+                                   fileChecksumPolicy: NiuBLEFileChecksumPolicy?) -> NiuBLEProjectionConfiguration {
         return NiuBLEProjectionConfiguration(
             minimumFileBytes: 0,
             maximumFileBytes: max(1, maximumFileBytes),
@@ -3901,6 +3923,12 @@ public final class NiuBLEAuthorizedIntegration {
         }
         let observed = (transport as? NiuBLEProjectionWriteCapacitySource)?.observedMaximumWriteLength ?? 0
         guard observed >= 0 else { return .invalidWriteLimit(observed) }
+        if (transport as? NiuBLEProjectionNavigationTransport)?.usesWindChannel == true {
+            let limit = NiuWindPhotoChannel.payloadLimit(mtu: transport.mtu, observed: observed,
+                                                         userLimit: profile.userPayloadLimit)
+            guard limit > 0 else { return .invalidBudget(mtu: transport.mtu, protocolVersion: transport.protocolVersion) }
+            return .ready(usableBytes: limit)
+        }
         guard let usable = profile.usableBytes(mtuSize: (transport as? NiuBLENavigationTaskLimits)?.navigationTaskMTU ?? transport.mtu,
                                                protocolVersion: transport.protocolVersion,
                                                gattWriteLimit: observed) else {
@@ -3948,22 +3976,8 @@ public final class NiuBLEAuthorizedIntegration {
             recordBlocked(at: now)
             throw NiuBLEIntegrationError.notReady(readiness)
         }
-        let observed = (transport as? NiuBLEProjectionWriteCapacitySource)?.observedMaximumWriteLength ?? 0
-        let configuration: NiuBLEProjectionConfiguration
-        do {
-            configuration = try profile.configuration(mtuSize: (transport as? NiuBLENavigationTaskLimits)?.navigationTaskMTU ?? transport.mtu,
-                                                      protocolVersion: transport.protocolVersion,
-                                                      acknowledgementTimeout: acknowledgementTimeout,
-                                                      fileChecksumPolicy: fileChecksumPolicy,
-                                                      gattWriteLimit: observed)
-        } catch let error as NiuBLEProjectionError {
-            recordBlocked(at: now)
-            throw NiuBLEIntegrationError.projection(error)
-        }
-        guard configuration.explicitPayloadBudget == usable else {
-            recordBlocked(at: now)
-            throw NiuBLEIntegrationError.projection(.invalidTransport)
-        }
+        let configuration = profile.configuration(usable: usable, acknowledgementTimeout: acknowledgementTimeout,
+                                                  fileChecksumPolicy: fileChecksumPolicy)
         let sender: NiuBLEProjectionSender
         do {
             sender = try NiuBLEProjectionSender(transport: transport, configuration: configuration)
@@ -6180,6 +6194,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     private let context: NiuLiveVehicleConnectionContext
     private let module: NiuBLEAuthorizedNavigationModule
+    var usesWindChannel: Bool { module is NiuWindPhotoChannel }
     private(set) var controlState: ControlState = .idle
     // Encoding queues both controls. A reply belongs only to a dispatched control.
     private var dispatchedControl: ControlState?
@@ -6225,10 +6240,21 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     var onPhotoEvent: ((String) -> Void)?
     var isPreparingPhoto: Bool { startup.waiting && isBound }
 
+    func bindPhotoPreparation(_ write: @escaping (Data, @escaping (Bool) -> Void) -> Void) {
+        (module as? NiuWindPhotoChannel)?.writePreparation = write
+    }
+
+    func cancelPhotoPreparation() {
+        (module as? NiuWindPhotoChannel)?.stopPreparation()
+    }
+
     func pollPhotoPreparation() -> String? {
         guard isBound else { return "车辆授权会话已变化" }
+        let wind = module as? NiuWindPhotoChannel
+        wind?.advancePreparation()
         let reason = startup.blocked(module, request: true)
-        return isBound ? reason : "车辆授权会话已变化"
+        guard isBound else { return "车辆授权会话已变化" }
+        return wind?.preparationMessage ?? reason
     }
 
     func preparePhoto() -> Bool {
@@ -6402,6 +6428,10 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     func receiveNavigationNotification(_ data: Data) {
         guard isReady else { return }
+        if let wind = module as? NiuWindPhotoChannel, wind.receivePreparation(data) {
+            onPhotoEvent?(wind.preparationMessage ?? "图片导航准备回执匹配")
+            return
+        }
         if module.protocolVersion != 21, let activity = NiuPhotoStartup.activity(data) {
             onPhotoEvent?(activity)
             return
@@ -7735,6 +7765,7 @@ final class NiuKqiHandshake {
     private var randomV1: String?
     private var randomV2: String?
     private var firstKey: String?
+    private var pendingSessionKey: String?
 
     init(password: String,
          mac: String?,
@@ -7809,6 +7840,8 @@ final class NiuKqiHandshake {
     }
 
     private func startV2() -> NiuKqiHandshakeOutcome {
+        pendingSessionKey = nil
+        step = 0
         let rnd = randomSource(4)
         randomV2 = rnd
         guard let key = try? NiuKqiCrypto.firstKey(password: password, mac: mac, now: now, random: rnd) else {
@@ -7821,12 +7854,17 @@ final class NiuKqiHandshake {
     }
 
     private func acceptV2(_ frame: String) -> NiuKqiHandshakeOutcome {
+        let negotiated = pendingSessionKey
+        pendingSessionKey = nil
         let header = String(frame.prefix(4))
         if header == "01d4" || header == "01f4" {
             return .rejected(step, "first key rejected")
         }
         guard NiuKqiCrypto.checksumOK(frame) else {
             return .protocolError("bad checksum at step \(step)")
+        }
+        guard frame.count == 40, frame.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            return .protocolError("invalid reply")
         }
         let payload = String(frame.dropFirst(6).dropLast(2))
         switch step {
@@ -7844,10 +7882,20 @@ final class NiuKqiHandshake {
             guard let encrypted = try? NiuKqiCrypto.aes(sealed, key: reply, decrypt: false) else {
                 return .protocolError("AES failed")
             }
+            if protocolVersion == 20 {
+                guard reply.contains(where: { $0 != "0" }) else { return .rejected(1, "invalid session") }
+                pendingSessionKey = reply
+            }
             let next = "011400" + encrypted
             return .send(next + NiuKqiCrypto.checksum(next))
         case 2:
             guard header == "0194" else { return .protocolError("unexpected header \(header) at step 2") }
+            // V20 confirms the same session used for the second request.
+            step = 0
+            if protocolVersion == 20 {
+                guard let negotiated else { return .protocolError("missing negotiated session") }
+                return .authorized(negotiated)
+            }
             guard let sessionKey = try? NiuKqiCrypto.aes(payload, key: firstKey ?? password, decrypt: true) else {
                 return .protocolError("AES failed")
             }
@@ -8578,6 +8626,13 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     private var key: String?
     var isReady: Bool { key != nil }
 
+    // This channel uses the negotiated ATT MTU directly, without SDK task overhead.
+    static func payloadLimit(mtu: Int, observed: Int, userLimit: Int) -> Int {
+        guard (23...517).contains(mtu), observed >= 0, userLimit >= 0 else { return 0 }
+        let budget = NiuBLEProjectionFraming.payloadBudget(mtu: mtu, protocolVersion: 20)
+        return min(budget, observed > 0 ? max(0, observed - 8) : budget, userLimit > 0 ? userLimit : budget)
+    }
+
     init?(context: NiuLiveVehicleConnectionContext, mtu: Int, key: String) {
         guard [10, 20].contains(context.protocolVersion), context.connectionGeneration > 0,
               (23...517).contains(mtu),
@@ -8588,6 +8643,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         protocolVersion = context.protocolVersion
         self.mtu = mtu
         self.key = key
+        if protocolVersion != 20 { navigationPreparation = .unknown }
     }
 
     private func transform(_ data: Data, decrypt: Bool) throws -> Data? {
@@ -8601,7 +8657,87 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     func unprotectNavigationControlReplyPayload(_ protected: Data) throws -> Data? {
         try transform(protected, decrypt: true)
     }
-    func endAuthorizedNavigationModule() { key = nil }
+    // The initial write and status read are scoped to one authorized V20 connection.
+    private enum Preparation: UInt8 {
+        case enter = 0x22, status = 0x21
+        var label: String { self == .enter ? "进入图片导航" : "读取导航状态" }
+    }
+    var writePreparation: ((Data, @escaping (Bool) -> Void) -> Void)?
+    private var pending: Preparation?
+    private var written = false
+    private var replied = false
+    private(set) var navigationPreparation: NiuPhotoPreparation = .required
+    private(set) var preparationMessage: String?
+
+    func requestNavigationStart() {
+        guard navigationPreparation == .required else { return }
+        sendPreparation(.enter)
+    }
+
+    private func sendPreparation(_ stage: Preparation) {
+        pending = stage
+        written = false
+        replied = false
+        navigationPreparation = .pending
+        preparationMessage = stage.label + " · 等待写入和仪表确认"
+        var body = Data(repeating: 0, count: 16)
+        body[0] = 0x44
+        body[2] = stage == .enter ? 4 : 5
+        if stage == .enter { body[6] = 12 }
+        guard let writePreparation, let encrypted = try? transform(body, decrypt: false) else {
+            stopPreparation()
+            return
+        }
+        var frame = Data([1, stage.rawValue, 0])
+        frame.append(encrypted)
+        frame.append(frame.reduce(UInt8(0), &+))
+        writePreparation(frame) { [weak self] success in
+            guard let self, self.pending == stage, self.isReady else { return }
+            if !success { self.stopPreparation(); return }
+            self.written = true
+            self.preparationMessage = stage.label + " · 等待仪表业务确认"
+        }
+    }
+
+    func receivePreparation(_ data: Data) -> Bool {
+        guard let stage = pending, !replied, isReady, data.count == 20 else { return false }
+        let frame = [UInt8](data)
+        guard frame[0] == 1, frame[2] == 0,
+              frame.prefix(19).reduce(UInt8(0), &+) == frame[19] else { return false }
+        switch frame[1] {
+        case stage.rawValue + 0x60, stage.rawValue + 0x80:
+            replied = true
+            preparationMessage = stage.label + " · 业务回执匹配"
+        case stage.rawValue + 0xA0, stage.rawValue + 0xC0:
+            stopPreparation()
+        default: return false
+        }
+        return true
+    }
+
+    func advancePreparation() {
+        guard let stage = pending, isReady, written, replied else { return }
+        pending = nil
+        if stage == .enter {
+            sendPreparation(.status)
+        } else {
+            preparationMessage = nil
+            navigationPreparation = .ready
+        }
+    }
+
+    func stopPreparation() {
+        guard let stage = pending else { return }
+        pending = nil
+        navigationPreparation = .failed
+        preparationMessage = stage.label + "失败，请重新连接并授权"
+    }
+
+    func endAuthorizedNavigationModule() {
+        stopPreparation()
+        writePreparation = nil
+        key = nil
+    }
 }
 
 enum NiuPhotoModel: String, CaseIterable {

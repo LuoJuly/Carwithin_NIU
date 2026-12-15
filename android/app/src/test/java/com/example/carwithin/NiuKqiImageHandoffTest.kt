@@ -634,6 +634,7 @@ class NiuKqiImageHandoffTest {
             val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
             assertFalse(NiuBleFileTransfer.transfer(jpeg(width = 480), settings, session).success)
             assertNull(session.nextWrite())
+            var preparationWrites = 0
             for (length in listOf(650, 900)) {
                 val data = jpeg(entropy = ByteArray(length) { 1 })
                 val result = AtomicReference<NiuBleTransferResult>()
@@ -644,6 +645,16 @@ class NiuKqiImageHandoffTest {
                 while (worker.isAlive && System.currentTimeMillis() < deadline) {
                     val write = session.nextWrite()
                     if (write == null) { Thread.sleep(1); continue }
+                    if (preparationWrites < 2) {
+                        val command = if (preparationWrites++ == 0) 0x22 else 0x21
+                        assertEquals(command, write.frame[1].toInt())
+                        assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                        val response = byteArrayOf(1, (command + 0x80).toByte(), 0) + ByteArray(16)
+                        assertTrue(session.onNotificationForGeneration(response + response.sum().toByte(), connection.generation))
+                        assertNull(session.nextWrite())
+                        session.onWriteCompleted(write.mode, true)
+                        continue
+                    }
                     writes++
                     session.onWriteCompleted(write.mode, true)
                     if (writes <= 2) {

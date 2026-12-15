@@ -498,7 +498,57 @@ struct NiuBLEProjectionSmoke {
 
         do {
             let wind = NiuLiveVehicleConnectionContext(peerIdentifier: UUID(), connectionGeneration: 7, protocolVersion: 20)
-            let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: String(repeating: "a", count: 32))
+            let handshake = NiuKqiHandshake(password: "0123456789abcdef", mac: nil, protocolVersion: 20,
+                                            now: 1700000000, randomSource: { _ in "aabbccdd" })
+            guard case .send(let first) = handshake.start() else { fatalError("missing first request") }
+            let agreed = "223344556677889900aabbccddeeff11"
+            let firstKey = String(first.dropFirst(6).prefix(32))
+            let reply = "01b400" + (try NiuKqiCrypto.aes(agreed, key: firstKey, decrypt: false))
+            guard case .send = handshake.accept(reply + NiuKqiCrypto.checksum(reply)) else {
+                fatalError("missing second request")
+            }
+            let confirmation = "019400" + (try NiuKqiCrypto.aes(String(repeating: "00", count: 16),
+                                                               key: agreed, decrypt: false))
+            let ack = confirmation + NiuKqiCrypto.checksum(confirmation)
+            guard case .authorized(let negotiated) = handshake.accept(ack) else { fatalError("missing session") }
+            check(negotiated == agreed, "v20 confirmation preserves negotiated photo session")
+            if case .authorized = handshake.accept(ack) { check(false, "duplicate confirmation") }
+            let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
+            check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
+                  NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&
+                  NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 182, userLimit: 501) == 174,
+                  "wind channel respects negotiated and configured write limits")
+            guard let windModule = channel else { fatalError("missing wind module") }
+            let startupProvider = NiuBLEAuthorizedNavigationModuleProvider(context: wind, module: windModule)
+            var preparationFrames = [Data]()
+            var writeDone: ((Bool) -> Void)?
+            startupProvider.bindPhotoPreparation { frame, done in
+                preparationFrames.append(frame)
+                writeDone = done
+            }
+            func setupReply(_ op: UInt8) -> Data {
+                var reply = Data([1, op, 0] + [UInt8](repeating: 0, count: 16))
+                reply.append(reply.reduce(UInt8(0), &+))
+                return reply
+            }
+            check(startupProvider.pollPhotoPreparation() != nil && preparationFrames.count == 1 &&
+                  preparationFrames[0][1] == 0x22, "first image requests navigation entry")
+            startupProvider.receiveNavigationNotification(setupReply(0xA1))
+            startupProvider.receiveNavigationNotification(setupReply(0xA2))
+            check(startupProvider.pollPhotoPreparation() != nil && preparationFrames.count == 1,
+                  "early entry response waits for system write completion")
+            writeDone?(true)
+            check(startupProvider.pollPhotoPreparation() != nil && preparationFrames.count == 2 &&
+                  preparationFrames[1][1] == 0x21, "read status after navigation entry")
+            writeDone?(true)
+            var badStatus = setupReply(0xA1)
+            badStatus[19] ^= 1
+            startupProvider.receiveNavigationNotification(badStatus)
+            startupProvider.receiveNavigationNotification(setupReply(0x82))
+            check(startupProvider.pollPhotoPreparation() != nil, "ignore invalid or unrelated responses")
+            startupProvider.receiveNavigationNotification(setupReply(0xA1))
+            check(startupProvider.pollPhotoPreparation() == nil && startupProvider.preparePhoto() &&
+                  preparationFrames.count == 2, "one setup per session before start and metadata")
             let block = Data(repeating: 0x11, count: 16)
             let protectedBlock = try channel?.protectNavigationControlPayload(block)
             let decoded = try channel?.unprotectNavigationControlReplyPayload(protectedBlock ?? Data())

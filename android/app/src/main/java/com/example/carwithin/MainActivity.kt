@@ -1208,12 +1208,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                     ModelSelector(service, state)
-                if (state.model == InstrumentModel.NIU_BLE) {
-                    TextButton(onClick = openPresets, modifier = Modifier.fillMaxWidth()) {
-                        Text("蓝牙预设：" + (preset?.let { it.name + " · 自动连接" } ?: "未选择"),
-                            modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
-                        Text("›")
-                    }
+                TextButton(onClick = openPresets, modifier = Modifier.fillMaxWidth()) {
+                    val auto = state.model == InstrumentModel.NIU_BLE && preset != null
+                    Text("蓝牙预设：" + (preset?.name ?: "未选择") + (if (auto) " · 自动连接" else ""),
+                        modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+                    Text("›")
                 }
                 Button(
                     onClick = {

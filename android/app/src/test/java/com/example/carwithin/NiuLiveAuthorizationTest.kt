@@ -612,6 +612,7 @@ class NiuLiveAuthorizationTest {
             image.ready = false
             host.tick(0L)
             assertEquals(NiuLiveCapabilityState.FAILED, host.state.image)
+            assertTrue(host.state.imagePreviewNotice(false, "").contains("蓝牙图片通道已失效"))
             assertFalse(NiuAuthorizedIntegration.hasImageTransport())
             assertEquals(NiuLiveCapabilityState.BOUND, host.state.navigation)
         } finally {
@@ -646,6 +647,7 @@ class NiuLiveAuthorizationTest {
             session.accept()
             assertEquals(NiuLiveAuthorizationStatus.AUTHORIZED, host.state.status)
             assertEquals(NiuLiveCapabilityState.FAILED, host.state.image)
+            assertTrue(host.state.imagePreviewNotice(false, "").contains("蓝牙图片通道已失效"))
             assertEquals(NiuLiveCapabilityState.FAILED, host.state.navigation)
             assertFalse(NiuAuthorizedIntegration.hasImageTransport())
             assertFalse(NiuAuthorizedIntegration.hasNavigationAdapter())

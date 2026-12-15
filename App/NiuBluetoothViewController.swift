@@ -4211,6 +4211,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                          epoch: Int, deadline: TimeInterval, previous: String?) {
         guard imagePreparationID == id else { return }
         func stop(_ reason: String) {
+            provider.cancelPhotoPreparation()
             imagePreparationID = nil
             appendDiagnosticLog(.photoStage(reason))
             endLivePhotos(CWL(reason))
@@ -4804,6 +4805,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                               epoch: epoch) ?? false
             }
         )
+        (provider as? NiuBLEAuthorizedNavigationModuleProvider)?.bindPhotoPreparation { [weak channel] frame, done in
+            guard let channel else { done(false); return }
+            channel.writeNavigationFrame(frame) { result in
+                switch result {
+                case .success: done(true)
+                case .failure: done(false)
+                }
+            }
+        }
         let transport = NiuBLEProjectionNavigationTransport(channel: channel, timeout: 5)
         transport.setNotificationObserver { [weak self, weak provider] data in
             guard let self, let provider else { return }

@@ -81,6 +81,7 @@ internal class NiuKqiHandshake(
     private var randomV1: String? = null
     private var randomV2: String? = null
     private var firstKey: String? = null
+    private var pendingSessionKey: String? = null
 
     val isV2: Boolean get() = protocolVersion >= 20
 
@@ -155,6 +156,8 @@ internal class NiuKqiHandshake(
     // ---------------------------------------------------------------- protocol 20+
 
     private fun startV2(): NiuKqiHandshakeOutcome {
+        pendingSessionKey = null
+        step = 0
         val rnd = randomSource(4)
         randomV2 = rnd
         val key = NiuKqiCrypto.firstKey(password, mac, nowSeconds, rnd)
@@ -165,6 +168,8 @@ internal class NiuKqiHandshake(
     }
 
     private fun acceptV2(frame: String): NiuKqiHandshakeOutcome {
+        val negotiated = pendingSessionKey
+        pendingSessionKey = null
         val header = frame.substring(0, 4)
         if (header == "01d4" || header == "01f4") {
             return NiuKqiHandshakeOutcome.Rejected(
@@ -175,6 +180,7 @@ internal class NiuKqiHandshake(
         if (!NiuKqiCrypto.checksumOk(frame)) {
             return NiuKqiHandshakeOutcome.ProtocolError("bad checksum at step $step")
         }
+        if (frame.length != 40) return NiuKqiHandshakeOutcome.ProtocolError("bad reply length")
         val payload = frame.substring(6, frame.length - 2)
         return when (step) {
             1 -> {
@@ -188,12 +194,23 @@ internal class NiuKqiHandshake(
                 val body = reply.substring(8, 16) + rnd + "000000000000"
                 val sealed = body + NiuKqiCrypto.crc16Hex(body)
                 val encrypted = NiuKqiCrypto.aesEncryptHex(sealed, reply)
+                if (protocolVersion == 20) {
+                    if (reply.all { it == '0' }) return NiuKqiHandshakeOutcome.Rejected(1, "invalid session")
+                    pendingSessionKey = reply
+                }
                 val next = "011400" + encrypted
                 NiuKqiHandshakeOutcome.Send(next + NiuKqiCrypto.checksum(next))
             }
             2 -> {
                 if (header != "0194") {
                     return NiuKqiHandshakeOutcome.ProtocolError("unexpected header $header at step 2")
+                }
+                // V20 confirms the negotiated session here. The confirmation body is not a new key.
+                step = 0
+                if (protocolVersion == 20) {
+                    return NiuKqiHandshakeOutcome.Authorized(
+                        negotiated ?: return NiuKqiHandshakeOutcome.ProtocolError("missing negotiated session")
+                    )
                 }
                 val sessionKey = NiuKqiCrypto.aesDecryptHex(payload, firstKey ?: password)
                 NiuKqiHandshakeOutcome.Authorized(sessionKey)

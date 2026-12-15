@@ -373,7 +373,7 @@ internal object NiuBleFileTransfer {
         if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
             return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
         }
-        if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
+        if (!session.reservePhoto(diagnostics)) return failure("图片通道未就绪或上一张图片尚未结束")
         var success = false
         return try {
             val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics)
@@ -409,7 +409,10 @@ internal object NiuBleFileTransfer {
         val connectionId = session.connectionId
         val mtu = sessionMtu
         val version = sessionVersion
-        val calculated = settings.payloadBudgetFor(mtu, version)
+        // The built-in channel reports the negotiated ATT MTU, not an SDK task MTU.
+        val calculated = if (session is NiuBleMixedWriteSession && session.usesWindChannel) {
+            niuBlePayloadBudget(mtu, version)
+        } else settings.payloadBudgetFor(mtu, version)
         val taskMtu = session.navigationTaskMtu
         val budget = if (taskMtu != null) {
             when (val limits = niuBleNavigationBudget(taskMtu, version, mtu - 3, settings.payloadLimit)) {

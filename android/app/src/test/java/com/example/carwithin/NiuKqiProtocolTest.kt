@@ -154,10 +154,24 @@ class NiuKqiProtocolTest {
         assertEquals(40, secondFrame.length)
         assertTrue(NiuKqiCrypto.checksumOk(secondFrame))
 
-        val sessionKey = "5566778899aabbccddeeff0011223344"
-        val reply2Body = "0194" + "00" + NiuKqiCrypto.aesEncryptHex(sessionKey, firstKey)
-        val done = handshake.accept(reply2Body + NiuKqiCrypto.checksum(reply2Body))
-        assertEquals(NiuKqiHandshakeOutcome.Authorized(sessionKey), done)
+        val reply2Body = "019400" + NiuKqiCrypto.aesEncryptHex(zeroBlock, replyPlain)
+        val ack = reply2Body + NiuKqiCrypto.checksum(reply2Body)
+        val done = handshake.accept(ack) as NiuKqiHandshakeOutcome.Authorized
+        val channel = NiuWindPhotoChannel(NiuLiveConnectionContext("test", 1, 20), 512) { done.sessionKeyHex }
+        val protected = requireNotNull(channel.protect(ByteArray(16)))
+        assertEquals(zeroBlock, NiuKqiCrypto.aesDecryptHex(NiuKqiCrypto.bytesToHex(protected), replyPlain))
+        assertTrue(handshake.accept(ack) is NiuKqiHandshakeOutcome.ProtocolError)
+    }
+
+    @Test fun protocol20RequiresAnIntactConfirmationForThisSession() {
+        val handshake = NiuKqiHandshake(key, null, 20)
+        val first = handshake.start() as NiuKqiHandshakeOutcome.Send
+        val reply = "01b400" + NiuKqiCrypto.aesEncryptHex("ab".repeat(16), first.frameHex.substring(6, 38))
+        assertTrue(handshake.accept(reply + NiuKqiCrypto.checksum(reply)) is NiuKqiHandshakeOutcome.Send)
+        val truncated = "019400" + "11".repeat(15)
+        assertTrue(handshake.accept(truncated + NiuKqiCrypto.checksum(truncated)) is NiuKqiHandshakeOutcome.ProtocolError)
+        val stale = "019400" + "11".repeat(16)
+        assertTrue(handshake.accept(stale + NiuKqiCrypto.checksum(stale)) is NiuKqiHandshakeOutcome.ProtocolError)
     }
 
     @Test

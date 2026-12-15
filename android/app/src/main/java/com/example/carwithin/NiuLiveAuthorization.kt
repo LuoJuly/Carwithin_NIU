@@ -479,6 +479,9 @@ internal class NiuLiveAuthorizationHost(
     }
 
     private fun authorizedReason(): String {
+        if (imageState == NiuLiveCapabilityState.FAILED) {
+            return "车辆已授权，蓝牙图片通道已失效。请断开蓝牙，重新连接并授权后再试。"
+        }
         if (imageState != NiuLiveCapabilityState.BOUND) {
             imageUnavailableReason?.let { return it }
         }

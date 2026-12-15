@@ -107,6 +107,11 @@ internal class NiuBleMixedWriteSession(
     private var control = 0
     private var controlWritten = false
     private var controlAccepted = false
+    private var unmatchedReply = false
+    private var photoLog: NiuBleDiagnosticLog? = null
+    private var navigationPrepared = false
+    private var preparation: NiuWindPhotoChannel.Preparation? = null
+    private fun controlLabel(child: Int) = preparation?.label ?: if (child == 1) "开始传输" else "图片信息"
     private var starting = false
     internal val hasControlModule get() = module != null
     internal val usesWindChannel get() = module is NiuWindPhotoChannel
@@ -137,9 +142,10 @@ internal class NiuBleMixedWriteSession(
     private var photoTimedOut = false
     private var photoStartedAt: Long? = null
 
-    internal fun reservePhoto(): Boolean = synchronized(lock) {
+    internal fun reservePhoto(log: NiuBleDiagnosticLog? = null): Boolean = synchronized(lock) {
         if (photoReserved || starting || !ready) return false
         photoReserved = true
+        photoLog = log
         photoTimedOut = false
         true
     }
@@ -150,6 +156,7 @@ internal class NiuBleMixedWriteSession(
             if (cancel) failLocked("图片任务未完成")
             photoStartedAt = null
             photoReserved = false
+            photoLog = null
             cancel || photoTimedOut
         }
         if (abort) abortOnce(lastAckError ?: "图片任务未完成")
@@ -163,7 +170,13 @@ internal class NiuBleMixedWriteSession(
         if (remainingPhotoMillis() > 0L) return false
         if (state == State.ACTIVE) {
             photoTimedOut = true
-            failLocked("图片任务超过 4 秒")
+            val stage = when {
+                !starting || control == 0 -> "图片分片或补发确认"
+                !controlWritten -> controlLabel(control) + " · 等待系统写入完成"
+                unmatchedReply -> controlLabel(control) + " · 收到回包但未通过校验"
+                else -> controlLabel(control) + " · 系统写入完成，未收到仪表业务确认"
+            }
+            failLocked("$stage（图片任务超过 4 秒）")
         }
         return true
     }
@@ -257,7 +270,7 @@ internal class NiuBleMixedWriteSession(
         }
         val accepted = try {
             if (module == null) provider.beginTransfer(start)
-            else exchange(start, module, 1) && exchange(start, module, 2)
+            else prepareNavigation(module) && exchange(start, module, 1) && exchange(start, module, 2)
         } catch (_: RuntimeException) {
             false
         }
@@ -267,17 +280,33 @@ internal class NiuBleMixedWriteSession(
                 return true
             }
         }
-        val failure = lastAckError ?: if (control == 2) "图片信息未确认或已断线" else "开始传输未确认或已断线"
+        val failure = lastAckError ?: (controlLabel(control) + "未确认或已断线")
         fail(failure)
         abortOnce(failure)
         return false
     }
 
+    private fun prepareNavigation(codec: NiuBleNavigationModule): Boolean {
+        if (navigationPrepared || codec !is NiuWindPhotoChannel || boundVersion != 20) return true
+        for (stage in NiuWindPhotoChannel.Preparation.entries) {
+            val frame = codec.prepareFrame(stage) ?: return false
+            if (!exchangeFrame(frame, 3 + stage.ordinal, stage)) return false
+        }
+        navigationPrepared = true
+        return true
+    }
+
     private fun exchange(start: NiuBleFileEvent.TransferStart, codec: NiuBleNavigationModule, child: Int): Boolean {
-        val frame = codec.controlFrame(start, child) ?: return false
+        return exchangeFrame(codec.controlFrame(start, child) ?: return false, child, null)
+    }
+
+    private fun exchangeFrame(frame: ByteArray, child: Int, stage: NiuWindPhotoChannel.Preparation?): Boolean {
         synchronized(lock) {
             if (!ready || state != State.ACTIVE || frame.size > mtu - 3) return false
+            preparation = stage
             control = child
+            unmatchedReply = false
+            photoLog?.record(controlLabel(child) + " · 等待写入和仪表确认")
             controlWritten = false
             controlAccepted = false
             queue.addLast(PendingWrite(-child, frame, NiuBleWriteMode.ACKNOWLEDGED, false))
@@ -289,7 +318,9 @@ internal class NiuBleMixedWriteSession(
                 val remaining = deadline - clockMillis()
                 if (remaining <= 0) return false
                 if (controlWritten && controlAccepted) {
+                    photoLog?.record(controlLabel(child) + " · 业务回执匹配")
                     control = 0
+                    preparation = null
                     return true
                 }
                 waitLocked(remaining)
@@ -574,7 +605,17 @@ internal class NiuBleMixedWriteSession(
                 val expected = control
                 val valid = try {
                     val codec = module ?: return false
-                    if (boundVersion == 21) {
+                    val stage = preparation
+                    if (stage != null) {
+                        when (stage.reply(payload)) {
+                            true -> true
+                            false -> {
+                                failLocked(stage.label + " · 仪表返回异常，未发送图片")
+                                return false
+                            }
+                            null -> return false
+                        }
+                    } else if (boundVersion == 21) {
                         NiuBleImageFrame.controlFailure21(payload, boundTarget, expected)?.let {
                             failLocked(it)
                             return false
@@ -584,7 +625,10 @@ internal class NiuBleMixedWriteSession(
                         val command = payload.getOrNull(1)?.toInt()?.and(255) ?: return false
                         val body = NiuBleImageFrame.legacyControlBody(
                             boundVersion, boundTarget, expected, payload, command, codec::unprotect
-                        ) ?: return false
+                        ) ?: run {
+                            if (command == 0x8D || command == 0xCD) unmatchedReply = true
+                            return false
+                        }
                         val status = if (command == 0x8D) codec.controlStatus(expected, body) else null
                         if (command == 0xCD || (status != null && status != 0)) {
                             val stage = if (expected == 1) "开始传输" else "图片信息"
