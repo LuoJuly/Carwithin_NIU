@@ -446,6 +446,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
+    private lazy var photoPace: UISegmentedControl = {
+        let control = UISegmentedControl(items: [CWL("兼容"), CWL("快速")])
+        control.selectedSegmentIndex = NiuWindPace.selected.rawValue
+        control.addAction(UIAction { [weak control] _ in
+            NiuWindPace.selected = control?.selectedSegmentIndex == 1 ? .fast : .compatible
+        }, for: .valueChanged)
+        return control
+    }()
+
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -6370,19 +6379,10 @@ extension ReceiverViewController {
         }
     }
 
-    private lazy var photoPace: UISegmentedControl = {
-        let control = UISegmentedControl(items: [CWL("兼容"), CWL("快速")])
-        control.selectedSegmentIndex = NiuWindPace.selected.rawValue
-        control.addAction(UIAction { [weak control] _ in
-            NiuWindPace.selected = control?.selectedSegmentIndex == 1 ? .fast : .compatible
-        }, for: .valueChanged)
-        return control
-    }()
-
     fileprivate func headUnitPage() -> SettingsPageController {
         page(outputSettingsTitle) { [unowned self] in
             var sections = headUnitConnectionSections()
-            if supportsInstrumentAutoStart {
+            if outputMode != .niuBLE && supportsInstrumentAutoStart {
                 sections.append(instrumentAutoStartSection(control: connectionAutoStartSwitch))
             }
             return sections
@@ -6739,7 +6739,7 @@ extension ReceiverViewController {
                     .info(CWL("当前预设"), "NX 风速", icon: ("scooter", .systemBlue)),
                     .info(CWL("发送规格"), "345×255 · JPEG", icon: ("photo", .systemTeal)),
                     .control(CWL("发送节奏"), icon: ("speedometer", .systemGreen), photoPace),
-                    .info(CWL("动态压缩"), "3.5 KB / 2 KB", icon: ("slider.horizontal.3", .systemIndigo)),
+                    .info(CWL("动态压缩"), CWL("兼容 3.5 KB · 快速 2 KB"), icon: ("slider.horizontal.3", .systemIndigo)),
                     .info(CWL("分片长度"), CWL("自适应 · 最多 501 字节"), icon: ("square.stack", .systemBlue)),
                     .info(CWL("分片校验"), "Sum16 · ACK", icon: ("checkmark.shield", .systemGreen))
                 ]),
