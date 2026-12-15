@@ -1551,6 +1551,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Rule()
                 NiuBleSection(
+                    diagnostics = service.niuBleLog,
                     onLog = service::record,
                     currentPreviewFrame = service::currentPreviewFrame,
                 )

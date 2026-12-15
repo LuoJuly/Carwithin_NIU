@@ -172,6 +172,7 @@ class ProjectionService : Service() {
         runCatching { CarLifeWidget.display(this, null) }
     }
 
+    internal val niuBleLog = NiuBleDiagnosticLog()
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }

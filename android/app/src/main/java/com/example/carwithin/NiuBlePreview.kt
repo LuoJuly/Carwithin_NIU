@@ -364,6 +364,8 @@ internal fun NiuBleImagePreviewDialog(
     detectedProtocolVersion: Int?,
     localProfileVersion: Int?,
     liveState: NiuLiveAuthorizationState,
+    diagnostics: NiuBleDiagnosticLog,
+    onLiveLog: (String) -> Unit,
     observedMtu: Int?,
     onLog: (String) -> Unit = {},
     onDismiss: () -> Unit,
@@ -735,7 +737,7 @@ internal fun NiuBleImagePreviewDialog(
                                 lines.joinToString("\n")
                             }
                             transferStatus = "单图离线测试 · JPEG ${jpeg.size} 字节 · 未发送到车辆\n$report"
-                            onLog("蓝牙单图离线测试 · ${jpeg.size} 字节 · " + report.replace("\n", " / "))
+                            onLog("蓝牙单图离线测试 · JPEG ${settings.imageWidth}×${settings.imageHeight} Q$quality · ${jpeg.size} 字节 · " + report.replace("\n", " / "))
                             transferBusy = false
                         }
                     },
@@ -765,6 +767,7 @@ internal fun NiuBleImagePreviewDialog(
                         }
                         transferBusy = true
                         cancelRequested = false
+                        onLiveLog("图片准备完成 · JPEG ${settings.imageWidth}×${settings.imageHeight} Q$quality · ${jpeg.size} 字节")
                         transferStatus = "已授权图片传输：正在发送 ${jpeg.size} 字节…"
                         scope.launch {
                             val result = withContext(Dispatchers.Default) {
@@ -772,6 +775,7 @@ internal fun NiuBleImagePreviewDialog(
                                     file = jpeg,
                                     settings = settings,
                                     session = session,
+                                    diagnostics = diagnostics,
                                     isCancelled = { cancelRequested || !scope.isActive },
                                 )
                             }
@@ -782,10 +786,12 @@ internal fun NiuBleImagePreviewDialog(
                                     "重传 ${result.retransmits} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}"
                                 else -> "已授权图片传输：失败（${result.reason}）"
                             }
-                            onLog(
-                                "蓝牙图片授权传输：${if (result.success) "成功" else "失败"} · " +
-                                    "${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK",
-                            )
+                            onLiveLog(if (result.success) {
+                                "蓝牙图片授权传输：分组已确认 · ${result.bytes} 字节 · ${result.chunks} 片 · " +
+                                    "${result.ackGroups} 组 ACK · 重传 ${result.retransmits} 片 · ${result.durationMillis} ms"
+                            } else {
+                                "蓝牙图片授权传输：${if (result.skipped) "跳过" else "失败"} · ${result.reason ?: "原因未知"}"
+                            })
                             transferBusy = false
                         }
                     },

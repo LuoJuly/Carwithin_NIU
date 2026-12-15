@@ -58,12 +58,13 @@ private data class NiuBlePermissionRequest(
  */
 @Composable
 internal fun NiuBleSection(
+    diagnostics: NiuBleDiagnosticLog,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val controller = remember { NiuBleController(context.applicationContext) }
+    val controller = remember(diagnostics) { NiuBleController(context.applicationContext, diagnostics) }
     val state by controller.state.collectAsState()
     val liveMain = remember { Handler(Looper.getMainLooper()) }
     val liveHost = remember {
@@ -87,10 +88,16 @@ internal fun NiuBleSection(
         NiuAuthorizedSdkRegistry.install(kqiFactory)
         onDispose { NiuAuthorizedSdkRegistry.uninstall(kqiFactory) }
     }
-    DisposableEffect(controller, onLog) {
-        controller.logSink = onLog
-        onDispose { controller.logSink = null }
+    val globalLog by rememberUpdatedState(onLog)
+    val logLive: (String) -> Unit = { message ->
+        diagnostics.record(message)
+        globalLog(NiuBleDiagnosticLog.sanitize(message))
     }
+    val logLocal: (String) -> Unit = { message ->
+        diagnostics.record(message, offline = true)
+        globalLog(NiuBleDiagnosticLog.sanitize(message))
+    }
+    var logOpen by remember { mutableStateOf(false) }
     var liveAuthState by remember { mutableStateOf(liveHost.state) }
     var open by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
@@ -178,7 +185,7 @@ internal fun NiuBleSection(
         }
     }
 
-    val latestOnLog by rememberUpdatedState(onLog)
+    val latestOnLog by rememberUpdatedState(logLive)
     DisposableEffect(liveHost, controller, imageHandoff) {
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
@@ -313,6 +320,10 @@ internal fun NiuBleSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { logOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("BLE 诊断日志")
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "本地仪表",
                     style = MaterialTheme.typography.titleSmall,
@@ -793,6 +804,10 @@ internal fun NiuBleSection(
         )
     }
 
+    if (logOpen) {
+        NiuBleDiagnosticDialog(diagnostics) { logOpen = false }
+    }
+
     if (liveAuthOpen) {
         NiuLiveAuthorizationDialog(
             controller = controller,
@@ -803,11 +818,11 @@ internal fun NiuBleSection(
     }
 
     if (navTestOpen) {
-        NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = onLog)
+        NiuNavigationTestDialog(onDismiss = { navTestOpen = false }, onLog = logLocal, onLiveLog = logLive)
     }
 
     if (authTestOpen) {
-        NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = onLog)
+        NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = logLocal)
     }
 
     if (previewOpen) {
@@ -816,8 +831,10 @@ internal fun NiuBleSection(
             state.detectedProtocolVersion,
             localVersionForPreview,
             liveState = liveAuthState,
+            diagnostics = diagnostics,
             observedMtu = state.observedMtu,
-            onLog = onLog,
+            onLog = logLocal,
+            onLiveLog = logLive,
         ) { previewOpen = false }
     }
 
@@ -830,7 +847,8 @@ internal fun NiuBleSection(
                 ?.takeIf { niuBleCanEditLocalCapability(it, connectedDigest, connectingDigest) }
                 ?.capability,
             currentPreviewFrame = currentPreviewFrame,
-            onLog = onLog,
+            onLog = logLocal,
+            onLiveLog = logLive,
             onDismiss = { streamOpen = false },
         )
     }

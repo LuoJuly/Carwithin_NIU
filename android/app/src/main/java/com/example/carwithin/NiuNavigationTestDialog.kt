@@ -37,7 +37,11 @@ import android.os.Looper
  * an explicit button press submits, and no vehicle success is inferred.
  */
 @Composable
-internal fun NiuNavigationTestDialog(onDismiss: () -> Unit, onLog: (String) -> Unit = {}) {
+internal fun NiuNavigationTestDialog(
+    onDismiss: () -> Unit,
+    onLog: (String) -> Unit = {},
+    onLiveLog: (String) -> Unit = onLog,
+) {
     var family by remember { mutableStateOf(NiuNavigationFamily.DB_PNG_V3) }
     var compact by remember { mutableStateOf(true) }
     var turnText by remember { mutableStateOf("2") }
@@ -217,13 +221,13 @@ internal fun NiuNavigationTestDialog(onDismiss: () -> Unit, onLog: (String) -> U
                                             } else {
                                                 "未收到有效确认（拒绝、超时或会话已变化）；不计为成功。"
                                             }
-                                            onLog(
+                                            onLiveLog(
                                                 "蓝牙导航授权测试：${if (ack) "车辆显式确认" else "未确认"}",
                                             )
                                         }
                                     }
                                     if (accepted) {
-                                        onLog(
+                                        onLiveLog(
                                             "蓝牙导航授权测试：已接受 · ${liveFamily.title} · " +
                                                 (if (liveCompact) "精简" else "完整"),
                                         )
@@ -231,7 +235,7 @@ internal fun NiuNavigationTestDialog(onDismiss: () -> Unit, onLog: (String) -> U
                                             (if (liveCompact) "精简" else "完整") +
                                             "）；等待其显式回调，本地不声称车辆已执行。"
                                     } else {
-                                        onLog("蓝牙导航授权测试：未发送 · 适配器拒绝或会话失效")
+                                        onLiveLog("蓝牙导航授权测试：未发送 · 适配器拒绝或会话失效")
                                         "适配器拒绝、未就绪或会话已失效，未发送。"
                                     }
                                 }

@@ -60,7 +60,7 @@ internal data class NiuBleUiState(
  * are posted to the main looper and checked against the live connection generation.
  */
 @SuppressLint("MissingPermission")
-internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
+internal class NiuBleController(context: Context, private val diagnostics: NiuBleDiagnosticLog) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow(NiuBleUiState())
@@ -104,8 +104,6 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         finishInstruction(NiuInstructionResult.Failed("指令响应超时"))
     }
 
-    /** Optional local frame log sink. Never receives credentials or device identifiers. */
-    internal var logSink: ((String) -> Unit)? = null
 
     private val scanTimeout = Runnable {
         finishScanOnMain(
@@ -133,6 +131,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         if (!notifyOperationActive || op != notifyOp) return@Runnable
         // A descriptor write must never be overlapped by a late MTU timeout.
         if (cccdWriteInFlight) return@Runnable
+        diagnostics.record("MTU 协商超时 · 保持未知")
         // The MTU stays unknown; the CCCD write is still serialized after this callback.
         writeCccdOnMain(op, enable = true)
     }
@@ -158,6 +157,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         txGate.complete()
         txGate.unbind()
         runCatching { session?.onWriteCompleted(mode, false) }
+        diagnostics.writeFailed("导航写入超时")
         setStatus("授权导航写入超时，已停止发送")
     }
 
@@ -512,12 +512,14 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                 txGate.complete()
                 txGate.unbind()
                 runCatching { session.onWriteCompleted(mode, false) }
+                diagnostics.writeFailed("导航写入启动失败")
                 setStatus("授权导航写入启动失败，已停止发送")
                 return@post
             }
             // Android still serializes local writes and delivers onCharacteristicWrite for
             // WRITE_TYPE_NO_RESPONSE; only the peer ATT response is suppressed. Keep the gate
             // held for both modes so the next write is not queued into GATT_BUSY.
+            diagnostics.submitted("导航", write.frame.size, noResponse)
             txWriteInFlight = true
             txWriteMode = mode
             txWriteSession = session
@@ -650,6 +652,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     if (status != BluetoothGatt.GATT_SUCCESS ||
                         newState == BluetoothProfile.STATE_DISCONNECTED
                     ) {
+                        diagnostics.record("GATT 连接结束 · 状态码 $status")
                         val wasConnected = mutableState.value.connectedAddress != null
                         closeGattOnMain()
                         setStatus(
@@ -660,6 +663,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                         return@post
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        diagnostics.record("GATT 已连接")
                         main.removeCallbacks(connectTimeout)
                         mutableState.value = mutableState.value.copy(
                             connectingAddress = null,
@@ -755,6 +759,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     }
                     val roleResult = niuBleResolveGattRoles(mapped)
                     bindRolesOnMain(roleResult)
+                    val roles = roleResult.roles
+                    diagnostics.record("服务 ${allServices.size} 个 · 协议 ${detectedVersion ?: "未知"} · " +
+                        if (roles == null) "特征不完整" else
+                            "通知可用 · 有响应写入 ${roles.txAcknowledgedWrite} · 无响应写入 ${roles.txWriteNoResponse}")
                     mutableState.value = mutableState.value.copy(
                         services = services,
                         protocolMatches = matches,
@@ -776,7 +784,8 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (status == BluetoothGatt.GATT_SUCCESS && mtu in 23..517) {
                         observedMtu = mtu
-                    }
+                        diagnostics.record("协商 MTU $mtu · 写入上限 ${niuBleAcknowledgedWriteLimit(mtu)} 字节")
+                    } else diagnostics.record("MTU 协商失败 · 状态码 $status")
                     val waiting = mtuWaiter
                     if (waiting != 0L) {
                         mtuWaiter = 0L
@@ -884,6 +893,9 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (characteristic !== txCharacteristic) return@post
                     if (kqiWriteInFlight) {
+                        val kind = if (instructionPending != null) "指令" else "认证"
+                        if (status == BluetoothGatt.GATT_SUCCESS) diagnostics.record("TX $kind · 系统写入完成")
+                        else diagnostics.writeFailed("$kind · 状态码 $status")
                         kqiWriteInFlight = false
                         main.removeCallbacks(kqiTimeout)
                         if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -905,8 +917,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         txGate.unbind()
                         runCatching { session?.onWriteCompleted(mode, false) }
+                        diagnostics.writeFailed("导航 · 状态码 $status")
                         setStatus("授权导航写入失败（$status），已停止发送")
                     } else {
+                        if (mode == NiuBleWriteMode.ACKNOWLEDGED) diagnostics.record("TX 导航 · 系统写入完成")
                         runCatching { session?.onWriteCompleted(mode, true) }
                         session?.let(::scheduleNextAuthorizedNavigationWrite)
                     }
@@ -949,9 +963,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
             }
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
-            if (instructionPending != null || kqiAuth != null) {
-                logSink?.invoke("RX ${frameLog(value)}")
-            }
+            diagnostics.received(value.size)
             if (instructionPending != null) {
                 if (NiuInstructionFrame.isAck(value)) {
                     finishInstruction(NiuInstructionResult.Acknowledged)
@@ -1127,6 +1139,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
     }
 
     private fun failNotifyOnMain(phase: NiuBleNotifyPhase, message: String) {
+        diagnostics.record("通知失败 · $message")
         completeNotifyOperation()
         disableLocalNotifyOnMain()
         invalidateTxOnMain()
@@ -1166,7 +1179,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         txWriteSession = null
         txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
         txGate.unbind()
-        if (active) runCatching { session?.onWriteCompleted(mode, false) }
+        if (active) {
+            diagnostics.writeFailed("导航写入中断")
+            runCatching { session?.onWriteCompleted(mode, false) }
+        }
     }
 
     private fun writeKqiFrameOnMain(frameHex: String) {        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
@@ -1178,7 +1194,6 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         }
         val frame = runCatching { NiuKqiCrypto.hexToBytes(frameHex) }.getOrNull()
             ?: return finishKqiAuth(NiuKqiAuthResult.Failed("认证帧编码失败"))
-        logSink?.invoke("TX 认证 ${frameLog(frame)}")
         val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
         if (frame.size > limit) {
             return finishKqiAuth(NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"))
@@ -1204,8 +1219,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
             false
         }
         if (!started) {
+            diagnostics.writeFailed("认证写入启动失败")
             return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入启动失败"))
         }
+        diagnostics.submitted("认证", frame.size)
         kqiWriteInFlight = true
         main.removeCallbacks(kqiTimeout)
         main.postDelayed(kqiTimeout, NiuKqiAuthTimeoutMillis)
@@ -1214,6 +1231,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
     private fun finishKqiAuth(result: NiuKqiAuthResult) {
         main.removeCallbacks(kqiTimeout)
         val callback = kqiAuthCallback
+        if (kqiWriteInFlight && result is NiuKqiAuthResult.Failed) diagnostics.writeFailed("认证写入未完成")
         kqiAuth = null
         kqiAuthCallback = null
         kqiWriteInFlight = false
@@ -1311,7 +1329,6 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
             ?: return finishInstruction(NiuInstructionResult.Failed("写特征未绑定"))
         if (instructionPending == null) return
         if (kqiWriteInFlight) return finishInstruction(NiuInstructionResult.Failed("写入忙"))
-        logSink?.invoke("TX 指令 ${frameLog(frame)}")
         val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
         if (frame.size > limit) {
             return finishInstruction(NiuInstructionResult.Failed("MTU 不足，无法写入指令"))
@@ -1337,8 +1354,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
             false
         }
         if (!started) {
+            diagnostics.writeFailed("指令写入启动失败")
             return finishInstruction(NiuInstructionResult.Failed("指令写入启动失败"))
         }
+        diagnostics.submitted("指令", frame.size)
         kqiWriteInFlight = true
         main.removeCallbacks(instructionTimeout)
         main.postDelayed(instructionTimeout, NiuInstructionTimeoutMillis)
@@ -1346,16 +1365,16 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
 
     private fun finishInstruction(result: NiuInstructionResult) {
         main.removeCallbacks(instructionTimeout)
+        if (kqiWriteInFlight && result is NiuInstructionResult.Failed) diagnostics.writeFailed("指令写入未完成")
         kqiWriteInFlight = false
         val callback = instructionPending
+        if (callback != null) diagnostics.record(when (result) {
+            NiuInstructionResult.Acknowledged -> "指令业务回执 · 已确认"
+            NiuInstructionResult.Rejected -> "指令业务回执 · 被拒绝"
+            is NiuInstructionResult.Failed -> "指令未完成 · ${result.reason}"
+        })
         instructionPending = null
         callback?.invoke(result)
-    }
-
-    private fun frameLog(bytes: ByteArray, limit: Int = 32): String {
-        val slice = if (bytes.size <= limit) bytes else bytes.copyOf(limit)
-        val text = NiuKqiCrypto.bytesToHex(slice)
-        return if (bytes.size > limit) "$text…(${bytes.size}B)" else "$text (${bytes.size}B)"
     }
 
     private fun completeNotifyOperation() {
@@ -1380,6 +1399,9 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
 
     private fun publishNotifyOnMain() {
         val current = mutableState.value
+        if (current.notify.phase != notifyTracker.state.phase) {
+            diagnostics.record("通知 · ${notifyTracker.state.phase.text}")
+        }
         mutableState.value = current.copy(
             notify = notifyTracker.state,
             observedMtu = observedMtu,
@@ -1446,6 +1468,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
     }
 
     private fun closeGattOnMain() {
+        if (gatt != null) diagnostics.record("关闭 GATT 连接")
         resetNotificationOnMain()
         generation.invalidate()
         connectionToken = 0L
@@ -1505,7 +1528,10 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         txWriteInFlight = false
         txWriteSession = null
         txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
-        if (activeTx) runCatching { activeSession?.onWriteCompleted(activeMode, false) }
+        if (activeTx) {
+            diagnostics.writeFailed("导航写入中断")
+            runCatching { activeSession?.onWriteCompleted(activeMode, false) }
+        }
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(txTimeout)
@@ -1521,6 +1547,7 @@ internal class NiuBleController(context: Context) : NiuKqiImageHandoffHost {
         message: String,
         phase: NiuBleConnectionPhase = mutableState.value.phase,
     ) {
+        if (phase == NiuBleConnectionPhase.ERROR) diagnostics.record("连接异常 · $message")
         mutableState.value = mutableState.value.copy(
             scanning = false,
             phase = phase,

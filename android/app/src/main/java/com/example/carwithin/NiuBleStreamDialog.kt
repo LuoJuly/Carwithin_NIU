@@ -74,6 +74,7 @@ internal fun NiuBleStreamDialog(
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     authorizedProvider: NiuStreamAuthorizedProvider? = null,
     onLog: (String) -> Unit = {},
+    onLiveLog: (String) -> Unit = onLog,
     onDismiss: () -> Unit = {},
 ) {
     val now = { SystemClock.elapsedRealtime() }
@@ -288,12 +289,12 @@ internal fun NiuBleStreamDialog(
             liveSyncDetail = coordinator.syncDetail
             liveState = coordinator.liveState()
             liveElapsed = 0L
-            onLog("连续导航图片：实时速率同步请求已发出（第 ${coordinator.attemptToken} 次）")
+            onLiveLog("连续导航图片：实时速率同步请求已发出（第 ${coordinator.attemptToken} 次）")
         } else {
             liveSyncPhase = coordinator.syncPhase
             liveSyncDetail = coordinator.syncDetail
             liveState = coordinator.liveState()
-            onLog(
+            onLiveLog(
                 "连续导航图片：实时速率同步未开始 · ${coordinator.liveState().text}" +
                     (coordinator.syncDetail?.let { " · $it" } ?: ""),
             )
@@ -321,7 +322,7 @@ internal fun NiuBleStreamDialog(
             liveElapsed = (now() - startedAt).coerceAtLeast(0L)
             if (phase != NiuStreamSyncPhase.PENDING) {
                 liveSyncRunning = false
-                onLog(
+                onLiveLog(
                     "连续导航图片：实时速率同步结果 · ${phase.text}" +
                         (coordinator.syncDetail?.let { " · $it" } ?: ""),
                 )

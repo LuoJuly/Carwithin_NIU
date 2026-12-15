@@ -363,16 +363,17 @@ internal object NiuBleFileTransfer {
         settings: NiuBleSettings,
         session: NiuBleFileSession,
         isCancelled: () -> Boolean = { false },
+        diagnostics: NiuBleDiagnosticLog? = null,
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
         if (session !is NiuBleMixedWriteSession || !session.hasControlModule) {
-            return runTransfer(file, settings, session, isCancelled, verifyReassembled)
+            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
         }
         if (session.synchronizingBaudRate) return failure("正在同步蓝牙速率，请稍后重试")
         if (!session.reservePhoto()) return failure("图片通道未就绪或上一张图片尚未结束")
         var success = false
         return try {
-            val result = runTransfer(file, settings, session, isCancelled, verifyReassembled)
+            val result = runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
             success = result.success
             result
         } finally {
@@ -386,6 +387,7 @@ internal object NiuBleFileTransfer {
         session: NiuBleFileSession,
         isCancelled: () -> Boolean,
         verifyReassembled: (() -> Boolean)?,
+        diagnostics: NiuBleDiagnosticLog?,
     ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsedMillis(): Long = (System.nanoTime() - startedAt) / 1_000_000L
@@ -489,6 +491,7 @@ internal object NiuBleFileTransfer {
             height = settings.imageHeight,
             length = file.size,
         )
+        diagnostics?.record("首图控制 · 协议 $version · MTU $mtu · JPEG ${file.size} 字节 · $chunks 片 · 载荷上限 $budget 字节 · 每组 ${settings.ackGroupSize} 片")
         if (!session.send(
                 NiuBleFileEvent.TransferStart(
                     metadata = metadata,
@@ -502,6 +505,7 @@ internal object NiuBleFileTransfer {
             )
         ) return failure((session as? NiuBleMixedWriteSession)?.lastAckError ?: "发送传输开始失败")
 
+        diagnostics?.record("开始发送图片分片")
         var ackGroups = 0
         var retransmits = 0
         var index = 0
@@ -535,6 +539,7 @@ internal object NiuBleFileTransfer {
             if (!valid()) return failure("文件会话已断开或身份变化")
             ackGroups++
             ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
+            diagnostics?.acknowledged(groupEnd, ack.missing.size, retry = false)
             var missing = ack.missing
             var rounds = 0
             if (missing.isNotEmpty() && targetedRetransmit) {
@@ -556,6 +561,7 @@ internal object NiuBleFileTransfer {
                         return failure("重传分片失败")
                     }
                     retransmits++
+                    diagnostics?.record("已提交补发 · 片号 $part")
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     val retryAck = awaitBusinessAck(part) ?: return failure("重传确认超时")
@@ -563,6 +569,7 @@ internal object NiuBleFileTransfer {
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     ackError(retryAck, connectionId, part, part, part)
                         ?.let { return failure(it) }
+                    diagnostics?.acknowledged(part, retryAck.missing.size, retry = true)
                 }
                 missing = emptyList()
             }
@@ -582,6 +589,7 @@ internal object NiuBleFileTransfer {
                         return failure("重传分片失败")
                     }
                     retransmits++
+                    diagnostics?.record("已提交补发 · 片号 $part")
                 }
                 if (isCancelled()) return failure("传输已取消")
                 if (!valid()) return failure("文件会话已断开或身份变化")
@@ -607,6 +615,7 @@ internal object NiuBleFileTransfer {
                 ack = nextAck ?: return failure("重传确认超时")
                 if (!valid()) return failure("文件会话已断开或身份变化")
                 ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
+                diagnostics?.acknowledged(groupEnd, ack.missing.size, retry = true)
                 missing = ack.missing
             }
             if (!valid()) return failure("文件会话已断开或身份变化")
