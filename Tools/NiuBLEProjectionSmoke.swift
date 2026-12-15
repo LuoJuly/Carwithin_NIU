@@ -4865,6 +4865,10 @@ struct NiuBLEProjectionSmoke {
         _ = try? orderProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))
         _ = try? orderProvider.encodeNavigationMessage(.metadata(gatedDescriptor.metadata))
         orderProvider.receiveNavigationNotification(
+            legacyControlReplyFrame(module: orderModule, child: 0x01))
+        check(orderProvider.controlState == .awaitingStart, "unsent start cannot be acknowledged")
+        orderProvider.navigationWriteStarting(.transferStart(gatedDescriptor))
+        orderProvider.receiveNavigationNotification(
             legacyControlReplyFrame(module: orderModule, child: 0x02))
         check(!orderProvider.isReady
                 && orderModule.cleanupCount == 1
@@ -4881,6 +4885,7 @@ struct NiuBLEProjectionSmoke {
         let badReplyProvider = NiuBLEAuthorizedNavigationModuleProvider(
             context: handoffContext, module: badReplyModule)
         _ = try? badReplyProvider.encodeNavigationMessage(.transferStart(gatedDescriptor))
+        badReplyProvider.navigationWriteStarting(.transferStart(gatedDescriptor))
         var badReplyFrame = legacyControlReplyFrame(module: badReplyModule, child: 0x01)
         badReplyFrame[badReplyFrame.count - 1] = badReplyFrame[badReplyFrame.count - 1] &+ 1
         badReplyProvider.receiveNavigationNotification(badReplyFrame)

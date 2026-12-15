@@ -270,6 +270,13 @@ final class NiuOutput: @unchecked Sendable {
                         try socket.connect(localIP: local, remoteIP: targetAddress,
                                            port: NiuProtocol.port, timeout: 4)
                         guard active else { socket.close(); return }
+                        guard case .address(let connectedLocal) = resolveLocalAddress(), connectedLocal == local else {
+                            socket.close()
+                            throw NSError(domain: "NiuOutput", code: 1, userInfo: [
+                                NSLocalizedDescriptionKey: "TCP 连接期间本机网络已变化，请重新连接"
+                            ])
+                        }
+                        report("TCP 已连接，等待导航启动与首帧写入…")
                         if settings.strictStart {
                             // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
                             try socket.write(NiuProtocol.start)

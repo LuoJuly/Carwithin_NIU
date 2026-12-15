@@ -6,6 +6,16 @@ import org.junit.Test
 class NiuDashboardDiscoveryTest {
     private fun ip(s: String) = requireNotNull(NiuIpv4.parse(s))
 
+    @Test fun noAutomaticChoiceWithConflictingOrUnverifiedEvidence() {
+        val target = ip("192.168.5.2")
+        val other = ip("192.168.5.3")
+        assertTrue(niuAgreedDashboard(target, setOf(target)))
+        assertFalse(niuAgreedDashboard(null, setOf(target)))
+        assertFalse(niuAgreedDashboard(target, emptySet()))
+        assertFalse(niuAgreedDashboard(target, setOf(other)))
+        assertFalse(niuAgreedDashboard(target, setOf(target, other)))
+    }
+
     @Test fun candidatesStayOnTheSelectedNetwork() {
         val local = NiuSubnetInterface("ap0", ip("192.168.5.1"), 28)
         val links = listOf(local)
@@ -34,6 +44,16 @@ class NiuDashboardDiscoveryTest {
         assertEquals(ip("10.1.2.3"), source.current(131))
         source.observe("4e57".encodeToByteArray(), 140)
         assertNull(source.current(141))
+    }
+
+    @Test fun tcpReadyRequiresCurrentConnectedStatusAndValueTwo() {
+        val hint = NiuProjectionHint()
+        for (tcp in listOf(0, 1, 2, 3, 9, 255)) for (network in 0..4) {
+            val packet = byteArrayOf(0x4e, 0x57, 0, 1, 10, 1, 2, 3, 2, tcp.toByte(), 3, network.toByte())
+            hint.observe(packet.copyOf(40), 100)
+            assertEquals(tcp == 2 && network == 3, hint.ready(101))
+            assertFalse(hint.ready(15101))
+        }
     }
 
     @Test fun freshConnectedStatusIsOnlyAnAddressHint() {

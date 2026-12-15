@@ -2835,7 +2835,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup),
               source.projectionConnectionGeneration > 0, setup.supportsSetup(mode),
               !setup.setupVehicleName.isEmpty else {
-            niuSetupNote(CWL("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」；手机热点或局域网请先在车辆端配网，再查找或手填仪表 IP。未发送网络信息。"))
+            if mode == .phoneHotspot || mode == .joinedNetwork {
+                let prompt = UIAlertController(title: mode.shortTitle,
+                    message: CWL("当前会话无法向仪表发送配网信息。若仪表已加入网络，可直接查找地址。"), preferredStyle: .alert)
+                prompt.addAction(UIAlertAction(title: CWL("关闭"), style: .cancel))
+                prompt.addAction(UIAlertAction(title: CWL("已配网，查找仪表"), style: .default) { [weak self] _ in
+                    guard let self, self.selectedNiuLinkMode == mode else { return }
+                    self.discoverNiuDashboard(start: false)
+                })
+                (settingsNavigation?.topViewController ?? self).present(prompt, animated: true)
+            } else {
+                niuSetupNote(CWL("当前会话不提供车辆配网。仪表热点可用「启动时加入 Wi-Fi」。未发送网络信息。"))
+            }
             return
         }
         let attempt = NiuNetworkSetupAttempt(mode: mode, generation: source.projectionConnectionGeneration)
@@ -2939,6 +2950,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             guard let owner, owner.niuSetup === attempt else { return }
                             guard live(owner) else { finish(owner, CWL("车辆会话已变化，停止等待。")); return }
                             coordinator?.updateContext(mode: mode, localAddresses: ReceiverConfiguration.localIPv4Interfaces().map(\.address))
+                            if setup.networkStatusRevision != previousRevision, let coordinator {
+                                switch coordinator.state {
+                                case .busy:
+                                    finish(owner, CWL("车辆导航忙，已停止等待。"))
+                                    return
+                                case .waitingForTCP:
+                                    progress.message = CWL("仪表已入网，等待 TCP 服务就绪…")
+                                case .usable:
+                                    progress.message = CWL("正在核对仪表 IP 和本机网络…")
+                                default:
+                                    progress.message = CWL("车辆已确认，等待仪表加入网络…")
+                                }
+                            }
                             if setup.networkStatusRevision != previousRevision, source.projectionInfoReady {
                                 owner.readNiuVehicleAddressFromSession()
                                 if owner.transientNiuAddress(for: mode) != nil {
@@ -4171,7 +4195,7 @@ extension ReceiverViewController {
            dashboardLink(target.ip, mode) == target.link {
             if let epoch = target.epoch {
                 guard let hint = NiuBluetoothViewController.liveDashboardHint(),
-                      hint.epoch == epoch, hint.ip == target.ip else { return nil }
+                      hint.epoch == epoch, hint.ip == target.ip, hint.ready else { return nil }
             }
             return target.ip
         }
@@ -4231,6 +4255,7 @@ extension ReceiverViewController {
             return
         }
         let links = dashboardLinks()
+        let initialEpoch = NiuBluetoothViewController.liveDashboardEpoch
         let browser = NiuDashboardDiscovery()
         localDashboard = nil
         dashboardSearch = browser
@@ -4244,7 +4269,19 @@ extension ReceiverViewController {
         }
         updateNiuStatus(message)
         reloadVisibleSettings()
-        browser.start { [weak self, weak browser] addresses in
+        browser.start(waitForNetwork: { [weak self] in
+            guard let self, self.outputMode == .niu, NiuWifiLinkSettings.load() == link,
+                  UIApplication.shared.applicationState == .active,
+                  initialEpoch == NiuBluetoothViewController.liveDashboardEpoch else { return false }
+            let hint = NiuBluetoothViewController.liveDashboardHint()
+            if let hint, !hint.ready, self.dashboardLink(hint.ip, mode) != nil {
+                self.updateNiuStatus(CWL("仪表已入网，等待 TCP 服务就绪…"))
+                return true
+            }
+            return mode == .phoneHotspot && !self.dashboardLinks().contains {
+                NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
+            }
+        }) { [weak self, weak browser] addresses in
             guard let self, let browser, self.dashboardSearch === browser else { return }
             func finish(_ message: String) {
                 self.dashboardSearch = nil
@@ -4258,10 +4295,21 @@ extension ReceiverViewController {
                 return
             }
             let hint = NiuBluetoothViewController.liveDashboardHint()
+            if let initialEpoch, NiuBluetoothViewController.liveDashboardEpoch != initialEpoch {
+                finish(CWL("车辆会话或地址已变化，请重新查找。"))
+                return
+            }
+            let available = mode == .phoneHotspot && !links.contains(where: {
+                NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
+            }) ? self.dashboardLinks() : links
+            if let hint, !hint.ready, self.dashboardLink(hint.ip, mode) != nil {
+                finish(CWL("仪表已入网，TCP 服务还未确认就绪。请稍后重试。"))
+                return
+            }
             var found = addresses
             if let hint { found.insert(hint.ip) }
             let choices = found.sorted().compactMap { ip -> (String, NiuLocalLinkCandidate)? in
-                guard let local = NiuDiscoveredDashboard.link(for: ip, mode: mode, candidates: links),
+                guard let local = NiuDiscoveredDashboard.link(for: ip, mode: mode, candidates: available),
                       self.dashboardLink(ip, mode) == local else { return nil }
                 return (ip, local)
             }
@@ -4273,7 +4321,7 @@ extension ReceiverViewController {
                 message: CWL("请核对仪表地址。局域网服务名称不能证明设备身份，地址只用于本次连接。"), preferredStyle: .alert)
             for (ip, local) in choices {
                 let epoch = hint?.ip == ip ? hint?.epoch : nil
-                alert.addAction(UIAlertAction(title: ip, style: .default) { _ in
+                let choose: () -> Void = {
                     guard self.dashboardSearch === browser else { return }
                     self.localDashboard = (ip, mode, local, epoch)
                     guard self.outputMode == .niu, NiuWifiLinkSettings.load() == link,
@@ -4294,7 +4342,13 @@ extension ReceiverViewController {
                         self.toggleReceiver()
                         self.continuingNiuJoin = false
                     }
-                })
+                }
+                if start, initialEpoch != nil, hint?.ready == true, choices.count == 1,
+                   NiuDiscoveredDashboard.agrees(hint?.ip, services: addresses) {
+                    choose()
+                    return
+                }
+                alert.addAction(UIAlertAction(title: ip, style: .default) { _ in choose() })
             }
             alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in
                 if self.dashboardSearch === browser { finish(CWL("已取消查找仪表。")) }

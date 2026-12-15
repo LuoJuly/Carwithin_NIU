@@ -721,7 +721,7 @@ class ProjectionService : Service() {
         fun valid(settings: NiuSettings): Boolean {
             if (model != state.value.model || mode != settings.connectionMode ||
                 settings.targetOverride(mode).isNotBlank() || NiuAuthorizedIntegration.projectionAvailability().session != null) return false
-            if (via != null && NiuAuthorizedAddressFeed.current() != (via to ip)) return false
+            if (via != null && !NiuAuthorizedAddressFeed.ready(via, ip)) return false
             if (niuDiscoveryInterface(mode, ip, discoveryLinks(mode)) != link) return false
             val current = discoveryRoute(mode, ip) ?: return false
             return current.network() == network
@@ -763,21 +763,48 @@ class ProjectionService : Service() {
                 mutableState.update { it.copy(connecting = false, connection = message, output = message) }
             }
         }
-        if (links.isEmpty()) {
-            end(if (mode == NiuConnectionMode.PHONE_HOTSPOT) "未找到热点接口，请先开启手机热点并让仪表加入，或手填 IPv4。" else "请先接入仪表所在的局域网。")
+        if (links.isEmpty() && mode != NiuConnectionMode.PHONE_HOTSPOT) {
+            end("请先接入仪表所在的局域网。")
             return false
         }
         val search = NiuDashboardDiscovery(getSystemService(android.net.nsd.NsdManager::class.java), main)
         discovery = search
-        val message = "正在查找仪表 IP…"
+        val initialOwner = NiuAuthorizedAddressFeed.activeOwner()
+        val message = if (links.isEmpty()) "等待手机热点分配地址…" else "正在查找仪表 IP…"
         publishNiuVehicleAddress(message, true)
         if (automatic) mutableState.update { it.copy(connecting = true, connection = message, output = message) }
-        search.start { addresses ->
+        search.start(waitForNetwork = {
+            if (ticket != addressRequest || initialOwner !== NiuAuthorizedAddressFeed.activeOwner()) false
+            else {
+                val now = discoveryLinks(mode)
+                val hint = NiuAuthorizedAddressFeed.current()
+                if (hint != null && niuDiscoveryInterface(mode, hint.second, now) != null &&
+                    !NiuAuthorizedAddressFeed.ready(hint.first, hint.second)) {
+                    publishNiuVehicleAddress("仪表已入网，等待 TCP 服务就绪…", true)
+                    true
+                } else mode == NiuConnectionMode.PHONE_HOTSPOT && now.isEmpty()
+            }
+        }) { addresses ->
             if (ticket != addressRequest) return@start
             discovery = null
+            val currentLinks = discoveryLinks(mode)
+            val available = if (links.isEmpty()) currentLinks else links.filter { it in currentLinks }
+            if (available.isEmpty()) {
+                end("未找到原网络接口，请检查手机热点或局域网。")
+                return@start
+            }
             val hint = NiuAuthorizedAddressFeed.current()
+            if (initialOwner != null && NiuAuthorizedAddressFeed.activeOwner() !== initialOwner) {
+                end("车辆会话或地址已变化，请重新查找。")
+                return@start
+            }
+            if (hint != null && niuDiscoveryInterface(mode, hint.second, available) != null &&
+                !NiuAuthorizedAddressFeed.ready(hint.first, hint.second)) {
+                end("仪表已入网，TCP 服务还未确认就绪。请稍后重试。")
+                return@start
+            }
             val candidates = (listOfNotNull(hint?.second) + addresses).distinct().mapNotNull { ip ->
-                val link = niuDiscoveryInterface(mode, ip, links) ?: return@mapNotNull null
+                val link = niuDiscoveryInterface(mode, ip, available) ?: return@mapNotNull null
                 val route = discoveryRoute(mode, ip) ?: return@mapNotNull null
                 LocalDashboard(ip, model, mode, link, route.network(), hint?.takeIf { it.second == ip }?.first)
                     .takeIf { it.valid(niuSettings(model)) }
@@ -800,6 +827,11 @@ class ProjectionService : Service() {
                     mutableState.update { it.copy(connecting = false) }
                     if (!connectNiuAp(resumeTest) && bound != null) niuJoin.release()
                 }
+            }
+            if (automatic && initialOwner != null && candidates.size == 1 &&
+                niuAgreedDashboard(hint?.second, addresses)) {
+                chooseNiuDashboard(candidates.single().ip.toString())
+                return@start
             }
             addressChoices.value = candidates.map { it.ip.toString() }
             publishNiuVehicleAddress("请确认仪表 IP", true)

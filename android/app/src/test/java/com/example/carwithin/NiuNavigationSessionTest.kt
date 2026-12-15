@@ -31,6 +31,7 @@ class NiuNavigationSessionTest {
         override val target = 0x12
         var connected = true
         var failInfo = false
+        var skipReply = 0
         val order = mutableListOf<Int>()
         val lengths = mutableListOf<Int>()
         val headers = mutableListOf<ByteArray>()
@@ -78,7 +79,10 @@ class NiuNavigationSessionTest {
                 }
                 assertFalse(session.onNotificationForGeneration(reply, 41L))
                 assertFalse(session.onNotificationForGeneration(reply.copyOf(reply.size-1), 42L))
-                assertTrue(session.onNotificationForGeneration(reply, 42L))
+                if (child != skipReply) {
+                    assertTrue(session.onNotificationForGeneration(reply, 42L))
+                    if (child < 3) assertFalse(session.onNotificationForGeneration(reply, 42L))
+                }
             }
             session.onWriteCompleted(write.mode,true)
         }
@@ -103,6 +107,15 @@ class NiuNavigationSessionTest {
                 link.order.clear()
                 link.lengths.clear()
             }
+        }
+    }
+
+    @Test fun successfulGattWritesAloneNeverReleaseTheFirstImage() {
+        for (version in listOf(10, 20, 21)) for (missing in 1..2) {
+            val link = Link(version).apply { skipReply = missing }
+            assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
+            assertEquals((1..missing).toList(), link.order)
+            assertTrue(link.lengths.isEmpty())
         }
     }
 

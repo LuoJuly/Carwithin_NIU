@@ -124,6 +124,8 @@ final class NiuConnection implements AutoCloseable {
             socket.setSoTimeout(0);
             socket.setSendBufferSize(256 * 1024);
             out = socket.getOutputStream();
+            Consumer<String> logger = replyLogger;
+            if (logger != null && replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
             lastValidActivityNanos = System.nanoTime();
             if (strict) {
                 drainBeforeStart();

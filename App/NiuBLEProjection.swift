@@ -1269,6 +1269,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         timeoutQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.timedOut(token: token)
         }
+        controlGate?.navigationWriteStarting(pending.message)
         channel.writeNavigationFrame(pending.frame, mode: pending.mode) { [weak self] result in
             self?.complete(token: token, result: result)
         }
@@ -5999,6 +6000,7 @@ enum NiuBLEAuthorizedNavigationModuleError: Error, Equatable, CustomStringConver
 protocol NiuBLEProjectionNavigationControlGate: AnyObject {
     var isNavigationControlGateInvalidated: Bool { get }
     func allowsNavigationMessage(_ message: NiuBLEProjectionMessage) -> Bool
+    func navigationWriteStarting(_ message: NiuBLEProjectionMessage)
     func setNavigationControlGateChangeHandler(_ handler: (() -> Void)?)
 }
 
@@ -6037,6 +6039,16 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     private let context: NiuLiveVehicleConnectionContext
     private let module: NiuBLEAuthorizedNavigationModule
     private(set) var controlState: ControlState = .idle
+    // Encoding queues both controls. A reply belongs only to a dispatched control.
+    private var dispatchedControl: ControlState?
+    func navigationWriteStarting(_ message: NiuBLEProjectionMessage) {
+        guard isReady else { return }
+        switch (controlState, message) {
+        case (.awaitingStart, .transferStart), (.awaitingInfo, .metadata):
+            dispatchedControl = controlState
+        default: break
+        }
+    }
     private var activeDescriptor: NiuBLEProjectionTransferDescriptor?
     private var invalidated = false
     private var moduleCleanedUp = false
@@ -6159,6 +6171,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
                 throw NiuBLEAuthorizedNavigationModuleError.invalidFrame
             }
             activeDescriptor = descriptor
+            dispatchedControl = nil
             controlState = .awaitingStart
             return frame
 
@@ -6228,7 +6241,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     func receiveNavigationNotification(_ data: Data) {
-        guard isReady else { return }
+        guard isReady, dispatchedControl == controlState else { return }
         if module.protocolVersion == 21 {
             switch controlState {
             case .awaitingStart:
@@ -6350,6 +6363,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        dispatchedControl = nil
         controlState = .invalidated
         activeDescriptor = nil
         cleanupModuleIfNeeded()

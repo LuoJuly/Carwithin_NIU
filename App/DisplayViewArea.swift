@@ -1425,6 +1425,11 @@ enum NiuLocalLinkPolicy {
 }
 
 enum NiuDiscoveredDashboard {
+    static func agrees(_ ip: String?, services: Set<String>) -> Bool {
+        guard let ip else { return false }
+        return services.count == 1 && services.contains(ip)
+    }
+
     static func link(for ip: String, mode: NiuWifiLinkMode, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
         guard mode == .phoneHotspot || mode == .joinedNetwork, NiuIPv4.isValid(ip),
               let octets = NiuIPv4.octets(ip), !candidates.contains(where: { $0.address == ip }) else { return nil }
@@ -1848,6 +1853,8 @@ enum NiuProjectionStatusDecodeError: Error, Equatable, CustomStringConvertible {
 struct NiuProjectionStatusSnapshot: Equatable, Sendable {
     let serverIPv4: String
     let tcpStatusRaw: UInt8
+    // The network status is permission to try TCP, never proof of an open socket.
+    var reportsTCPReady: Bool { hotspotState == .connected && tcpStatusRaw == 2 }
     let hotspotState: NiuHotspotState
     let ignoredFieldCount: Int
 }

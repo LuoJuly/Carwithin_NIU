@@ -2039,15 +2039,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private static weak var addressOwner: NiuBluetoothViewController?
     private var addressEpoch = UUID()
-    private var addressObservation: (ip: String, time: TimeInterval)?
+    private var addressObservation: (ip: String, time: TimeInterval, ready: Bool)?
+
+    static var liveDashboardEpoch: UUID? {
+        guard let owner = addressOwner, owner.liveSessionController.state.isAuthorized,
+              owner.liveSessionBindingMatches() else { return nil }
+        return owner.addressEpoch
+    }
 
     /// Passive status only. No raw control writes or inferred TCP-ready flag.
-    static func liveDashboardHint() -> (ip: String, epoch: UUID)? {
+    static func liveDashboardHint() -> (ip: String, epoch: UUID, ready: Bool)? {
         guard let owner = addressOwner,
               owner.liveSessionController.state.isAuthorized, owner.liveSessionBindingMatches(),
               let value = owner.addressObservation,
               ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return nil }
-        return (value.ip, owner.addressEpoch)
+        return (value.ip, owner.addressEpoch, value.ready)
     }
 
     private func installLiveSessionCapabilities() {
@@ -5000,7 +5006,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             addressObservation = nil
             if case .success(let snapshot) = NiuProjectionStatusDecoder.decode(value),
                snapshot.hotspotState == .connected {
-                addressObservation = (snapshot.serverIPv4, ProcessInfo.processInfo.systemUptime)
+                addressObservation = (snapshot.serverIPv4, ProcessInfo.processInfo.systemUptime, snapshot.reportsTCPReady)
             }
         }
         if let value = characteristic.value, let transport = navigationTransport {

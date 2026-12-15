@@ -245,6 +245,7 @@ internal data class NiuProjectionStatusSnapshot(
     val hotspotRawState: Int,
 ) {
     val hotspotState: NiuVehicleHotspotState get() = niuVehicleHotspotState(hotspotRawState)
+    val reportsTcpReady: Boolean get() = hotspotState == NiuVehicleHotspotState.CONNECTED && tcpRawStatus == 2
 }
 
 internal sealed interface NiuProjectionStatusDecode {

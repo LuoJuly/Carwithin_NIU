@@ -486,8 +486,16 @@ internal class NiuBleMixedWriteSession(
             if (!providerReadyLocked()) return false
             if (starting) {
                 if (control == 0 || controlAccepted || (!controlWritten && inFlight?.index != -control)) return false
-                controlAccepted = module?.accepts(protocolVersion, provider.target, control, payload) == true
-                if (controlAccepted) lock.notifyAll()
+                val expected = control
+                val valid = try {
+                    module?.accepts(boundVersion, boundTarget, expected, payload) == true
+                } catch (_: RuntimeException) {
+                    failLocked("图片业务回执解析失败")
+                    return false
+                }
+                if (!valid || !providerReadyLocked() || state != State.ACTIVE || control != expected) return false
+                controlAccepted = true
+                lock.notifyAll()
                 return controlAccepted
             }
             if (retryExpectedIndex >= 0) return onRetryNotificationLocked(payload)

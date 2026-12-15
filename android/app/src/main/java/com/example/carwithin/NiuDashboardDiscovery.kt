@@ -10,6 +10,11 @@ import java.util.ArrayDeque
 /** Experimental DNS-SD hints. A service record is not proof of vehicle identity. */
 internal val niuDiscoveryTypes = listOf("_niu._tcp", "_niu-link._tcp", "_niu-go._tcp")
 
+// Auto-selection needs agreement between a fresh vehicle status and the unique
+// service on the chosen link. Neither observation alone proves TCP readiness.
+internal fun niuAgreedDashboard(ip: NiuIpv4?, services: Set<NiuIpv4>): Boolean =
+    ip != null && services.singleOrNull() == ip
+
 internal fun niuDiscoveryInterface(
     mode: NiuConnectionMode, ip: NiuIpv4, links: List<NiuSubnetInterface>,
 ): NiuSubnetInterface? {
@@ -24,13 +29,17 @@ internal fun niuDiscoveryInterface(
 internal class NiuProjectionHint {
     private var received = 0L
     private var ip: NiuIpv4? = null
+    private var serverReady = false
 
     fun observe(bytes: ByteArray, now: Long) {
         val field = niuStatusField(bytes) ?: return
         val snapshot = (niuDecodeProjectionStatus(field) as? NiuProjectionStatusDecode.Decoded)?.snapshot
         ip = snapshot?.takeIf { it.hotspotState == NiuVehicleHotspotState.CONNECTED }?.serverAddress
+        serverReady = snapshot?.reportsTcpReady == true
         received = now
     }
+
+    fun ready(now: Long): Boolean = serverReady && current(now) != null
 
     fun current(now: Long): NiuIpv4? = ip?.takeIf { now - received in 0L..15_000L }
 }
@@ -58,6 +67,13 @@ internal object NiuAuthorizedAddressFeed {
         }
     }
 
+    @Synchronized fun activeOwner() = owner?.takeIf { it.isAuthorized() }
+
+    @Synchronized fun ready(session: NiuKqiAuthorizedSdkSession, ip: NiuIpv4): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        return activeOwner() === session && hint.current(now) == ip && hint.ready(now)
+    }
+
     @Synchronized fun current(): Pair<NiuKqiAuthorizedSdkSession, NiuIpv4>? {
         val active = owner?.takeIf { it.isAuthorized() } ?: return null
         return active to (hint.current(SystemClock.elapsedRealtime()) ?: return null)
@@ -75,7 +91,7 @@ internal class NiuDashboardDiscovery(private val nsd: NsdManager, private val ma
     private var closed = false
     private var timeout: Runnable? = null
 
-    fun start(done: (Set<NiuIpv4>) -> Unit) {
+    fun start(waitForNetwork: () -> Boolean, done: (Set<NiuIpv4>) -> Unit) {
         for (type in niuDiscoveryTypes) {
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(t: String) = Unit
@@ -102,8 +118,14 @@ internal class NiuDashboardDiscovery(private val nsd: NsdManager, private val ma
             runCatching { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener) }
                 .onSuccess { listeners += listener }
         }
-        val finish = Runnable {
-            if (!closed) {
+        val deadline = SystemClock.elapsedRealtime() + 12_000L
+        val finish = object : Runnable {
+            override fun run() {
+                if (closed) return
+                if (SystemClock.elapsedRealtime() < deadline && waitForNetwork()) {
+                    main.postDelayed(this, 500L)
+                    return
+                }
                 val addresses = results.values.toSet()
                 stop()
                 done(addresses)

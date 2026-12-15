@@ -283,7 +283,11 @@ internal fun NiuNetworkSetupDialog(
     if (attempt == null) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
             text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。手机热点或局域网请先在车辆端配网，再查找或手填仪表 IP。未发送网络信息。") },
-            confirmButton = { TextButton(onClick = dismiss) { Text("知道了") } })
+            confirmButton = {
+                if (mode == NiuConnectionMode.PHONE_HOTSPOT || mode == NiuConnectionMode.CONFIGURED_NETWORK) {
+                    TextButton(onClick = { dismiss(); service.requestNiuVehicleAddressForUi() }) { Text("已配网，查找仪表") }
+                }
+            }, dismissButton = { TextButton(onClick = dismiss) { Text("关闭") } })
         return
     }
     val dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI
@@ -345,6 +349,19 @@ internal fun NiuNetworkSetupDialog(
                                 while (attempt.live(service.setupSession(attempt))) {
                                     val info = runInterruptible(Dispatchers.IO) {
                                         attempt.session.queryProjectionInfo(1_500L)
+                                    }
+                                    if (!attempt.live(service.setupSession(attempt))) break
+                                    val phase = (attempt.session as? NiuProjectionSessionCoordinator)?.state
+                                    if (phase == NiuProjectionSessionState.BUSY || info?.hotspotState == NiuVehicleHotspotState.FAILED) {
+                                        status = if (phase == NiuProjectionSessionState.BUSY) phase.text else "仪表入网失败，请检查热点名称与密码。"
+                                        return@withTimeout
+                                    }
+                                    status = when {
+                                        phase == NiuProjectionSessionState.WAITING_TCP ||
+                                            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
+                                            "仪表已入网，等待 TCP 服务就绪…"
+                                        info?.tcpReady == true -> "正在核对仪表 IP 和本机网络…"
+                                        else -> "车辆已确认，等待仪表加入网络…"
                                     }
                                     if (service.applyNiuSetupStatus(attempt, info)) {
                                         status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"

@@ -165,7 +165,7 @@ final class NiuDashboardDiscovery: NSObject, NetServiceBrowserDelegate, NetServi
     private var finish: ((Set<String>) -> Void)?
     private var timeout: DispatchWorkItem?
 
-    func start(_ completed: @escaping (Set<String>) -> Void) {
+    func start(waitForNetwork: @escaping () -> Bool, _ completed: @escaping (Set<String>) -> Void) {
         finish = completed
         for type in ["_niu._tcp.", "_niu-link._tcp.", "_niu-go._tcp."] {
             let browser = NetServiceBrowser()
@@ -173,14 +173,22 @@ final class NiuDashboardDiscovery: NSObject, NetServiceBrowserDelegate, NetServi
             browser.delegate = self
             browser.searchForServices(ofType: type, inDomain: "local.")
         }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, let done = self.finish else { return }
-            let found = Set(self.addresses.values.flatMap { $0 })
-            self.stop()
-            done(found)
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        func schedule(_ delay: TimeInterval) {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let done = self.finish else { return }
+                if ProcessInfo.processInfo.systemUptime < deadline, waitForNetwork() {
+                    schedule(0.5)
+                    return
+                }
+                let found = Set(self.addresses.values.flatMap { $0 })
+                self.stop()
+                done(found)
+            }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
-        timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: work)
+        schedule(4.5)
     }
 
     func stop() {

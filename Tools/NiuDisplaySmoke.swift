@@ -37,6 +37,11 @@ struct NiuDisplaySmoke {
         let hotspot = NiuLocalLinkCandidate(interface: "bridge100", address: "192.168.5.1", prefixLength: 28)
         let wifi = NiuLocalLinkCandidate(interface: "en0", address: "10.0.0.2")
         let links = [hotspot, wifi]
+        precondition(NiuDiscoveredDashboard.agrees("192.168.5.2", services: ["192.168.5.2"]))
+        precondition(!NiuDiscoveredDashboard.agrees(nil, services: ["192.168.5.2"]))
+        precondition(!NiuDiscoveredDashboard.agrees("192.168.5.2", services: []))
+        precondition(!NiuDiscoveredDashboard.agrees("192.168.5.2", services: ["192.168.5.3"]))
+        precondition(!NiuDiscoveredDashboard.agrees("192.168.5.2", services: ["192.168.5.2", "192.168.5.3"]))
         precondition(NiuDiscoveredDashboard.link(for: "192.168.5.2", mode: .phoneHotspot, candidates: links) == hotspot)
         precondition(NiuDiscoveredDashboard.link(for: "10.0.0.3", mode: .joinedNetwork, candidates: links) == wifi)
         for host in ["192.168.5.0", "192.168.5.1", "192.168.5.15", "192.168.5.17", "10.0.0.3", "224.0.0.1"] {
@@ -1074,7 +1079,14 @@ struct NiuDisplaySmoke {
             preconditionFailure("valid projection status must decode")
         }
         precondition(snapshot.serverIPv4 == "192.168.1.50")
-        precondition(snapshot.tcpStatusRaw == 9)
+        precondition(snapshot.tcpStatusRaw == 9 && !snapshot.reportsTCPReady)
+        for value: UInt8 in [0, 1, 2, 3, 9, 255] {
+            for network: UInt8 in [0, 1, 2, 3, 255] {
+                let probe = projectionStatusField(address: [10, 1, 2, 3], tcp: value, hotspot: network, ignored: [])
+                let decoded = try! NiuProjectionStatusDecoder.decode(probe).get()
+                precondition(decoded.reportsTCPReady == (value == 2 && network == 3))
+            }
+        }
         let fieldHex = valid.map { String(format: "%02x", $0) }.joined()
         let envelope = try! JSONSerialization.data(withJSONObject: ["db_wifi_projection_info": fieldHex])
         precondition(NiuProjectionStatusDecoder.field(from: envelope) == valid)
