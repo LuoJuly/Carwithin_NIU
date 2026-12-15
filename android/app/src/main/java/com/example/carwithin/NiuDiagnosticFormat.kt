@@ -123,7 +123,7 @@ internal fun niuDiagnosticText(
         appendLine("导出时间：${niuDiagnosticTimestamp(nowMillis, timeZone)}")
         appendLine("日志条数：${snapshot.size}")
         if (!settingsSummary.isNullOrBlank()) appendLine("小牛发送参数：$settingsSummary")
-        appendLine("说明：仅包含当前页面最近显示的日志，已遮蔽常见网络标识与凭据。分享前请自行检查。")
+        appendLine("说明：连接部分包含当前页面最近显示的日志，已遮蔽常见网络标识与凭据。分享前请自行检查。")
         appendLine("----")
         if (snapshot.isEmpty()) {
             appendLine("（暂无日志）")
@@ -131,4 +131,12 @@ internal fun niuDiagnosticText(
             snapshot.forEach { appendLine(niuDiagnosticRedact(it)) }
         }
     }
+}
+
+internal fun niuCompleteDiagnosticText(
+    logs: List<String>, version: String, now: Long, settingsSummary: String?, ble: NiuBleDiagnosticLog.Snapshot?,
+): String? {
+    if (logs.isEmpty() && (ble == null || ble.empty)) return null
+    val connection = niuDiagnosticText(logs, version, now, settingsSummary)
+    return if (ble == null) connection else connection + "\n===== 蓝牙完整日志 =====\n" + ble.export(version, now)
 }

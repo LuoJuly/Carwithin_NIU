@@ -30,15 +30,16 @@ enum LocalDiagnosticLog {
         store.readPreview(of: fileURL, completion: completion)
     }
 
-    static func export(_ completion: @escaping (URL?) -> Void) {
-        store.exportForSharing(completion: completion)
+    @MainActor static func export(_ completion: @escaping (URL?) -> Void) {
+        store.exportForSharing(bluetoothLog: NiuBluetoothViewController.sessionLogForExport(), completion: completion)
     }
 
     static func exportTransientLines(_ lines: [String], completion: @escaping (URL?) -> Void) {
         store.exportTransientLines(lines, completion: completion)
     }
 
-    static func clear(_ completion: (() -> Void)? = nil) {
+    @MainActor static func clear(_ completion: (() -> Void)? = nil) {
+        NiuBluetoothViewController.clearSessionLog()
         store.clear(completion: completion)
     }
 }

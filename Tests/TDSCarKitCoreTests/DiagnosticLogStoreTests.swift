@@ -134,6 +134,29 @@ final class DiagnosticLogStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: logDirectory.path))
     }
 
+    func testBluetoothEntriesCanBeExportedAloneOrWithStoredLog() throws {
+        store.isDebugModeEnabled = true
+        let entries = (1...500).map { "RX notification \($0)" }.joined(separator: "\n")
+        for hasLog in [false, true] {
+            if hasLog {
+                let saved = expectation(description: "stored")
+                store.append("session log") { saved.fulfill() }
+                wait(for: [saved], timeout: 2)
+            }
+            let exported = expectation(description: "export BLE")
+            store.exportForSharing(bluetoothLog: entries, temporaryDirectory: tempRoot) { url in
+                defer { exported.fulfill() }
+                guard let url, let text = try? String(contentsOf: url, encoding: .utf8) else {
+                    XCTFail("Expected a readable export")
+                    return
+                }
+                XCTAssertTrue(text.contains(entries))
+                XCTAssertEqual(text.contains("session log"), hasLog)
+            }
+            wait(for: [exported], timeout: 2)
+        }
+    }
+
     func testExportForSharingSingleAndMultipleFiles() throws {
         store.isDebugModeEnabled = true
         let day1 = Date(timeIntervalSince1970: 1_796_169_600) // 2026-12-02

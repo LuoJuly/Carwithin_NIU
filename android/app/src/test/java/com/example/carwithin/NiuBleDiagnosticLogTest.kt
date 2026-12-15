@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuBleDiagnosticLogTest {
+    @Test fun completeExportKeepsBluetoothEvenWithoutConnectionLines() {
+        val log = NiuBleDiagnosticLog(capacity = 16384)
+        assertNull(niuCompleteDiagnosticText(emptyList(), "test", 0, null, log.snapshot()))
+        log.record("首个连接")
+        repeat(500) { log.record("业务事件 $it") }
+        log.record("设备名称：private-device")
+        log.record("仅模拟", offline = true)
+        log.acknowledged(8, 1, false)
+        log.received(17)
+        val text = niuCompleteDiagnosticText(emptyList(), "test", 0, null, log.snapshot())!!
+        for (event in listOf("首个连接", "业务事件 499", "仅模拟", "业务 ACK", "17 字节")) {
+            assertTrue(event, text.contains(event))
+        }
+        assertFalse(text.contains("private-device"))
+        val combined = niuCompleteDiagnosticText(listOf("CarLife 开始"), "test", 0, null, log.snapshot())!!
+        assertTrue(combined.indexOf("CarLife 开始") in 0 until combined.indexOf("首个连接"))
+        log.clear()
+        assertFalse(niuCompleteDiagnosticText(listOf("new"), "test", 0, null, log.snapshot())!!.contains("首个连接"))
+    }
+
     @Test fun localSimulationCannotEvictRealVehicleEvents() {
         val log = NiuBleDiagnosticLog()
         log.record("车辆已授权")

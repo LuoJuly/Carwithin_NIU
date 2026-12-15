@@ -488,7 +488,11 @@ final class NativeReceiver {
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
         do {
-            let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
+            let parameters = NWParameters.tcp
+            if configuration.usesBLELocalSession && configuration.address == "127.0.0.1" {
+                parameters.requiredInterfaceType = .loopback
+            }
+            let candidate = try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
             if let airPlayIdentity {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
@@ -530,6 +534,11 @@ final class NativeReceiver {
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
                 guard let self, self.generation == generation, self.listener === candidate,
                       self.connections.count < 8 else { connection.cancel(); return }
+                if configuration.usesBLELocalSession {
+                    guard case .hostPort(let peer, _) = connection.endpoint,
+                          peer == NWEndpoint.Host(configuration.address) || peer == NWEndpoint.Host("127.0.0.1")
+                    else { connection.cancel(); return }
+                }
                 let id = UUID(); self.connections[id] = connection
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state

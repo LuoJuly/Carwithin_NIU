@@ -3,6 +3,10 @@ package com.example.carwithin
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,10 +57,35 @@ private data class NiuBlePermissionRequest(
     val enableNotify: Boolean = false,
 )
 
-/**
- * Standalone NIU BLE entry point. The caller only adds this composable; it owns its
- * dialog, permission request, foreground scan and GATT service viewer.
- */
+internal data class NiuBlePreset(val digest: String, val name: String)
+
+internal object NiuBlePresets {
+    private fun prefs(context: android.content.Context) =
+        context.getSharedPreferences("niu_ble_presets", android.content.Context.MODE_PRIVATE)
+
+    fun all(context: android.content.Context) = prefs(context).all.mapNotNull { (key, value) ->
+        if (key.length == 64 && value is String) NiuBlePreset(key, value) else null
+    }.sortedBy { it.name }
+
+    fun selected(context: android.content.Context): NiuBlePreset? {
+        val store = prefs(context)
+        val key = store.getString("active", null) ?: return null
+        return store.getString(key, null)?.let { NiuBlePreset(key, it) }
+    }
+
+    fun select(context: android.content.Context, item: NiuBlePreset?) {
+        val edit = prefs(context).edit()
+        if (item != null) edit.putString(item.digest, item.name)
+        edit.putString("active", item?.digest).apply()
+    }
+
+    fun forget(context: android.content.Context, item: NiuBlePreset) {
+        val edit = prefs(context).edit().remove(item.digest)
+        if (selected(context) == item) edit.remove("active")
+        edit.apply()
+    }
+}
+
 @Composable
 internal fun NiuBleSection(
     diagnostics: NiuBleDiagnosticLog,
@@ -64,6 +93,9 @@ internal fun NiuBleSection(
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     photoOptions: NiuPhotoOptions? = null,
     showConnection: Boolean = false,
+    homeDismiss: (() -> Unit)? = null,
+    pictureReady: Boolean = false,
+    singleTest: Boolean = false,
     requestFrames: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -104,7 +136,10 @@ internal fun NiuBleSection(
     }
     var logOpen by remember { mutableStateOf(false) }
     var liveAuthState by remember { mutableStateOf(liveHost.state) }
-    var open by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(homeDismiss != null) }
+    val selectingPreset = homeDismiss != null && photoOptions == null
+    var target by remember { mutableStateOf(if (homeDismiss != null && !selectingPreset) NiuBlePresets.selected(context) else null) }
+    var confirmed by remember(state.connectedAddress, liveAuthState.authorized) { mutableStateOf<ByteArray?>(null) }
     var previewOpen by remember { mutableStateOf(false) }
     var streamOpen by remember { mutableStateOf(false) }
     var navTestOpen by remember { mutableStateOf(false) }
@@ -114,7 +149,7 @@ internal fun NiuBleSection(
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     val settings = photoOptions?.applyTo(baseSettings) ?: baseSettings
     val capture = remember { mutableStateOf<NiuScreenCaptureService.Capture?>(null) }
-    val wantsFrames = streamOpen || (open && photoOptions != null)
+    val wantsFrames = streamOpen || (open && photoOptions != null && !singleTest)
     DisposableEffect(wantsFrames) {
         if (wantsFrames) requestFrames(true)
         onDispose { if (wantsFrames) requestFrames(false) }
@@ -138,11 +173,12 @@ internal fun NiuBleSection(
             if (NiuBleController.hasPermissions(context, permissions)) {
                 when {
                     request.enableNotify -> controller.startNotifications()
-                    request.scan -> controller.startScan()
+                    request.scan -> controller.startScan(target?.digest)
                     else -> request.address?.let(controller::connect)
                 }
             } else {
-                controller.permissionDenied(
+                logLive("蓝牙：未获得所需权限")
+            controller.permissionDenied(
                     when {
                         request.enableNotify -> "通知"
                         request.scan -> "扫描"
@@ -156,7 +192,7 @@ internal fun NiuBleSection(
     val requestScan: () -> Unit = {
         val permissions = NiuBleController.scanPermissions()
         if (NiuBleController.hasPermissions(context, permissions)) {
-            controller.startScan()
+            controller.startScan(target?.digest)
         } else {
             pendingPermission = NiuBlePermissionRequest(scan = true)
             permissionLauncher.launch(permissions)
@@ -268,7 +304,7 @@ internal fun NiuBleSection(
         ?.takeIf { candidateMatch != null }
         ?.let(::niuBleDeviceDigest)
 
-    Column(
+    if (homeDismiss == null) Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -318,7 +354,157 @@ internal fun NiuBleSection(
         }
     }
 
-    if (open) {
+    if (open && homeDismiss != null) {
+        var presets by remember { mutableStateOf(NiuBlePresets.all(context)) }
+        var selected by remember { mutableStateOf(NiuBlePresets.selected(context)) }
+        var candidate by remember { mutableStateOf<NiuBlePreset?>(null) }
+        var sawScan by remember { mutableStateOf(false) }
+        val close = {
+            pendingPermission = null
+            target = null
+            liveHost.stop()
+            controller.onScreenExit()
+            open = false
+            homeDismiss()
+        }
+        LaunchedEffect(controller) {
+            if (!selectingPreset) requestScan()
+        }
+        LaunchedEffect(state.scanning, state.phase, state.notify.phase) {
+            logLive("蓝牙 · 扫描=${state.scanning} · 连接=${state.phase} · 通知=${state.notify.phase.text}")
+            if (state.scanning) sawScan = true
+            else if (sawScan && target != null && !connectionInProgress) logLive("蓝牙投屏：扫描结束，未匹配预设")
+        }
+        LaunchedEffect(state.devices, state.scanning, target) {
+            val saved = target ?: return@LaunchedEffect
+            if (!state.scanning || connectionInProgress || NiuBlePresets.selected(context) != saved) return@LaunchedEffect
+            val match = state.devices.firstOrNull { niuBleDeviceDigest(it.address) == saved.digest }
+                ?: return@LaunchedEffect
+            target = null
+            sawScan = false
+            logLive("蓝牙投屏：已匹配预设仪表，正在连接")
+            requestConnect(match.address)
+        }
+        var expanded by remember { mutableStateOf(true) }
+        val ready = liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND
+        if (!selectingPreset && !singleTest) {
+            Text(state.status + " · " + liveAuthState.status.text, style = MaterialTheme.typography.bodySmall)
+            FilledTonalButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("连接设置")
+            }
+            NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
+                pictureReady = pictureReady, onConfirmed = { confirmed = it }, preview = {
+                    val jpeg = confirmed
+                    val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
+                    if (bitmap != null && jpeg != null) {
+                        Text("蓝牙输出预览 · 最近已确认 JPEG · " + bitmap.width + "×" + bitmap.height +
+                            " · " + jpeg.size + " 字节", style = MaterialTheme.typography.bodySmall)
+                        Image(bitmap, "最近获仪表回执的蓝牙图片",
+                            Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height))
+                    } else Text("蓝牙输出预览 · 等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
+                })
+            TextButton(onClick = close) { Text("断开并关闭") }
+        }
+        val collapse: () -> Unit = { if (selectingPreset || singleTest) close() else expanded = false }
+        if (expanded) AlertDialog(
+            onDismissRequest = collapse,
+            title = { Text(if (selectingPreset) "蓝牙预设" else if (singleTest) "测试发送一张图片" else "连接设置") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (selectingPreset) {
+                        Text("扫描后保存自己的仪表。下次启动蓝牙投屏时按设备标识匹配，同名设备不会自动连接。")
+                        presets.forEach { item ->
+                            val active = selected == item
+                            Text(item.name + " · " + niuBleMaskedDigest(item.digest),
+                                fontWeight = FontWeight.SemiBold)
+                            Row {
+                                TextButton(onClick = {
+                                    selected = if (active) null else item
+                                    NiuBlePresets.select(context, selected)
+                                }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
+                                TextButton(onClick = {
+                                    NiuBlePresets.forget(context, item)
+                                    presets = NiuBlePresets.all(context)
+                                    selected = NiuBlePresets.selected(context)
+                                }) { Text("忘记") }
+                            }
+                        }
+                    } else {
+                        Text(photoOptions?.model?.title.orEmpty(), fontWeight = FontWeight.SemiBold)
+                        target?.let {
+                            Text(if (sawScan && !state.scanning) "未发现预设仪表，可重新扫描或手动选择。"
+                                 else "预设仪表：" + it.name)
+                        }
+                    }
+                    Text(state.status, color = MaterialTheme.colorScheme.primary)
+                    if (!connectionInProgress) {
+                        OutlinedButton(onClick = {
+                            if (state.scanning) controller.stopScan() else requestScan()
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (state.scanning) "停止扫描" else "扫描附近蓝牙")
+                        }
+                        state.devices.sortedBy { if (niuBleDeviceDigest(it.address) == selected?.digest) 0 else 1 }
+                            .forEach { device ->
+                                TextButton(onClick = {
+                                    if (selectingPreset) {
+                                        candidate = NiuBlePreset(niuBleDeviceDigest(device.address), device.displayName)
+                                    } else {
+                                        target = null
+                                        requestConnect(device.address)
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
+                                }
+                            }
+                    } else {
+                        TextButton(onClick = { liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
+                        if (state.connected) {
+                            Text(state.connectedName ?: "蓝牙仪表")
+                            if (state.gattRoles == null) {
+                                Text(state.gattRoleFailure?.text ?: "等待识别仪表服务…")
+                            } else {
+                                Text("接收通知 · " + state.notify.phase.text)
+                                if (state.notify.phase == NiuBleNotifyPhase.LISTENING) {
+                                    Text("车辆授权 · " + liveAuthState.status.text)
+                                    FilledTonalButton(onClick = { liveAuthOpen = true },
+                                        modifier = Modifier.fillMaxWidth()) { Text("车辆授权会话") }
+                                } else {
+                                    FilledTonalButton(onClick = requestNotifications,
+                                        enabled = state.notify.phase != NiuBleNotifyPhase.ENABLING &&
+                                            state.notify.phase != NiuBleNotifyPhase.STOPPING,
+                                        modifier = Modifier.fillMaxWidth()) { Text("开启通知") }
+                                }
+                            }
+                        }
+                    }
+                    if (!selectingPreset) {
+                        if (liveAuthState.authorized && !ready) Text("已授权，图片通道尚未就绪。")
+                        if (ready) {
+                            OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("单张图片测试")
+                            }
+                        }
+                        Text(if (singleTest) "连接仪表、开启通知并授权后，点单张图片测试并确认发送。退出会断开蓝牙。"
+                            else "点完成回到首页，可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = collapse) { Text("完成") } },
+        )
+        candidate?.let { item ->
+            AlertDialog(onDismissRequest = { candidate = null },
+                title = { Text(item.name) }, text = { Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？") },
+                confirmButton = { TextButton(onClick = {
+                    controller.stopScan()
+                    NiuBlePresets.select(context, item)
+                    candidate = null
+                    close()
+                }) { Text("保存并自动连接") } },
+                dismissButton = { TextButton(onClick = { candidate = null }) { Text("取消") } })
+        }
+    }
+    if (open && homeDismiss == null) {
         AlertDialog(
             onDismissRequest = {
                 open = false
@@ -863,6 +1049,7 @@ internal fun NiuBleSection(
             observedMtu = state.observedMtu,
             onLog = logLocal,
             onLiveLog = logLive,
+            onConfirmed = { confirmed = it }, singleTest = singleTest,
         ) { previewOpen = false }
     }
 

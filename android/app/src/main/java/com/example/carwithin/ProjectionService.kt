@@ -172,7 +172,7 @@ class ProjectionService : Service() {
         runCatching { CarLifeWidget.display(this, null) }
     }
 
-    internal val niuBleLog = NiuBleDiagnosticLog()
+    internal val niuBleLog = NiuBleDiagnosticLog(capacity = 16_384)
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
@@ -1574,6 +1574,9 @@ class ProjectionService : Service() {
         niuReconnectToken++
         niuReconnectAttempts = 0
         autoOutput = withInstrument && state.value.model.isInstrument
+        if (state.value.model == InstrumentModel.NIU_BLE) {
+            niuBleLog.record("本机 CarLife · " + (host?.title ?: "手动启动") + " · 蓝牙图片输出")
+        }
         recovery.reset()
         needsVehicleNavigation = autoOutput && state.value.model.supportsVehicleBle && vehicleBle.state.value.saved != null
         vehicleNavigationReady = false

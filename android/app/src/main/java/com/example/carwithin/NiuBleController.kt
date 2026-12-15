@@ -161,7 +161,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         setStatus("授权导航写入超时，已停止发送")
     }
 
-    fun startScan() = main.post { startScanOnMain() }
+    fun startScan(preferred: String? = null) = main.post { startScanOnMain(preferred) }
 
     fun connect(address: String) = main.post { connectOnMain(address) }
 
@@ -528,35 +528,35 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         }
     }
 
-    private fun startScanOnMain() {
+    private fun startScanOnMain(preferred: String?) {
         finishScanOnMain(null)
         val settings = NiuBleSettingsStore.load(context)
         scanDeviceLimit = settings.maxDevices
         if (!hasPermissions(context, scanPermissions())) {
-            setStatus("请允许蓝牙扫描权限后重试")
+            setStatus("请允许蓝牙扫描权限后重试", NiuBleConnectionPhase.ERROR)
             return
         }
         val adapter = try { bluetoothAdapter() } catch (_: SecurityException) { null }
         if (adapter == null) {
-            setStatus("此设备不支持蓝牙")
+            setStatus("此设备不支持蓝牙", NiuBleConnectionPhase.ERROR)
             return
         }
         if (!try { adapter.isEnabled } catch (_: SecurityException) { false }) {
-            setStatus("请先在系统设置中开启蓝牙")
+            setStatus("请先在系统设置中开启蓝牙", NiuBleConnectionPhase.ERROR)
             return
         }
         try {
             val bleScanner = adapter.bluetoothLeScanner
             if (bleScanner == null) {
-                setStatus("蓝牙扫描不可用，请确认蓝牙已开启")
+                setStatus("蓝牙扫描不可用，请确认蓝牙已开启", NiuBleConnectionPhase.ERROR)
                 return
             }
             val candidate = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) =
-                    acceptScan(this, result)
+                    acceptScan(this, result, preferred)
 
                 override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                    for (result in results) acceptScan(this, result)
+                    for (result in results) acceptScan(this, result, preferred)
                 }
 
                 override fun onScanFailed(errorCode: Int) {
@@ -566,10 +566,11 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
                     }
                 }
             }
+            diagnostics.record("开始扫描 · 预设匹配=" + (preferred != null))
             scanner = bleScanner
             scanCallback = candidate
             mutableState.value = mutableState.value.copy(
-                scanning = true,
+                devices = emptyList(), scanning = true,
                 status = "正在扫描附近蓝牙设备…",
             )
             bleScanner.startScan(
@@ -587,7 +588,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         }
     }
 
-    private fun acceptScan(callback: ScanCallback, result: ScanResult) {
+    private fun acceptScan(callback: ScanCallback, result: ScanResult, preferred: String?) {
         main.post {
             if (callback !== scanCallback) return@post
             val address = runCatching { result.device.address }.getOrNull()
@@ -598,7 +599,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             val devices = niuBleMergeDevice(
                 current.devices,
                 NiuBleDevice(address = address, name = name, rssi = result.rssi),
-                max = scanDeviceLimit,
+                max = scanDeviceLimit, preferredDigest = preferred,
             )
             if (devices !== current.devices) mutableState.value = current.copy(devices = devices)
         }
@@ -1456,7 +1457,10 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         val activeScanner = scanner
         scanCallback = null
         scanner = null
-        if (callback != null) runCatching { activeScanner?.stopScan(callback) }
+        if (callback != null) {
+            runCatching { activeScanner?.stopScan(callback) }
+            diagnostics.record("结束扫描 · 发现 " + mutableState.value.devices.size + " 台 · " + (status ?: "已停止"))
+        }
         val current = mutableState.value
         if (status != null || current.scanning) {
             mutableState.value = current.copy(

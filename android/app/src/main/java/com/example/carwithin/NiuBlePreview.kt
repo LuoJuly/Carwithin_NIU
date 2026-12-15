@@ -229,6 +229,7 @@ internal fun niuBlePrepareNavigationImage(
     raw: ByteArray,
     settings: NiuBleSettings,
     subsequent: Boolean = false,
+    hyperTest: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
     if (raw.size > 32 * 1024 * 1024) return NiuBleImagePreparation.Failed("源文件超过 32 MiB")
@@ -265,12 +266,23 @@ internal fun niuBlePrepareNavigationImage(
             val top = (decoded.height - height) / 2
             Rect(0, top, decoded.width, top + height)
         }
-        Canvas(output).drawBitmap(
-            decoded,
-            src,
-            Rect(0, 0, targetWidth, targetHeight),
-            Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
-        )
+        if (hyperTest) {
+            // The original square image has transparent padding above the scooter.
+            val canvas = Canvas(output)
+            canvas.drawColor(Color.rgb(203, 43, 43))
+            val scale = minOf(targetWidth / .86f, targetHeight / .57f)
+            val x = (targetWidth - scale) / 2f
+            val y = targetHeight / 2f - scale * .59f
+            canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
+                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        } else {
+            Canvas(output).drawBitmap(
+                decoded,
+                src,
+                Rect(0, 0, targetWidth, targetHeight),
+                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+            )
+        }
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
             val sized = niuBleAdaptiveJpeg(
                 maxBytes = settings.photoMaxBytes,
@@ -370,6 +382,8 @@ internal fun NiuBleImagePreviewDialog(
     onLiveLog: (String) -> Unit,
     observedMtu: Int?,
     onLog: (String) -> Unit = {},
+    onConfirmed: (ByteArray) -> Unit = {},
+    singleTest: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val adaptive = settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION
@@ -379,7 +393,8 @@ internal fun NiuBleImagePreviewDialog(
     val firstResult = remember(
         settings.photoOptions, settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
     ) {
-        if (adaptive) {
+        if (singleTest) NiuBleAdaptiveJpegResult(null, null, 0)
+        else if (adaptive) {
             niuBleAdaptiveSampleRouteJpeg(firstQuality, settings.imageWidth, settings.imageHeight, settings.photoMaxBytes)
         } else {
             NiuBleAdaptiveJpegResult(
@@ -392,7 +407,8 @@ internal fun NiuBleImagePreviewDialog(
     val subsequentResult = remember(
         settings.photoOptions, settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.subsequentQuality,
     ) {
-        if (adaptive) {
+        if (singleTest) NiuBleAdaptiveJpegResult(null, null, 0)
+        else if (adaptive) {
             niuBleAdaptiveSampleRouteJpeg(subsequentQuality, settings.imageWidth, settings.imageHeight, settings.photoMaxBytes)
         } else {
             NiuBleAdaptiveJpegResult(
@@ -455,6 +471,21 @@ internal fun NiuBleImagePreviewDialog(
     var transferBusy by remember { mutableStateOf(false) }
     var transferStatus by remember { mutableStateOf<String?>(null) }
     var cancelRequested by remember { mutableStateOf(false) }
+    if (singleTest) LaunchedEffect(settings) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = context.resources.openRawResource(R.drawable.niu_hyper_test).use { it.readBytes() }
+                niuBlePrepareNavigationImage(raw, settings, hyperTest = true)
+            }.getOrElse { NiuBleImagePreparation.Failed("NXT Hyper 测试图读取失败") }
+        }
+        when (result) {
+            is NiuBleImagePreparation.Ready -> prepared = result.image
+            is NiuBleImagePreparation.Failed -> {
+                prepareFailure = result.reason
+                onLiveLog("测试图准备失败 · " + result.reason)
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         pickStatus = "正在读取并缩放所选图片…"
@@ -553,7 +584,7 @@ internal fun NiuBleImagePreviewDialog(
     val overAdaptiveLimit = prepared?.let { it.maxBytes > 0 && it.jpeg.size > it.maxBytes } == true
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("蓝牙导航图片测试") },
+        title = { Text(if (singleTest) "测试发送一张图片" else "蓝牙导航图片测试") },
         text = {
             Column(
                 Modifier
@@ -572,63 +603,66 @@ internal fun NiuBleImagePreviewDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = firstFrame,
-                        onClick = { firstFrame = true },
-                        enabled = !transferBusy,
-                        label = { Text("首帧 Q$firstQuality") },
-                    )
-                    FilterChip(
-                        selected = !firstFrame,
-                        onClick = { firstFrame = false },
-                        enabled = !transferBusy,
-                        label = { Text("后续 Q$subsequentQuality") },
-                    )
-                }
-                Text(
-                    "首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节" +
-                        if (prepared != null) " · 当前使用自定义图片" else " · 当前使用示例图",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (adaptive) {
+                if (!singleTest) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = firstFrame,
+                            onClick = { firstFrame = true },
+                            enabled = !transferBusy,
+                            label = { Text("首帧 Q$firstQuality") },
+                        )
+                        FilterChip(
+                            selected = !firstFrame,
+                            onClick = { firstFrame = false },
+                            enabled = !transferBusy,
+                            label = { Text("后续 Q$subsequentQuality") },
+                        )
+                    }
                     Text(
-                        "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$firstQuality、" +
-                            "后续从 Q$subsequentQuality 起，超限时按质量二分收缩。",
+                        "首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节" +
+                            if (prepared != null) " · 当前使用自定义图片" else " · 当前使用示例图",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { picker.launch("image/*") }, enabled = !transferBusy) {
-                        Text("选择导航图片")
+                    if (adaptive) {
+                        Text(
+                            "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$firstQuality、" +
+                                "后续从 Q$subsequentQuality 起，超限时按质量二分收缩。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    if (prepared != null || prepareFailure != null) {
-                        TextButton(onClick = {
-                            prepared = null
-                            prepareFailure = null
-                            pickStatus = null
-                        }, enabled = !transferBusy) { Text("清除自定义图片") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { picker.launch("image/*") }, enabled = !transferBusy) {
+                            Text("选择导航图片")
+                        }
+                        if (prepared != null || prepareFailure != null) {
+                            TextButton(onClick = {
+                                prepared = null
+                                prepareFailure = null
+                                pickStatus = null
+                            }, enabled = !transferBusy) { Text("清除自定义图片") }
+                        }
                     }
+                    pickStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = if (prepareFailure != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
-                pickStatus?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = if (prepareFailure != null) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(8.dp))
+                if (singleTest) Text(prepareFailure ?: if (prepared == null) "正在生成测试图…" else "NXT Hyper · 发送前预览")
                 if (image != null) {
                     Image(
                         bitmap = image,
-                        contentDescription = "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
+                        contentDescription = if (singleTest) "NXT Hyper 侧面测试图" else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
                             .clip(RoundedCornerShape(6.dp)),
                         contentScale = ContentScale.Fit,
                     )
-                } else {
+                } else if (!singleTest) {
                     Text(
                         if (adaptive && sampleResult.reason != null) {
                             "预览不可用：${sampleResult.reason}"
@@ -646,107 +680,109 @@ internal fun NiuBleImagePreviewDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    when {
-                        jpeg.isEmpty() -> "没有可发送的 JPEG：请调整图片或改用原有兼容档。"
-                        adaptive -> {
-                            "导航图片（自适应）不强制最小长度；单图上限 ${sampleMaxBytes} 字节，" +
-                                "当前 ${summary.byteCount} 字节，未超限。"
-                        }
-                        summary.tooSmall -> "小于 ${settings.minImageBytes} 字节，按规则跳过（示例未发送）。"
-                        else -> "≥ ${settings.minImageBytes} 字节，满足示例阈值（未发送）。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    preflightText + remember(jpeg) {
-                        val sums = niuBleNavigationChecksumListing(jpeg)
-                        "\n整图候选校验（仅预览）· Sum16 %04X · MODBUS %04X · CRC32 %08X"
-                            .format(sums.sum16, sums.crc16Modbus, sums.crc32)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (jpegPreflight.sendable) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "元数据 12 字节（大端）：${summary.metadataHex}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    "导航文件信息 13 字节（0x01 + 元数据）：${summary.fileInfoHex}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    "协议：$versionLabel；任务 MTU ${settings.mtu}（授权会话提供的 mtu_size，不是系统 maximumWriteValueLength；离线值仅用于估算）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "分片：$payloadLabel → ${summary.chunkCount} 块，末块 ${summary.lastChunkBytes} 字节；每组 ${summary.ackGroupSize} 片请求确认，共 ${summary.ackBatches} 批（尾组也确认）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "示例 sum16：0x${summary.sum16.toString(16).uppercase().padStart(4, '0')}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    "时序示例：低速（<30 km/h）$slowInterval ms；高速（≥30 km/h）$fastInterval ms；每批确认忙碌超时 ${settings.busyTimeoutMs} ms（仅估算）。未读取 GPS 或速度。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        if (transferBusy) return@OutlinedButton
-                        transferBusy = true
-                        cancelRequested = false
-                        transferStatus = "文件传输 · 仅本地回环：正在传输 ${jpeg.size} 字节…"
-                        val transferVersion = effectiveVersion
-                        scope.launch {
-                            val report = withContext(Dispatchers.Default) {
-                                val lines = mutableListOf<String>()
-                                for (losses in 0..2) {
-                                    val peer = NiuBleLocalLoopbackSession(
-                                        mtu = settings.mtu, protocolVersion = transferVersion,
-                                        dropOneChunk = losses == 1, dropTwoChunks = losses == 2,
-                                    )
-                                    val result = NiuBleFileTransfer.transfer(
-                                        file = jpeg, settings = settings, session = peer,
-                                        verifyReassembled = { peer.assembledBytes()?.contentEquals(jpeg) == true },
-                                        isCancelled = { cancelRequested || !scope.isActive },
-                                    )
-                                    val label = if (losses == 0) "无丢片" else "模拟丢 ${losses} 片"
-                                    val status = when {
-                                        result.skipped -> "跳过（${result.reason}）"
-                                        !result.success || !result.integrity -> "失败（${result.reason ?: "重组不一致"}）"
-                                        peer.simulatedLosses != losses -> "跳过（分片数不足）"
-                                        result.retransmits != losses -> "失败（重传次数异常）"
-                                        else -> "通过 · ${result.chunks} 片 · ACK ${result.ackGroups} 组 · 补 ${result.retransmits} 片"
-                                    }
-                                    lines += "$label · $status"
-                                    if (!result.success || cancelRequested) break
-                                }
-                                lines.joinToString("\n")
+                if (!singleTest) {
+                    Text(
+                        when {
+                            jpeg.isEmpty() -> "没有可发送的 JPEG：请调整图片或改用原有兼容档。"
+                            adaptive -> {
+                                "导航图片（自适应）不强制最小长度；单图上限 ${sampleMaxBytes} 字节，" +
+                                    "当前 ${summary.byteCount} 字节，未超限。"
                             }
-                            transferStatus = "单图离线测试 · JPEG ${jpeg.size} 字节 · 未发送到车辆\n$report"
-                            onLog("蓝牙单图离线测试 · JPEG ${settings.imageWidth}×${settings.imageHeight} Q$quality · ${jpeg.size} 字节 · " + report.replace("\n", " / "))
-                            transferBusy = false
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !transferBusy && jpeg.isNotEmpty(),
-                ) {
-                    Text(if (transferBusy) "本地回环传输中…" else "单张图片测试（离线）")
+                            summary.tooSmall -> "小于 ${settings.minImageBytes} 字节，按规则跳过（示例未发送）。"
+                            else -> "≥ ${settings.minImageBytes} 字节，满足示例阈值（未发送）。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        preflightText + remember(jpeg) {
+                            val sums = niuBleNavigationChecksumListing(jpeg)
+                            "\n整图候选校验（仅预览）· Sum16 %04X · MODBUS %04X · CRC32 %08X"
+                                .format(sums.sum16, sums.crc16Modbus, sums.crc32)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (jpegPreflight.sendable) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "元数据 12 字节（大端）：${summary.metadataHex}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        "导航文件信息 13 字节（0x01 + 元数据）：${summary.fileInfoHex}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        "协议：$versionLabel；任务 MTU ${settings.mtu}（授权会话提供的 mtu_size，不是系统 maximumWriteValueLength；离线值仅用于估算）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "分片：$payloadLabel → ${summary.chunkCount} 块，末块 ${summary.lastChunkBytes} 字节；每组 ${summary.ackGroupSize} 片请求确认，共 ${summary.ackBatches} 批（尾组也确认）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "示例 sum16：0x${summary.sum16.toString(16).uppercase().padStart(4, '0')}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        "时序示例：低速（<30 km/h）$slowInterval ms；高速（≥30 km/h）$fastInterval ms；每批确认忙碌超时 ${settings.busyTimeoutMs} ms（仅估算）。未读取 GPS 或速度。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (transferBusy) return@OutlinedButton
+                            transferBusy = true
+                            cancelRequested = false
+                            transferStatus = "文件传输 · 仅本地回环：正在传输 ${jpeg.size} 字节…"
+                            val transferVersion = effectiveVersion
+                            scope.launch {
+                                val report = withContext(Dispatchers.Default) {
+                                    val lines = mutableListOf<String>()
+                                    for (losses in 0..2) {
+                                        val peer = NiuBleLocalLoopbackSession(
+                                            mtu = settings.mtu, protocolVersion = transferVersion,
+                                            dropOneChunk = losses == 1, dropTwoChunks = losses == 2,
+                                        )
+                                        val result = NiuBleFileTransfer.transfer(
+                                            file = jpeg, settings = settings, session = peer,
+                                            verifyReassembled = { peer.assembledBytes()?.contentEquals(jpeg) == true },
+                                            isCancelled = { cancelRequested || !scope.isActive },
+                                        )
+                                        val label = if (losses == 0) "无丢片" else "模拟丢 ${losses} 片"
+                                        val status = when {
+                                            result.skipped -> "跳过（${result.reason}）"
+                                            !result.success || !result.integrity -> "失败（${result.reason ?: "重组不一致"}）"
+                                            peer.simulatedLosses != losses -> "跳过（分片数不足）"
+                                            result.retransmits != losses -> "失败（重传次数异常）"
+                                            else -> "通过 · ${result.chunks} 片 · ACK ${result.ackGroups} 组 · 补 ${result.retransmits} 片"
+                                        }
+                                        lines += "$label · $status"
+                                        if (!result.success || cancelRequested) break
+                                    }
+                                    lines.joinToString("\n")
+                                }
+                                transferStatus = "单图离线测试 · JPEG ${jpeg.size} 字节 · 未发送到车辆\n$report"
+                                onLog("蓝牙单图离线测试 · JPEG ${settings.imageWidth}×${settings.imageHeight} Q$quality · ${jpeg.size} 字节 · " + report.replace("\n", " / "))
+                                transferBusy = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !transferBusy && jpeg.isNotEmpty(),
+                    ) {
+                        Text(if (transferBusy) "本地回环传输中…" else "单张图片测试（离线）")
+                    }
                 }
                 OutlinedButton(
                     onClick = {
@@ -781,6 +817,8 @@ internal fun NiuBleImagePreviewDialog(
                                     isCancelled = { cancelRequested || !scope.isActive },
                                 )
                             }
+                            if (result.success && !result.skipped && result.ackGroups > 0 &&
+                                session === NiuAuthorizedIntegration.imageAvailability().session) onConfirmed(jpeg)
                             transferStatus = when {
                                 result.skipped -> "已授权图片传输：已跳过（${result.reason}）"
                                 result.success -> "已授权图片传输：分组已确认，出图需实车核对 · " + result.durationMillis + " ms\n" +
@@ -806,12 +844,16 @@ internal fun NiuBleImagePreviewDialog(
                         when {
                             prepareFailure != null -> "自定义图片准备失败"
                             !jpegPreflight.sendable -> "格式预检未通过"
-                            availability.available -> "通过已授权适配器发送"
+                            availability.available -> if (singleTest) "已停车，确认发送一次" else "通过已授权适配器发送"
                             else -> "真实发送不可用"
                         },
                     )
                 }
-                Text(
+                if (singleTest) Text(
+                    "首图 Q$firstQuality · 上限 $sampleMaxBytes 字节 · 分片上限 " + settings.payloadLimit +
+                        " 字节 · 每 " + settings.ackGroupSize + " 片确认。传输确认后请核对仪表画面。",
+                    style = MaterialTheme.typography.bodySmall,
+                ) else Text(
                     when {
                         prepareFailure != null ->
                             "自定义图片准备失败，真实发送已禁用；可清除后重试，本地回环仍可诊断。"
@@ -832,12 +874,12 @@ internal fun NiuBleImagePreviewDialog(
                     }) { Text("停止/取消传输") }
                 }
                 Text(
-                    transferStatus ?: "本地回环不连接车辆、不读写 BLE、不发送网络数据；依次检查正常传输、丢 1 片和丢 2 片后的图片重组。",
+                    transferStatus ?: if (singleTest) preflightText else "本地回环不连接车辆、不读写 BLE、不发送网络数据；依次检查正常传输、丢 1 片和丢 2 片后的图片重组。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
+                if (!singleTest) Text(
                     "图片准备、离线回环均为本地诊断；只有成功绑定授权适配器后，按钮才会调用现有文件发送器。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,

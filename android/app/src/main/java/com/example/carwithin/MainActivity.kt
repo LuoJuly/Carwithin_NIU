@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.Manifest
+import androidx.compose.material3.OutlinedButton
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.ActivityOptions
@@ -460,6 +461,33 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        var presetPicker by remember { mutableStateOf(false) }
+        var bleConnection by remember { mutableStateOf(false) }
+        var attemptedBle by rememberSaveable { mutableStateOf(false) }
+        val bleModel = state.model == InstrumentModel.NIU_BLE
+        val selectedPreset = remember(service, presetPicker) { service?.let { NiuBlePresets.selected(it) } }
+        LaunchedEffect(bleModel, state.carLifeRunning, state.pictureReady, resumed, page, presetPicker) {
+            if (!bleModel || !state.carLifeRunning) attemptedBle = false
+            if (!bleModel) bleConnection = false
+            if (service != null && bleModel && state.carLifeRunning && state.pictureReady &&
+                resumed && page == Page.HOME && !attemptedBle && !presetPicker) {
+                attemptedBle = true
+                if (selectedPreset != null) {
+                    service.record("蓝牙投屏：CarLife 画面就绪，开始匹配预设仪表")
+                    bleConnection = true
+                } else {
+                    service.record("蓝牙投屏：画面已就绪，未选择蓝牙预设，等待手动连接")
+                }
+            }
+        }
+        if (service != null && presetPicker) {
+            NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
+                currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
+                homeDismiss = {
+                    bleConnection = false
+                    presetPicker = false
+                })
+        }
         val pageState = rememberSaveableStateHolder()
         LaunchedEffect(widgetOpenRequest, resumed, state.pictureReady, state.carLifeRunning, service) {
             val token = widgetOpenRequest ?: return@LaunchedEffect
@@ -681,7 +709,11 @@ class MainActivity : ComponentActivity() {
                             when (visiblePage) {
                                 Page.HOME -> {
                                     if (service == null) Text("正在启动投屏服务…")
-                                    else Home(service, state, { showOutput(Page.HOME) }, { page = Page.FULLSCREEN }, visiblePage == page)
+                                    else Home(service, state, { showOutput(Page.HOME) }, { page = Page.FULLSCREEN }, visiblePage == page,
+                                        openPresets = { bleConnection = false; presetPicker = true },
+                                        bleConnection = bleConnection, closeBle = { bleConnection = false },
+                                        connectBle = { attemptedBle = true; bleConnection = true },
+                                        preset = selectedPreset)
                                 }
                                 Page.OUTPUT -> if (service != null) Output(service, state)
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
@@ -733,6 +765,10 @@ class MainActivity : ComponentActivity() {
                                         Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络") {
                                             open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }
+                                        Rule()
+                                        Setting(Icons.Outlined.Share, Blue, "蓝牙预设",
+                                            selectedPreset?.name ?: "未选择",
+                                            enabled = service != null) { presetPicker = true }
                                         Rule()
                                         if (service != null) ModelSelector(service, state)
                                         else Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title, enabled = false)
@@ -946,6 +982,7 @@ class MainActivity : ComponentActivity() {
                                         NiuDiagnosticLogActions(
                                             logs = state.logs,
                                             appVersion = BuildConfig.VERSION_NAME,
+                                            bluetooth = service?.niuBleLog,
                                             settingsSummary = service?.let { current ->
                                                 if (state.model.usesNiu) niuDiagnosticSettingsSummary(
                                                     current.niuSettings(state.model),
@@ -1129,6 +1166,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
+        openPresets: () -> Unit, connectBle: () -> Unit, preset: NiuBlePreset?,
+        bleConnection: Boolean, closeBle: () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
         Group {
@@ -1168,10 +1207,17 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                ModelSelector(service, state)
+                    ModelSelector(service, state)
+                if (state.model == InstrumentModel.NIU_BLE) {
+                    TextButton(onClick = openPresets, modifier = Modifier.fillMaxWidth()) {
+                        Text("蓝牙预设：" + (preset?.let { it.name + " · 自动连接" } ?: "未选择"),
+                            modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+                        Text("›")
+                    }
+                }
                 Button(
                     onClick = {
-                        if (state.carLifeRunning) service.stopCarLife()
+                        if (state.carLifeRunning) { closeBle(); service.stopCarLife() }
                         else startLocalCarLife(service)
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -1198,6 +1244,41 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = ::openAppDetails, modifier = Modifier.fillMaxWidth()) {
                             Text("锁屏会断流 · 把省电策略设为「无限制」", color = Orange)
                         }
+                    }
+                }
+            }
+        }
+        if (state.model == InstrumentModel.NIU_BLE) {
+            val options = remember(service) { currentPhotoOptions(service) }
+            Group {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(painterResource(R.drawable.niu_nxt_hyper), null, Modifier.size(30.dp, 20.dp))
+                        Text("小牛蓝牙投屏（实验）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(options.model.title, style = MaterialTheme.typography.bodyMedium)
+                    Text("${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · JPEG ≤ ${options[NiuPhotoField.LIMIT]} 字节 · 最短间隔 ${options[NiuPhotoField.INTERVAL]} ms",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(when {
+                        !state.carLifeRunning -> "等待启动 CarLife"
+                        !state.pictureReady -> "等待 CarLife 首帧"
+                        else -> "CarLife 画面已就绪"
+                    },
+                        color = colors.primary, style = MaterialTheme.typography.bodyMedium)
+                    Text("停车后连接仪表，开启通知并授权。刷新发送一张当前画面，离开首页会断开。",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (bleConnection) {
+                        NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
+                            currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
+                            photoOptions = options, homeDismiss = closeBle, pictureReady = state.pictureReady)
+                    } else {
+                        FilledTonalButton(onClick = connectBle, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text("连接设置")
+                        }
+                        OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text("刷新画面")
+                        }
+                        Text("蓝牙输出预览 · 等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -1379,6 +1460,11 @@ class MainActivity : ComponentActivity() {
         else Spacer(Modifier.size(24.dp))
     }
 
+    private fun currentPhotoOptions(service: ProjectionService): NiuPhotoOptions {
+        val prefs = service.getSharedPreferences("niu_photo", MODE_PRIVATE)
+        return loadPhotoOptions(prefs, selectedPhotoModel(prefs))
+    }
+
     private fun selectedPhotoModel(prefs: android.content.SharedPreferences) =
         NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND
 
@@ -1447,6 +1533,13 @@ class MainActivity : ComponentActivity() {
                     edit.apply()
                 }
             }
+            var testing by remember { mutableStateOf(false) }
+            Group {
+                Setting(Icons.Outlined.PlayArrow, Blue, "测试发送一张图片", "",
+                    subtitle = "使用 NXT Hyper 侧面图和当前首图参数，无需启动 CarLife。请停车后操作。") { testing = true }
+            }
+            if (testing) NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
+                photoOptions = options, homeDismiss = { testing = false }, singleTest = true)
             editor?.let { field ->
                 var text by remember(field) { mutableStateOf(options[field].toString()) }
                 val number = text.toIntOrNull()?.takeIf { it in field.range }

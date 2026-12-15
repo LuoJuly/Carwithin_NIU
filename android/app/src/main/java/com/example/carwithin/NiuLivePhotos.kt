@@ -25,6 +25,9 @@ internal fun NiuLivePhotos(
     ready: Boolean,
     capture: MutableState<NiuScreenCaptureService.Capture?>,
     onLog: (String) -> Unit,
+    pictureReady: Boolean = false,
+    onConfirmed: (ByteArray) -> Unit = {},
+    preview: (@Composable () -> Unit)? = null,
 ) {
     val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
@@ -34,6 +37,8 @@ internal fun NiuLivePhotos(
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
 
+    var refreshPending by remember { mutableStateOf(false) }
+    var single by remember { mutableStateOf(false) }
     fun stop() {
         pending = null
         capture.value?.stop(context)
@@ -42,12 +47,14 @@ internal fun NiuLivePhotos(
         status = "连续发送已停止"
     }
 
-    fun start(session: NiuBleFileSession, screen: NiuScreenCaptureService.Capture?) {
+    fun start(session: NiuBleFileSession, screen: NiuScreenCaptureService.Capture?, once: Boolean = false) {
         if (sending != null || session !== NiuAuthorizedIntegration.imageAvailability().session) {
             screen?.stop(context)
             status = "授权会话已变化，未发送"
             return
         }
+        single = once
+        refreshPending = false
         capture.value = screen
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var previous: ByteArray? = null
@@ -75,7 +82,9 @@ internal fun NiuLivePhotos(
                         continue
                     }
                     missingSince = start
-                    if (serial == frame.first) {
+                    val force = refreshPending
+                refreshPending = false
+                if (!force && serial == frame.first) {
                         delay(200)
                         continue
                     }
@@ -88,7 +97,7 @@ internal fun NiuLivePhotos(
                         break
                     }
                     val jpeg = image.image.jpeg
-                    if (options.skipSame && jpeg.contentEquals(previous)) {
+                    if (!force && options.skipSame && jpeg.contentEquals(previous)) {
                         delay(250)
                         continue
                     }
@@ -102,15 +111,21 @@ internal fun NiuLivePhotos(
                         NiuBleFileTransfer.transfer(jpeg, settings, session, diagnostics = diagnostics,
                             isCancelled = { !transfer.isActive || screen?.active == false })
                     }
-                    if (!result.success || result.ackGroups < 1) {
+                    if (session !== NiuAuthorizedIntegration.imageAvailability().session) {
+                    status = "车辆会话已变化，已停止"
+                    break
+                }
+                if (!result.success || result.skipped || result.ackGroups < 1) {
                         status = "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
                         break
                     }
-                    previous = jpeg
+                    onConfirmed(jpeg)
+                previous = jpeg
                     count++
                     status = "已确认 $count 张 · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
                     if (count == 1 || count % 10 == 0) onLog(status)
-                    delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
+                    if (once) break
+                delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -120,6 +135,8 @@ internal fun NiuLivePhotos(
                 screen?.stop(context)
                 capture.value = null
                 sending = null
+            single = false
+            refreshPending = false
                 onLog("连续图片结束 · 已确认 $count 张 · $status")
             }
         }
@@ -145,11 +162,27 @@ internal fun NiuLivePhotos(
         onDispose { owner.lifecycle.removeObserver(observer); stop() }
     }
     LaunchedEffect(ready) { if (!ready && sending != null) stop() }
+    if (preview != null) {
+        OutlinedButton(
+            enabled = ready && pending == null && !single && !refreshPending &&
+                (sending != null || (pictureReady && currentFrame != null)),
+            modifier = Modifier.fillMaxWidth(), onClick = {
+                if (sending != null) {
+                    refreshPending = true
+                } else {
+                    val live = NiuAuthorizedIntegration.imageAvailability()
+                    if (live.available && live.session != null) start(live.session, null, once = true)
+                    else status = live.reason
+                }
+            }) { Text(if (refreshPending) "等待刷新…" else "刷新画面") }
+        preview()
+        if (!ready && sending == null) return
+    }
     Text(status)
     if (sending != null) {
-        OutlinedButton(onClick = ::stop, modifier = Modifier.fillMaxWidth()) { Text("停止连续发送") }
+        OutlinedButton(onClick = ::stop, modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
-        OutlinedButton(enabled = ready && pending == null && currentFrame != null,
+        OutlinedButton(enabled = ready && pending == null && currentFrame != null && (preview == null || pictureReady),
             modifier = Modifier.fillMaxWidth(), onClick = {
                 val live = NiuAuthorizedIntegration.imageAvailability()
                 if (live.available && live.session != null) start(live.session, null) else status = live.reason

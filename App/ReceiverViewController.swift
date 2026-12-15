@@ -344,6 +344,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         tailingStatus.text = message; tailingCardStatus.text = message
     }
     private let niuCard = UIStackView()
+    private let niuBLECard = UIStackView()
+    private let niuBLECardStatus = UILabel()
+    private let bleRefreshButton = UIButton(type: .system)
+    private let bleOutputPreview = UIImageView()
+    private let blePreviewCaption = UILabel()
+    private var blePreviewRatio: NSLayoutConstraint?
+    private let blePresetButton = UIButton(type: .system)
+    private weak var projectionBluetooth: NiuBluetoothViewController?
     private let niuCardStatus = UILabel()
     private let niuAddressField = UITextField()
     private let niuLinkModeControl = UISegmentedControl(items: NiuWifiLinkMode.allCases.map { $0.shortTitle })
@@ -1109,6 +1117,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
+        blePresetButton.contentHorizontalAlignment = .leading
+        blePresetButton.titleLabel?.numberOfLines = 0
+        blePresetButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        blePresetButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        blePresetButton.addAction(UIAction { [weak self] _ in self?.openNiuBluetooth(.presets) }, for: .touchUpInside)
+        heroStack.addArrangedSubview(blePresetButton)
         heroStack.addArrangedSubview(startButton)
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
@@ -1280,6 +1294,41 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuCard.addArrangedSubview(niuRefresh)
         stack.addArrangedSubview(niuCard)
 
+        configureConnectionCard(niuBLECard, title: HeadUnitOutput.niuBLE.title, symbol: "niu_nxt_hyper", color: .label,
+            instructions: CWL("停车后连接仪表，开启通知并授权。刷新发送一张当前画面。没有 Wi-Fi 时尝试个人热点地址或本机回环（实验）。"),
+            status: niuBLECardStatus)
+        let connectBLE = UIButton(type: .system)
+        connectBLE.configuration = .tinted()
+        connectBLE.configuration?.title = CWL("连接设置")
+        connectBLE.addAction(UIAction { [weak self] _ in
+            if let controller = self?.projectionBluetooth {
+                controller.view.isHidden.toggle()
+            } else {
+                self?.openNiuBluetooth(.projectionExperiment)
+            }
+        }, for: .touchUpInside)
+        bleRefreshButton.configuration = .tinted()
+        bleRefreshButton.configuration?.title = CWL("刷新画面")
+        bleRefreshButton.addAction(UIAction { [weak self] _ in
+            self?.projectionBluetooth?.refreshOutput()
+        }, for: .touchUpInside)
+        for button in [connectBLE, bleRefreshButton] {
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            niuBLECard.addArrangedSubview(button)
+        }
+        blePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
+        blePreviewCaption.textColor = .secondaryLabel
+        blePreviewCaption.numberOfLines = 0
+        bleOutputPreview.contentMode = .scaleAspectFit
+        bleOutputPreview.backgroundColor = .black
+        bleOutputPreview.layer.cornerRadius = 10
+        bleOutputPreview.clipsToBounds = true
+        bleOutputPreview.accessibilityLabel = CWL("最近获仪表回执的蓝牙图片")
+        niuBLECard.addArrangedSubview(blePreviewCaption)
+        niuBLECard.addArrangedSubview(bleOutputPreview)
+        showBLEOutput(nil)
+        stack.addArrangedSubview(niuBLECard)
+
         configureConnectionCard(airPlayCard, title: CWL("AirPlay 连接"), symbol: "airplayvideo", color: .systemBlue,
             instructions: CWL("接收设备与 iPhone 连同一 Wi-Fi。启动 CarPlay 后，可在这里选择设备。"),
             status: airPlayCardStatus)
@@ -1428,6 +1477,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.hondaMirrorButton.isHidden = self.outputMode != .sundiroNS125LA
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
+                self.refreshNiuBLECard()
                     if self.widgetSession || UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
                     self.updatePictureInPicturePolicy()
                 }
@@ -2050,6 +2100,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshNiuIdleStatus()
         }
         niuCard.isHidden = !showsLocalOutput || outputMode != .niu
+        refreshNiuBLECard()
         carLinkCard.isHidden = !showsLocalOutput || outputMode != .carLinkDirect
         carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
         airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
@@ -2343,7 +2394,53 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             } else { passwordStatus.text = CWL("无法读取已保存的密码，请重新输入。") }
         }
     }
+    private func showBLEOutput(_ jpeg: Data?) {
+        blePreviewRatio?.isActive = false
+        blePreviewRatio = nil
+        guard let jpeg, let image = UIImage(data: jpeg), let pixels = image.cgImage else {
+            bleOutputPreview.image = nil
+            bleOutputPreview.isHidden = true
+            blePreviewCaption.text = CWL("蓝牙输出预览 · 等待仪表确认首图")
+            return
+        }
+        bleOutputPreview.image = image
+        bleOutputPreview.isHidden = false
+        let ratio = CGFloat(pixels.height) / CGFloat(pixels.width)
+        blePreviewRatio = bleOutputPreview.heightAnchor.constraint(equalTo: bleOutputPreview.widthAnchor, multiplier: ratio)
+        blePreviewRatio?.isActive = true
+        blePreviewCaption.text = CWL("蓝牙输出预览 · 最近已确认 JPEG") + " · \(pixels.width)×\(pixels.height) · \(jpeg.count) " + CWL("字节")
+    }
+
+    private func removeBLEConnection() {
+        guard let controller = projectionBluetooth else { return }
+        projectionBluetooth = nil
+        controller.onProjectionChange = nil
+        controller.onConfirmedJPEG = nil
+        controller.willMove(toParent: nil)
+        controller.closeProjection()
+        controller.view.removeFromSuperview()
+        controller.removeFromParent()
+        showBLEOutput(nil)
+        bleRefreshButton.isEnabled = false
+    }
+
+    private func refreshNiuBLECard() {
+        let visible = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
+        niuBLECard.isHidden = !visible
+        blePresetButton.isHidden = !visible
+        guard visible else { removeBLEConnection(); return }
+        bleRefreshButton.isEnabled = running && displayedVideo && projectionBluetooth?.canRefreshOutput == true
+        let selection = NiuBLEPreset.selected.map { $0.name + CWL(" · 自动连接") } ?? CWL("未选择")
+        blePresetButton.setTitle(CWL("蓝牙预设：") + selection + "  ›", for: .normal)
+        let source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
+        let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
+        niuBLECardStatus.text = [NiuPhotoModel.current.title,
+            "\(size) · JPEG ≤ \(NiuPhotoField.limit.read()) 字节 · 最短间隔 \(NiuPhotoField.interval.read()) ms",
+            source + " · " + (projectionBluetooth?.projectionStatus ?? CWL("蓝牙未连接"))].joined(separator: "\n")
+    }
+
     private func refreshNetworkSummary() {
+        refreshNiuBLECard()
         let name = ssidField.text ?? ""
         let hideWiFi = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
         connectionHelp.isHidden = hideWiFi
@@ -2464,7 +2561,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
     private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
-        let saveWiFi = needsNetworkDetails
+        let saveWiFi = needsNetworkDetails && !config.usesBLELocalSession
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
         catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
         if saveWiFi {
@@ -2632,7 +2729,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
         }
-        let channel = UInt8(channelField.text ?? "") ?? 36
+        let localBLE = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
+        let bleAddress = localBLE ? ReceiverConfiguration.bluetoothCarPlayAddress() : nil
+        let omitWiFi = localBLE && (bleAddress == nil || bleAddress != ReceiverConfiguration.wifiIPv4Address()
+            || (ssidField.text ?? "").isEmpty || (!openNetworkSwitch.isOn && (passwordField.text ?? "").isEmpty))
+        let channel: UInt8 = omitWiFi ? 36 : (UInt8(channelField.text ?? "") ?? 36)
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -2659,7 +2760,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil, !continuingNiuJoin,
            beginNiuNetworkJoinIfNeeded() { return }
-        let requiresWiFiCredentials = needsNetworkDetails
+        let requiresWiFiCredentials = needsNetworkDetails && !omitWiFi
         guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
             stopVehicleProjection()
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
@@ -2703,7 +2804,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                 }
             }
-            guard let address = localCarPlayAddress else {
+            guard let address = (localBLE ? bleAddress : localCarPlayAddress) else {
                 if outputMode == .niu, let problem = niuPreflightTargetProblem {
                     log(CWL("无法启动小牛投屏：") + problem)
                     statusLabel.text = problem
@@ -2715,9 +2816,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
+                ssid: omitWiFi ? "" : (ssidField.text ?? ""), password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
+            config.usesBLELocalSession = omitWiFi
+            if omitWiFi {
+                let route = address == "127.0.0.1" ? "本机回环" :
+                    (address == ReceiverConfiguration.wifiIPv4Address() ? "本机 Wi-Fi 地址" : "热点桥接地址")
+                log("蓝牙投屏：尝试使用" + route + "启动本机 CarPlay（实验），不发送 Wi-Fi 配置")
+            }
             if !restartingAutomatically {
                 autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
                 browserBackgroundRecovery = .ready
@@ -2748,6 +2855,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
             startButton.configuration?.image = UIImage(systemName: "stop.fill")
             statusLabel.text = CWL("正在启动本机 CarPlay…")
+            refreshNiuBLECard()
             updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
             refreshHandlebarBluetooth()
             UIApplication.shared.isIdleTimerDisabled = true
@@ -2780,6 +2888,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            requestNinebotNavigation: requestNinebotNavigation)
             beginVehicleProjection()
+            if outputMode == .niuBLE {
+                if NiuBLEPreset.selected != nil, presentedViewController == nil,
+                   UIApplication.shared.applicationState == .active {
+                    openNiuBluetooth(.projectionExperiment)
+                } else {
+                    log("蓝牙投屏：未自动连接，请在首页点按连接设置")
+                }
+            }
             watchStartupAddress(address)
             return
         }
@@ -2890,6 +3006,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var localCarPlayAddress: String? {
+        if outputMode == .niuBLE { return ReceiverConfiguration.bluetoothCarPlayAddress() }
         if outputMode == .niu {
             // NIU 热点/已配置网络必须按保存方式选择真实接口；手机热点下不能用 en0 代替。
             guard let address = niuPreflight.address else { return nil }
@@ -3368,6 +3485,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+        removeBLEConnection()
         cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
@@ -5032,6 +5150,10 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.wifiForm(adding: true) })
             }
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
+            connection.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
+                self.makeNiuBluetoothController(.presets)
+            })
             connection.append(.control(CWL("当前输出"), icon: ("point.3.connected.trianglepath.dotted", .systemIndigo), headUnitOutput))
             if supportsNinebotVehicle {
                 connection.append(.page(CWL("车辆配对"), icon: ("scooter", .systemBlue), detail: { [unowned self] in
@@ -6424,11 +6546,28 @@ extension ReceiverViewController {
     /// Opens the shared NIU Bluetooth page without touching the saved output or presets, so the
     /// Bluetooth shortcuts in 当前输出 can never switch away from WiFi projection by accident.
     private func openNiuBluetooth(_ mode: NiuBluetoothViewController.PresentationMode) {
+        if mode == .projectionExperiment {
+            guard projectionBluetooth == nil else { return }
+            let controller = makeNiuBluetoothController(mode)
+            projectionBluetooth = controller
+            addChild(controller)
+            niuBLECard.addArrangedSubview(controller.view)
+            controller.didMove(toParent: self)
+            controller.startHomeScan()
+            refreshNiuBLECard()
+            return
+        }
+        removeBLEConnection()
         let controller = makeNiuBluetoothController(mode)
         if let navigation = settingsNavigation {
             navigation.pushViewController(controller, animated: true)
         } else {
-            present(UINavigationController(rootViewController: controller), animated: true)
+            guard presentedViewController == nil else { return }
+            controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: CWL("完成"),
+                primaryAction: UIAction { [weak controller] _ in controller?.closeProjection() })
+            let navigation = UINavigationController(rootViewController: controller)
+            present(navigation, animated: true)
         }
     }
 
@@ -6450,6 +6589,11 @@ extension ReceiverViewController {
     private func makeNiuBluetoothController(_ mode: NiuBluetoothViewController.PresentationMode) -> NiuBluetoothViewController {
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.onPresetChange = { [weak self] in self?.refreshNiuBLECard() }
+        if mode == .projectionExperiment {
+            controller.onProjectionChange = { [weak self] in self?.refreshNiuBLECard() }
+            controller.onConfirmedJPEG = { [weak self] jpeg in self?.showBLEOutput(jpeg) }
+        }
         controller.windPhotoEnabled = outputMode == .niuBLE
         controller.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
         controller.onWheelDirection = { [weak self] direction in
@@ -6774,7 +6918,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model == .play ? CWL("玩家版参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("先启动本机 CarPlay，再连接并授权仪表。仅限停车测试。"), [
+                    footer: (model == .play ? CWL("玩家版参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },
@@ -6797,6 +6941,11 @@ extension ReceiverViewController {
                     .action(CWL("恢复当前车型默认值"), icon: ("arrow.counterclockwise", .systemBlue)) { [weak self] in
                         NiuPhotoField.reset()
                         self?.reloadVisibleSettings()
+                    }
+                ]),
+                SettingsSection(footer: CWL("使用 NXT Hyper 侧面图和当前首图参数，确认后仅发送一次。"), [
+                    .action(CWL("测试发送一张图片"), icon: ("photo", .systemBlue)) { [weak self] in
+                        self?.openNiuBluetooth(.singleImageTest)
                     }
                 ])
             ]
@@ -7387,15 +7536,15 @@ extension ReceiverViewController {
         let controller = page(CWL("日志")) { [unowned self] in
             let debugEnabled = LocalDiagnosticLog.isDebugModeEnabled
             let footer = debugEnabled
-                ? CWL("最近 200 条。调试模式已开启，可以查看和分享已存储的日志。")
-                : CWL("最近 200 条。调试模式已关闭，诊断日志仍可导出。")
+                ? CWL("最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。")
+                : CWL("最近 200 条。完整导出包含本次运行保留的小牛蓝牙日志。")
             return [
                 SettingsSection(footer: footer, [.view(logView)]),
                 SettingsSection([
                     .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                         self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                     },
-                    .action(CWL("导出诊断日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                    .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
                         self.exportOrShareSessionLogs()
                     },
                     .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {

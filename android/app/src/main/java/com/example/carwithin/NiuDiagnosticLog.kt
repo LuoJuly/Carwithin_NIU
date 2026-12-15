@@ -38,24 +38,22 @@ internal fun NiuDiagnosticLogActions(
     logs: List<String>,
     appVersion: String,
     settingsSummary: String?,
+    bluetooth: NiuBleDiagnosticLog? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
     var pendingText by remember { mutableStateOf<String?>(null) }
-    var pendingCount by remember { mutableStateOf(0) }
     val count = minOf(logs.size, NiuDiagnosticLogLimit)
 
-    fun snapshot(): String =
-        niuDiagnosticText(logs, appVersion, System.currentTimeMillis(), settingsSummary)
+    fun snapshot() = niuCompleteDiagnosticText(logs, appVersion, System.currentTimeMillis(),
+        settingsSummary, bluetooth?.snapshot())
 
     val exporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         val text = pendingText
-        val savedCount = pendingCount
         pendingText = null
-        pendingCount = 0
         if (uri == null) {
             status = "已取消导出"
         } else if (text == null) {
@@ -71,7 +69,7 @@ internal fun NiuDiagnosticLogActions(
                     }
                 }
                 status = result.fold(
-                    onSuccess = { "已导出 $savedCount 条日志（UTF-8）" },
+                    onSuccess = { "已导出完整日志（UTF-8）" },
                     onFailure = { "导出失败：${it.message ?: it.javaClass.simpleName}" },
                 )
             }
@@ -82,16 +80,16 @@ internal fun NiuDiagnosticLogActions(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    if (logs.isEmpty()) {
+                    val text = snapshot()
+                    if (text == null) {
                         status = "暂无日志可复制"
                     } else {
-                        val text = snapshot()
                         val clipboard = context.getSystemService(ClipboardManager::class.java)
                         if (clipboard == null) {
                             status = "剪贴板不可用"
                         } else {
                             clipboard.setPrimaryClip(ClipData.newPlainText("CarWithin 连接日志", text))
-                            status = "已复制 $count 条日志"
+                            status = "已复制完整日志"
                         }
                     }
                 },
@@ -101,18 +99,18 @@ internal fun NiuDiagnosticLogActions(
             }
             OutlinedButton(
                 onClick = {
-                    if (logs.isEmpty()) {
+                    val text = snapshot()
+                    if (text == null) {
                         status = "暂无日志可导出"
                     } else {
-                        pendingText = snapshot()
-                        pendingCount = count
+                        pendingText = text
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
                         exporter.launch("carwithin-log-$stamp.txt")
                     }
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("导出日志")
+                Text("导出完整日志")
             }
         }
         status?.let {
@@ -124,7 +122,7 @@ internal fun NiuDiagnosticLogActions(
             )
         }
         Text(
-            "只复制/导出当前页面最近 $count 条日志（最多 $NiuDiagnosticLogLimit 条），已遮蔽常见网络标识与凭据；不会读取历史私有日志、不会联网上传。分享前请检查。",
+            "包含最近 $count 条连接日志和本次服务保留的全部蓝牙记录（实车通信、收发统计、业务回执及本地测试）。已脱敏，分享前请检查。",
             modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

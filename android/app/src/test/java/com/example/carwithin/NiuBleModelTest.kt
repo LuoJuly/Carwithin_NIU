@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleModelTest {
+    @Test fun savedDeviceCanArriveAfterTheDisplayLimit() {
+        val other = NiuBleDevice("AA:BB:CC:DD:EE:01", "Same name", -52)
+        val saved = other.copy(address = "AA:BB:CC:DD:EE:02")
+        val preferred = niuBleDeviceDigest(saved.address)
+        assertEquals(listOf(saved), niuBleMergeDevice(listOf(other), saved, 1, preferred))
+        assertEquals(listOf(saved), niuBleMergeDevice(listOf(saved), other, 1, preferred))
+    }
+
     @Test fun unnamedDevicesGetAStableFallback() {
         assertEquals("未命名设备", niuBleDisplayName(null))
         assertEquals("未命名设备", niuBleDisplayName(""))

@@ -18,6 +18,8 @@ struct ReceiverConfiguration {
     var browserAudio = false
     var externalMapEnabled = false
     var usesLocalIOS16Compatibility = false
+    // Same-device projection only. No network credentials are sent on this route.
+    var usesBLELocalSession = false
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?
@@ -131,6 +133,15 @@ struct ReceiverConfiguration {
                 min(maxHeight, max(320, Int(height / 2) * 2)))
     }
 
+    /// Prefer the usual Wi-Fi route, then a local tethering bridge, never a cellular or VPN address.
+    static func bluetoothCarPlayAddress() -> String? {
+        if let wifi = wifiIPv4Address(), isBindable(wifi) { return wifi }
+        if let bridge = localIPv4Interfaces().first(where: {
+            $0.name.hasPrefix("bridge") && isBindable($0.address)
+        }) { return bridge.address }
+        return isBindable("127.0.0.1") ? "127.0.0.1" : nil
+    }
+
     static func wifiIPv4Address() -> String? {
         localIPv4Addresses(interface: "en0").first
     }
@@ -228,7 +239,12 @@ struct ReceiverConfiguration {
         guard inet_pton(AF_INET, address, &parsed) == 1 else {
             throw ConfigurationError(CWL("请选择有效的 IPv4 地址。"))
         }
-        if requiresLocalAddress && !Self.localIPv4Addresses().contains(address) {
+        if usesBLELocalSession {
+            guard requiresLocalAddress, !requiresWiFiCredentials, ssid.isEmpty, password.isEmpty,
+                  address == Self.bluetoothCarPlayAddress() else {
+                throw ConfigurationError(CWL("本机蓝牙投屏地址已变化，请重新启动 CarPlay。"))
+            }
+        } else if requiresLocalAddress && !Self.localIPv4Addresses().contains(address) {
             throw ConfigurationError(CWL("请选择属于本机当前网络连接的 IP 地址。"))
         }
         // Fixed presets or a size that follows the head unit: even, within 320…3840 per side and

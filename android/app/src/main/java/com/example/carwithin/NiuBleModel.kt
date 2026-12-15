@@ -395,6 +395,7 @@ internal fun niuBleMergeDevice(
     devices: List<NiuBleDevice>,
     candidate: NiuBleDevice,
     max: Int = NiuBleMaxDevices,
+    preferredDigest: String? = null,
 ): List<NiuBleDevice> {
     if (candidate.address.isBlank() || max <= 0) return devices
     val index = devices.indexOfFirst { it.address.equals(candidate.address, ignoreCase = true) }
@@ -407,7 +408,12 @@ internal fun niuBleMergeDevice(
         if (merged == previous) return devices
         return devices.toMutableList().also { it[index] = merged }
     }
-    if (devices.size >= max) return devices
+    if (devices.size >= max) {
+        if (preferredDigest != null && niuBleDeviceDigest(candidate.address) == preferredDigest) {
+            return listOf(candidate) + devices.take(max - 1)
+        }
+        return devices
+    }
     return devices + candidate
 }
 
