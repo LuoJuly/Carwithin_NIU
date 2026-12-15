@@ -482,6 +482,14 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
     }
 
+    internal fun applyNiuRecommendation(model: InstrumentModel): Boolean {
+        if (!model.usesNiu || source != null || output != null || route != null ||
+            state.value.connecting || state.value.connected) return false
+        val preset = NiuProjectionRecommendation.settingsFor(model, niuSettings(model))
+        selectModel(model)
+        return applyNiuSettings(model, preset, resetDisplayArea = false)
+    }
+
     internal fun selectModel(model: InstrumentModel) {
         if (source != null || state.value.connecting || route != null || output != null) return
         if (state.value.model == model) return

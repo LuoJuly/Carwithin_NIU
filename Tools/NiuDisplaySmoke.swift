@@ -20,6 +20,7 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        projectionRecommendations()
         resolutionPersistence(defaults)
         validationBounds()
         encoderProfileBounds()
@@ -67,6 +68,38 @@ struct NiuDisplaySmoke {
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
+    private static func projectionRecommendations() {
+        let wifi = ["wifi_navigation": true, "p2p_navigation": false]
+        let direct = ["wifi_navigation": true, "p2p_navigation": true]
+        func suggest(_ model: String, _ panel: String?, _ flags: [String: Bool]) -> NiuProjectionRecommendation {
+            .suggest(label: "测试车 · \(model) · SN …TEST", panel: panel, flags: flags)
+        }
+        let nx = suggest("NX 2026 风速Pro 冰川白", "800×480", direct)
+        precondition(nx.preset == .niuOS800x480 && nx.preview?.contains("60 FPS · 6 Mbps") == true)
+        precondition(nx == suggest("NX 风速 Pro 2026", "800×480", direct))
+        let wind = suggest("NX 风速 幻影紫", "480×272", [
+            "wifi_navigation": false, "p2p_navigation": false, "bluetooth_pic_navigation": true,
+            "bluetooth_navigation": true, "sup_conf_network": false
+        ])
+        precondition(wind.title == CWL("蓝牙图片投屏（实验）") && wind.preset == nil && wind.preview == nil)
+        let modified = suggest("U MAX 动力版", nil, wifi)
+        precondition(modified.title == CWL("仪表 Wi-Fi") && modified.preset == nil)
+        precondition(NiuProjectionRecommendation.suggest(label: "NX Pro 2025 · U MAX · SN …TEST", panel: "800×480", flags: wifi).preset == nil)
+        precondition(suggest("NX 2026 风速Pro", "800×480", wifi).preset == nil)
+        precondition(suggest("NX 2026 风速Pro", "800×336", direct).preset == nil)
+        precondition(suggest("NX Pro 2025", "800×480", direct).preset == nil)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025)
+        precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260)
+        precondition(suggest("NXT Hyper 2027", nil, wifi).preset == nil)
+        precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
+        precondition(suggest("NXT Ultra", "800×336", wifi).preset == .nxtMaster2025)
+        precondition(suggest("U3 Pro 2026", "480×192", wifi).preset == .u3All2026)
+        precondition(suggest("NX Pro", "800×480", wifi).preset == nil)
+        precondition(suggest("NXT Hyper", nil, [:]).preset == nil)
+        precondition(suggest("U MAX", nil, ["bluetooth_navigation": true]).title == CWL("手动选择"))
+        precondition(suggest("U MAX", nil, ["bluetooth_pic_navigation": true]).title == CWL("蓝牙图片投屏（实验）"))
+    }
+
     private static func resolutionPersistence(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         defaults.set(800, forKey: "niuVideo.width")

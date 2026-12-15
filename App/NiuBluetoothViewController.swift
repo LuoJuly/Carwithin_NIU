@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 /// Shared by Settings and the BLE sheet. Opening the account page does not open Bluetooth.
 final class NiuAccountController: UIViewController {
+    var applyRecommendation: ((NiuPreset) -> Bool)?
     var beforeChange: (() -> Void)?
     var onChange: (() -> Void)?
     private let account = UITextField()
@@ -193,17 +194,18 @@ final class NiuAccountController: UIViewController {
     }
 
     private func refresh() {
-        let vault = NiuKqiCredentialVault.shared
-        saved.text = vault.selectedVehicle()
-        summary.isHidden = saved.text == nil
+        let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
+        saved.text = vehicle?.label
+        summary.isHidden = vehicle == nil
         features.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard !summary.isHidden else { return }
+        guard let vehicle else { return }
+        features.addArrangedSubview(recommendationCard(vehicle))
         let panel = UILabel()
         panel.font = .preferredFont(forTextStyle: .subheadline)
         panel.numberOfLines = 0
-        panel.text = CWL("仪表分辨率") + " · " + (vault.selectedPanelSize() ?? CWL("未知"))
+        panel.text = CWL("仪表分辨率") + " · " + (vehicle.panel ?? CWL("未知"))
         features.addArrangedSubview(panel)
-        let flags = vault.selectedFeatures()
+        let flags = vehicle.flags
         for (key, title) in NiuKqiCloud.projectionLabels {
             let name = UILabel()
             name.text = CWL(title)
@@ -219,6 +221,63 @@ final class NiuAccountController: UIViewController {
             features.addArrangedSubview(row)
         }
     }
+
+    private func recommendationCard(_ vehicle: NiuKqiCredentialVault.ProjectionSummary) -> UIView {
+        let advice = NiuProjectionRecommendation.suggest(label: vehicle.label, panel: vehicle.panel, flags: vehicle.flags)
+        let card = UIStackView()
+        card.axis = .vertical
+        card.spacing = 6
+        card.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.08)
+        card.layer.cornerRadius = 12
+        card.isLayoutMarginsRelativeArrangement = true
+        card.directionalLayoutMargins = .init(top: 12, leading: 12, bottom: 12, trailing: 12)
+        @discardableResult
+        func line(_ text: String, _ style: UIFont.TextStyle, _ color: UIColor = .label) -> UILabel {
+            let label = UILabel()
+            label.font = .preferredFont(forTextStyle: style)
+            label.adjustsFontForContentSizeCategory = true
+            label.text = text
+            label.textColor = color
+            label.numberOfLines = 0
+            card.addArrangedSubview(label)
+            return label
+        }
+        line(CWL("推荐投屏方式"), .caption1, .secondaryLabel)
+        line(advice.title, .headline)
+        if let preview = advice.preview { line(preview, .subheadline) }
+        line(advice.guidance, .footnote, .secondaryLabel)
+        guard let preset = advice.preset, let preview = advice.preview, applyRecommendation != nil else { return card }
+        let apply = UIButton(type: .system)
+        apply.configuration = .tinted()
+        apply.setTitle(CWL("应用推荐设置"), for: .normal)
+        card.addArrangedSubview(apply)
+        let result = line("", .footnote, .secondaryLabel)
+        result.isHidden = true
+        apply.addAction(UIAction { [weak self, weak result] _ in
+            guard let self, !self.busy else { return }
+            var note = CWL("将切换当前输出并应用车型预设和连接方式，不会自动连接。改装仪表可保留原设置。")
+            if preset.standardVideoDefaults != nil && NiuVideoSettings.load().frameRate == .automatic {
+                note += "\n" + CWL("将保留当前动态帧率。")
+            }
+            let alert = UIAlertController(title: CWL("应用推荐设置？"),
+                                          message: advice.title + "\n" + preview + "\n\n" + note,
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("保留原设置"), style: .cancel))
+            alert.addAction(UIAlertAction(title: CWL("应用"), style: .default) { [weak self, weak result] _ in
+                guard let self, !self.busy else { return }
+                guard vehicle == NiuKqiCredentialVault.shared.projectionSummary() else {
+                    self.refresh()
+                    return
+                }
+                let ok = self.applyRecommendation?(preset) == true
+                result?.text = ok ? CWL("已应用，可在输出设置中调整。") : CWL("请先停止投屏和连接，再应用推荐设置。")
+                result?.isHidden = false
+            })
+            self.present(alert, animated: true)
+        }, for: .touchUpInside)
+        return card
+    }
+
     @objc private func resetSelection() {
         session = nil
         vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -798,6 +857,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     /// CarPlay knob sink for the same wheel direction handler; the owning
     /// receiver gates it to a running NIU output.
+    var applyRecommendation: ((NiuPreset) -> Bool)?
     var onWheelDirection: ((NiuWheelDirection) -> Void)?
 
     private lazy var authorizedIntegration = NiuBLEAuthorizedIntegration(
@@ -1871,6 +1931,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func presentKqiCredentialImport() {
         let account = NiuAccountController()
+        account.applyRecommendation = applyRecommendation
         account.beforeChange = { [weak self] in self?.stopLiveVehicleSession() }
         account.onChange = { [weak self] in self?.updateCredentialButtonTitle() }
         account.navigationItem.rightBarButtonItem = UIBarButtonItem(

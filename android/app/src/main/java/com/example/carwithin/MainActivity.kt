@@ -670,7 +670,7 @@ class MainActivity : ComponentActivity() {
                                                     "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。")
                                         }
                                         Rule()
-                                        NiuAccountSetting()
+                                        NiuAccountSetting(service)
                                         Rule()
                                         Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络") {
                                             open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
@@ -1981,7 +1981,7 @@ private class PreviewView(
 }
 
 @Composable
-private fun NiuAccountSetting() {
+private fun NiuAccountSetting(service: ProjectionService?) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var open by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -2000,5 +2000,6 @@ private fun NiuAccountSetting() {
     Setting(Icons.Outlined.AccountCircle, Indigo, "小牛账户登录（实验）", if (ready) "小牛账号" else "读取中…",
         enabled = ready, subtitle = selected) { open = true }
     if (open) NiuKqiCredentialDialog(standalone = true,
+        onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },
         onDismiss = { refresh(); open = false }, onLoaded = { refresh() })
 }

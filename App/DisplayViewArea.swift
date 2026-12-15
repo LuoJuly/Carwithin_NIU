@@ -1080,6 +1080,73 @@ struct NiuHeartbeatState: Equatable, Sendable {
 
 // MARK: - 小牛 Wi-Fi 投屏连接方式
 
+/// A route suggestion alone must never replace a manually selected instrument.
+struct NiuProjectionRecommendation: Equatable {
+    let title: String
+    let guidance: String
+    let preset: NiuPreset?
+
+    var preview: String? {
+        guard let preset, let model = preset.modelName, let size = preset.resolution else { return nil }
+        let transport = preset.modelTransportDefaults
+        let standard = preset.standardVideoDefaults
+        guard let fps = transport?.frameRate ?? standard?.frameRate,
+              let mbps = transport?.bitrateMbps ?? standard?.bitrateMbps else { return nil }
+        return "\(model)\n\(size.title) · \(fps) FPS · \(mbps) Mbps"
+    }
+
+    static func suggest(label: String?, panel: String?, flags: [String: Bool]) -> Self {
+        let direct = flags["p2p_navigation"] == true
+        let wifi = flags["wifi_navigation"]
+        if direct && wifi == false {
+            return Self(title: CWL("手动选择"), guidance: CWL("直连和 Wi-Fi 导航配置不一致，请核对实际仪表。"), preset: nil)
+        }
+        if wifi != true && !direct {
+            if flags["bluetooth_pic_navigation"] == true {
+                return Self(title: CWL("蓝牙图片投屏（实验）"),
+                            guidance: CWL("建议先在蓝牙投屏页做静态图片测试，实车出图仍需验证。"), preset: nil)
+            }
+            let reason = flags["bluetooth_navigation"] == true
+                ? CWL("蓝牙导航提示不能确认图片投屏能力，请核对实际仪表。")
+                : CWL("缺少明确的投屏方式，请按实际仪表选择车型预设。")
+            return Self(title: CWL("手动选择"), guidance: reason, preset: nil)
+        }
+        let title = direct ? CWL("Wi-Fi 直连（P2P）") : CWL("仪表 Wi-Fi")
+        guard let candidate = matchModel(label) else {
+            return Self(title: title, guidance: CWL("未匹配到车型，请保留或手动选择仪表预设。"), preset: nil)
+        }
+        guard wifi == true else {
+            return Self(title: title, guidance: CWL("Wi-Fi 导航能力待确认，请手动选择预设。"), preset: nil)
+        }
+        guard (candidate.modelIdentity?.requiresDirectP2P == true) == direct else {
+            return Self(title: direct ? title : CWL("手动选择"),
+                        guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
+        }
+        if let panel, panel != candidate.resolution?.title {
+            return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
+        }
+        let hint = direct ? CWL("iPhone 需在系统设置中手动加入仪表已开放的直连网络。") : CWL("请先让手机加入仪表热点。")
+        return Self(title: title, guidance: hint, preset: candidate)
+    }
+
+    // Only the distinct model field in “nickname · model · SN …tail” identifies a preset.
+    private static func matchModel(_ label: String?) -> NiuPreset? {
+        guard let parts = label?.components(separatedBy: " · "),
+              parts.count == 3, parts[2].hasPrefix("SN …") else { return nil }
+        let sku = parts[1].uppercased()
+            .replacingOccurrences(of: #"[\s_-]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "^小牛", with: "", options: .regularExpression)
+        let models: [(String, NiuPreset)] = [
+            ("NX(2026款?风速PRO|风速PRO2026款?)", .niuOS800x480),
+            ("NX(2025款?PRO|PRO2025款?)", .nxPro2025),
+            ("NXT(2024款?)?HYPER(2024款?)?", .nxtHyper260),
+            ("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?", .nxtMaster2025),
+            ("U3(2026款?)?PRO(2026款?)?", .u3All2026)
+        ]
+        return models.first { sku.range(of: "^\($0.0)(?![A-Z0-9])", options: .regularExpression) != nil }?.1
+    }
+}
+
 /// 小牛 Wi-Fi 投屏的连接方式。顺序与设置页分段控件一致；第一项保持原有流程不变。
 enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     case instrumentWiFi = 0

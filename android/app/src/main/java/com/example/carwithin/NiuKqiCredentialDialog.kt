@@ -55,6 +55,7 @@ import org.json.JSONObject
 @Composable
 internal fun NiuKqiCredentialDialog(
     standalone: Boolean = false,
+    onApplyRecommendation: ((InstrumentModel) -> Boolean)? = null,
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
@@ -325,6 +326,7 @@ internal fun NiuKqiCredentialDialog(
                                     Text("本机已保存", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                 }
                                 Text(vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac(), style = MaterialTheme.typography.titleMedium)
+                                NiuRecommendationCard(vehicle, busy, onApplyRecommendation)
                                 Text("账号车辆配置", style = MaterialTheme.typography.labelMedium)
                                 Text("仪表分辨率 · " + (vehicle.panelSize ?: "未知"), style = MaterialTheme.typography.bodyMedium)
                                 NiuKqiCloud.projectionLabels.forEach { (key, title) ->
@@ -368,4 +370,54 @@ internal fun NiuKqiCredentialDialog(
             TextButton(onClick = onDismiss, enabled = !busy) { Text(if (standalone && saved != null) "完成" else "取消") }
         },
     )
+}
+
+@Composable
+private fun NiuRecommendationCard(
+    vehicle: NiuKqiCredentials,
+    busy: Boolean,
+    onApply: ((InstrumentModel) -> Boolean)?,
+) {
+    val advice = remember(vehicle) {
+        NiuProjectionRecommendation.suggest(vehicle.vehicleLabel, vehicle.panelSize, vehicle.projectionFeatures)
+    }
+    var confirming by remember(vehicle) { mutableStateOf(false) }
+    var result by remember(vehicle) { mutableStateOf<String?>(null) }
+    val model = advice.model
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("推荐投屏方式", style = MaterialTheme.typography.labelMedium)
+            Text(advice.title, style = MaterialTheme.typography.titleMedium)
+            advice.preview?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            Text(advice.guidance, style = MaterialTheme.typography.bodySmall)
+            if (model != null && onApply != null) {
+                Button(onClick = { confirming = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("应用推荐设置")
+                }
+                result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (confirming) AlertDialog(
+                    onDismissRequest = { confirming = false },
+                    title = { Text("应用推荐设置？") },
+                    text = {
+                        val note = if (model == InstrumentModel.NIU_OS_FIVE || model == InstrumentModel.NIU_NXT_HYPER)
+                            "已启用动态帧率时会保留。" else ""
+                        Text(advice.title + "\n" + advice.preview.orEmpty() +
+                            "\n\n将切换当前输出并重设该车型的连接和视频参数，不会自动连接。$note" +
+                            "改装仪表可保留原设置。")
+                    },
+                    dismissButton = { TextButton(onClick = { confirming = false }) { Text("保留原设置") } },
+                    confirmButton = {
+                        TextButton(enabled = !busy, onClick = {
+                            confirming = false
+                            result = when {
+                                vehicle != NiuKqiCredentialVault.current() -> "车辆已变更，请重新打开登录页。"
+                                onApply(model) -> "已应用，可在输出设置中调整。"
+                                else -> "暂时无法应用，请停止投屏并断开连接后重试。"
+                            }
+                        }) { Text("应用") }
+                    },
+                )
+            }
+        }
+    }
 }

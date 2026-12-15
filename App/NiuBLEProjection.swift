@@ -8112,21 +8112,21 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return saved.credential
     }
 
-    func selectedPanelSize() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return read().0?.credential.panelSize
+    // Read the visible label and capabilities together, without exposing BLE secrets to the UI.
+    struct ProjectionSummary: Equatable {
+        let label: String
+        let panel: String?
+        let flags: [String: Bool]
     }
 
-    func selectedFeatures() -> [String: Bool] {
-        lock.lock(); defer { lock.unlock() }
-        return read().0?.credential.projectionFeatures ?? [:]
-    }
-
-    func selectedVehicle() -> String? {
+    func projectionSummary() -> ProjectionSummary? {
         lock.lock(); defer { lock.unlock() }
         guard let value = read().0?.credential else { return nil }
-        return value.vehicleLabel ?? value.bleName ?? value.maskedMac
+        return ProjectionSummary(label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
+                                 panel: value.panelSize, flags: value.projectionFeatures ?? [:])
     }
+
+    func selectedVehicle() -> String? { projectionSummary()?.label }
 
     func describe() -> String {
         lock.lock(); defer { lock.unlock() }

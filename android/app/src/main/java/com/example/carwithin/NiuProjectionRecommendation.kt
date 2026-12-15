@@ -1,0 +1,75 @@
+package com.example.carwithin
+
+/** Local advice only. A route can be suggested without having a safe preset to apply. */
+internal data class NiuProjectionRecommendation(
+    val title: String,
+    val guidance: String,
+    val model: InstrumentModel? = null,
+) {
+    val preview: String? get() = model?.let {
+        val defaults = NiuSettings.defaultFor(it)
+        it.title.removeSuffix("（实验）") + "\n" +
+            "${defaults.width}×${defaults.height} · ${defaults.fps} FPS · ${defaults.fixedMbps} Mbps"
+    }
+
+    companion object {
+        fun settingsFor(model: InstrumentModel, current: NiuSettings): NiuSettings {
+            val standard = NiuSettings.standardFor(model, current)
+            val preserveDynamic = current.dynamicFps &&
+                (model == InstrumentModel.NIU_OS_FIVE || model == InstrumentModel.NIU_NXT_HYPER)
+            return standard.copy(
+                connectionMode = NiuSettings.defaultFor(model).connectionMode,
+                fps = if (preserveDynamic) NIU_DYNAMIC_FPS else standard.fps,
+            )
+        }
+
+        fun suggest(label: String?, panel: String?, flags: Map<String, Boolean>): NiuProjectionRecommendation {
+            val direct = flags["p2p_navigation"] == true
+            val wifi = flags["wifi_navigation"]
+            if (direct && wifi == false) {
+                return NiuProjectionRecommendation("手动选择", "直连和 Wi-Fi 导航配置不一致，请核对实际仪表。")
+            }
+            if (wifi != true && !direct) {
+                return when {
+                    flags["bluetooth_pic_navigation"] == true ->
+                        NiuProjectionRecommendation("蓝牙图片投屏（实验）", "建议先在蓝牙投屏页做静态图片测试，实车出图仍需验证。")
+                    flags["bluetooth_navigation"] == true ->
+                        NiuProjectionRecommendation("手动选择", "蓝牙导航提示不能确认图片投屏能力，请核对实际仪表。")
+                    else -> NiuProjectionRecommendation("手动选择", "缺少明确的投屏方式，请按实际仪表选择车型预设。")
+                }
+            }
+            val title = if (direct) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
+            val hint = if (direct) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
+            val candidate = matchModel(label)
+            val reason = when {
+                candidate == null -> "未匹配到车型，请保留或手动选择仪表预设。"
+                wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
+                (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
+                else -> {
+                    val defaults = NiuSettings.defaultFor(candidate)
+                    if (panel != null && panel != "${defaults.width}×${defaults.height}") {
+                        "云端分辨率与预设不同，请按实际仪表手动选择。"
+                    } else null
+                }
+            }
+            val route = if (candidate == InstrumentModel.NIU_OS_FIVE && !direct) "手动选择" else title
+            return NiuProjectionRecommendation(route, reason ?: hint, candidate.takeIf { reason == null })
+        }
+
+        // Stored selectionLabel is "nickname · model · SN …tail". A lone nickname
+        // or a resolution shared by multiple models is not a model identifier.
+        private fun matchModel(label: String?): InstrumentModel? {
+            val parts = label?.split(" · ") ?: return null
+            if (parts.size != 3 || !parts.last().startsWith("SN …")) return null
+            val sku = parts[1].uppercase().replace(Regex("[\\s_-]+"), "").removePrefix("小牛")
+            return when {
+                sku.matches(Regex("NX(2026款?风速PRO|风速PRO2026款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_OS_FIVE
+                sku.matches(Regex("NX(2025款?PRO|PRO2025款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_PRO_2025
+                sku.matches(Regex("NXT(2024款?)?HYPER(2024款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_HYPER
+                sku.matches(Regex("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_MASTER_2025
+                sku.matches(Regex("U3(2026款?)?PRO(2026款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_U3_2026
+                else -> null
+            }
+        }
+    }
+}

@@ -4050,7 +4050,7 @@ extension ReceiverViewController {
 
     /// NX 车型显式选择时自动切到直连 P2P；切到其他车型时只在 P2P 是自动选择的情况下恢复旧方式。
     /// 每个方式的目标地址各自保存，手动选择过的连接方式不会被覆盖。
-    private func applyNiuModelLinkSelection(_ model: NiuModelIdentity?) {
+    private func applyNiuModelLinkSelection(_ model: NiuModelIdentity?, preferInstrumentWiFi: Bool = false) {
         cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
@@ -4058,7 +4058,7 @@ extension ReceiverViewController {
         let previous = link.mode
         link.setTarget(niuAddressField.text ?? "", for: previous)
         link.saveTarget(for: previous)
-        if model == .nxPro2025 {
+        if model == .nxPro2025 || preferInstrumentWiFi {
             link.select(mode: .instrumentWiFi)
             link.saveMode()
             UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
@@ -4878,6 +4878,7 @@ extension ReceiverViewController {
                 NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("小牛账号")
             }) { [weak self] in
                 let page = NiuAccountController()
+                page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
                 page.onChange = { [weak self] in self?.reloadVisibleSettings() }
                 return page
             })
@@ -5244,6 +5245,11 @@ extension ReceiverViewController {
         }
     }
 
+    private func applyNiuRecommendation(_ preset: NiuPreset) -> Bool {
+        applyNiuPreset(preset, selectingOutput: true, modelSelection: true,
+                       preferInstrumentWiFi: preset.modelIdentity?.requiresDirectP2P != true)
+    }
+
     /// 选择小牛预设的唯一入口：尺寸、默认视频参数、分片格式和存档保持一致。
     /// 标准档使用 60 FPS / 6 Mbps，试配车型按各自的 modelTransportDefaults 应用。
     /// `selectingOutput` 用于车型预设页，直接切到小牛 Wi-Fi 投屏。
@@ -5252,7 +5258,8 @@ extension ReceiverViewController {
     @discardableResult
     private func applyNiuPreset(_ preset: NiuPreset, resolution: NiuResolution? = nil,
                                 selectingOutput: Bool = false,
-                                modelSelection: Bool = false) -> Bool {
+                                modelSelection: Bool = false,
+                                preferInstrumentWiFi: Bool = false) -> Bool {
         guard !running, !waitingForNetwork else { return false }
         var settings = NiuVideoSettings.load()
         let previousPreset = settings.preset
@@ -5321,7 +5328,7 @@ extension ReceiverViewController {
         }
         settings.save()
         if modelSelection {
-            applyNiuModelLinkSelection(settings.model)
+            applyNiuModelLinkSelection(settings.model, preferInstrumentWiFi: preferInstrumentWiFi)
         }
         if selectingOutput {
             headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niu.menuIndex
@@ -6291,6 +6298,7 @@ extension ReceiverViewController {
     private func makeNiuBluetoothController(_ mode: NiuBluetoothViewController.PresentationMode) -> NiuBluetoothViewController {
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
         controller.onWheelDirection = { [weak self] direction in
             self?.dispatchNiuWheel(direction)
         }
