@@ -488,6 +488,21 @@ struct NiuBLEProjectionSmoke {
             }
         }
 
+        do {
+            let wind = NiuLiveVehicleConnectionContext(peerIdentifier: UUID(), connectionGeneration: 7, protocolVersion: 20)
+            let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: String(repeating: "a", count: 32))
+            let block = Data(repeating: 0x11, count: 16)
+            let protectedBlock = try channel?.protectNavigationControlPayload(block)
+            let decoded = try channel?.unprotectNavigationControlReplyPayload(protectedBlock ?? Data())
+            check(decoded == block && protectedBlock != block, "bound photo session round trip")
+            channel?.endAuthorizedNavigationModule()
+            let ended = try channel?.protectNavigationControlPayload(block)
+            check(ended == nil && channel?.isReady == false, "ended photo session never reused")
+            check(NiuWindPhotoChannel(context: wind, mtu: 0, key: "invalid") == nil, "missing MTU and key rejected")
+            check(NiuWindPace.fast.profile.maximumFileBytes < NiuWindPace.compatible.profile.maximumFileBytes &&
+                  NiuWindPace.compatible.minimumInterval(chunks: 9) > NiuWindPace.compatible.minimumInterval(chunks: 6), "adaptive frame budget")
+        } catch { check(false, "photo channel setup") }
+
         func expectError(_ name: String,
                          _ expected: NiuBLEProjectionError,
                          _ body: () throws -> Void) {

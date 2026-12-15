@@ -467,7 +467,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case cfmoto800MTX = 61
         case voge250RR = 62
         /// 小牛 NX 风速 Pro 5 寸：TCP 11119 推流。
-        case niu = 63
+        case niu = 63, niuBLE = 203
         case cfmoto450MT = 64, cfmoto450NK = 65, cfmoto675NK = 66, cfmoto800NKAdvanced = 67
         case nwt150Pro2025 = 68
         case storr500 = 69, vogeDS625X = 70
@@ -475,7 +475,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case carLinkDirect = 201
         case declaredProtocol = 202
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .niu, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150, .storr500, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS625X, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .niu, .niuBLE, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150, .storr500, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS625X, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -495,6 +495,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .ninebot: return CWL("九号 5 寸")
             case .ninebotSeven: return CWL("九号 7 寸")
             case .niu: return CWL("小牛 Wi-Fi 投屏")
+            case .niuBLE: return CWL("小牛蓝牙投屏（实验）")
             case .tailing: return CWL("台铃 4.3 寸")
             case .declaredProtocol: return CWL("协议预设仪表")
             case .tailingSeven: return CWL("台铃 7 寸") + CWL("（实验）")
@@ -3881,16 +3882,14 @@ extension ReceiverViewController {
         ]
         // 小牛保持单一分组：Wi-Fi 投屏是唯一会改变输出的项，两个蓝牙工具只打开页面。
         var groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
-        groups.insert(ChoiceMenu.Group(title: CWL("小牛"), indices: [HeadUnitOutput.niu.menuIndex], shortcuts: [
-            ChoiceMenu.Shortcut(title: CWL("蓝牙投屏（实验）")) { [weak self] in
-                self?.openNiuBluetooth(.projectionExperiment)
-            },
+        groups.insert(ChoiceMenu.Group(title: CWL("小牛"), indices: [HeadUnitOutput.niu.menuIndex, HeadUnitOutput.niuBLE.menuIndex], shortcuts: [
             ChoiceMenu.Shortcut(title: CWL("蓝牙连接与调试")) { [weak self] in
                 self?.openNiuBluetooth(.diagnostics)
             }
         ]), at: 0)
         headUnitOutput.groups = groups
         // The menu lists the WiFi output as 投屏; the selected title stays 小牛 Wi-Fi 投屏.
+        headUnitOutput.setMenuTitle(CWL("蓝牙投屏（实验）"), forSegmentAt: HeadUnitOutput.niuBLE.menuIndex)
         headUnitOutput.setMenuTitle(CWL("Wi-Fi 投屏"), forSegmentAt: HeadUnitOutput.niu.menuIndex)
 
         let automaticStartEnabled = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
@@ -4999,7 +4998,7 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.ninebotVehiclePage() })
             }
             connection.append(.page(CWL("车型预设"), icon: ("shippingbox", .systemBlue)) { [unowned self] in self.vehiclePresetsPage() })
-            connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(outputSettingsTitle, icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             connection.append(.page(CWL("MFi 身份"), icon: ("key.horizontal.fill", .systemIndigo), detail: { [unowned self] in
                 self.identityStatusShort()
             }) { [unowned self] in self.identityPage() })
@@ -6363,8 +6362,25 @@ extension ReceiverViewController {
 
     // MARK: 输出方式
 
+    private var outputSettingsTitle: String {
+        switch outputMode {
+        case .niu: return CWL("Wi-Fi 输出设置")
+        case .niuBLE: return CWL("蓝牙输出设置")
+        default: return CWL("输出设置")
+        }
+    }
+
+    private lazy var photoPace: UISegmentedControl = {
+        let control = UISegmentedControl(items: [CWL("兼容"), CWL("快速")])
+        control.selectedSegmentIndex = NiuWindPace.selected.rawValue
+        control.addAction(UIAction { [weak control] _ in
+            NiuWindPace.selected = control?.selectedSegmentIndex == 1 ? .fast : .compatible
+        }, for: .valueChanged)
+        return control
+    }()
+
     fileprivate func headUnitPage() -> SettingsPageController {
-        page(CWL("输出设置")) { [unowned self] in
+        page(outputSettingsTitle) { [unowned self] in
             var sections = headUnitConnectionSections()
             if supportsInstrumentAutoStart {
                 sections.append(instrumentAutoStartSection(control: connectionAutoStartSwitch))
@@ -6402,6 +6418,7 @@ extension ReceiverViewController {
     private func makeNiuBluetoothController(_ mode: NiuBluetoothViewController.PresentationMode) -> NiuBluetoothViewController {
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.windPhotoEnabled = outputMode == .niuBLE
         controller.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
         controller.onWheelDirection = { [weak self] direction in
             self?.dispatchNiuWheel(direction)
@@ -6715,6 +6732,23 @@ extension ReceiverViewController {
         case .carLinkDirect: return carLinkDirectSections()
         case .airPlay: return airPlayOutputSections()
         case .tailing: return tailingOutputSections()
+        case .niuBLE:
+            return [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
+                    footer: CWL("适用于 NX 风速普通版。先启动本机 CarPlay，再进入蓝牙连接与调试，连接并授权后手动发送。仅限停车测试。"), [
+                    .info(CWL("当前预设"), "NX 风速", icon: ("scooter", .systemBlue)),
+                    .info(CWL("发送规格"), "345×255 · JPEG", icon: ("photo", .systemTeal)),
+                    .control(CWL("发送节奏"), icon: ("speedometer", .systemGreen), photoPace),
+                    .info(CWL("动态压缩"), "3.5 KB / 2 KB", icon: ("slider.horizontal.3", .systemIndigo)),
+                    .info(CWL("分片长度"), CWL("自适应 · 最多 501 字节"), icon: ("square.stack", .systemBlue)),
+                    .info(CWL("分片校验"), "Sum16 · ACK", icon: ("checkmark.shield", .systemGreen))
+                ]),
+                SettingsSection([
+                    .action(CWL("蓝牙连接与调试"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in
+                        self?.openNiuBluetooth(.projectionExperiment)
+                    }
+                ])
+            ]
         case .niu:
             let niuSettings = NiuVideoSettings.load()
             let niuLink = NiuWifiLinkSettings.load()

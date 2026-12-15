@@ -833,6 +833,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // Everything here stays local unless an explicitly injected authorized
     // adapter is ready; no default provider exists in this app.
 
+    var windPhotoEnabled = false
+    private let livePhotoButton = UIButton(type: .system)
+    private var livePhotoID: UUID?
+    private weak var photoSource: NiuBLEAuthorizedNavigationProvider?
+    private var lastPhoto: Data?
+    private var lastCapture: TimeInterval = 0
     private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
     private var preparedImage: NiuBLEPreparedNavigationImage?
     private var imagePreview: UIImage?
@@ -960,7 +966,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = presentationMode == .projectionExperiment ? CWL("蓝牙投屏（实验）") : CWL("蓝牙连接与调试")
+        title = CWL("蓝牙连接与调试")
+        if windPhotoEnabled { imageProfile = NiuWindPace.selected.profile }
         view.backgroundColor = .systemBackground
         settings = NiuBluetoothSettings.load()
         activeScanDeviceLimit = settings.maximumDevices
@@ -1040,9 +1047,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
         ])
 
-        noticeLabel.text = presentationMode == .projectionExperiment
-            ? CWL("蓝牙投屏仍是实验：这里先做离线导航图压缩、分片与本地回环演示，并集中查看蓝牙参数；不会自动扫描、不会连接车辆，也不会通过蓝牙发送画面或写入特征。实际投屏请用“小牛 Wi-Fi 投屏”，扫描、通知与调试在“蓝牙连接与调试”。")
-            : CWL("仅连接蓝牙并查看服务，可在精确匹配的小牛服务中手动开启通知接收。未接入已授权导航适配器时，不会写入任何特征；诊断测试只验证真实通知配置，或通过已授权适配器发送一张本地示例导航图。Wi-Fi 投屏可独立使用。")
+        noticeLabel.text = windPhotoEnabled
+            ? CWL("NX 风速 · 连接仪表并开启通知后，手动启动真实车辆授权。先测试一张图片，确认仪表出图再开启连续发送。")
+            : CWL("可扫描、连接和查看通知。使用内置图片通道时，请先将当前输出切换到小牛蓝牙投屏。")
         noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
         noticeLabel.textColor = .secondaryLabel
         noticeLabel.numberOfLines = 0
@@ -1224,16 +1231,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let navigationSection = navigationTestSection()
 
         stack.addArrangedSubview(noticeLabel)
-        if presentationMode == .projectionExperiment {
-            // The experiment entry is only the offline preview plus its parameter page; scanning,
-            // connecting and notifications stay in 蓝牙连接与调试.
-            stack.addArrangedSubview(previewSection)
-            stack.addArrangedSubview(imageSection)
-            stack.addArrangedSubview(magicWheelSection)
-            stack.addArrangedSubview(navigationSection)
-            stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [settingsButton]))
-            return
-        }
         let vehicleAuthorizationSection = vehicleAuthorizationTestSection()
         let liveSessionSection = liveVehicleSessionSection()
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
@@ -1254,10 +1251,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(makeSection(title: CWL("BLE 诊断日志"), views: [
             logTextView, logStatusLabel, logButtons
         ]))
+        stack.addArrangedSubview(liveSessionSection)
         stack.addArrangedSubview(imageSection)
         stack.addArrangedSubview(magicWheelSection)
         stack.addArrangedSubview(navigationSection)
-        stack.addArrangedSubview(liveSessionSection)
         stack.addArrangedSubview(vehicleAuthorizationSection)
         stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
         stack.addArrangedSubview(previewSection)
@@ -1321,6 +1318,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageStatusLabel.numberOfLines = 0
         imageStatusLabel.text = CWL("图片导航：尚未选择图片。默认 345×255、居中裁切填满、单张不超过 9 KiB（首张从 40% 起、后续从 60% 起自动调质），每 30 片一组；图片通道需要已授权会话。")
 
+        if windPhotoEnabled { imageStatusLabel.text = CWL("NX 风速 · 345×255 · 自动调质 · 完整回执后再发下一帧") }
         imagePreviewView.contentMode = .scaleAspectFit
         imagePreviewView.backgroundColor = .black
         imagePreviewView.layer.cornerRadius = 6
@@ -1332,6 +1330,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                 (imageContinuousButton, CWL("连续导航图片（本地回环）")),
                                 (imageLoopbackButton, CWL("本地回环测试（不发送）")),
                                 (imageSendButton, CWL("通过已授权通道发送（一次）")),
+                                (livePhotoButton, CWL("连续发送 CarPlay 画面")),
                                 (imageStopButton, CWL("停止图片传输"))] {
             button.setTitle(title, for: .normal)
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
@@ -1341,6 +1340,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             button.layer.cornerRadius = 8
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
+        livePhotoButton.addAction(UIAction { [weak self] _ in self?.confirmLivePhotos() }, for: .touchUpInside)
+        livePhotoButton.isEnabled = false
         imageStopButton.setTitleColor(.systemRed, for: .normal)
         imageStopButton.layer.borderColor = UIColor.systemRed.cgColor
         imageLoopbackButton.isEnabled = false
@@ -1362,7 +1363,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return makeSection(title: CWL("图片导航（自适应）"),
                            views: [imagePreviewView, imageStatusLabel, imagePickerButton,
                                    imageContinuousButton, imageLoopbackButton, imageSendButton,
-                                   imageStopButton, note])
+                                   livePhotoButton, imageStopButton, note])
     }
 
     private func wheelSection() -> UIStackView {
@@ -1664,7 +1665,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishInstruction(.failed("指令帧超出单次写入长度"))
             return
         }
-        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: frameLog(frame)))
+        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
         instructionTimer?.invalidate()
         instructionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishInstruction(.failed("指令响应超时"))
@@ -1686,11 +1687,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         completion?(result)
     }
 
-    private func frameLog(_ data: Data, limit: Int = 32) -> String {
-        let text = data.prefix(limit).map { String(format: "%02x", $0) }.joined()
-        return data.count > limit ? text + "…" : text
-    }
-
     private func writeKqiFrame(_ frameHex: String) {
         precondition(Thread.isMainThread)
         guard kqiAuth != nil else { return }
@@ -1709,7 +1705,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishKqiAuth(.failed("认证帧超出单次写入长度"))
             return
         }
-        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: frameLog(frame)))
+        appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishKqiAuth(.failed("车辆认证超时"))
@@ -2060,7 +2056,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// Built-in Kqi post-grant handoff. An independently supplied resolver or an
     /// already attached foreign provider stays authoritative. Only the exact
     /// validated current grant context reaches the optional trusted module
-    /// factory; there is no default module and no guessed target/MTU.
+    /// factory. The built-in photo profile requires explicit output selection.
     func kqiAuthorizedCapabilities(for context: NiuLiveVehicleConnectionContext)
         -> NiuLiveVehicleAuthorizedCapabilities? {
         if let supplied = kqiAuthorizedCapabilityResolver {
@@ -2080,7 +2076,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return kqiNavigationHandoff.resolve(
             context: context,
             independentlySuppliedResolver: nil,
-            moduleFactory: kqiNavigationControlModuleFactory,
+            moduleFactory: kqiNavigationControlModuleFactory ?? { [weak self] binding in
+                guard let self, self.windPhotoEnabled,
+                      let peripheral = self.connectedPeripheral, peripheral.identifier == binding.peerIdentifier,
+                      let auth = self.liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider else { return nil }
+                let writeLimit = min(peripheral.maximumWriteValueLength(for: .withResponse),
+                                     peripheral.maximumWriteValueLength(for: .withoutResponse))
+                return auth.photoChannel(binding, mtu: min(517, writeLimit + 3))
+            },
             hostBindingIsCurrent: { [weak self] in
                 guard let self else { return false }
                 return self.liveSessionContext() == context
@@ -2516,6 +2519,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func openSettings() {
+        if livePhotoID != nil { stopImageTransfer() }
         let eligibleProfile = connectedDeviceHash == nil ? localProfile : nil
         let controller = NiuBluetoothSettingsViewController(
             settings: settings,
@@ -3691,7 +3695,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func preparePickedImage(_ data: Data) {
-        imageStatusLabel.text = CWL("正在按自适应配置缩放并压缩到 9 KiB 以内…")
+        imageStatusLabel.text = CWL("正在按当前图片预算自动压缩…")
         let profile = imageProfile
         let initialQuality = preparedImageCount == 0
             ? NiuAdaptiveNavigationImageProfile.firstImageQuality
@@ -3774,10 +3778,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             fileChecksumPolicy: authorizedFileChecksumPolicy)
         let hasImage = preparedImage != nil
         let formatCompatible = preparedImage?.inspection.isCompatible ?? false
-        imageSendButton.isEnabled = hasImage && formatCompatible && readiness.usableBytes != nil
+        let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil
+        livePhotoButton.isEnabled = idle && readiness.usableBytes != nil && !isLocalLoopbackRunning
+            && currentProjectionFrameProvider != nil
+        imageContinuousButton.isEnabled = idle
+        imagePickerButton.isEnabled = idle
+        imageSendButton.isEnabled = idle && hasImage && formatCompatible && readiness.usableBytes != nil
             && !authorizedIntegration.isTransferActive && !isLocalLoopbackRunning
-        imageLoopbackButton.isEnabled = hasImage && !isLocalLoopbackRunning
-        imageStopButton.isEnabled = authorizedIntegration.isTransferActive
+        imageLoopbackButton.isEnabled = idle && hasImage && !isLocalLoopbackRunning
+        imageStopButton.isEnabled = !idle
         guard !preserveStatus else { return }
         var text: String
         if let image = preparedImage {
@@ -3854,6 +3863,76 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         present(alert, animated: true)
     }
 
+    private func confirmLivePhotos() {
+        guard livePhotoID == nil, !authorizedIntegration.isTransferActive else { return }
+        let alert = UIAlertController(title: CWL("连续发送 CarPlay 画面"),
+            message: CWL("当前 CarPlay 画面将发送到已授权仪表。首图收到完整回执后才继续，离开页面或传输失败即停止。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        let epoch = connectionEpoch
+        alert.addAction(UIAlertAction(title: CWL("已停车，开始发送"), style: .destructive) { [weak self] _ in
+            guard let self, self.connectionEpoch == epoch, !self.authorizedIntegration.isTransferActive,
+                  let provider = self.navigationProvider, self.isNavigationProviderLive(provider) else { return }
+            let id = UUID()
+            self.livePhotoID = id
+            self.photoSource = provider
+            self.lastPhoto = nil
+            self.updateImageTransferControls()
+            self.capturePhoto(id)
+        })
+        present(alert, animated: true)
+    }
+
+    private func endLivePhotos(_ message: String? = nil) {
+        livePhotoID = nil
+        photoSource = nil
+        lastPhoto = nil
+        if let message { imageStatusLabel.text = message }
+        updateImageTransferControls(preserveStatus: true)
+    }
+
+    private func nextPhoto(_ id: UUID, chunks: Int) {
+        let interval = NiuWindPace.selected.minimumInterval(chunks: chunks)
+        let wait = max(0.05, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
+    }
+
+    private func capturePhoto(_ id: UUID) {
+        guard livePhotoID == id else { return }
+        guard !isDisposed, viewIfLoaded?.window != nil, !authorizedIntegration.isTransferActive,
+              let provider = navigationProvider, provider === photoSource, isNavigationProviderLive(provider),
+              let frame = currentProjectionFrameProvider?() else {
+            endLivePhotos(currentProjectionAvailabilityNote ?? CWL("当前 CarPlay 画面或授权通道不可用，已停止。"))
+            return
+        }
+        let profile = imageProfile
+        lastCapture = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let photo = autoreleasepool { () -> NiuBLEPreparedNavigationImage? in
+                guard let image = NiuContinuousNavigationTestViewController.image(from: frame) else { return nil }
+                return try? NiuAdaptiveNavigationImagePreparer.prepare(image: image, profile: profile, initialQuality: 0.45)
+            }
+            DispatchQueue.main.async {
+                guard let self, self.livePhotoID == id else { return }
+                guard let photo, photo.inspection.isCompatible,
+                      let source = self.navigationProvider, source === self.photoSource,
+                      self.isNavigationProviderLive(source), !self.authorizedIntegration.isTransferActive else {
+                    self.endLivePhotos(CWL("图片压缩、格式或通道检查失败，已停止。"))
+                    return
+                }
+                if photo.jpegData == self.lastPhoto {
+                    self.nextPhoto(id, chunks: 1)
+                    return
+                }
+                self.preparedImage = photo
+                self.imagePreviewView.image = UIImage(data: photo.jpegData)
+                self.imagePreviewView.isHidden = false
+                self.lastPhoto = photo.jpegData
+                self.sendPreparedImageOnce()
+                if !self.authorizedIntegration.isTransferActive { self.endLivePhotos() }
+            }
+        }
+    }
+
     private func sendPreparedImageOnce() {
         guard let image = preparedImage else { return }
         guard image.inspection.isCompatible else {
@@ -3912,13 +3991,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
         }
         imageTransferTimer = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
     }
 
     private func finishImageTransfer() {
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
         guard let result = authorizedIntegration.lastResult else {
+            endLivePhotos()
             updateImageTransferControls()
             return
         }
@@ -3936,10 +4016,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
                                       packets: result.chunkCount, bytes: result.byteCount))
         }
+        if let id = livePhotoID {
+            if result.completed && !result.cancelled {
+                nextPhoto(id, chunks: result.chunkCount)
+            } else { endLivePhotos() }
+        }
         updateImageTransferControls(preserveStatus: true)
     }
 
     private func stopImageTransfer() {
+        if livePhotoID != nil { endLivePhotos(CWL("连续发送已停止。")) }
         guard authorizedIntegration.isTransferActive else { return }
         authorizedIntegration.stop()
         finishImageTransfer()
@@ -5038,7 +5124,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
         if instructionPending != nil, let value = characteristic.value {
-            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: frameLog(value)))
+            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             if NiuInstructionFrame.isAck(value) {
                 finishInstruction(.acknowledged)
                 return
@@ -5049,7 +5135,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
         }
         if let value = characteristic.value, let auth = kqiAuth {
-            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: frameLog(value)))
+            appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             if let step = auth.accept(value) {
                 switch step {
                 case .write(let frameHex):
@@ -5161,6 +5247,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func suspendForBackground() {
+        if livePhotoID != nil { stopImageTransfer() }
         stopScan()
         resetNotificationState(disable: true)
         kqiNavigationHandoff.invalidate()
@@ -5173,6 +5260,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
+        if livePhotoID != nil { stopImageTransfer() }
         isDisposed = true
         connectionEpoch += 1
         scanWorkItem?.cancel(); scanWorkItem = nil
@@ -6111,7 +6199,7 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
         }
     }
 
-    private nonisolated static func image(from buffer: CVPixelBuffer) -> UIImage? {
+    fileprivate nonisolated static func image(from buffer: CVPixelBuffer) -> UIImage? {
         let ciImage = CIImage(cvPixelBuffer: buffer)
         let extent = ciImage.extent
         guard extent.width > 0, extent.height > 0 else { return nil }
@@ -6201,6 +6289,14 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     /// generation before any capability is published.
     var readyToAuthenticateGeneration: UInt64? { generation }
 
+    private var photoKey: String?
+    func photoChannel(_ binding: NiuLiveVehicleConnectionContext, mtu: Int) -> NiuWindPhotoChannel? {
+        guard binding.peerIdentifier == peer, binding.protocolVersion == credentials.protocolVersion,
+              binding.connectionGeneration == authorizedConnectionGeneration,
+              let photoKey else { return nil }
+        return NiuWindPhotoChannel(context: binding, mtu: mtu, key: photoKey)
+    }
+
     private let credentials: NiuKqiCredentials
     private weak var controller: NiuBluetoothViewController?
     private let generation: UInt64
@@ -6225,14 +6321,16 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard request.identity.connectionGeneration == generation,
               !cancelledIdentities.contains(request.identity),
               let controller else { return }
+        photoKey = nil
         activeIdentity = request.identity
         controller.authenticateKqi(credentials) { [weak self] result in
             guard let self, self.activeIdentity == request.identity else { return }
             self.activeIdentity = nil
             let reply: NiuVehicleAuthorizationReply
             switch result {
-            case .authorized:
+            case .authorized(let sessionKey):
                 if NiuKqiCredentialVault.shared.bind(self.peer, matching: self.credentials) {
+                    self.photoKey = self.credentials.protocolVersion == 10 ? self.credentials.bleAes : sessionKey
                     self.authorizedConnectionGeneration = self.generation
                     reply = .granted
                 } else {
@@ -6257,6 +6355,7 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
             cancelledIdentities.remove(oldest)
         }
         cancelledIdentities.insert(identity)
+        photoKey = nil
         authorizedConnectionGeneration = nil
     }
 }

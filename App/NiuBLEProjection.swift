@@ -3931,7 +3931,9 @@ public final class NiuBLEAuthorizedIntegration {
             recordBlocked(at: now)
             throw NiuBLEIntegrationError.invalidImage
         }
-        if requireCompatibleHeader, !image.inspection.isCompatible {
+        if requireCompatibleHeader, !image.inspection.isCompatible
+            || image.inspection.width != profile.width || image.inspection.height != profile.height
+            || !image.jpegData.suffix(2).elementsEqual([0xff, 0xd9]) {
             recordBlocked(at: now)
             throw NiuBLEIntegrationError.invalidImage
         }
@@ -8454,4 +8456,59 @@ enum NiuInstructionResult: Equatable {
     case acknowledged
     case rejected
     case failed(String)
+}
+
+/// A photo channel exists only for the granted connection. No vehicle commands
+/// are issued when the channel is attached.
+final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
+    NiuBLEAuthorizedNavigationModuleCleanup, NiuBLEAuthorizedNavigationChecksumSource {
+    let peerUUID: UUID
+    let connectionGeneration: UInt64
+    let protocolVersion: Int
+    let mtu: Int
+    let fileChecksumPolicy: NiuBLEFileChecksumPolicy? =
+        NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
+    var targetID: Int { fileChecksumPolicy!.target }
+    private var key: String?
+    var isReady: Bool { key != nil }
+
+    init?(context: NiuLiveVehicleConnectionContext, mtu: Int, key: String) {
+        guard [10, 20].contains(context.protocolVersion), context.connectionGeneration > 0,
+              (23...517).contains(mtu),
+              (key.utf8.count == 16 || (key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit })),
+              (try? NiuKqiCrypto.keyData(key).count) == 16 else { return nil }
+        peerUUID = context.peerIdentifier
+        connectionGeneration = context.connectionGeneration
+        protocolVersion = context.protocolVersion
+        self.mtu = mtu
+        self.key = key
+    }
+
+    private func transform(_ data: Data, decrypt: Bool) throws -> Data? {
+        guard let key, data.count == 16 else { return nil }
+        let result = try NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(Array(data)), key: key, decrypt: decrypt)
+        return Data(NiuKqiCrypto.hexToBytes(result))
+    }
+    func protectNavigationControlPayload(_ payload: Data) throws -> Data? {
+        try transform(payload, decrypt: false)
+    }
+    func unprotectNavigationControlReplyPayload(_ protected: Data) throws -> Data? {
+        try transform(protected, decrypt: true)
+    }
+    func endAuthorizedNavigationModule() { key = nil }
+}
+
+enum NiuWindPace: Int {
+    case compatible, fast
+    static var selected: Self {
+        get { Self(rawValue: UserDefaults.standard.integer(forKey: "niu.photo.pace")) ?? .compatible }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.pace") }
+    }
+    var profile: NiuAdaptiveNavigationImageProfile {
+        .init(maximumFileBytes: self == .fast ? 2000 : 3500, userPayloadLimit: 501)
+    }
+    func minimumInterval(chunks: Int) -> TimeInterval {
+        if self == .fast { return 0.30 }
+        return chunks <= 6 ? 0.45 : (chunks <= 8 ? 0.55 : 0.65)
+    }
 }
