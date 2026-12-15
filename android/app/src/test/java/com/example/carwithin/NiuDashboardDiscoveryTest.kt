@@ -30,6 +30,26 @@ class NiuDashboardDiscoveryTest {
         assertNull(niuDiscoveryInterface(NiuConnectionMode.WIFI_DIRECT_P2P, ip("192.168.5.2"), links))
     }
 
+    @Test fun decodedStatusRequiresOneConsistentSnapshot() {
+        val source = NiuProjectionHint()
+        fun observe(fields: String) = source.observe("""{"db_wifi_projection_info":{$fields}}""".encodeToByteArray(), 100)
+        val status = """"tcpServerStatus":2,"hotspotConnectionStatus":3"""
+        for (key in listOf("tcpServreIP", "tcpServerIP")) {
+            observe(""""$key":"10.1.2.3",$status""")
+            assertTrue(source.ready(101))
+            assertEquals(ip("10.1.2.3"), source.current(101))
+            observe(status)
+            assertEquals(NiuVehicleHotspotState.CONNECTED, source.progress(102))
+            assertEquals(NiuVehicleHotspotState.UNKNOWN, source.progress(15101))
+            assertFalse(source.ready(102))
+            assertNull(source.current(102))
+        }
+        observe(""""tcpServreIP":"10.1.2.3","tcpServerIP":"10.1.2.4",$status""")
+        assertNull(source.current(102))
+        observe(""""tcpServerIP":"10.1.2.3","tcpServerStatus":true,"hotspotConnectionStatus":3""")
+        assertNull(source.current(102))
+    }
+
     @Test fun authorizedStatusSupportsHexAndBusinessReplies() {
         val source = NiuProjectionHint()
         val hex = "4e5700010a01020302090303".padEnd(80, '0')

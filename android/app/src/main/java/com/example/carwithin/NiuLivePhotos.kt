@@ -27,6 +27,7 @@ internal fun NiuLivePhotos(
     onLog: (String) -> Unit,
     pictureReady: Boolean = false,
     onConfirmed: (ByteArray) -> Unit = {},
+    carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
 ) {
     val options = settings.photoOptions ?: return
@@ -39,12 +40,22 @@ internal fun NiuLivePhotos(
 
     var refreshPending by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf(false) }
-    fun stop() {
+    var transmitting by remember { mutableStateOf(false) }
+    var stopping by remember { mutableStateOf(false) }
+    fun stop(reason: String, finishCurrent: Boolean = false) {
         pending = null
+        if (sending == null) return
+        if (finishCurrent && transmitting && capture.value == null) {
+            diagnostics.record("用户停止 · 等待当前图片回执")
+            stopping = true
+            status = "正在等待本张图片确认…"
+            return
+        }
+        diagnostics.record("停止图片发送 · $reason")
         capture.value?.stop(context)
         capture.value = null
         sending?.cancel()
-        status = "连续发送已停止"
+        status = "连续发送已停止 · $reason"
     }
 
     fun start(session: NiuBleFileSession, screen: NiuScreenCaptureService.Capture?, once: Boolean = false) {
@@ -54,6 +65,8 @@ internal fun NiuLivePhotos(
             return
         }
         single = once
+        stopping = false
+        carLifeStream?.value = !once && screen == null
         refreshPending = false
         capture.value = screen
         val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -83,8 +96,8 @@ internal fun NiuLivePhotos(
                     }
                     missingSince = start
                     val force = refreshPending
-                refreshPending = false
-                if (!force && serial == frame.first) {
+                    refreshPending = false
+                    if (!force && serial == frame.first) {
                         delay(200)
                         continue
                     }
@@ -106,26 +119,37 @@ internal fun NiuLivePhotos(
                         break
                     }
                     status = if (count == 0) "等待首图启动、图片信息和分组确认…" else "已确认 $count 张，发送下一张…"
-                    val result = withContext(Dispatchers.IO) {
-                        val transfer = coroutineContext.job
-                        NiuBleFileTransfer.transfer(jpeg, settings, session, diagnostics = diagnostics,
-                            isCancelled = { !transfer.isActive || screen?.active == false })
-                    }
+                    transmitting = true
+                    val result = try {
+                        withContext(Dispatchers.IO) {
+                            val transfer = coroutineContext.job
+                            NiuBleFileTransfer.transfer(jpeg, settings, session, diagnostics = diagnostics,
+                                isCancelled = { !transfer.isActive || screen?.active == false })
+                        }
+                    } finally { transmitting = false }
                     if (session !== NiuAuthorizedIntegration.imageAvailability().session) {
-                    status = "车辆会话已变化，已停止"
-                    break
-                }
-                if (!result.success || result.skipped || result.ackGroups < 1) {
+                        status = "车辆会话已变化，已停止"
+                        break
+                    }
+                    if (!result.success || result.skipped || result.ackGroups < 1) {
                         status = "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
                         break
                     }
                     onConfirmed(jpeg)
-                previous = jpeg
+                    previous = jpeg
                     count++
                     status = "已确认 $count 张 · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
-                    if (count == 1 || count % 10 == 0) onLog(status)
+                    if (count == 1 || count % 10 == 0) {
+                        val elapsed = SystemClock.elapsedRealtime() - start
+                        val interval = options.intervalMs(result.chunks)
+                        onLog("$status · 本张耗时 $elapsed ms · 间隔 $interval ms · JPEG ${jpeg.size} 字节")
+                    }
+                    if (stopping) {
+                        status = "已完成当前图片，按要求停止"
+                        break
+                    }
                     if (once) break
-                delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
+                    delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -135,8 +159,10 @@ internal fun NiuLivePhotos(
                 screen?.stop(context)
                 capture.value = null
                 sending = null
-            single = false
-            refreshPending = false
+                carLifeStream?.value = false
+                stopping = false
+                single = false
+                refreshPending = false
                 onLog("连续图片结束 · 已确认 $count 张 · $status")
             }
         }
@@ -156,12 +182,17 @@ internal fun NiuLivePhotos(
     }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && capture.value == null && sending != null) stop()
+            if (event == Lifecycle.Event.ON_STOP && capture.value == null && carLifeStream?.value != true) {
+                stop("页面进入后台")
+            }
         }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); stop() }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            stop("离开发送页面")
+        }
     }
-    LaunchedEffect(ready) { if (!ready && sending != null) stop() }
+    LaunchedEffect(ready) { if (!ready && sending != null) stop("授权或图片通道失效") }
     if (preview != null) {
         OutlinedButton(
             enabled = ready && pending == null && !single && !refreshPending &&
@@ -180,7 +211,8 @@ internal fun NiuLivePhotos(
     }
     Text(status)
     if (sending != null) {
-        OutlinedButton(onClick = ::stop, modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
+        OutlinedButton(enabled = !stopping, onClick = { stop("用户停止", finishCurrent = true) },
+            modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
         OutlinedButton(enabled = ready && pending == null && currentFrame != null && (preview == null || pictureReady),
             modifier = Modifier.fillMaxWidth(), onClick = {

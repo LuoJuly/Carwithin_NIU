@@ -253,6 +253,31 @@ internal sealed interface NiuProjectionStatusDecode {
     data class Invalid(val reason: String) : NiuProjectionStatusDecode
 }
 
+// Normalize decoded SDK fields into our local status representation. Never
+// join a partial notification to a previous address, even on the same link.
+private fun niuNamedNetworkStatus(fields: org.json.JSONObject): ByteArray {
+    val bytes = ByteArray(40)
+    bytes[0] = 0x4e
+    bytes[1] = 0x57
+    var index = 3
+    val names = listOf("tcpServreIP", "tcpServerIP").filter { fields.has(it) }
+    if (names.size > 1) return byteArrayOf()
+    if (names.isNotEmpty()) {
+        val text = fields.opt(names.single()) as? String ?: return byteArrayOf()
+        val ip = NiuIpv4.parse(text)?.takeIf { it.toString() == text } ?: return byteArrayOf()
+        bytes[index++] = 1
+        for (shift in 24 downTo 0 step 8) bytes[index++] = (ip.value ushr shift).toByte()
+    }
+    for ((name, tag) in listOf("tcpServerStatus" to 2, "hotspotConnectionStatus" to 3)) {
+        if (!fields.has(name)) continue
+        val raw = fields.opt(name) as? Int ?: return byteArrayOf()
+        if (raw !in 0..255) return byteArrayOf()
+        bytes[index++] = tag.toByte()
+        bytes[index++] = raw.toByte()
+    }
+    return if (index > 3) bytes else byteArrayOf()
+}
+
 /** Accept only a complete field or an explicit field returned by the current authorized session.
  * Null means unrelated traffic. A recognized but invalid field invalidates the previous hint. */
 internal fun niuStatusField(input: ByteArray): ByteArray? {
@@ -262,7 +287,9 @@ internal fun niuStatusField(input: ByteArray): ByteArray? {
     val value = if (raw.startsWith("{")) {
         val envelope = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
         if (!envelope.has("db_wifi_projection_info")) return null
-        envelope.opt("db_wifi_projection_info") as? String ?: return byteArrayOf()
+        val field = envelope.opt("db_wifi_projection_info")
+        if (field is org.json.JSONObject) return niuNamedNetworkStatus(field)
+        field as? String ?: return byteArrayOf()
     } else if (raw.startsWith("4e57", ignoreCase = true)) raw else return null
     if (value.length != 80 || !value.matches(Regex("[0-9a-fA-F]{80}"))) return byteArrayOf()
     return ByteArray(40) { i -> value.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
@@ -277,6 +304,7 @@ internal fun niuStatusField(input: ByteArray): ByteArray? {
  */
 internal fun niuDecodeProjectionStatus(
     data: ByteArray,
+    onIdle: () -> Unit = {},
     onProgress: (NiuVehicleHotspotState) -> Unit = {},
 ): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
@@ -329,6 +357,7 @@ internal fun niuDecodeProjectionStatus(
         }
     }
     // Structurally valid partial fields are progress only, never an address.
+    if (tcpStatus == 0 && (hotspot == 0 || hotspot == 2)) onIdle()
     hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
         ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 服务 IPv4")

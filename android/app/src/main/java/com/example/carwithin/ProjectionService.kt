@@ -173,6 +173,9 @@ class ProjectionService : Service() {
     }
 
     internal val niuBleLog = NiuBleDiagnosticLog(capacity = 16_384)
+    internal val niuWifiOwner = NiuWifiBleOwner {
+        state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
+    }
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
@@ -607,6 +610,7 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() {
+        niuWifiOwner.stop()
         if (niuJoin.pending || niuJoin.network != null) {
             endNiuJoin("仪表未连接")
             return
@@ -795,7 +799,15 @@ class ProjectionService : Service() {
             else {
                 val now = discoveryLinks(mode)
                 val hint = NiuAuthorizedAddressFeed.current()
-                if (hint != null && niuDiscoveryInterface(mode, hint.second, now) != null &&
+                val progress = NiuAuthorizedAddressFeed.progress()
+                if (progress == NiuVehicleHotspotState.FAILED) return@start false
+                if (progress == NiuVehicleHotspotState.CONNECTING) {
+                    publishNiuVehicleAddress("仪表正在加入网络…", true)
+                    true
+                } else if (hint == null && progress == NiuVehicleHotspotState.CONNECTED) {
+                    publishNiuVehicleAddress("仪表已入网，等待 TCP 地址…", true)
+                    true
+                } else if (hint != null && niuDiscoveryInterface(mode, hint.second, now) != null &&
                     !NiuAuthorizedAddressFeed.ready(hint.first, hint.second)) {
                     publishNiuVehicleAddress("仪表已入网，等待 TCP 服务就绪…", true)
                     true
@@ -811,8 +823,17 @@ class ProjectionService : Service() {
                 return@start
             }
             val hint = NiuAuthorizedAddressFeed.current()
-            if (initialOwner != null && NiuAuthorizedAddressFeed.activeOwner() !== initialOwner) {
+            if (NiuAuthorizedAddressFeed.activeOwner() !== initialOwner) {
                 end("车辆会话或地址已变化，请重新查找。")
+                return@start
+            }
+            val progress = NiuAuthorizedAddressFeed.progress()
+            if (progress == NiuVehicleHotspotState.FAILED || progress == NiuVehicleHotspotState.CONNECTING) {
+                end(if (progress == NiuVehicleHotspotState.FAILED) "仪表入网失败，请核对热点设置。" else "仪表仍在入网，请稍后重试。")
+                return@start
+            }
+            if (hint == null && progress == NiuVehicleHotspotState.CONNECTED) {
+                end("仪表已入网，尚未上报 TCP 地址。请稍后重试。")
                 return@start
             }
             if (hint != null && niuDiscoveryInterface(mode, hint.second, available) != null &&
@@ -833,7 +854,8 @@ class ProjectionService : Service() {
             chooseAddress = choice@{ address ->
                 if (ticket != addressRequest) return@choice
                 val chosen = candidates.firstOrNull { it.ip.toString() == address }
-                if (chosen == null || !chosen.valid(niuSettings(model)) || bound != niuJoin.network) {
+                if (chosen == null || !chosen.valid(niuSettings(model)) || bound != niuJoin.network ||
+                    initialOwner !== NiuAuthorizedAddressFeed.activeOwner() || progress != NiuAuthorizedAddressFeed.progress()) {
                     end(if (address == null) "已取消选择仪表" else "网络或车辆已变化，请重新查找仪表。")
                     return@choice
                 }
@@ -1729,6 +1751,7 @@ class ProjectionService : Service() {
     }
 
     internal fun stopCarLife() {
+        niuWifiOwner.stop()
         source?.let { finishSource(it, "CarLife 已停止") }
     }
 
@@ -2152,6 +2175,7 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        niuWifiOwner.stop()
         endWidgetSession()
         main.removeCallbacks(retryAntBattery)
         main.removeCallbacks(stopBatteryDiscoveryTask)

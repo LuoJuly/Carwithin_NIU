@@ -34,6 +34,7 @@ internal data class NiuAuthorizedSdkCapabilities(
     val imageUnavailableReason: String? = null,
     /** True when another session already owns the image slot and must not be replaced. */
     val imageBlocked: Boolean = false,
+    val hotspot: NiuHotspotBusiness? = null,
 )
 
 internal interface NiuAuthorizedSdkSession : NiuVehicleAuthProvider {
@@ -506,7 +507,7 @@ internal class NiuLiveAuthorizationHost(
         val current = session ?: return
         if (!liveAuthorized(current, bound)) return
 
-        val projection = capabilities.projection
+        val projection = capabilities.projection ?: capabilities.hotspot?.let(::NiuHotspotAdapter)
         projectionState = when {
             projection == null -> NiuLiveCapabilityState.MISSING
             !projectionCandidateMatches(projection, bound) -> NiuLiveCapabilityState.FAILED

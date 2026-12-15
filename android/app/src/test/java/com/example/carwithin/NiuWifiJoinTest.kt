@@ -58,6 +58,65 @@ class NiuWifiJoinTest {
 
     private val profile = NiuJoinProfile("lab", "test-only")
 
+    private class Business(override val supportsVehicleNetwork: Boolean?) : NiuHotspotBusiness {
+        override val vehicleName = "fixture"
+        override var generation = 42L
+        var idle = true
+        var onWrite = {}
+        val events = mutableListOf<String>()
+        override fun authorized() = true
+        override fun navigationIdle() = idle
+        override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): Boolean {
+            events.add("phone$type")
+            onWrite()
+            return true
+        }
+        override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): Boolean {
+            events.add("vehicle")
+            onWrite()
+            return true
+        }
+        private fun status() = NiuAuthorizedProjectionStatusReply(generation, NiuProjectionNavigationReply.ALLOWED_IDLE,
+            """{"db_wifi_projection_info":{"tcpServreIP":"10.1.2.3","tcpServerStatus":2,"hotspotConnectionStatus":3}}""".encodeToByteArray())
+        override fun readHotspotStatus(generation: Long, timeoutMs: Long) = status().also { events.add("readHotspot") }
+        override fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long) = status().also { events.add("readTcp$type") }
+    }
+
+    @Test fun eachHotspotRouteWritesOnceThenOnlyReads() {
+        for (flag in listOf(false, true)) {
+            val link = Business(flag)
+            val adapter = NiuHotspotAdapter(link)
+            val session = NiuProjectionSessionCoordinator(adapter, 42)
+            val attempt = NiuNetworkSetupAttempt(session, NiuConnectionMode.PHONE_HOTSPOT,
+                InstrumentModel.NIU_FX_PRO_2025, requireNotNull(session.networkSetup))
+            val request = requireNotNull(attempt.request(session, profile))
+            assertTrue(attempt.accept(session, adapter.submitNetwork(request, 42, 5000)))
+            assertNull(attempt.request(session, profile))
+            repeat(2) { assertTrue(session.queryProjectionInfo(1500)?.tcpReady == true) }
+            assertEquals(if (flag) listOf("vehicle", "readHotspot", "readHotspot")
+                else listOf("phone1", "readTcp1", "readTcp1"), link.events)
+            adapter.stop()
+            assertNull(session.queryProjectionInfo(1500))
+        }
+    }
+
+    @Test fun staleBusyAndUnknownSessionsNeverGrantSetup() {
+        val link = Business(false)
+        val adapter = NiuHotspotAdapter(link)
+        val request = NiuNetworkRequest.JoinPhoneHotspot(profile)
+        assertFalse(NiuHotspotAdapter(Business(null)).supportsSetup(NiuConnectionMode.PHONE_HOTSPOT))
+        assertFalse(adapter.supportsSetup(NiuConnectionMode.CONFIGURED_NETWORK))
+        assertEquals(NiuNetworkReply.Rejected, adapter.submitNetwork(request, 41, 5000))
+        link.idle = false
+        assertEquals(NiuNetworkReply.Rejected, adapter.submitNetwork(request, 42, 5000))
+        assertTrue(link.events.isEmpty())
+        link.idle = true
+        link.onWrite = { link.generation = 43L }
+        assertEquals(NiuNetworkReply.Rejected, adapter.submitNetwork(request, 42, 5000))
+        assertNull(adapter.requestProjectionStatus(1500))
+        assertEquals(listOf("phone1"), link.events)
+    }
+
     @Test fun setupIsSingleUseAndModeSpecific() {
         val vehicle = Vehicle()
         for (mode in NiuConnectionMode.entries) {

@@ -36,6 +36,9 @@ final class NiuConnection implements AutoCloseable {
     private final boolean checksum;
     private final int spsLevel;
     private final boolean separateParameterSets;
+    private final boolean sendParameterSetsOnChange;
+    // Owned by the video writer for this socket only. A reconnect must send fresh SPS/PPS.
+    private byte[] lastConfiguration;
     private final boolean fragmentedWrite;
     private final int fragmentDelayMs;
     private final boolean replyLogging;
@@ -88,6 +91,7 @@ final class NiuConnection implements AutoCloseable {
         this.checksum = format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum();
         this.spsLevel = settings.spsLevel();
         this.separateParameterSets = settings.separateParameterSets();
+        this.sendParameterSetsOnChange = settings.sendParameterSetsOnChange();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
@@ -107,6 +111,11 @@ final class NiuConnection implements AutoCloseable {
         if (!Avc.hasNal(frame, 5) || !Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8)) return false;
         start();
         send(frame);
+        if (replyLogger != null && replyLogging) {
+            replyLogger.accept("小牛首帧 IDR · 启动确认=" + ackReceived + " · SPS/PPS "
+                + (lastConfiguration == null ? "随帧" : "独立 " + lastConfiguration.length + " B")
+                + " · 仪表显示待核实");
+        }
         return true;
     }
 
@@ -159,13 +168,18 @@ final class NiuConnection implements AutoCloseable {
 
     void send(byte[] accessUnit) throws IOException {
         checkHealth();
+        byte[] configuration = null;
         byte[] framed = NiuProtocol.patchSpsLevel(accessUnit, spsLevel);
         List<byte[]> packets;
         if (format == NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN) {
             long timestamp = System.currentTimeMillis() / 1000L;
             if (separateParameterSets) {
                 packets = new java.util.ArrayList<>();
-                for (byte[] unit : NiuProtocol.separateParameterSets(framed)) {
+                List<byte[]> units = NiuProtocol.separateParameterSets(framed);
+                if (units.size() == 2) configuration = units.get(0);
+                for (byte[] unit : units) {
+                    if (unit == configuration && sendParameterSetsOnChange
+                            && java.util.Arrays.equals(configuration, lastConfiguration)) continue;
                     packets.addAll(NiuProtocol.timestampCountdownPackets(unit, timestamp));
                 }
             } else {
@@ -181,6 +195,7 @@ final class NiuConnection implements AutoCloseable {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             NiuPacketWriter.write(out, packets, fragmentedWrite, fragmentDelayMs, () -> closed || cancelled);
+            if (configuration != null) lastConfiguration = configuration;
         }
     }
 
@@ -215,7 +230,10 @@ final class NiuConnection implements AutoCloseable {
         if (failure != null) throw failure;
         if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
         if (heartbeatTimeoutExpired()) {
-            fail(new IOException("小牛仪表心跳超时"));
+            // Silence is not EOF. Give the existing, bounded stop writer one
+            // opportunity before closing a transport that may still work.
+            failure = new IOException("小牛仪表连接中断：小牛仪表心跳超时");
+            stopAndClose();
             throw failure;
         }
     }
@@ -306,7 +324,10 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void readLoop() {
-        try (InputStream in = socket.getInputStream()) {
+        // closeSocket owns both streams. Closing the reader on cancellation
+        // would race the final stop write on the same socket.
+        try {
+            InputStream in = socket.getInputStream();
             while (!closed && !cancelled) {
                 NiuProtocol.Reply reply = strict
                     ? NiuProtocol.readFrame(in)
@@ -444,11 +465,13 @@ final class NiuConnection implements AutoCloseable {
 
     private void stopAndClose() {
         if (!closing.compareAndSet(false, true)) return;
+        cancelled = true;
+        ack.countDown();
         Thread end = new Thread(() -> {
             try {
                 writeStop();
             } catch (IOException ignored) {
-                // The socket is about to close; the dashboard simply leaves the mirror screen.
+                if (replyLogging && replyLogger != null) replyLogger.accept("小牛 TCP 停止请求写入失败");
             }
         }, "NIU dashboard stop");
         end.setDaemon(true);
@@ -463,8 +486,11 @@ final class NiuConnection implements AutoCloseable {
 
     private void writeStop() throws IOException {
         synchronized (writeLock) {
-            if (!startSent || out == null || socket.isClosed()) return;
+            if (!startSent || out == null || !socket.isConnected() || socket.isClosed() ||
+                    socket.isOutputShutdown()) return;
             out.write(NiuProtocol.stop());
+            out.flush();
+            if (replyLogging && replyLogger != null) replyLogger.accept("小牛 TCP 停止请求已写入，仪表恢复待核实");
         }
     }
 

@@ -513,6 +513,30 @@ struct NiuBLEProjectionSmoke {
             guard case .authorized(let negotiated) = handshake.accept(ack) else { fatalError("missing session") }
             check(negotiated == agreed, "v20 confirmation preserves negotiated photo session")
             if case .authorized = handshake.accept(ack) { check(false, "duplicate confirmation") }
+            func networkFrame(_ prefix: String, block: String) -> Data {
+                let body = prefix + block
+                return Data(NiuKqiCrypto.hexToBytes(body + NiuKqiCrypto.checksum(body)))
+            }
+            let zeros = String(repeating: "00", count: 16)
+            let setup = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh")
+            check(setup?.frame.count == 40 && setup?.frame.suffix(6).dropLast().elementsEqual([12,0,0,1,0]) == true,
+                  "hotspot UTF-8 length and iOS platform")
+            let receipt = networkFrame("01b300", block: zeros)
+            check(setup?.receive(networkFrame("01a102", block: zeros)) == nil &&
+                  setup?.receive(receipt) == Data([1]) && setup?.receive(receipt) == nil, "single matching network ACK")
+            var broken = receipt
+            broken[19] ^= 1
+            check(NiuHotspot20.configure(ssid: "test", password: "abcdefgh")?.receive(broken) == Data(), "reject corrupt ACK")
+            let read = try NiuHotspot20.query(key: negotiated)
+            let nw = "4e5700010a01010702020303" + String(repeating: "00", count: 4)
+            let head = networkFrame("01a102", block: try NiuKqiCrypto.aes(nw, key: negotiated, decrypt: false))
+            let padding = try NiuKqiCrypto.aes(zeros, key: negotiated, decrypt: false)
+            let middle = networkFrame("018101", block: padding)
+            let tail = networkFrame("018100", block: padding)
+            let assembled = Data(NiuKqiCrypto.hexToBytes(nw + String(repeating: "00", count: 24)))
+            check(read.receive(head) == nil && read.receive(middle + tail) == assembled, "ordered network status")
+            let invalid = try NiuHotspot20.query(key: negotiated)
+            check(invalid.receive(head + tail) == Data(), "reject missing network fragment")
             let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
             check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
                   NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&

@@ -86,6 +86,37 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void fxSendsConfigurationOnFirstIdrAndChangePerConnection() throws Exception {
+        byte[] config = {0,0,0,1,0x67,1,0,0,0,1,0x68,2};
+        byte[] changed = config.clone();
+        changed[5] = 9;
+        byte[] idr = {0,0,0,1,0x65,3};
+        NiuStreamOptions options = new NiuStreamOptions(true, false, 0, 0, false, 1, 0,
+            true, false, 2, 0, true, false, 30, true, true);
+        for (int session = 0; session < 2; session++) {
+            runPeer((socket, in, out) -> {
+                socket.setSoTimeout(3000);
+                assertFrame(in, NiuProtocol.START);
+                out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+                out.flush();
+                for (byte[] unit : new byte[][]{config, idr, idr, changed, idr}) {
+                    byte[] packet = new byte[NiuProtocol.timestampCountdownPackets(unit, 0).get(0).length];
+                    in.readFully(packet);
+                    int time = java.nio.ByteBuffer.wrap(packet).getInt(7);
+                    org.junit.Assert.assertArrayEquals(NiuProtocol.timestampCountdownPackets(unit, time).get(0), packet);
+                }
+                assertFrame(in, NiuProtocol.stop());
+            }, (route, port) -> {
+                try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 2_000)) {
+                    assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+                    connection.send(Avc.join(config, idr));
+                    connection.send(Avc.join(changed, idr));
+                }
+            });
+        }
+    }
+
     @Test public void strictStartTimesOutWithoutAck() throws Exception {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);
@@ -166,7 +197,8 @@ public class NiuConnectionTest {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.HANDSHAKE);
             assertFrame(in, NiuProtocol.START);
-            sleep(3_000);
+            assertFrame(in, NiuProtocol.stop());
+            assertTrue("only one stop before EOF", in.read() == -1);
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(
                 route, NiuProtocol.FORMAT_COUNTDOWN, options, port, 2_000, 200)) {

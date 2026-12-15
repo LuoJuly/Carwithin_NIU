@@ -52,6 +52,10 @@ internal data class NiuProjectionRecommendation(
                     } else null
                 }
             }
+            if (reason == null && candidate == InstrumentModel.NIU_FX_PRO_2025) {
+                return NiuProjectionRecommendation("手机热点（试配）",
+                    "用小牛电动让仪表加入手机热点，保持应用在后台。请勿同时启动两路投屏。", candidate)
+            }
             val route = if (candidate == InstrumentModel.NIU_OS_FIVE && !direct) "手动选择" else title
             return NiuProjectionRecommendation(route, reason ?: hint, candidate.takeIf { reason == null })
         }
@@ -65,6 +69,7 @@ internal data class NiuProjectionRecommendation(
             return when {
                 sku.matches(Regex("NX(2026款?风速PRO|风速PRO2026款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_OS_FIVE
                 sku.matches(Regex("NX(2025款?PRO|PRO2025款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_PRO_2025
+                sku.matches(Regex("FX(2025款?)?(顶配版|PRO)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_FX_PRO_2025
                 sku.matches(Regex("NXT(2024款?)?HYPER(2024款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_HYPER
                 sku.matches(Regex("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_MASTER_2025
                 sku.matches(Regex("U3(2026款?)?PRO(2026款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_U3_2026

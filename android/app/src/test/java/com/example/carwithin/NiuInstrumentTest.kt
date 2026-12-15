@@ -13,11 +13,12 @@ class NiuInstrumentTest {
     )
 
     @Test
-    fun sevenNiuModelsExposeTheirSuggestedSizes() {
+    fun niuModelsExposeTheirSuggestedSizes() {
         val expected = mapOf(
             InstrumentModel.NIU_NXT_HYPER to (800 to 260),
             InstrumentModel.NIU_OS_FIVE to (800 to 480),
             InstrumentModel.NIU_NX_PRO_2025 to (800 to 480),
+            InstrumentModel.NIU_FX_PRO_2025 to (800 to 480),
             InstrumentModel.NIU_NXT_MASTER_2025 to (800 to 336),
             InstrumentModel.NIU_U3_2026 to (480 to 192),
             InstrumentModel.NIU_480 to (480 to 192),

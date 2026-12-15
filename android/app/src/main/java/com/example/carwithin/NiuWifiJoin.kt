@@ -221,6 +221,67 @@ internal interface NiuAuthorizedNetworkSetup {
     fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply
 }
 
+/**
+ * Business operations of one already authenticated BLE session. The owner must
+ * check generation and the idle navigation slot again at the actual write, and
+ * return only the matching vehicle response, never a local GATT write result.
+ */
+internal interface NiuHotspotBusiness {
+    val vehicleName: String
+    val generation: Long
+    val supportsVehicleNetwork: Boolean?
+    fun authorized(): Boolean
+    fun navigationIdle(): Boolean
+    fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): Boolean
+    fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): Boolean
+    fun readHotspotStatus(generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
+    fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
+}
+
+/** Register as the authorized projection source only when the negotiated SDK
+ * supplies the business operations above. Never use a cloud flag as authorization. */
+internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
+    NiuAuthorizedProjectionEventSource, NiuAuthorizedNetworkSetup {
+    @Volatile private var stopped = false
+    override fun stop() { stopped = true }
+    private val bound = link.generation
+    private val vehicleNetwork = link.supportsVehicleNetwork
+    override val setupVehicleName = link.vehicleName
+    override val networkWaitRoute = if (vehicleNetwork == false) NiuNetworkWaitRoute.TCP else NiuNetworkWaitRoute.HOTSPOT
+
+    override fun activeGeneration() = bound
+    override fun isAuthorized() = !stopped && bound > 0 && link.authorized() && link.generation == bound &&
+        setupVehicleName.isNotBlank() && setupVehicleName == link.vehicleName &&
+        vehicleNetwork != null && vehicleNetwork == link.supportsVehicleNetwork
+    override fun isTcpReady(rawStatus: Int) = rawStatus == 2
+    override fun supportsSetup(mode: NiuConnectionMode) = isAuthorized() && link.navigationIdle() &&
+        (mode == NiuConnectionMode.PHONE_HOTSPOT ||
+            (mode == NiuConnectionMode.CONFIGURED_NETWORK && vehicleNetwork == true))
+
+    @Synchronized override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply {
+        val (mode, profile) = when (request) {
+            is NiuNetworkRequest.JoinPhoneHotspot -> NiuConnectionMode.PHONE_HOTSPOT to request.profile
+            is NiuNetworkRequest.JoinConfiguredNetwork -> NiuConnectionMode.CONFIGURED_NETWORK to request.profile
+            else -> return NiuNetworkReply.Rejected
+        }
+        if (generation != bound || timeoutMillis <= 0 || !profile.valid() || profile.password.isEmpty() ||
+            !supportsSetup(mode)) return NiuNetworkReply.Rejected
+        val accepted = if (vehicleNetwork == true) link.startVehicleNetwork(profile, bound, timeoutMillis)
+            else link.startHotConfig(profile, 1, bound, timeoutMillis)
+        return if (accepted && supportsSetup(mode)) NiuNetworkReply.Accepted else NiuNetworkReply.Rejected
+    }
+
+    @Synchronized override fun requestProjectionStatus(timeoutMillis: Long): NiuAuthorizedProjectionStatusReply? {
+        if (!isAuthorized() || timeoutMillis <= 0) return null
+        if (!link.navigationIdle()) return NiuAuthorizedProjectionStatusReply(bound, NiuProjectionNavigationReply.BUSY, byteArrayOf())
+        val reply = when (networkWaitRoute) {
+            NiuNetworkWaitRoute.HOTSPOT -> link.readHotspotStatus(bound, timeoutMillis)
+            NiuNetworkWaitRoute.TCP -> link.readTcpStatus(1, bound, timeoutMillis)
+        }
+        return reply?.takeIf { it.generation == bound && isAuthorized() && link.navigationIdle() }
+    }
+}
+
 internal sealed interface NiuNetworkRequest {
     data object PrepareDashboard : NiuNetworkRequest
     class JoinPhoneHotspot(val profile: NiuJoinProfile) : NiuNetworkRequest
@@ -292,7 +353,9 @@ internal fun NiuNetworkSetupDialog(
     val attempt = remember(model, mode) { service.newNiuNetworkSetup(model, mode) }
     if (attempt == null) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
-            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。手机热点或局域网请先在车辆端配网，再查找或手填仪表 IP。未发送网络信息。") },
+            text = { Text(if (mode == NiuConnectionMode.PHONE_HOTSPOT)
+                "当前蓝牙会话无法下发热点，未发送密码。请先连接并授权车辆。若仍不可用，可用小牛电动让仪表入网，保持它在后台，避免同时开启两路投屏。"
+                else "当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。已配置网络可查找或手填仪表 IP。未发送网络信息。") },
             confirmButton = {
                 if (mode == NiuConnectionMode.PHONE_HOTSPOT || mode == NiuConnectionMode.CONFIGURED_NETWORK) {
                     TextButton(onClick = { dismiss(); service.requestNiuVehicleAddressForUi() }) { Text("已配网，查找仪表") }
@@ -316,7 +379,7 @@ internal fun NiuNetworkSetupDialog(
         text = {
             Column {
                 if (!sent && !dashboard) {
-                    Text("先开启手机热点或让手机加入目标网络。只向此车辆发送一次，不保存密码。")
+                    Text("停车后开启热点并核对车辆。实验配网只提交一次，不保存密码。旧协议应用层未加密，请使用临时热点密码。")
                     OutlinedTextField(name, { name = it }, label = { Text("网络名称") }, singleLine = true)
                     OutlinedTextField(password, { password = it }, label = { Text("WPA2 密码") },
                         singleLine = true, visualTransformation = PasswordVisualTransformation())
@@ -337,7 +400,7 @@ internal fun NiuNetworkSetupDialog(
                 password = ""
                 scope.launch {
                     try {
-                        withTimeout(25_000L) setup@{
+                        withTimeout(27_000L) setup@{
                             status = "等待车辆确认…"
                             val request = attempt.request(service.setupSession(attempt), profile)
                             if (request == null) {
@@ -350,13 +413,15 @@ internal fun NiuNetworkSetupDialog(
                                 else attempt.setup.submitNetwork(request, attempt.generation, 5_000L)
                             }
                             if (!attempt.accept(service.setupSession(attempt), reply)) {
-                                status = "车辆未接受配网或会话已变化。"
+                                status = "未获配网确认。请核对蓝牙连接、仪表状态与协议，勿反复提交。"
                             } else if (reply is NiuNetworkReply.DashboardReady) {
                                 status = ""
                                 ap = reply.profile
                             } else {
                                 status = "车辆已确认，等待连接网络和 TCP 服务…"
                                 val route = attempt.setup.networkWaitRoute
+                                // Allow the dashboard to process the acknowledged write before the read budget starts.
+                                delay(1_000L)
                                 withTimeout(route.budgetMs) waitStatus@{
                                     var first = true
                                     while (attempt.live(service.setupSession(attempt))) {
@@ -379,6 +444,12 @@ internal fun NiuNetworkSetupDialog(
                                                 "仪表已入网，等待 TCP 服务就绪…"
                                             info?.tcpReady == true -> "正在核对仪表 IP 和本机网络…"
                                             else -> "车辆已确认，等待仪表加入网络…"
+                                        }
+                                        if (route == NiuNetworkWaitRoute.HOTSPOT &&
+                                            (phase == NiuProjectionSessionState.WAITING_TCP ||
+                                                info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady)) {
+                                            status = "仪表已入网，TCP 服务尚未就绪。请稍后查找仪表 IP。"
+                                            return@waitStatus
                                         }
                                         if (service.applyNiuSetupStatus(attempt, info)) {
                                             status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"

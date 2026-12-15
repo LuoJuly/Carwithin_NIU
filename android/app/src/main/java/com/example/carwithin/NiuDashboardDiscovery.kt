@@ -30,14 +30,18 @@ internal class NiuProjectionHint {
     private var received = 0L
     private var ip: NiuIpv4? = null
     private var serverReady = false
+    private var state = NiuVehicleHotspotState.UNKNOWN
 
     fun observe(bytes: ByteArray, now: Long) {
         val field = niuStatusField(bytes) ?: return
-        val snapshot = (niuDecodeProjectionStatus(field) as? NiuProjectionStatusDecode.Decoded)?.snapshot
+        state = NiuVehicleHotspotState.UNKNOWN
+        val snapshot = (niuDecodeProjectionStatus(field) { state = it } as? NiuProjectionStatusDecode.Decoded)?.snapshot
         ip = snapshot?.takeIf { it.hotspotState == NiuVehicleHotspotState.CONNECTED }?.serverAddress
         serverReady = snapshot?.reportsTcpReady == true
         received = now
     }
+
+    fun progress(now: Long) = if (now - received in 0L..15_000L) state else NiuVehicleHotspotState.UNKNOWN
 
     fun ready(now: Long): Boolean = serverReady && current(now) != null
 
@@ -73,6 +77,9 @@ internal object NiuAuthorizedAddressFeed {
         val now = SystemClock.elapsedRealtime()
         return activeOwner() === session && hint.current(now) == ip && hint.ready(now)
     }
+
+    @Synchronized fun progress() = if (activeOwner() != null) hint.progress(SystemClock.elapsedRealtime())
+        else NiuVehicleHotspotState.UNKNOWN
 
     @Synchronized fun current(): Pair<NiuKqiAuthorizedSdkSession, NiuIpv4>? {
         val active = owner?.takeIf { it.isAuthorized() } ?: return null

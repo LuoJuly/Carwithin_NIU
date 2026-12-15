@@ -89,6 +89,11 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX 2026 风速Pro", "800×336", direct).preset == nil)
         precondition(suggest("NX Pro 2025", "800×480", direct).preset == nil)
         precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025)
+        precondition(suggest("FX 顶配版 活力橙", "800×480", wifi).preset == .fxPro2025)
+        precondition(suggest("FX Pro 2025", "800×480", wifi).preset == .fxPro2025)
+        precondition(suggest("FX Pro 2026", "800×480", wifi).preset == nil)
+        precondition(suggest("FX 顶配版", "800×336", wifi).preset == nil)
+        precondition(suggest("FX 顶配版", "800×480", direct).preset == nil)
         precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260)
         precondition(suggest("NXT Hyper 2027", nil, wifi).preset == nil)
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
@@ -242,7 +247,7 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
@@ -336,11 +341,18 @@ struct NiuDisplaySmoke {
         precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
     }
 
-    /// 五个车型预设；与四个官方尺寸分开。
+    /// 六个车型预设；与四个官方尺寸分开。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 5)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 6)
+        let fx = NiuPreset.fxPro2025
+        precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
+        precondition(fx.modelTransportDefaults?.periodicHeartbeat == true &&
+                     fx.modelTransportDefaults?.heartbeatIntervalSeconds == 3 &&
+                     fx.modelTransportDefaults?.heartbeatTimeoutSeconds == 15)
+        precondition(fx.resolution == .w800 && fx.modelTransportDefaults?.frameRate == 10)
+        precondition(fx.modelTransportDefaults?.bitrateMbps == 1 && fx.modelTransportDefaults?.responseLogging == true)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
         let nx25 = NiuPreset.nxPro2025
         precondition(nx25.resolution == .w800 && !nx25.isAndroidOfficial)
@@ -1108,6 +1120,12 @@ struct NiuDisplaySmoke {
                                           tcp: 9,
                                           hotspot: 3,
                                           ignored: [4])
+        var idleCount = 0
+        var disconnected = Data([78,87,0,2,0,3,0]) + Data(repeating: 0, count: 33)
+        _ = NiuProjectionStatusDecoder.decode(disconnected, onIdle: { idleCount += 1 }, onProgress: { _ in })
+        disconnected[7] = 3
+        _ = NiuProjectionStatusDecoder.decode(disconnected, onIdle: { idleCount += 1 }, onProgress: { _ in })
+        precondition(idleCount == 1, "idle preflight without IP requires a valid table")
         guard case .success(let snapshot) = NiuProjectionStatusDecoder.decode(valid) else {
             preconditionFailure("valid projection status must decode")
         }
@@ -1197,6 +1215,30 @@ struct NiuDisplaySmoke {
         precondition(NiuNetworkWaitRoute.tcp.budget == 15)
         precondition(NiuNetworkWaitRoute.tcp.delay(first: true) == 2)
         precondition(NiuNetworkWaitRoute.tcp.delay(first: false) == 0.5)
+        let named = Data(#"{"db_wifi_projection_info":{"tcpServreIP":"192.168.1.50","tcpServerStatus":2,"hotspotConnectionStatus":3}}"#.utf8)
+        source.emit(named)
+        precondition(coordinator.state == .usable(server: "192.168.1.50"))
+        source.emit(Data(#"{"db_wifi_projection_info":{"tcpServerStatus":2,"hotspotConnectionStatus":3}}"#.utf8))
+        precondition(coordinator.state == .waitingForTCP && coordinator.currentWiFiProjectionInfo() == nil)
+        source.emit(Data(#"{"db_wifi_projection_info":{"tcpServreIP":"192.168.1.50","tcpServerIP":"192.168.1.51","tcpServerStatus":2,"hotspotConnectionStatus":3}}"#.utf8))
+        precondition(!coordinator.projectionInfoReady)
+        for network in [false, true] {
+            let link = FakeHotspotBusiness(network: network, status: named)
+            let adapter = NiuHotspotAdapter(link)
+            let session = NiuProjectionSessionCoordinator()
+            session.activate(provider: adapter, mode: .phoneHotspot, localAddresses: ["192.168.1.20"])
+            precondition(adapter.supportsSetup(.joinedNetwork) == network)
+            let request = NiuNetworkRequest.joinPhoneHotspot(NiuNetworkProfile(ssid: "lab", password: "test-only"))
+            var accepted = false
+            adapter.submitNetwork(request, generation: 7) { if case .accepted = $0 { accepted = true } }
+            precondition(accepted && !session.projectionInfoReady)
+            adapter.refreshNetworkStatus(generation: 7)
+            precondition(session.projectionInfoReady && adapter.networkStatusRevision == 1)
+            precondition(link.events == (network ? ["vehicle", "hotspot"] : ["phone1", "tcp1"]))
+            link.generation = 8
+            adapter.refreshNetworkStatus(generation: 7)
+            precondition(link.events.count == 2 && !session.projectionInfoReady)
+        }
         source.emit(projectionStatusField(address: nil, tcp: 2, hotspot: 3))
         precondition(coordinator.state == .waitingForTCP && !coordinator.projectionInfoReady)
         source.emit(projectionStatusField(address: nil, tcp: 2, hotspot: 2))
@@ -1416,6 +1458,38 @@ struct NiuDisplaySmoke {
         installed.uninstall()
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil)
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil)
+    }
+
+    private final class FakeHotspotBusiness: NiuHotspotBusiness {
+        var generation: UInt32 = 7
+        let vehicleName = "fixture"
+        let supportsVehicleNetwork: Bool?
+        let authorized = true
+        let navigationIdle = true
+        var events: [String] = []
+        let status: Data
+        init(network: Bool, status: Data) {
+            self.supportsVehicleNetwork = network
+            self.status = status
+        }
+        func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
+                            completion: @escaping (Bool) -> Void) {
+            events.append("phone\(type)")
+            completion(true)
+        }
+        func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
+                                 completion: @escaping (Bool) -> Void) {
+            events.append("vehicle")
+            completion(true)
+        }
+        func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) {
+            events.append("hotspot")
+            completion(status)
+        }
+        func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void) {
+            events.append("tcp\(type)")
+            completion(status)
+        }
     }
 
     private final class FakeProjectionSource: NiuProjectionEventSource {

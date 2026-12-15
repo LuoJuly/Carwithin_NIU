@@ -10,6 +10,26 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun fxTopUsesHotspotWithoutDirectOrBluetooth() {
+        val advice = suggest("FX 顶配版 活力橙", "800×480")
+        assertEquals(InstrumentModel.NIU_FX_PRO_2025, advice.model)
+        assertEquals(advice, suggest("小牛 FX Pro 2025", "800×480"))
+        val settings = NiuSettings.defaultFor(requireNotNull(advice.model))
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
+        assertTrue(settings.heartbeatEnabled)
+        assertEquals(3, settings.heartbeatIntervalSeconds)
+        assertEquals(15, settings.heartbeatTimeoutSeconds)
+        assertEquals(10, settings.fps)
+        assertEquals(1, settings.fixedMbps)
+        val options = settings.toStreamOptions()
+        assertTrue(options.strictNavigation() && options.separateParameterSets() && options.sendParameterSetsOnChange())
+        assertTrue(options.replyLogging())
+        assertFalse(NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025).toStreamOptions().sendParameterSetsOnChange())
+        assertNull(suggest("FX Pro 2026", "800×480").model)
+        assertNull(suggest("FX 顶配版", "800×336").model)
+        assertNull(suggest("FX 顶配版", "800×480", direct).model)
+    }
+
     @Test fun windProUsesDirectWithoutGeneralNavigationFlag() {
         val advice = suggest("NX 2026 风速Pro 冰川白", "800×480", direct)
         assertEquals(InstrumentModel.NIU_OS_FIVE, advice.model)

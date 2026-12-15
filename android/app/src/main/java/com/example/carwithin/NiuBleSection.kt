@@ -86,9 +86,52 @@ internal object NiuBlePresets {
     }
 }
 
+/** The settings sheet can disappear before TCP connects. Retain only the authenticated
+ * network link, never a Compose callback, a password, or a disconnected controller. */
+internal class NiuWifiBleOwner(private val projecting: () -> Boolean) {
+    private val main = Handler(Looper.getMainLooper())
+    private var until = 0L
+    private var held: Link? = null
+    class Link(val controller: NiuBleController, val host: NiuLiveAuthorizationHost,
+               val handoff: NiuKqiImageHandoff, val factory: NiuKqiAuthorizedSdkFactory) {
+        fun release() {
+            host.onStateChanged = null
+            handoff.stop()
+            host.dispose()
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+            controller.release()
+        }
+    }
+    private val check = object : Runnable {
+        override fun run() {
+            val link = held ?: return
+            link.host.onObservedConnection(link.controller.liveConnectionContext())
+            link.host.tick(500)
+            if (!link.host.state.authorized || link.host.state.projection != NiuLiveCapabilityState.BOUND ||
+                (!projecting() && SystemClock.elapsedRealtime() >= until)) stop()
+            else main.postDelayed(this, 500)
+        }
+    }
+    fun take(): Link? {
+        main.removeCallbacks(check)
+        val link = held
+        held = null
+        return link
+    }
+    fun retain(link: Link) {
+        stop()
+        held = link
+        until = SystemClock.elapsedRealtime() + 120_000L
+        main.postDelayed(check, 500)
+    }
+    fun stop() { take()?.release() }
+}
+
 @Composable
 internal fun NiuBleSection(
     diagnostics: NiuBleDiagnosticLog,
+    wifiOwner: NiuWifiBleOwner? = null,
+    homeStream: androidx.compose.runtime.MutableState<Boolean>? = null,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     photoOptions: NiuPhotoOptions? = null,
@@ -100,16 +143,18 @@ internal fun NiuBleSection(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val controller = remember(diagnostics) { NiuBleController(context.applicationContext, diagnostics) }
+    val retained = remember(wifiOwner) { wifiOwner?.take() }
+    val controller = remember(diagnostics) { retained?.controller ?: NiuBleController(context.applicationContext, diagnostics) }
     val state by controller.state.collectAsState()
     val liveMain = remember { Handler(Looper.getMainLooper()) }
     val liveHost = remember {
-        NiuLiveAuthorizationHost(dispatch = { block -> liveMain.post(block) })
+        retained?.host ?: NiuLiveAuthorizationHost(dispatch = { block -> liveMain.post(block) })
     }
-    val imageHandoff = remember(controller) { NiuKqiImageHandoff(controller) }
+    val imageHandoff = remember(controller) { retained?.handoff ?: NiuKqiImageHandoff(controller) }
     val kqiFactory = remember(controller, imageHandoff) {
-        NiuKqiAuthorizedSdkFactory(
+        retained?.factory ?: NiuKqiAuthorizedSdkFactory(
             host = object : NiuKqiAuthHost {
+                override val networkController = if (wifiOwner != null) controller else null
                 override fun authenticate(
                     credentials: NiuKqiCredentials,
                     generation: Long,
@@ -119,11 +164,6 @@ internal fun NiuBleSection(
             capabilityProvider = imageHandoff,
             windEnabled = photoOptions != null,
         )
-    }
-    DisposableEffect(kqiFactory) {
-        // A foreign factory, if one was installed first, keeps ownership.
-        NiuAuthorizedSdkRegistry.install(kqiFactory)
-        onDispose { NiuAuthorizedSdkRegistry.uninstall(kqiFactory) }
     }
     val globalLog by rememberUpdatedState(onLog)
     val logLive: (String) -> Unit = { message ->
@@ -149,6 +189,7 @@ internal fun NiuBleSection(
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     val settings = photoOptions?.applyTo(baseSettings) ?: baseSettings
     val capture = remember { mutableStateOf<NiuScreenCaptureService.Capture?>(null) }
+    val carLifeStream = homeStream ?: remember { mutableStateOf(false) }
     val wantsFrames = streamOpen || (open && photoOptions != null && !singleTest)
     DisposableEffect(wantsFrames) {
         if (wantsFrames) requestFrames(true)
@@ -217,8 +258,9 @@ internal fun NiuBleSection(
         }
     }
 
-    LaunchedEffect(capture.value) {
-        if (capture.value == null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+    LaunchedEffect(capture.value, carLifeStream.value) {
+        if (!carLifeStream.value && capture.value == null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            diagnostics.record("停止蓝牙 · 后台无活动投屏")
             liveHost.stop()
             imageHandoff.stop()
             controller.onBackground()
@@ -226,7 +268,10 @@ internal fun NiuBleSection(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && capture.value?.active != true) {
+            if (event == Lifecycle.Event.ON_STOP && carLifeStream.value) {
+                diagnostics.record("进入后台 · 保留已授权的 CarLife 蓝牙连续发送")
+            } else if (event == Lifecycle.Event.ON_STOP && capture.value?.active != true) {
+                diagnostics.record("停止蓝牙 · 页面进入后台")
                 pendingPermission = null
                 liveHost.stop()
                 imageHandoff.stop()
@@ -236,12 +281,13 @@ internal fun NiuBleSection(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            controller.release()
         }
     }
 
     val latestOnLog by rememberUpdatedState(logLive)
-    DisposableEffect(liveHost, controller, imageHandoff) {
+    DisposableEffect(liveHost, controller, imageHandoff, kqiFactory) {
+        // A retained link keeps its own factory until release.
+        NiuAuthorizedSdkRegistry.install(kqiFactory)
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
             liveAuthState = next
@@ -266,9 +312,13 @@ internal fun NiuBleSection(
         }
         onDispose {
             liveHost.onStateChanged = null
-            imageHandoff.stop()
-            liveHost.dispose()
-            controller.clearLiveAuthorizationBinding()
+            val link = NiuWifiBleOwner.Link(controller, liveHost, imageHandoff, kqiFactory)
+            if (wifiOwner != null && liveHost.state.authorized && liveHost.state.projection == NiuLiveCapabilityState.BOUND) {
+                wifiOwner.retain(link)
+            } else {
+                if (liveHost.state.active) diagnostics.record("停止蓝牙 · 连接页面销毁")
+                link.release()
+            }
         }
     }
 
@@ -362,6 +412,7 @@ internal fun NiuBleSection(
         val close = {
             pendingPermission = null
             target = null
+            diagnostics.record("停止蓝牙 · 用户关闭连接页")
             liveHost.stop()
             controller.onScreenExit()
             open = false
@@ -393,7 +444,7 @@ internal fun NiuBleSection(
                 Text("连接设置")
             }
             NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
-                pictureReady = pictureReady, onConfirmed = { confirmed = it }, preview = {
+                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it }, preview = {
                     val jpeg = confirmed
                     val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
                     if (bitmap != null && jpeg != null) {
@@ -458,7 +509,7 @@ internal fun NiuBleSection(
                                 }
                             }
                     } else {
-                        TextButton(onClick = { liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
+                        TextButton(onClick = { diagnostics.record("停止蓝牙 · 用户断开"); liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
                         if (state.connected) {
                             Text(state.connectedName ?: "蓝牙仪表")
                             if (state.gattRoles == null) {
@@ -505,13 +556,19 @@ internal fun NiuBleSection(
         }
     }
     if (open && homeDismiss == null) {
-        AlertDialog(
-            onDismissRequest = {
-                open = false
-                pendingPermission = null
+        val keepNetwork = wifiOwner != null && liveAuthState.authorized &&
+            liveAuthState.projection == NiuLiveCapabilityState.BOUND
+        val closeDialog = {
+            open = false
+            pendingPermission = null
+            if (!keepNetwork) {
                 liveHost.stop()
                 controller.onScreenExit()
-            },
+            }
+            Unit
+        }
+        AlertDialog(
+            onDismissRequest = closeDialog,
             title = { Text("蓝牙连接与调试") },
         text = {
             Column(
@@ -997,7 +1054,7 @@ internal fun NiuBleSection(
 
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "关闭弹窗或离开页面会断开。仅主动共享屏幕时允许后台传图，可在系统通知中停止。",
+                    "配网授权成功后可保留连接返回。诊断页退出会停止测试。主动共享屏幕时可在系统通知中停止。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1005,14 +1062,9 @@ internal fun NiuBleSection(
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    open = false
-                    pendingPermission = null
-                    liveHost.stop()
-                    controller.onScreenExit()
-                },
+                onClick = closeDialog,
             ) {
-                Text(if (liveAuthState.active) "关闭并停止会话" else "关闭")
+                Text(if (keepNetwork) "保留连接并返回配网" else if (liveAuthState.active) "关闭并停止会话" else "关闭")
             }
         },
         )

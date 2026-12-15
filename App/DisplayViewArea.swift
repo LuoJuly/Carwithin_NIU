@@ -190,24 +190,26 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case nxtHyper260 = "ios.800x260"
     /// 试配车型：尺寸只是建议值，可在自定义尺寸里改，未实车验证。
     case nxPro2025 = "ios.nx-pro-2025"
+    case fxPro2025 = "ios.fx-pro-2025"
     case nxtMaster2025 = "ios.nxt-master-2025"
     case u3All2026 = "ios.u3-2026"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxPro2025, .nxtMaster2025, .u3All2026]
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
     /// 试配车型允许修改尺寸，共用严格启动确认，按车型决定是否发送心跳。
-    var isExperimentalModel: Bool { self == .nxPro2025 || self == .nxtMaster2025 || self == .u3All2026 }
+    var isExperimentalModel: Bool { self == .nxPro2025 || self == .fxPro2025 || self == .nxtMaster2025 || self == .u3All2026 }
 
     /// 车型预设页显示的机型名；纯尺寸档返回 nil。
     var modelName: String? {
         switch self {
         case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
+        case .fxPro2025: return CWL("小牛 FX Pro 2025 顶配版")
         case .nxPro2025: return CWL("小牛 NX Pro 2025 5 寸")
         case .nxtMaster2025: return CWL("小牛 NXT Ultra 2025 5 寸")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸")
@@ -219,7 +221,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260: return .w260
         case .nxtHyper336, .nxtMaster2025: return .w336
-        case .niuOS800x480, .nxPro2025: return .w800
+        case .niuOS800x480, .nxPro2025, .fxPro2025: return .w800
         case .niuOS480x192, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
@@ -233,6 +235,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
+        case .fxPro2025: return CWL("800×480 · 小牛 FX Pro 2025 顶配版（试配）")
         case .nxPro2025: return CWL("800×480 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（试配）")
@@ -247,6 +250,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 默认 60 FPS / 6 Mbps · 车型预设使用时间戳＋倒计数＋CRC16 · 未实车出图")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
+        case .fxPro2025: return CWL("手机热点 · 800×480 · 10 FPS / 源 30 / 1 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 3.1 · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
@@ -366,7 +370,7 @@ extension NiuPreset {
         switch self {
         case .nxtHyper260, .nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600:
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
-        case .nxPro2025, .nxtMaster2025, .u3All2026, .custom:
+        case .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026, .custom:
             return nil
         }
     }
@@ -391,6 +395,13 @@ extension NiuPreset {
     /// NXT Ultra和 U3 按 U3 参考：15 FPS、源 30、固定 1 Mbps、1 秒 GOP、时间戳＋倒计数、
     /// 严格导航启动确认、心跳 3 秒、超时 10 秒、回包日志关闭。用户可逐项覆盖。
     var modelTransportDefaults: NiuModelTransportDefaults? {
+        if self == .fxPro2025 {
+            return NiuModelTransportDefaults(frameRate: 10, sourceFrameRate: 30, bitrateMbps: 1,
+                                             keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                             strictStart: true, periodicHeartbeat: true,
+                                             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15,
+                                             responseLogging: true)
+        }
         if self == .nxPro2025 {
             return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
                                              keyframeIntervalSeconds: 1, format: .timestampCountdown,
@@ -1125,6 +1136,10 @@ struct NiuProjectionRecommendation: Equatable {
         if let panel, panel != candidate.resolution?.title {
             return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
         }
+        if candidate == .fxPro2025 {
+            return Self(title: CWL("手机热点（试配）"),
+                        guidance: CWL("用小牛电动让仪表加入手机热点，保持应用在后台。请勿同时启动两路投屏。"), preset: candidate)
+        }
         let hint = direct ? CWL("iPhone 需在系统设置中手动加入仪表已开放的直连网络。") : CWL("请先让手机加入仪表热点。")
         return Self(title: title, guidance: hint, preset: candidate)
     }
@@ -1138,6 +1153,7 @@ struct NiuProjectionRecommendation: Equatable {
             .replacingOccurrences(of: "^小牛", with: "", options: .regularExpression)
         let models: [(String, NiuPreset)] = [
             ("NX(2026款?风速PRO|风速PRO2026款?)", .niuOS800x480),
+            ("FX(2025款?)?(顶配版|PRO)(2025款?)?", .fxPro2025),
             ("NX(2025款?PRO|PRO2025款?)", .nxPro2025),
             ("NXT(2024款?)?HYPER(2024款?)?", .nxtHyper260),
             ("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?", .nxtMaster2025),
@@ -1958,6 +1974,7 @@ enum NiuProjectionStatusDecoder {
         if raw.hasPrefix("{") {
             guard let envelope = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
                   let field = envelope["db_wifi_projection_info"] else { return nil }
+            if let fields = field as? [String: Any] { return namedStatus(fields) }
             guard let hex = field as? String else { return Data() }
             value = hex
         } else {
@@ -1976,13 +1993,34 @@ enum NiuProjectionStatusDecoder {
         return result
     }
 
+    // Normalize one SDK event only. Missing fields must never reuse a previous IP.
+    private static func namedStatus(_ fields: [String: Any]) -> Data {
+        var bytes: [UInt8] = [0x4e, 0x57, 0]
+        let names = ["tcpServreIP", "tcpServerIP"].filter { fields[$0] != nil }
+        guard names.count <= 1 else { return Data() }
+        if let name = names.first {
+            guard let text = fields[name] as? String, let octets = NiuIPv4.octets(text),
+                  octets.map(String.init).joined(separator: ".") == text else { return Data() }
+            bytes.append(1)
+            bytes.append(contentsOf: octets.map { UInt8($0) })
+        }
+        for (name, tag) in [("tcpServerStatus", UInt8(2)), ("hotspotConnectionStatus", UInt8(3))] {
+            guard let value = fields[name] else { continue }
+            guard let number = value as? NSNumber, String(cString: number.objCType) != "c",
+                  let raw = UInt8(number.stringValue) else { return Data() }
+            bytes.append(contentsOf: [tag, raw])
+        }
+        guard bytes.count > 3 else { return Data() }
+        return Data(bytes + Array(repeating: 0, count: fieldLength - bytes.count))
+    }
+
     static func decode(_ data: Data) -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         decode(data, onProgress: { _ in })
     }
 
     /// Progress is emitted only after the entire field has passed structural
     /// checks. An incomplete report can revoke an address, never supply one.
-    static func decode(_ data: Data, onProgress: (NiuHotspotState) -> Void)
+    static func decode(_ data: Data, onIdle: () -> Void = {}, onProgress: (NiuHotspotState) -> Void)
         -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
         guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
@@ -2025,6 +2063,7 @@ enum NiuProjectionStatusDecoder {
             index = start + length
         }
 
+        if tcpStatus == 0 && (hotspotStatus == 0 || hotspotStatus == 2) { onIdle() }
         if let hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
         guard let address, let tcpStatus, let hotspotStatus else {
             return .failure(.missingRequiredField)
@@ -2059,6 +2098,113 @@ protocol NiuProjectionEventSource: AnyObject {
     func isTcpReady(rawStatus: UInt8) -> Bool
     /// Subscribe or unsubscribe; the provider delivers only its own authorized field.
     func setProjectionStatusHandler(_ handler: ((Data) -> Void)?)
+}
+
+/// Typed, authorized SDK calls only. The owner checks the generation and navigation
+/// slot at the write and delivers matching vehicle replies on the main queue.
+protocol NiuHotspotBusiness: AnyObject {
+    var generation: UInt32 { get }
+    var vehicleName: String { get }
+    var supportsVehicleNetwork: Bool? { get }
+    var authorized: Bool { get }
+    var navigationIdle: Bool { get }
+    func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
+                        completion: @escaping (Bool) -> Void)
+    func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
+                             completion: @escaping (Bool) -> Void)
+    func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void)
+    func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void)
+}
+
+final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSetup {
+    let link: NiuHotspotBusiness
+    let projectionSessionGeneration: UInt32
+    let setupVehicleName: String
+    private let network: Bool?
+    private var handler: ((Data) -> Void)?
+    private var activeRequest: UUID?
+    private var expiresAt: TimeInterval = 0
+    private func reserve(timeout: TimeInterval) -> UUID? {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard activeRequest == nil || now >= expiresAt else { return nil }
+        let token = UUID()
+        activeRequest = token
+        expiresAt = now + timeout
+        return token
+    }
+    private func finish(_ token: UUID) -> Bool {
+        guard activeRequest == token else { return false }
+        activeRequest = nil
+        return ProcessInfo.processInfo.systemUptime < expiresAt
+    }
+    private(set) var networkStatusRevision: UInt64 = 0
+
+    init(_ link: NiuHotspotBusiness) {
+        self.link = link
+        projectionSessionGeneration = link.generation
+        setupVehicleName = link.vehicleName
+        network = link.supportsVehicleNetwork
+    }
+
+    var projectionSessionIsActive: Bool {
+        link.authorized && projectionSessionGeneration > 0 && link.generation == projectionSessionGeneration &&
+            !setupVehicleName.isEmpty && setupVehicleName == link.vehicleName &&
+            network != nil && network == link.supportsVehicleNetwork
+    }
+
+    var networkWaitRoute: NiuNetworkWaitRoute { network == false ? .tcp : .hotspot }
+    func isNavigationIdle() -> Bool { link.navigationIdle }
+    func isTcpReady(rawStatus: UInt8) -> Bool { rawStatus == 2 }
+    func setProjectionStatusHandler(_ handler: ((Data) -> Void)?) {
+        activeRequest = nil
+        self.handler = handler
+    }
+
+    func supportsSetup(_ mode: NiuWifiLinkMode) -> Bool {
+        projectionSessionIsActive && link.navigationIdle &&
+            (mode == .phoneHotspot || (mode == .joinedNetwork && network == true))
+    }
+
+    func submitNetwork(_ request: NiuNetworkRequest, generation: UInt32,
+                       completion: @escaping (NiuNetworkReply) -> Void) {
+        let mode: NiuWifiLinkMode
+        let profile: NiuNetworkProfile
+        switch request {
+        case .joinPhoneHotspot(let ap): mode = .phoneHotspot; profile = ap
+        case .joinConfiguredNetwork(let ap): mode = .joinedNetwork; profile = ap
+        case .prepareDashboard: completion(.rejected); return
+        }
+        guard profile.valid, generation == projectionSessionGeneration, supportsSetup(mode),
+              handler != nil, let token = reserve(timeout: 5) else { completion(.rejected); return }
+        let reply: (Bool) -> Void = { [weak self] accepted in
+            guard let self, self.finish(token) else { return }
+            completion(accepted && self.supportsSetup(mode) ? .accepted : .rejected)
+        }
+        if network == true {
+            link.startVehicleNetwork(profile, generation: generation, completion: reply)
+        } else {
+            link.startHotConfig(profile, type: 1, generation: generation, completion: reply)
+        }
+    }
+
+    func refreshNetworkStatus(generation: UInt32) {
+        refreshNetworkStatus(generation: generation) { _ in }
+    }
+
+    func refreshNetworkStatus(generation: UInt32, completion: @escaping (Bool) -> Void) {
+        guard generation == projectionSessionGeneration, projectionSessionIsActive,
+              link.navigationIdle, handler != nil, let token = reserve(timeout: 1.5) else { completion(false); return }
+        let reply: (Data?) -> Void = { [weak self] data in
+            guard let self, self.finish(token), self.projectionSessionIsActive, let data else { completion(false); return }
+            self.handler?(data)
+            self.networkStatusRevision &+= 1
+            completion(true)
+        }
+        switch networkWaitRoute {
+        case .hotspot: link.readHotspotStatus(generation: generation, completion: reply)
+        case .tcp: link.readTCPStatus(type: 1, generation: generation, completion: reply)
+        }
+    }
 }
 
 /// Compact read-only coordinator for one injected projection provider. It binds
@@ -2348,7 +2494,15 @@ enum NiuModelIdentity: String, Equatable, Sendable {
 
     case nxPro2025 = "nx.pro-2025.5"
 
-    var preset: NiuPreset { self == .nxPro2025 ? .nxPro2025 : .niuOS800x480 }
+    case fxPro2025 = "fx.pro-2025"
+
+    var preset: NiuPreset {
+        switch self {
+        case .nxWindPro2026: return .niuOS800x480
+        case .nxPro2025: return .nxPro2025
+        case .fxPro2025: return .fxPro2025
+        }
+    }
     var displayName: String { preset.modelName ?? preset.title }
 
     /// 该车型要求直连 P2P 会话：严格启动、时间戳＋倒计数＋CRC16、关闭主动心跳。
@@ -2402,6 +2556,7 @@ extension NiuPreset {
     /// 只有显式车型选择才带身份；纯尺寸档和自定义尺寸返回 nil。
     var modelIdentity: NiuModelIdentity? {
         if self == .nxPro2025 { return .nxPro2025 }
+        if self == .fxPro2025 { return .fxPro2025 }
         return self == .niuOS800x480 ? .nxWindPro2026 : nil
     }
 }

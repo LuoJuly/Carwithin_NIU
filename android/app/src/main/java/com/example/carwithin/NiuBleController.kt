@@ -92,6 +92,65 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
 
+    private class HotspotExchange(val op: NiuHotspot20, val valid: () -> Boolean) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        @Volatile var cancelled = false
+        var written = false
+        var reply: ByteArray? = null
+        var result: ByteArray? = null
+    }
+    @Volatile private var hotspotPending: HotspotExchange? = null
+
+    fun hotspotIdle(owner: NiuLiveConnectionContext) = hotspotPending == null &&
+        liveConnectionContext()?.sameAs(owner) == true && mutableState.value.liveAuthorization?.generation == owner.generation
+
+    // Only the IO caller waits. GATT ownership and callbacks stay serialized on main.
+    fun exchangeHotspot(owner: NiuLiveConnectionContext, op: NiuHotspot20, timeout: Long, authorized: () -> Boolean): ByteArray? {
+        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0 || owner.protocolVersion != 20) return null
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeout
+        val task = HotspotExchange(op) {
+            authorized() && liveConnectionContext()?.sameAs(owner) == true &&
+                mutableState.value.liveAuthorization?.generation == owner.generation &&
+                android.os.SystemClock.elapsedRealtime() < deadline
+        }
+        main.post {
+            val link = gatt
+            val characteristic = txCharacteristic
+            if (task.cancelled || !task.valid() || !hotspotIdle(owner) || link == null || characteristic == null ||
+                mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
+                kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
+                navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight ||
+                op.frame.size > niuBleAcknowledgedWriteLimit(observedMtu)) {
+                task.done.countDown()
+                return@post
+            }
+            hotspotPending = task
+            if (!writeBusinessFrame(link, characteristic, op.frame.copyOf())) finishHotspot(null)
+            else diagnostics.submitted(if (op.frame.size == 20) "网络状态查询" else "手机热点配置", op.frame.size)
+        }
+        try {
+            return if (task.done.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)) task.result else null
+        } finally {
+            task.cancelled = true
+            main.post {
+                // No transaction number. Retire a timed-out link before another operation.
+                if (hotspotPending === task) closeGattOnMain()
+            }
+        }
+    }
+
+    private fun finishHotspot(result: ByteArray?) {
+        val task = hotspotPending ?: return
+        hotspotPending = null
+        if (!task.cancelled && result != null && task.valid()) task.result = result
+        diagnostics.record(when (task.result?.size) {
+            40 -> "已收到仪表网络状态"
+            1 -> "已收到热点配置回执"
+            else -> "网络业务未确认"
+        })
+        task.done.countDown()
+    }
+
     private var kqiAuth: NiuKqiAuthSession? = null
     private var kqiAuthCallback: ((NiuKqiAuthResult) -> Unit)? = null
     private var kqiWriteInFlight = false
@@ -344,6 +403,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         session: NiuBleAuthorizedNavigationSession,
     ) {
         main.post {
+            if (hotspotPending != null) return@post
             val transport = NiuAuthorizedIntegration.boundImageTransport()
             val availability = NiuAuthorizedIntegration.imageAvailability()
             if (!niuKqiCanAttachAuthorizedSession(
@@ -414,7 +474,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             callback(NiuKqiAuthResult.Failed("写特征未绑定"))
             return@post
         }
-        if (txWriteInFlight || txGate.isBound) {
+        if (hotspotPending != null || txWriteInFlight || txGate.isBound) {
             callback(NiuKqiAuthResult.Failed("导航写入占用中，请稍后重试"))
             return@post
         }
@@ -893,6 +953,14 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
                 main.post {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (characteristic !== txCharacteristic) return@post
+                    hotspotPending?.let { task ->
+                        if (status != BluetoothGatt.GATT_SUCCESS || !task.valid()) finishHotspot(null)
+                        else {
+                            task.written = true
+                            task.reply?.let { finishHotspot(it) }
+                        }
+                        return@post
+                    }
                     if (kqiWriteInFlight) {
                         val kind = if (instructionPending != null) "指令" else "认证"
                         if (status == BluetoothGatt.GATT_SUCCESS) diagnostics.record("TX $kind · 系统写入完成")
@@ -965,6 +1033,13 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
+            hotspotPending?.let { task ->
+                if (task.valid() && task.reply == null) {
+                    task.reply = runCatching { task.op.receive(value) }.getOrElse { byteArrayOf() }
+                    if (task.written) task.reply?.let { finishHotspot(it) }
+                }
+                return@post
+            }
             if (instructionPending != null) {
                 if (NiuInstructionFrame.isAck(value)) {
                     finishInstruction(NiuInstructionResult.Acknowledged)
@@ -990,7 +1065,9 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
                 }
             }
             if (!notifyTracker.state.listening) return@post
-            if (auth == null && value.size >= 2 && value[0] == 0x4e.toByte() && value[1] == 0x57.toByte()) {
+            if (auth == null && value.isNotEmpty() && value.size <= 4096 &&
+                (value[0] == 0x4e.toByte() || value[0] == '4'.code.toByte() ||
+                    value[0] == '{'.code.toByte() || value[0].toInt() in 9..13 || value[0] == 32.toByte())) {
                 liveConnectionContext()?.let { NiuAuthorizedAddressFeed.observe(it, value) }
             }
             val session = navigationSession ?: return@post
@@ -1202,26 +1279,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         if (frame.size > limit) {
             return finishKqiAuth(NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"))
         }
-        val started = try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                link.writeCharacteristic(
-                    characteristic,
-                    frame,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
-                ) == BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                characteristic.value = frame
-                @Suppress("DEPRECATION")
-                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                @Suppress("DEPRECATION")
-                link.writeCharacteristic(characteristic)
-            }
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        }
+        val started = writeBusinessFrame(link, characteristic, frame)
         if (!started) {
             diagnostics.writeFailed("认证写入启动失败")
             return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入启动失败"))
@@ -1319,7 +1377,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             callback(NiuInstructionResult.Failed("写特征未绑定"))
             return@post
         }
-        if (txWriteInFlight || txGate.isBound) {
+        if (hotspotPending != null || txWriteInFlight || txGate.isBound) {
             callback(NiuInstructionResult.Failed("导航写入占用中"))
             return@post
         }
@@ -1337,7 +1395,19 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         if (frame.size > limit) {
             return finishInstruction(NiuInstructionResult.Failed("MTU 不足，无法写入指令"))
         }
-        val started = try {
+        val started = writeBusinessFrame(link, characteristic, frame)
+        if (!started) {
+            diagnostics.writeFailed("指令写入启动失败")
+            return finishInstruction(NiuInstructionResult.Failed("指令写入启动失败"))
+        }
+        diagnostics.submitted("指令", frame.size)
+        kqiWriteInFlight = true
+        main.removeCallbacks(instructionTimeout)
+        main.postDelayed(instructionTimeout, NiuInstructionTimeoutMillis)
+    }
+
+    private fun writeBusinessFrame(link: BluetoothGatt, characteristic: BluetoothGattCharacteristic, frame: ByteArray): Boolean =
+        try {
             if (Build.VERSION.SDK_INT >= 33) {
                 link.writeCharacteristic(
                     characteristic,
@@ -1357,15 +1427,6 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
         } catch (_: RuntimeException) {
             false
         }
-        if (!started) {
-            diagnostics.writeFailed("指令写入启动失败")
-            return finishInstruction(NiuInstructionResult.Failed("指令写入启动失败"))
-        }
-        diagnostics.submitted("指令", frame.size)
-        kqiWriteInFlight = true
-        main.removeCallbacks(instructionTimeout)
-        main.postDelayed(instructionTimeout, NiuInstructionTimeoutMillis)
-    }
 
     private fun finishInstruction(result: NiuInstructionResult) {
         main.removeCallbacks(instructionTimeout)
@@ -1475,6 +1536,7 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
     }
 
     private fun closeGattOnMain() {
+        finishHotspot(null)
         if (gatt != null) diagnostics.record("关闭 GATT 连接")
         resetNotificationOnMain()
         generation.invalidate()

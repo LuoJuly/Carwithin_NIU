@@ -7637,6 +7637,67 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     }
 }
 
+/// Manual phone hotspot, legacy variable-length table only. No credentials in traces.
+final class NiuHotspot20 {
+    private(set) var frame: Data
+    private let key: String?
+    private var received = Data()
+    private var terminal = false
+
+    private init(_ body: [UInt8], key: String?) {
+        self.key = key
+        self.frame = Data(body + [body.reduce(UInt8(0), &+)])
+    }
+
+    static func configure(ssid: String, password: String) -> NiuHotspot20? {
+        guard (1...32).contains(ssid.utf8.count), !ssid.utf8.contains(0),
+              (8...63).contains(password.utf8.count), password.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
+            [tag, 0, 0, UInt8(value.count)] + value
+        }
+        // iOS reports platform zero. Do not infer the optional phone status field.
+        var body = field(9, [1])
+        body += field(10, Array(ssid.utf8))
+        body += field(11, Array(password.utf8))
+        body += field(12, [0])
+        return NiuHotspot20([1, 0x33, 0, 0, 0, 0, UInt8(body.count)] + body, key: nil)
+    }
+
+    static func query(key: String) throws -> NiuHotspot20 {
+        let cipher = try NiuKqiCrypto.aes("100056" + String(repeating: "0", count: 26), key: key, decrypt: false)
+        return NiuHotspot20([1, 0x21, 0] + NiuKqiCrypto.hexToBytes(cipher), key: key)
+    }
+
+    func clearFrame() { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
+
+    /// nil for unrelated or incomplete notifications. Empty Data rejects this transaction.
+    func receive(_ data: Data) -> Data? {
+        guard !terminal, data.count >= 2, data.first == 1 else { return nil }
+        let code = data[data.startIndex + 1]
+        let expected: [UInt8] = key == nil ? [0xb3, 0xf0] : [0xa1, 0x81, 0xe1, 0xc1]
+        guard expected.contains(code) else { return nil }
+        terminal = true
+        guard (20...60).contains(data.count), data.count % 20 == 0 else { return Data() }
+        for i in stride(from: data.startIndex, to: data.endIndex, by: 20) {
+            let part = Array(data[i..<(i+20)])
+            guard part[0] == 1, NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex(part)) else { return Data() }
+            guard let key else {
+                return data.count == 20 && code == 0xb3 && part[2] == 0 && part[3] == 0 ? Data([1]) : Data()
+            }
+            let index = received.count / 16
+            guard index < 3, part[1] == (index == 0 ? 0xa1 : 0x81), Int(part[2]) == 2 - index,
+                  let plain = try? NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(Array(part[3..<19])), key: key, decrypt: true)
+            else { return Data() }
+            received.append(contentsOf: NiuKqiCrypto.hexToBytes(plain))
+        }
+        if received.count == 48 {
+            return received.starts(with: [0x4e, 0x57]) ? Data(received.prefix(40)) : Data()
+        }
+        terminal = false
+        return nil
+    }
+}
+
 enum NiuKqiCrypto {
     private static let crcPoly: UInt16 = 0xA1E8
 

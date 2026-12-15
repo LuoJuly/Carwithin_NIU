@@ -1044,6 +1044,67 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var liveAttachedNavigationSource: AnyObject?
     private var liveNavigationAttachSkipped = false
     private var liveOwnedProjectionSource: NiuWiFiProjectionInfoSource?
+    private var liveHotspot: NiuHotspotAdapter?
+    var retainNetworkOwner: ((NiuBluetoothViewController) -> Void)?
+    var allowNetworkSubmission: (() -> Bool)?
+    var ownsNetworkSession: Bool { liveHotspot?.projectionSessionIsActive == true && liveSessionBindingMatches() }
+    func releaseNetworkSession() { disposeBluetooth() }
+
+    private final class NetworkRequest {
+        let op: NiuHotspot20
+        let owner: NiuPhoneHotspot20
+        let deadline: TimeInterval
+        let completion: (Data?) -> Void
+        var written = false
+        var reply: Data?
+        init(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval, completion: @escaping (Data?) -> Void) {
+            self.op = op
+            self.owner = owner
+            self.deadline = ProcessInfo.processInfo.systemUptime + timeout
+            self.completion = completion
+        }
+    }
+    private var pendingNetwork: NetworkRequest?
+    fileprivate func networkIdle(_ owner: NiuPhoneHotspot20) -> Bool {
+        liveHotspot?.link === owner && liveSessionBindingMatches() &&
+            kqiAuth == nil && instructionPending == nil && navigationProvider == nil &&
+            notificationPhase == .listening && notificationEpoch == connectionEpoch
+    }
+
+    fileprivate func sendNetwork(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
+                                 completion: @escaping (Data?) -> Void) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork == nil, owner.authorized, networkIdle(owner),
+              (op.frame.count == 20 || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
+              let tx = transmitCharacteristic, tx.properties.contains(.write),
+              op.frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+            op.clearFrame()
+            completion(nil)
+            return
+        }
+        let task = NetworkRequest(op, owner: owner, timeout: timeout, completion: completion)
+        pendingNetwork = task
+        peer.writeValue(op.frame, for: tx, type: .withResponse)
+        op.clearFrame()
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak task] in
+            guard let self, let task, self.pendingNetwork === task else { return }
+            // No transaction identifier. Retire this connection before another request.
+            self.central?.cancelPeripheralConnection(peer)
+            self.stopLiveVehicleSession()
+            self.finishNetwork(nil)
+        }
+    }
+
+    private func finishNetwork(_ result: Data?) {
+        guard let task = pendingNetwork else { return }
+        pendingNetwork = nil
+        guard result != nil, liveHotspot?.link === task.owner, task.owner.authorized,
+              liveSessionBindingMatches(), ProcessInfo.processInfo.systemUptime < task.deadline else {
+            task.completion(nil)
+            return
+        }
+        task.completion(result)
+    }
     private var liveValidatedAddress: String?
     private var lastLoggedLiveTraceSequence = 0
 
@@ -1132,6 +1193,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isShowingSettings || (presentationMode == .projectionExperiment && parent != nil) { return }
+        if ownsNetworkSession, let retainNetworkOwner {
+            retainNetworkOwner(self)
+            return
+        }
         disposeBluetooth()
     }
 
@@ -1740,8 +1805,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
             return
         }
-        guard kqiAuth == nil else {
-            completion(.failed("已有进行中的车辆认证"))
+        guard pendingNetwork == nil, kqiAuth == nil else {
+            completion(.failed("蓝牙业务进行中"))
             return
         }
         let session = NiuKqiAuthSession(credentials: credentials)
@@ -1807,7 +1872,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
             return
         }
-        guard instructionPending == nil, kqiAuth == nil else {
+        guard pendingNetwork == nil, instructionPending == nil, kqiAuth == nil else {
             completion(.failed("通道忙，请稍后重试"))
             return
         }
@@ -2244,6 +2309,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             kqiNavigationHandoff.invalidate()
             return nil
         }
+        if !windPhotoEnabled, kqiNavigationControlModuleFactory == nil, navigationProvider == nil,
+           let auth = session.authorizationProvider as? NiuKqiAuthorizationProvider,
+           let network = auth.phoneHotspot(context, host: self) {
+            return NiuLiveVehicleAuthorizedCapabilities(capabilities: [.projectionStatus], projectionStatusSource: network)
+        }
         return kqiNavigationHandoff.resolve(
             context: context,
             independentlySuppliedResolver: nil,
@@ -2274,7 +2344,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private static weak var addressOwner: NiuBluetoothViewController?
     private var addressEpoch = UUID()
-    private var addressObservation: (ip: String, time: TimeInterval, ready: Bool)?
+    private var addressObservation: (ip: String?, time: TimeInterval, ready: Bool, state: NiuHotspotState)?
 
     static var liveDashboardEpoch: UUID? {
         guard let owner = addressOwner, owner.liveSessionController.state.isAuthorized,
@@ -2282,13 +2352,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return owner.addressEpoch
     }
 
+    static var liveDashboardProgress: NiuHotspotState {
+        guard liveDashboardEpoch != nil, let value = addressOwner?.addressObservation,
+              ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return .unknown }
+        return value.state
+    }
+
     /// Passive status only. No raw control writes or inferred TCP-ready flag.
     static func liveDashboardHint() -> (ip: String, epoch: UUID, ready: Bool)? {
         guard let owner = addressOwner,
               owner.liveSessionController.state.isAuthorized, owner.liveSessionBindingMatches(),
-              let value = owner.addressObservation,
+              let value = owner.addressObservation, let ip = value.ip,
               ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return nil }
-        return (value.ip, owner.addressEpoch, value.ready)
+        return (ip, owner.addressEpoch, value.ready)
     }
 
     private func installLiveSessionCapabilities() {
@@ -2321,6 +2397,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
            let projection = liveSessionController.projectionStatusSource
             as? NiuWiFiProjectionInfoSource {
             installLiveProjectionSource(projection)
+        } else if capabilities.contains(.projectionStatus),
+                  let business = liveSessionController.projectionStatusSource as? NiuHotspotBusiness {
+            let adapter = NiuHotspotAdapter(business)
+            let coordinator = NiuProjectionSessionCoordinator()
+            coordinator.activate(provider: adapter, mode: NiuWifiLinkSettings.load().mode,
+                                 localAddresses: ReceiverConfiguration.localIPv4Interfaces().map(\.address))
+            // Registration itself asks whether the navigation slot is idle.
+            liveHotspot = adapter
+            installLiveProjectionSource(coordinator)
+            if liveOwnedProjectionSource !== coordinator {
+                liveHotspot = nil
+                coordinator.deactivate()
+            }
         }
     }
 
@@ -2373,6 +2462,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 pageProjectionSource = nil
             }
         }
+        if liveHotspot != nil { (liveOwnedProjectionSource as? NiuProjectionSessionCoordinator)?.deactivate() }
+        liveHotspot = nil
+        finishNetwork(nil)
         liveOwnedProjectionSource = nil
         clearLiveValidatedAddress()
     }
@@ -2393,11 +2485,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard liveSessionBindingMatches(),
               liveSessionController.capabilities.contains(.projectionStatus),
               let context = liveSessionController.context,
-              let source = liveSessionController.projectionStatusSource
-                as? NiuWiFiProjectionInfoSource,
-              let owned = liveOwnedProjectionSource,
-              source === owned,
-              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === owned,
+              let registered = liveSessionController.projectionStatusSource,
+              let source = liveOwnedProjectionSource,
+              registered === source || (liveHotspot?.link === registered && source is NiuProjectionSessionCoordinator),
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
               source.projectionConnectionGeneration > 0,
               UInt64(source.projectionConnectionGeneration) == context.connectionGeneration,
               source.projectionInfoReady else { return nil }
@@ -2510,6 +2601,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// written to a label: never logged, persisted or exported. Liveness and the
     /// source generation are re-checked before and after the gate validation.
     private func readLiveSessionProjectionAddress() {
+        if let adapter = liveHotspot, let coordinator = liveProjectionSource() as? NiuProjectionSessionCoordinator {
+            let index = liveSessionModeControl.selectedSegmentIndex
+            coordinator.invalidateNetworkSnapshot()
+            coordinator.updateContext(mode: index == 1 ? .joinedNetwork : .phoneHotspot,
+                                      localAddresses: ReceiverConfiguration.localIPv4Interfaces().map(\.address))
+            liveSessionAddressLabel.text = CWL("正在读取仪表网络状态…")
+            adapter.refreshNetworkStatus(generation: coordinator.projectionConnectionGeneration) { [weak self, weak coordinator] fresh in
+                guard let self, let coordinator, self.liveProjectionSource() === coordinator,
+                      self.liveSessionModeControl.selectedSegmentIndex == index else { return }
+                if fresh { self.displayLiveProjectionAddress() }
+                else { self.clearLiveValidatedAddress(message: CWL("未获得当前仪表的有效网络回执。")) }
+            }
+            return
+        }
+        displayLiveProjectionAddress()
+    }
+
+    private func displayLiveProjectionAddress() {
         guard let source = liveProjectionSource(),
               let boundContext = liveSessionController.context else {
             clearLiveValidatedAddress(
@@ -5455,6 +5564,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
+        if let request = pendingNetwork {
+            if request.reply == nil, let value = characteristic.value {
+                request.reply = request.op.receive(value)
+                if request.written, let reply = request.reply { finishNetwork(reply) }
+            }
+            return
+        }
         if instructionPending != nil, let value = characteristic.value {
             appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             if NiuInstructionFrame.isAck(value) {
@@ -5482,10 +5598,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let raw = characteristic.value, kqiAuth == nil, Self.addressOwner === self,
            liveSessionController.state.isAuthorized, liveSessionBindingMatches(),
            let value = NiuProjectionStatusDecoder.field(from: raw) {
-            addressObservation = nil
-            if case .success(let snapshot) = NiuProjectionStatusDecoder.decode(value),
-               snapshot.hotspotState == .connected {
-                addressObservation = (snapshot.serverIPv4, ProcessInfo.processInfo.systemUptime, snapshot.reportsTCPReady)
+            var state: NiuHotspotState = .unknown
+            let now = ProcessInfo.processInfo.systemUptime
+            let decoded = NiuProjectionStatusDecoder.decode(value, onProgress: { state = $0 })
+            if case .success(let snapshot) = decoded, snapshot.hotspotState == .connected {
+                addressObservation = (snapshot.serverIPv4, now, snapshot.reportsTCPReady, state)
+            } else {
+                addressObservation = (nil, now, false, state)
             }
         }
         if let value = characteristic.value, let transport = navigationTransport {
@@ -5497,6 +5616,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         precondition(Thread.isMainThread)
+        if let request = pendingNetwork, characteristic === transmitCharacteristic,
+           connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
+            guard error == nil else { finishNetwork(nil); return }
+            request.written = true
+            if let reply = request.reply { finishNetwork(reply) }
+            return
+        }
         if instructionPending != nil, characteristic === transmitCharacteristic {
             if let error {
                 finishInstruction(.failed(error.localizedDescription))
@@ -6617,6 +6743,48 @@ final class NiuKqiLiveAdapterSession: NiuLiveVehicleAdapterSession,
     }
 }
 
+final class NiuPhoneHotspot20: NiuHotspotBusiness {
+    private weak var host: NiuBluetoothViewController?
+    private let key: () -> String?
+    let generation: UInt32
+    let vehicleName: String
+    let supportsVehicleNetwork: Bool? = false
+    var authorized: Bool { host != nil && key() != nil }
+    var navigationIdle: Bool { host?.networkIdle(self) == true }
+
+    init(host: NiuBluetoothViewController, generation: UInt32, name: String, key: @escaping () -> String?) {
+        self.host = host
+        self.generation = generation
+        self.vehicleName = name
+        self.key = key
+    }
+
+    func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
+                        completion: @escaping (Bool) -> Void) {
+        guard profile.valid, generation == self.generation, type == 1 else { completion(false); return }
+        readTCPStatus(type: type, generation: generation) { [weak self] data in
+            guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else { completion(false); return }
+            var idle = false
+            let prior = NiuProjectionStatusDecoder.decode(data, onIdle: { idle = true }, onProgress: { _ in })
+            if case .success(let status) = prior, status.reportsTCPReady { completion(true); return }
+            guard idle,
+                  let write = NiuHotspot20.configure(ssid: profile.ssid, password: profile.password)
+            else { completion(false); return }
+            host.sendNetwork(write, owner: self, timeout: 3.2) { reply in completion(reply == Data([1])) }
+        }
+    }
+
+    func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void) {
+        guard let host, type == 1, generation == self.generation, let secret = key(),
+              let read = try? NiuHotspot20.query(key: secret) else { completion(nil); return }
+        host.sendNetwork(read, owner: self, timeout: 1.3) { data in completion(data?.count == 40 ? data : nil) }
+    }
+    func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32, completion: @escaping (Bool) -> Void) {
+        completion(false)
+    }
+    func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) { completion(nil) }
+}
+
 final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     let isLiveAuthorizedAdapter = true
     private(set) var authorizedConnectionGeneration: UInt64?
@@ -6626,6 +6794,19 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     var readyToAuthenticateGeneration: UInt64? { generation }
 
     private var photoKey: String?
+    func phoneHotspot(_ binding: NiuLiveVehicleConnectionContext, host: NiuBluetoothViewController) -> NiuPhoneHotspot20? {
+        guard credentials.protocolVersion == 20, binding.protocolVersion == 20, binding.peerIdentifier == peer,
+              credentials.projectionFeatures?["wifi_navigation"] == true,
+              credentials.projectionFeatures?["sup_conf_network"] == false,
+              let token = UInt32(exactly: generation), token > 0, generation == binding.connectionGeneration,
+              authorizedConnectionGeneration == generation, photoKey != nil else { return nil }
+        return NiuPhoneHotspot20(host: host, generation: token,
+            name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac) { [weak self] in
+            guard let self, self.authorizedConnectionGeneration == binding.connectionGeneration,
+                  NiuKqiCredentialVault.shared.current(for: self.peer) == self.credentials else { return nil }
+            return self.photoKey
+        }
+    }
     func photoChannel(_ binding: NiuLiveVehicleConnectionContext, mtu: Int) -> NiuWindPhotoChannel? {
         guard binding.peerIdentifier == peer, binding.protocolVersion == credentials.protocolVersion,
               binding.connectionGeneration == authorizedConnectionGeneration,

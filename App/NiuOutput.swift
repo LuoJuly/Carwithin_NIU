@@ -318,7 +318,7 @@ final class NiuOutput: @unchecked Sendable {
                             report("小牛投屏连接失败：\(message)")
                         }
                     }
-                    discardSocket()
+                    finishNavigation()
                     if framesSent > previousFrames && ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
                     if active {
                         guard retry < 5 else {
@@ -417,21 +417,14 @@ final class NiuOutput: @unchecked Sendable {
             lock.withLock { closedGeneration == generation }
         }
 
-        private func discardSocket() {
-            let current: TailingSocket? = lock.withLock {
-                let value = socket
-                socket = nil
-                return value
-            }
-            current?.close()
-        }
-
-        private func takeSocket() -> TailingSocket? {
+        private func takeSocket() -> (socket: TailingSocket, canSend: Bool)? {
             lock.withLock {
+                guard let current = socket else { return nil }
                 startGate.cancel()
-                let value = socket
                 socket = nil
-                return value
+                let canSend = closedGeneration != socketGeneration
+                socketGeneration &+= 1
+                return (current, canSend)
             }
         }
 
@@ -458,9 +451,8 @@ final class NiuOutput: @unchecked Sendable {
                         handleResponse(frame, generation: generation)
                     }
                 } catch {
-                    // 主动停止时 close 会唤醒读取，这里无需再报错。
+                    markClosed(generation)
                 }
-                markClosed(generation)
             }
         }
 
@@ -534,10 +526,23 @@ final class NiuOutput: @unchecked Sendable {
             return allowed
         }
 
-        private func finishNavigation() {
+        private func finishNavigation(asynchronously: Bool = false) {
             guard let current = takeSocket() else { return }
-            try? current.write(NiuProtocol.end, timeout: 0.5)
-            current.close()
+            let finish: @Sendable () -> Void = { [self] in
+                defer { current.socket.close() }
+                guard current.canSend else {
+                    onLog("小牛投屏：连接已断开，未发送结束通知，仪表恢复状态未知")
+                    return
+                }
+                do {
+                    try current.socket.write(NiuProtocol.end, timeout: 0.5)
+                    onLog("小牛投屏：结束通知已写出，未确认仪表画面")
+                } catch {
+                    onLog("小牛投屏：结束通知写入失败，仪表恢复状态未知")
+                }
+            }
+            if asynchronously { DispatchQueue.global(qos: .userInitiated).async(execute: finish) }
+            else { finish() }
         }
 
         private func prepareFirstPicture() -> H264EncodedFrame? {
@@ -571,6 +576,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func pump(_ socket: TailingSocket, generation: Int, first: H264EncodedFrame) throws {
+            var lastConfiguration: Data?
             var pending: H264EncodedFrame? = first
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
@@ -627,9 +633,15 @@ final class NiuOutput: @unchecked Sendable {
                     }
                 }
                 if let frame {
-                    let separate = settings.model == .nxPro2025 && settings.format == .timestampCountdown
-                    let units = NiuSPSLevelEditor.prepare(frame.data, level: settings.spsLevel.levelIDC,
+                    let separate = (settings.model == .nxPro2025 || settings.model == .fxPro2025)
+                        && settings.format == .timestampCountdown
+                    var units = NiuSPSLevelEditor.prepare(frame.data, level: settings.spsLevel.levelIDC,
                                                            separateParameterSets: separate)
+                    // FX experiment: send each distinct decoder configuration once per TCP session.
+                    if settings.model == .fxPro2025, units.count == 2 {
+                        if lastConfiguration == units[0] { units.removeFirst() }
+                        else { lastConfiguration = units[0] }
+                    }
                     let packets: [Data]
                     switch settings.format {
                     case .timestampOffset:
@@ -665,6 +677,9 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         if pending != nil {
                             pending = nil
+                            if settings.responseLogging {
+                                onLog("小牛首帧 · 分片 \(packets.count) · 独立参数组 \(units.count == 2 ? units[0].count : 0) B")
+                            }
                             onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节，等待仪表显示")
                         }
                         framesSent += 1
@@ -1070,12 +1085,7 @@ final class NiuOutput: @unchecked Sendable {
                 waitingForIDR = true
                 lock.withLock { decoded = nil; decodeError = nil }
             }
-            if let current = takeSocket() {
-                DispatchQueue.global(qos: .userInitiated).async {
-                    try? current.write(NiuProtocol.end, timeout: 0.5)
-                    current.close()
-                }
-            }
+            finishNavigation(asynchronously: true)
             onLog("小牛投屏：重连仪表（深度刷新）")
         }
 
@@ -1445,7 +1455,8 @@ struct NiuVideoSettings: Equatable {
 
     // Keep the NX 2025 pacing and SPS choices separate from previously saved manual settings.
     private func packetKey(_ key: String) -> String {
-        model == .nxPro2025 ? key + ".nxPro2025" : key
+        if model == .fxPro2025 { return key + ".fxPro2025" }
+        return model == .nxPro2025 ? key + ".nxPro2025" : key
     }
 
     mutating func loadPacketPreferences(defaults: UserDefaults = .standard) {

@@ -352,6 +352,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var blePreviewRatio: NSLayoutConstraint?
     private let blePresetButton = UIButton(type: .system)
     private weak var projectionBluetooth: NiuBluetoothViewController?
+    // The user returns from Bluetooth diagnostics to Wi-Fi setup on the same link.
+    private var networkBluetooth: NiuBluetoothViewController?
     private let niuCardStatus = UILabel()
     private let niuAddressField = UITextField()
     private let niuLinkModeControl = UISegmentedControl(items: NiuWifiLinkMode.allCases.map { $0.shortTitle })
@@ -3079,7 +3081,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               !setup.setupVehicleName.isEmpty else {
             if mode == .phoneHotspot || mode == .joinedNetwork {
                 let prompt = UIAlertController(title: mode.shortTitle,
-                    message: CWL("当前会话无法向仪表发送配网信息。若仪表已加入网络，可直接查找地址。"), preferredStyle: .alert)
+                    message: mode == .phoneHotspot
+                        ? CWL("当前蓝牙会话无法下发热点，未发送密码。请先连接并授权车辆。若仍不可用，可用小牛电动让仪表入网，保持它在后台，避免同时开启两路投屏。")
+                        : CWL("当前会话无法向仪表发送配网信息。若仪表已加入网络，可直接查找地址。"), preferredStyle: .alert)
                 prompt.addAction(UIAlertAction(title: CWL("关闭"), style: .cancel))
                 prompt.addAction(UIAlertAction(title: CWL("已配网，查找仪表"), style: .default) { [weak self] _ in
                     guard let self, self.selectedNiuLinkMode == mode else { return }
@@ -3095,7 +3099,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let dashboard = mode == .instrumentWiFi
         let vehicle = setup.setupVehicleName
         let prompt = dashboard ? CWL("请求仪表准备热点并返回网络信息。保存前会再次确认。")
-            : CWL("只向此车辆发送一次网络名和 WPA2 密码。请先开启手机热点或让手机加入目标网络。密码不会保存为手机预设。")
+            : CWL("停车后开启热点并核对车辆。实验配网只提交一次，不保存密码。旧协议应用层未加密，请使用临时热点密码。")
         let dialog = UIAlertController(title: mode.shortTitle + " · " + vehicle, message: prompt, preferredStyle: .alert)
         if !dashboard {
             dialog.addTextField { field in
@@ -3144,7 +3148,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             self.transientNiuSource = nil
             self.transientNiuTarget = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            let acknowledgementTimeout: TimeInterval = setup is NiuHotspotAdapter ? 5 : 20
+            DispatchQueue.main.asyncAfter(deadline: .now() + acknowledgementTimeout) { [weak self] in
                 guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
                 finish(self, CWL("车辆未在时限内确认配网，未自动重发。"))
             }
@@ -3185,7 +3190,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     let previousRevision = setup.networkStatusRevision
                     coordinator?.invalidateNetworkSnapshot()
                     let route = setup.networkWaitRoute
-                    let deadline = DispatchTime.now() + route.budget
+                    let settled = DispatchTime.now() + 1.0
+                    let deadline = settled + route.budget
                     DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                         guard let self, self.niuSetup === attempt else { return }
                         finish(self, CWL("车辆未在时限内确认网络和 TCP 状态，未自动重发。请检查仪表或手填地址。"))
@@ -3207,6 +3213,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     finish(owner, CWL("车辆导航忙，已停止等待。"))
                                     return
                                 case .waitingForTCP:
+                                    if route == .hotspot {
+                                        finish(owner, CWL("仪表已入网，TCP 服务尚未就绪。请稍后查找仪表 IP。"))
+                                        return
+                                    }
                                     progress.message = CWL("仪表已入网，等待 TCP 服务就绪…")
                                 case .usable:
                                     progress.message = CWL("正在核对仪表 IP 和本机网络…")
@@ -3229,7 +3239,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             }
                         }
                     }
-                    poll(self, requestAt: .now() + route.delay(first: true))
+                    poll(self, requestAt: settled + route.delay(first: true))
                 }
             }
         })
@@ -3485,6 +3495,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
         removeBLEConnection()
+        if !preservingProjectionActivity && !allowInstrumentAutoRestart {
+            networkBluetooth?.releaseNetworkSession()
+            networkBluetooth = nil
+        }
         cancelDashboardSearch()
         transientNiuTarget = nil
         transientNiuSource = nil
@@ -4314,8 +4328,8 @@ extension ReceiverViewController {
         let previous = link.mode
         link.setTarget(niuAddressField.text ?? "", for: previous)
         link.saveTarget(for: previous)
-        if model == .nxPro2025 || preferInstrumentWiFi {
-            link.select(mode: .instrumentWiFi)
+        if model == .nxPro2025 || model == .fxPro2025 || preferInstrumentWiFi {
+            link.select(mode: model == .fxPro2025 ? .phoneHotspot : .instrumentWiFi)
             link.saveMode()
             UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
             UserDefaults.standard.removeObject(forKey: NiuModelStore.previousLinkModeKey)
@@ -4510,6 +4524,24 @@ extension ReceiverViewController {
             if !start { niuSetupNote(CWL("手填地址优先。清空仪表 IP 后再查找。"), title: CWL("查找仪表 IP")) }
             return
         }
+        if !start, let coordinator = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource as? NiuProjectionSessionCoordinator,
+           let adapter = coordinator.networkSetup as? NiuHotspotAdapter, adapter.supportsSetup(mode) {
+            transientNiuTarget = nil
+            transientNiuSource = nil
+            coordinator.invalidateNetworkSnapshot()
+            coordinator.updateContext(mode: mode, localAddresses: ReceiverConfiguration.localIPv4Interfaces().map(\.address))
+            adapter.refreshNetworkStatus(generation: coordinator.projectionConnectionGeneration) { [weak self, weak coordinator] fresh in
+                guard let self, let coordinator, !self.running, NiuWifiLinkSettings.load() == link,
+                      NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === coordinator else { return }
+                if fresh && coordinator.projectionInfoReady {
+                    self.readNiuVehicleAddressFromSession()
+                    self.niuSetupNote(self.niuStatus.text ?? CWL("已读取仪表状态。"), title: CWL("查找仪表 IP"))
+                } else {
+                    self.niuSetupNote(CWL("尚未确认仪表已入网、TCP 就绪且地址有效。"), title: CWL("查找仪表 IP"))
+                }
+            }
+            return
+        }
         if !start, NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource != nil {
             readNiuVehicleAddressFromSession()
             niuSetupNote(niuStatus.text ?? CWL("当前车辆没有上报地址。"), title: CWL("查找仪表 IP"))
@@ -4535,6 +4567,12 @@ extension ReceiverViewController {
                   UIApplication.shared.applicationState == .active,
                   initialEpoch == NiuBluetoothViewController.liveDashboardEpoch else { return false }
             let hint = NiuBluetoothViewController.liveDashboardHint()
+            let progress = NiuBluetoothViewController.liveDashboardProgress
+            if progress == .failed { return false }
+            if progress == .connecting || (progress == .connected && hint == nil) {
+                self.updateNiuStatus(progress == .connecting ? CWL("仪表正在加入网络…") : CWL("仪表已入网，等待 TCP 地址…"))
+                return true
+            }
             if let hint, !hint.ready, self.dashboardLink(hint.ip, mode) != nil {
                 self.updateNiuStatus(CWL("仪表已入网，等待 TCP 服务就绪…"))
                 return true
@@ -4556,7 +4594,16 @@ extension ReceiverViewController {
                 return
             }
             let hint = NiuBluetoothViewController.liveDashboardHint()
-            if let initialEpoch, NiuBluetoothViewController.liveDashboardEpoch != initialEpoch {
+            let progress = NiuBluetoothViewController.liveDashboardProgress
+            if progress == .failed || progress == .connecting {
+                finish(progress == .failed ? CWL("仪表入网失败，请核对热点设置。") : CWL("仪表仍在入网，请稍后重试。"))
+                return
+            }
+            if progress == .connected && hint == nil {
+                finish(CWL("仪表已入网，尚未上报 TCP 地址。请稍后重试。"))
+                return
+            }
+            if NiuBluetoothViewController.liveDashboardEpoch != initialEpoch {
                 finish(CWL("车辆会话或地址已变化，请重新查找。"))
                 return
             }
@@ -4586,6 +4633,8 @@ extension ReceiverViewController {
                     guard self.dashboardSearch === browser else { return }
                     self.localDashboard = (ip, mode, local, epoch)
                     guard self.outputMode == .niu, NiuWifiLinkSettings.load() == link,
+                          initialEpoch == NiuBluetoothViewController.liveDashboardEpoch,
+                          progress == NiuBluetoothViewController.liveDashboardProgress,
                           self.transientNiuAddress(for: mode) == ip else {
                         self.localDashboard = nil
                         finish(CWL("网络或车辆状态已变化，请重新查找。"))
@@ -5532,20 +5581,20 @@ extension ReceiverViewController {
         if modelSelection {
             let previousModel = settings.model
             settings.model = preset.modelIdentity
-            if settings.model == .nxPro2025 {
+            if settings.model == .nxPro2025 || settings.model == .fxPro2025 {
                 settings.fragmentedWrite = true
                 settings.fragmentDelayMs = 1
-                settings.spsLevel = .level31
+                settings.spsLevel = settings.model == .nxPro2025 ? .level31 : .auto
                 settings.checksum = .crc16
-            } else if previousModel == .nxPro2025 {
+            } else if previousModel == .nxPro2025 || previousModel == .fxPro2025 {
                 settings.loadPacketPreferences()
                 if settings.sourceFrameRate == .fps30 { settings.sourceFrameRate = .fps60 }
             }
         }
         settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-        if !modelSelection, settings.model == .nxPro2025 {
+        if !modelSelection, let model = settings.model, model == .nxPro2025 || model == .fxPro2025 {
             // A size change must not reset this model's packet layout.
-            settings.preset = .nxPro2025
+            settings.preset = model.preset
         } else if let modelDefaults = preset.modelTransportDefaults {
             settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
             settings.sourceFrameRate = NiuSourceFrameRate(rawValue: modelDefaults.sourceFrameRate) ?? settings.sourceFrameRate
@@ -5627,7 +5676,7 @@ extension ReceiverViewController {
             }
             let selected = NiuVideoSettings.load()
             var sections = [SettingsSection(CWL("小牛 Wi-Fi 投屏"), headerImage: "niu_nxt_hyper",
-                footer: CWL("请选择实际安装的仪表。NX Pro 2025 使用仪表 Wi-Fi，NX 风速 Pro 2026 默认直连。NX Pro 2025、NXT Ultra 和 U3 Pro 待实车验证。修改后下次启动 CarPlay 生效。"), rows)]
+                footer: CWL("请选择实际安装的仪表。FX Pro 2025 默认手机热点，NX Pro 2025 使用仪表 Wi-Fi，NX 风速 Pro 2026 默认直连。标有试配的车型待实车验证。修改后下次启动 CarPlay 生效。"), rows)]
             if selected.preset.isExperimentalModel {
                 var edit = SettingsRow.action(CWL("修改当前车型尺寸…"), icon: ("aspectratio", .systemTeal)) { [unowned self] in
                     self.presentNiuCustomResolution(preservingModel: true)
@@ -5657,7 +5706,7 @@ extension ReceiverViewController {
         switch preset {
         case .nxtHyper260: return ("niu_nxt_hyper", .label)
         case .niuOS800x480: return ("niu_nx_wind_pro", .label)
-        case .nxPro2025: return ("niu_nx_pro", .label)
+        case .nxPro2025, .fxPro2025: return ("niu_nx_pro", .label)
         case .nxtMaster2025: return ("niu_nxt_ultra", .label)
         case .u3All2026: return ("niu_u3_pro", .label)
         default: return ("scooter", .systemGray)
@@ -5775,7 +5824,7 @@ extension ReceiverViewController {
                 row.subtitle = { preset.detail }
                 row.checked = {
                     let current = NiuVideoSettings.load()
-                    if current.model == .nxPro2025 { return current.resolution == preset.resolution }
+                    if current.model == .nxPro2025 || current.model == .fxPro2025 { return current.resolution == preset.resolution }
                     return current.preset == preset
                 }
                 return row
@@ -5786,7 +5835,7 @@ extension ReceiverViewController {
             custom.subtitle = { CWL("当前 {1}；未知屏幕可自行填写", [NiuVideoSettings.load().resolution.title]) }
             custom.checked = {
                 let current = NiuVideoSettings.load()
-                return current.preset == .custom || (current.model == .nxPro2025 &&
+                return current.preset == .custom || ((current.model == .nxPro2025 || current.model == .fxPro2025) &&
                     !NiuResolution.androidPresets.contains(current.resolution))
             }
             return [
@@ -6586,8 +6635,33 @@ extension ReceiverViewController {
     }
 
     private func makeNiuBluetoothController(_ mode: NiuBluetoothViewController.PresentationMode) -> NiuBluetoothViewController {
+        if mode == .diagnostics, outputMode == .niu, let owner = networkBluetooth,
+           owner.ownsNetworkSession, owner.parent == nil {
+            return owner
+        }
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        if mode == .diagnostics && outputMode == .niu {
+            controller.allowNetworkSubmission = { [weak self, weak controller] in
+                guard let self, let controller, self.networkBluetooth === controller,
+                      let attempt = self.niuSetup, !attempt.acknowledged else { return false }
+                return self.outputMode == .niu && !self.running && !self.waitingForNetwork &&
+                    self.settingsNavigation != nil && self.selectedNiuLinkMode == .phoneHotspot
+            }
+            controller.retainNetworkOwner = { [weak self] owner in
+                guard let self else { owner.releaseNetworkSession(); return }
+                if self.networkBluetooth !== owner {
+                    self.networkBluetooth?.releaseNetworkSession()
+                    self.networkBluetooth = owner
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self, weak owner] in
+                    guard let self, let owner, self.networkBluetooth === owner, owner.parent == nil,
+                          !self.running, !self.waitingForNetwork else { return }
+                    self.networkBluetooth = nil
+                    owner.releaseNetworkSession()
+                }
+            }
+        }
         controller.onPresetChange = { [weak self] in self?.refreshNiuBLECard() }
         if mode == .projectionExperiment {
             controller.onProjectionChange = { [weak self] in self?.refreshNiuBLECard() }
@@ -7019,7 +7093,7 @@ extension ReceiverViewController {
                         self.receiver.reconnectNiuVideo()
                         self.log("小牛投屏：手动重连仪表")
                     },
-                    .action(CWL("小牛蓝牙连接"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("仅扫描/连接并查看 GATT 服务") }) { [unowned self] in
+                    .action(CWL("小牛蓝牙连接"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("连接、开启通知并授权，再返回配网") }) { [unowned self] in
                         let controller = self.makeNiuBluetoothController(.diagnostics)
                         self.settingsNavigation?.pushViewController(controller, animated: true)
                     },

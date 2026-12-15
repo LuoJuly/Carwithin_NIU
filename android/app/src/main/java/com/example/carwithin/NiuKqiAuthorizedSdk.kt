@@ -11,6 +11,7 @@ package com.example.carwithin
  * absent until a real business protocol implementation provides them.
  */
 internal interface NiuKqiAuthHost {
+    val networkController: NiuBleController? get() = null
     /**
      * Runs the handshake on the current live GATT link. Returns false when the
      * link, notifications or TX characteristic are not usable.
@@ -123,11 +124,29 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
+    private val phoneSupported = !windEnabled && context.protocolVersion == 20 &&
+        credentials.protocolVersion == 20 && host.networkController != null &&
+        credentials.projectionFeatures["wifi_navigation"] == true &&
+        credentials.projectionFeatures["sup_conf_network"] == false
     private var photoKey: String? = null
 
     override fun capabilities(): NiuAuthorizedSdkCapabilities {
         if (!isAuthorized()) return NiuAuthorizedSdkCapabilities()
         NiuAuthorizedAddressFeed.bind(this)
+        val controller = host.networkController
+        if (controller != null && phoneSupported) {
+            fun key(): String? {
+                if (NiuKqiCredentialVault.current() !== credentials) return null
+                return synchronized(lock) { if (authorized && !closed) photoKey else null }
+            }
+            val business = NiuPhoneHotspot20(
+                credentials.vehicleLabel ?: credentials.bleName ?: credentials.maskedMac(), context.generation,
+                ::key, { controller.hotspotIdle(context) },
+            ) { operation, timeout ->
+                controller.exchangeHotspot(context, operation, timeout) { key() != null }
+            }
+            if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
+        }
         return runCatching {
             if (windEnabled && capabilityProvider is NiuKqiImageHandoff &&
                 context.protocolVersion == credentials.protocolVersion &&
@@ -194,7 +213,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 activeToken = 0L
                 activeRequest = null
                 authorized = result is NiuKqiAuthResult.Authorized
-                photoKey = if (windEnabled && result is NiuKqiAuthResult.Authorized) {
+                photoKey = if ((windEnabled || phoneSupported) && result is NiuKqiAuthResult.Authorized) {
                     if (context.protocolVersion == 10) credentials.bleAes else result.sessionKeyHex
                 } else null
                 true

@@ -137,7 +137,7 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "小牛" to listOf(
-        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025,
+        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
@@ -488,6 +488,26 @@ class MainActivity : ComponentActivity() {
                     presetPicker = false
                 })
         }
+        // Move the running sender with its composition rather than disposing the BLE
+        // owner when AnimatedContent removes HOME. No new capture or authorization.
+        val activePhotos = remember(service) { mutableStateOf(false) }
+        val homePanel = remember(service) {
+            androidx.compose.runtime.movableContentOf<Boolean> { ready ->
+                if (service != null) {
+                    val options = remember(page, activePhotos.value) { currentPhotoOptions(service) }
+                    NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
+                        currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
+                        photoOptions = options, homeDismiss = { bleConnection = false }, pictureReady = ready,
+                        homeStream = activePhotos)
+                }
+            }
+        }
+        LaunchedEffect(state.carLifeRunning, activePhotos.value) {
+            if (activePhotos.value && !state.carLifeRunning) bleConnection = false
+        }
+        if (page != Page.HOME && activePhotos.value && bleModel && bleConnection && state.carLifeRunning) {
+            Box(Modifier.size(0.dp).clipToBounds()) { homePanel(state.pictureReady) }
+        }
         val pageState = rememberSaveableStateHolder()
         LaunchedEffect(widgetOpenRequest, resumed, state.pictureReady, state.carLifeRunning, service) {
             val token = widgetOpenRequest ?: return@LaunchedEffect
@@ -712,6 +732,7 @@ class MainActivity : ComponentActivity() {
                                     else Home(service, state, { showOutput(Page.HOME) }, { page = Page.FULLSCREEN }, visiblePage == page,
                                         openPresets = { bleConnection = false; presetPicker = true },
                                         bleConnection = bleConnection, closeBle = { bleConnection = false },
+                                        homePanel = { if (page == Page.HOME) homePanel(state.pictureReady) },
                                         connectBle = { attemptedBle = true; bleConnection = true },
                                         preset = selectedPreset)
                                 }
@@ -1167,7 +1188,7 @@ class MainActivity : ComponentActivity() {
     private fun Home(
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
         openPresets: () -> Unit, connectBle: () -> Unit, preset: NiuBlePreset?,
-        bleConnection: Boolean, closeBle: () -> Unit,
+        bleConnection: Boolean, closeBle: () -> Unit, homePanel: @Composable () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
         Group {
@@ -1248,7 +1269,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (state.model == InstrumentModel.NIU_BLE) {
-            val options = remember(service) { currentPhotoOptions(service) }
+            val options = remember(service, showLiveSurface) { currentPhotoOptions(service) }
             Group {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1264,12 +1285,10 @@ class MainActivity : ComponentActivity() {
                         else -> "CarLife 画面已就绪"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text("停车后连接仪表，开启通知并授权。刷新发送一张当前画面，离开首页会断开。",
+                    Text("停车后连接并授权。连续发送 CarLife 时切页或切后台会继续投屏，返回首页可停止。修改参数后请重新开始发送。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     if (bleConnection) {
-                        NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
-                            currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
-                            photoOptions = options, homeDismiss = closeBle, pictureReady = state.pictureReady)
+                        homePanel()
                     } else {
                         FilledTonalButton(onClick = connectBle, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text("连接设置")
@@ -1424,7 +1443,7 @@ class MainActivity : ComponentActivity() {
         val vehicle = when (model) {
             InstrumentModel.NIU_NXT_HYPER -> R.drawable.niu_nxt_hyper
             InstrumentModel.NIU_OS_FIVE -> R.drawable.niu_nx_wind_pro
-            InstrumentModel.NIU_NX_PRO_2025 -> R.drawable.niu_nx_pro
+            InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_nx_pro
             InstrumentModel.NIU_NXT_MASTER_2025 -> R.drawable.niu_nxt_ultra
             InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
             else -> null
@@ -1645,7 +1664,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val modeHint = when (niu?.connectionMode) {
                         NiuConnectionMode.PHONE_HOTSPOT ->
-                            "先开手机热点并让仪表加入，仪表 IP 留空时尝试自动发现。也可填写仪表分到的 IPv4。"
+                            "开启手机热点，在下方连接蓝牙、开启通知并授权，再返回「车辆 Wi-Fi 配网」。已入网的仪表可直接查找 IP。"
                         NiuConnectionMode.CONFIGURED_NETWORK ->
                             "手机和仪表需接入同一局域网。仪表 IP 留空时尝试自动发现，也可手填同网段 IPv4。"
                         else ->
@@ -1749,6 +1768,8 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Rule()
                 NiuBleSection(
+                    wifiOwner = service.niuWifiOwner,
+                    showConnection = true,
                     diagnostics = service.niuBleLog,
                     onLog = service::record,
                     currentPreviewFrame = service::currentPreviewFrame,
