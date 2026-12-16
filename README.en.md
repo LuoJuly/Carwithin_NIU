@@ -4,7 +4,7 @@
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6)
 
-CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and a navigation image preview. Use the phone for touch input when projecting to a NIU dashboard.
+CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
 > ChatGPT 6.3 Astra assisted with protocol analysis, implementation and documentation for this fork. The project maintainer handles vehicle testing, parameter selection and releases.
 
@@ -16,17 +16,29 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 ### NIU Wi-Fi projection
 
-Under Current Output → 小牛 → Wi-Fi 投屏, select the **dashboard installed on the vehicle**, especially after a retrofit. The video settings below are defaults. Test results apply only to the combinations listed.
+Under Current Output → 小牛 → Wi-Fi 投屏, select the **dashboard installed on the vehicle**, especially after a retrofit. The tables use the Chinese model names and order shown in the app. Test results apply only to the combinations listed.
 
 | Dashboard profile | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- |
-| NXT Hyper 2024 · 5-inch | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
-| NX Wind Pro 2026 · 5-inch | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. This profile defaults to Wi-Fi Direct |
-| NX Pro 2025 · 5-inch | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
-| NXT Ultra 2025 · 5-inch | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
-| U3 Pro 2026 · 4.3-inch | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
+| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. Android defaults to Wi-Fi Direct |
+| 小牛 NX Pro 2025 5 寸 | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
+| 小牛 FX Pro 2025 顶配版 | 800×480 | 10 FPS · 1 Mbps | Phone hotspot, 30 FPS source. Awaiting vehicle testing |
+| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 
-The dashboard must accept video on TCP port 11119. Bluetooth-only NIU navigation displays cannot currently receive video from this app. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
+Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
+
+### NIU Bluetooth image projection (experimental)
+
+Select **蓝牙投屏（实验）** under Current Output → 小牛, then open 蓝牙输出设置 → 车型预设. The standard NX Wind uses Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
+
+| Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality |
+| --- | --- | --- | --- | --- |
+| 小牛 NX 风速 2025 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
+| 小牛 NXT Play 2024（玩家版） | 345×255 | 300 ms | 3500 bytes | 50% / 30% |
+
+An NX Wind rider has confirmed that images appeared on the dashboard. NXT Play and the new pacing and quality settings still need vehicle testing. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
 
 ### Other displays
 
@@ -110,11 +122,11 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 ## NIU Bluetooth
 
-On iOS, open Settings → Current Output → 小牛. Choose 蓝牙投屏（实验） for an offline image preview and local transfer test, or 蓝牙连接与调试 to scan and inspect devices. Both shortcuts preserve your saved output. Select Wi-Fi 投屏 for video.
+On iOS and Android, open Settings → 诊断与实验 → 蓝牙连接与调试 to scan and inspect devices. For supported profiles, see [NIU Bluetooth image projection](#niu-bluetooth-image-projection-experimental).
 
 **iPhone dashboard diagnostics**  While parked, connect to your dashboard and check the NIU service and characteristic pair. With notifications off, tap 仪表通知配置测试 to request notifications, observe traffic and restore the off state. A quiet dashboard may send no packets during this interval.
 
-**Navigation write test**  Both apps include NIU sign-in and vehicle authentication. Sending a sample image also requires a navigation module for the current vehicle to provide the dashboard target, transfer settings and acknowledgments. The default builds lack that module. A CarPlay MFi identity applies only to CarPlay. Check the GATT write result, dashboard acknowledgment and visible image separately.
+**Navigation write test**  Both apps include NIU sign-in and vehicle authentication. Sending a sample image requires a ready Bluetooth image channel and acknowledgments from the dashboard. A CarPlay MFi identity applies only to CarPlay. Check the GATT write result, dashboard acknowledgment and visible image separately.
 
 **Export**  Tap 导出蓝牙日志 to save a TXT report before leaving the diagnostics screen. It records connection events, notification counts, lengths, write results and errors. Raw data, device names and credentials are excluded.
 
@@ -134,7 +146,7 @@ Open Bluetooth settings (蓝牙参数) without scanning. All 16 fields are indep
 
 The preview defaults to a 345×255 JPEG. A manual version overrides automatic selection. Auto uses live detection and can use the saved version while disconnected. Version 21 is the fallback example. Preview overrides leave the actual MTU and device protocol unchanged. Wi-Fi projection works independently. See the [Bluetooth test notes](docs/小牛蓝牙图片本地验证.md) and [dashboard setup guide](docs/小牛GO投屏与仪表适配.md) in Chinese.
 
-In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only. Live Bluetooth image delivery remains unavailable. Use Wi-Fi for projection.
+In the image preview, tap 本地文件传输测试 to run a local file transfer test. The receiver deliberately drops a JPEG fragment, requests a retry, reassembles the file and compares every byte. A passing test verifies the in-app sender and receiver only.
 
 ## Diagnostics
 
