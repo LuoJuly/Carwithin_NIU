@@ -574,6 +574,13 @@ internal fun NiuBleSection(
         LaunchedEffect(state.devices, state.scanning, target) {
             val saved = target ?: return@LaunchedEffect
             if (!state.scanning || connectionInProgress || NiuBlePresets.selected(context) != saved) return@LaunchedEffect
+            niuBlePresetConflictMessage(saved.digest, currentDigest)?.let { conflict ->
+                controller.stopScan()
+                target = null
+                sawScan = false
+                logLive("蓝牙预设：" + conflict)
+                return@LaunchedEffect
+            }
             val match = state.devices.firstOrNull { niuBleDeviceDigest(it.address) == saved.digest }
                 ?: return@LaunchedEffect
             if (singleTest && NiuKqiCredentialVault.current()?.matchesPeer(match.address) != true) {
@@ -654,6 +661,14 @@ internal fun NiuBleSection(
         ) {
             Column(Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val presetConflict = niuBlePresetConflictMessage(
+                    selected?.digest ?: NiuBlePresets.selected(context)?.digest,
+                    currentDigest,
+                )
+                if (presetConflict != null) {
+                    Text(presetConflict, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (selectingPreset) {
                     currentVehicle?.let { vehicle ->
                         Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),

@@ -201,11 +201,13 @@ internal fun niuBleMetadata(
 internal fun niuBleHex(bytes: ByteArray): String =
     bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
 
-/** Hard ceiling for one legacy 10/20 JPEG payload; the 8-byte frame header stays below 512. */
+/** Android observed ATT MTU is capped at 512 before subtracting the protocol overhead. */
+internal const val NiuBleAttMtuCap = 512
 internal const val NiuBleLegacyMaxPayload = 501
 
-/** Legacy 10/20 data chunk overhead: 8 protocol bytes plus 11 ATT bytes (3 header + 8). */
+/** Legacy 10/20 observed-ATT overhead after the 512-byte ATT cap: 8 protocol + 3 ATT bytes. */
 internal const val NiuBleLegacyMtuOverhead = 11
+internal const val NiuBleV21AttMtuOverhead = 18
 
 /**
  * Observed v2.1 JPEG payload ceiling on 08: each `sendNewGenJpeg` slice carries at most 494
@@ -222,15 +224,20 @@ internal const val NiuBleV21CompatibleMaxFrameBytes = NiuBleV21MaxPayload + NiuB
  * header deduction for every negotiated MTU and never exceed 501 JPEG bytes. Version 21
  * keeps its 15-byte envelope deduction and never exceeds the 494-byte JPEG payload cap.
  */
-internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int =
+/**
+ * Observed Android ATT MTU budget (different source from the iOS/task `mtu_size` formula).
+ * For ATT MTU above the minimum 23, cap the observed MTU at 512 first: legacy 10/20 subtract
+ * 11 (full 501 bytes), v2.1 subtract 18 (full 494 bytes). Never pass a task `mtu_size` here.
+ */
+internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int {
     if (protocolVersion >= 21) {
-        minOf(
-            NiuBleV21MaxPayload,
-            mtu - NiuBleV21FrameOverhead - (if (mtu > 23) 3 else 0),
-        )
-    } else {
-        minOf(NiuBleLegacyMaxPayload, mtu - NiuBleLegacyMtuOverhead)
+        if (mtu <= 23) return minOf(NiuBleV21MaxPayload, mtu - NiuBleV21FrameOverhead).coerceAtLeast(0)
+        val capped = mtu.coerceAtMost(NiuBleAttMtuCap)
+        return minOf(NiuBleV21MaxPayload, capped - NiuBleV21AttMtuOverhead).coerceAtLeast(0)
     }
+    val capped = mtu.coerceAtMost(NiuBleAttMtuCap)
+    return minOf(NiuBleLegacyMaxPayload, capped - NiuBleLegacyMtuOverhead).coerceAtLeast(0)
+}
 
 /**
  * Adaptive navigation task contract: the authorized session supplies the task `mtu_size`,
@@ -394,6 +401,19 @@ internal fun niuIsLinkName(name: String?): Boolean {
 }
 
 /** Last four address characters are enough to tell nearby devices apart on screen. */
+/** A saved BLE preset must never be auto-connected across vehicles or by name/RSSI guesses. */
+internal fun niuBlePresetConflictMessage(
+    selectedDigest: String?,
+    currentVehicleDigest: String?,
+): String? = when {
+    selectedDigest.isNullOrBlank() -> null
+    currentVehicleDigest.isNullOrBlank() ->
+        "已选蓝牙预设无法核实车辆身份：请先登录车辆凭据，或手动选择设备；不会按名称或信号强度自动换车。"
+    selectedDigest != currentVehicleDigest ->
+        "已选蓝牙预设与当前登录车辆不一致：不会自动连接，也不会按 NIU Link 名称或 RSSI 猜测换车；请重新选择自己的仪表预设或手动连接。"
+    else -> null
+}
+
 internal fun niuBleShortId(address: String): String {
     val compact = address.filter { it.isLetterOrDigit() }.uppercase()
     return when {

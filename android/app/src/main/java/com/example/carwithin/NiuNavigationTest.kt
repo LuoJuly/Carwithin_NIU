@@ -307,6 +307,7 @@ internal fun niuDecodeProjectionStatus(
     onIdle: () -> Unit = {},
     onJoining: () -> Unit = {},
     onTcpStatus: (Int) -> Unit = {},
+    onFieldsValid: (NiuVehicleHotspotState, Int?) -> Unit = { _, _ -> },
     onProgress: (NiuVehicleHotspotState) -> Unit = {},
 ): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
@@ -359,6 +360,8 @@ internal fun niuDecodeProjectionStatus(
         }
     }
     // Structurally valid partial fields are progress only, never an address.
+    val reportedHotspot = hotspot?.let(::niuVehicleHotspotState) ?: NiuVehicleHotspotState.UNKNOWN
+    onFieldsValid(reportedHotspot, tcpStatus)
     tcpStatus?.let(onTcpStatus)
     if (tcpStatus == 0 && (hotspot == 0 || hotspot == 2)) onIdle()
     if ((hotspot == 1 || hotspot == 3) && (tcpStatus == null || tcpStatus in 0..2)) onJoining()

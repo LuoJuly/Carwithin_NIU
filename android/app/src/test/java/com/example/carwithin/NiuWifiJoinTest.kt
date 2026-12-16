@@ -113,9 +113,12 @@ class NiuWifiJoinTest {
 
     private class Business(override val supportsVehicleNetwork: Boolean?) : NiuHotspotBusiness {
         override val vehicleName = "fixture"
+        override val canPrepareDashboard = true
         override var generation = 42L
         var idle = true
         var onWrite = {}
+        var statusJson =
+            """{"db_wifi_projection_info":{"tcpServreIP":"10.1.2.3","tcpServerStatus":2,"hotspotConnectionStatus":3}}"""
         val events = mutableListOf<String>()
         override fun authorized() = true
         override fun navigationIdle() = idle
@@ -130,9 +133,92 @@ class NiuWifiJoinTest {
             return NiuNetworkReply.Accepted
         }
         private fun status() = NiuAuthorizedProjectionStatusReply(generation, NiuProjectionNavigationReply.ALLOWED_IDLE,
-            """{"db_wifi_projection_info":{"tcpServreIP":"10.1.2.3","tcpServerStatus":2,"hotspotConnectionStatus":3}}""".encodeToByteArray())
+            statusJson.encodeToByteArray())
         override fun readHotspotStatus(generation: Long, timeoutMs: Long) = status().also { events.add("readHotspot") }
         override fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long) = status().also { events.add("readTcp$type") }
+    }
+
+    @Test fun dashboardTcpPollsTcpOnceAndNeverHotspotEvenWhenVehicleSupportsNetworks() {
+        val json = Business(true)
+        val adapter = NiuHotspotAdapter(json)
+        assertTrue(adapter.dashboardTcpReady(1000))
+        assertEquals(listOf("readTcp1"), json.events)
+        // TCP-only JSON without hotspot/IP fields is valid AP readiness; explicit hotspot 2 is not.
+        json.statusJson = """{"db_wifi_projection_info":{"tcpServerStatus":2}}"""
+        assertTrue(adapter.dashboardTcpReady(1000))
+        assertEquals(listOf("readTcp1", "readTcp1"), json.events)
+        json.statusJson = """{"db_wifi_projection_info":{"tcpServerStatus":2,"hotspotConnectionStatus":2}}"""
+        assertFalse(adapter.dashboardTcpReady(1000))
+        assertEquals(listOf("readTcp1", "readTcp1", "readTcp1"), json.events)
+        // Observe/reuse/unknown/timeout-style outcomes and other modes never mark confirmation.
+        for (notAccepted in listOf(
+            NiuReplyClass.REUSED, NiuReplyClass.PREFLIGHT_ONLY, NiuReplyClass.UNKNOWN,
+            NiuReplyClass.BUSY, NiuReplyClass.ABNORMAL, NiuReplyClass.REJECTED,
+        )) {
+            assertFalse(niuSetupConfirmationEligible(
+                NiuConnectionMode.CONFIGURED_NETWORK, notAccepted, submittedProfilePresent = true,
+                statusVerified = true,
+            ))
+        }
+        assertFalse(niuSetupConfirmationEligible(
+            NiuConnectionMode.CONFIGURED_NETWORK, NiuReplyClass.ACCEPTED, submittedProfilePresent = true,
+            statusVerified = false,
+        ))
+        assertFalse(niuSetupConfirmationEligible(
+            NiuConnectionMode.CONFIGURED_NETWORK, NiuReplyClass.ACCEPTED, submittedProfilePresent = false,
+            statusVerified = true,
+        ))
+        for (mode in listOf(
+            NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.DASHBOARD_WIFI,
+            NiuConnectionMode.WIFI_DIRECT_P2P,
+        )) {
+            assertFalse(niuSetupConfirmationEligible(
+                mode, NiuReplyClass.ACCEPTED, submittedProfilePresent = true, statusVerified = true,
+            ))
+        }
+        assertTrue(niuSetupConfirmationEligible(
+            NiuConnectionMode.CONFIGURED_NETWORK, NiuReplyClass.ACCEPTED,
+            submittedProfilePresent = true, statusVerified = true,
+        ))
+    }
+
+    @Test fun confirmedMetadataIsVehicleScopedFingerprintOnlyAndPrunesUnsavedOrChangedSecrets() {
+        val home = NiuJoinProfile("Home", "test-only-a")
+        val homeNewPassword = NiuJoinProfile("Home", "test-only-b")
+        val manual = NiuJoinProfile("Temporary", "test-only-c")
+        val vehicleA = "a".repeat(64)
+        val vehicleB = "b".repeat(64)
+        assertTrue(niuConfirmedVehicleDigestValid(vehicleA))
+        for (bad in listOf(null, "", "abc", "A".repeat(64), "g".repeat(64), "a".repeat(63), "a".repeat(65))) {
+            assertFalse(bad.toString(), niuConfirmedVehicleDigestValid(bad))
+        }
+        // Manual/QR-only input never matches saved profiles; passwords are fingerprinted, not stored.
+        assertFalse(niuConfirmedProfileSaved(emptyList(), manual))
+        assertFalse(niuConfirmedProfileSaved(listOf(home), homeNewPassword))
+        assertTrue(niuConfirmedProfileSaved(listOf(home), NiuJoinProfile("Home", "test-only-a")))
+        val fingerprint = niuProfileFingerprint(home)
+        assertEquals(64, fingerprint.length)
+        assertFalse(fingerprint.contains("test-only"))
+        assertFalse(niuProfileFingerprint(homeNewPassword) == fingerprint)
+
+        val entriesA = listOf(NiuConfirmedEntry(vehicleA, fingerprint))
+        val entriesB = listOf(NiuConfirmedEntry(vehicleB, fingerprint))
+        assertEquals(entriesA, niuConfirmedEntriesPruned(entriesA, listOf(home)))
+        // Changing the saved password invalidates the old confirmation marker.
+        assertTrue(niuConfirmedEntriesPruned(entriesA, listOf(homeNewPassword)).isEmpty())
+        // Same SSID on another vehicle never matches this vehicle's digest.
+        assertFalse(entriesB.any { it.vehicleDigest == vehicleA && it.profileFingerprint == fingerprint })
+        // Removing the profile from saved history/preset prunes its confirmation.
+        assertTrue(niuConfirmedEntriesPruned(entriesA, emptyList()).isEmpty())
+        // Encrypted payload format contains only digests/fingerprints and fails closed on corruption.
+        val encoded = niuEncodeConfirmedEntries(entriesA + entriesB)
+        val text = encoded.decodeToString()
+        assertFalse(text.contains("Home"))
+        assertFalse(text.contains("test-only"))
+        assertEquals(entriesA + entriesB, niuDecodeConfirmedEntries(encoded))
+        assertTrue(niuDecodeConfirmedEntries("corrupted".toByteArray()).isEmpty())
+        val mixed = "bad\n" + text
+        assertTrue(niuDecodeConfirmedEntries(mixed.toByteArray()).isEmpty())
     }
 
     @Test fun eachHotspotRouteWritesOnceThenOnlyReads() {
@@ -328,5 +414,50 @@ class NiuWifiJoinTest {
         vehicle.duringRead = { vehicle.id++; ready }
         assertNull(lookup(true))
         assertEquals(5, vehicle.reads)
+    }
+
+    @Test fun setupBlockReasonsDistinguishCapabilityNavigationVehicleAndAuthorization() {
+        val phoneBusiness = Business(false)
+        val adapter = NiuHotspotAdapter(phoneBusiness)
+        assertNull(adapter.setupBlockReason(NiuConnectionMode.PHONE_HOTSPOT))
+        assertTrue(adapter.setupBlockReason(NiuConnectionMode.CONFIGURED_NETWORK)!!.contains("未声明支持已配置网络"))
+        val noDashboard = object : NiuHotspotBusiness by Business(false) {
+            override val canPrepareDashboard = false
+        }
+        assertTrue(NiuHotspotAdapter(noDashboard).setupBlockReason(NiuConnectionMode.DASHBOARD_WIFI)!!
+            .contains("不支持请求仪表热点"))
+        assertNull(NiuHotspotAdapter(Business(true)).setupBlockReason(NiuConnectionMode.CONFIGURED_NETWORK))
+        assertTrue(NiuHotspotAdapter(Business(null)).setupBlockReason(NiuConnectionMode.PHONE_HOTSPOT)!!
+            .contains("能力未知"))
+        phoneBusiness.idle = false
+        assertTrue(adapter.setupBlockReason(NiuConnectionMode.PHONE_HOTSPOT)!!.contains("导航"))
+        phoneBusiness.idle = true
+        phoneBusiness.generation = 99L
+        assertTrue(adapter.setupBlockReason(NiuConnectionMode.PHONE_HOTSPOT)!!.contains("授权"))
+        // Blank vehicle identity is reported separately from capability and navigation.
+        val blankVehicle = object : NiuHotspotBusiness by Business(false) {
+            override val vehicleName = " "
+            override val generation = 42L
+        }
+        assertTrue(NiuHotspotAdapter(blankVehicle).setupBlockReason(NiuConnectionMode.PHONE_HOTSPOT)!!
+            .contains("不匹配"))
+        assertEquals("已确认成功", niuHistoryConfirmLabel(true))
+        assertEquals("仅保存", niuHistoryConfirmLabel(false))
+    }
+
+    @Test fun waitRouteIsBoundToAttemptModeAndUsesUnifiedCadence() {
+        val vehicle = Vehicle()
+        val dashboard = vehicle.attempt(NiuConnectionMode.DASHBOARD_WIFI)
+        val phone = vehicle.attempt(NiuConnectionMode.PHONE_HOTSPOT)
+        val configured = vehicle.attempt(NiuConnectionMode.CONFIGURED_NETWORK)
+        assertSame(NiuNetworkWaitRoute.TCP, dashboard.waitRoute)
+        assertSame(NiuNetworkWaitRoute.HOTSPOT, phone.waitRoute)
+        assertSame(NiuNetworkWaitRoute.HOTSPOT, configured.waitRoute)
+        assertEquals(20_000L, NiuNetworkWaitRoute.HOTSPOT.budgetMs)
+        assertEquals(15_000L, NiuNetworkWaitRoute.TCP.budgetMs)
+        assertEquals(1_000L, NiuNetworkWaitRoute.HOTSPOT.delayMs(true))
+        assertEquals(1_000L, NiuNetworkWaitRoute.HOTSPOT.delayMs(false))
+        assertEquals(2_000L, NiuNetworkWaitRoute.TCP.delayMs(true))
+        assertEquals(500L, NiuNetworkWaitRoute.TCP.delayMs(false))
     }
 }

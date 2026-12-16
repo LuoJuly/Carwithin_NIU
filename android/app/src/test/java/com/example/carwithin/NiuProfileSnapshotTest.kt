@@ -142,6 +142,34 @@ class NiuProfileSnapshotTest {
         assertNull(NiuProfileSnapshotCodec.decodePhoto(raw.replace("\"WIDTH\":345", "\"WIDTH\":1"), NiuPhotoModel.WIND))
         assertNull(NiuProfileSnapshotCodec.decodePhoto(raw.replace("\"adaptive\":true", "\"adaptive\":1"), NiuPhotoModel.WIND))
         assertNull(NiuProfileSnapshotCodec.encodePhoto(wind.copy(values = wind.values + (NiuPhotoField.FIRST to 199))))
+        // Snapshot stores no credentials or device identifiers.
+        for (secret in listOf("password", "passphrase", "bleMac", "mac", "ssid", "token", "secret")) {
+            assertFalse(raw.contains(secret, ignoreCase = true))
+        }
+    }
+
+    @Test fun legacyPhotoSnapshotWithoutAdaptiveFlagsStillDecodesWithSwitchesOff() {
+        val current = NiuPhotoOptions(
+            model = NiuPhotoModel.WIND,
+            values = mapOf(NiuPhotoField.WIDTH to 345, NiuPhotoField.INTERVAL to 300),
+            skipSame = true,
+            adaptive = true,
+            adaptiveTransfer = true,
+            autoReconnect = true,
+        )
+        val raw = NiuProfileSnapshotCodec.encodePhoto(current)!!
+        val legacy = org.json.JSONObject(raw).apply {
+            remove("adaptive")
+            remove("adaptiveTransfer")
+            remove("autoReconnect")
+        }.toString()
+        assertFalse(legacy.contains("adaptive"))
+        val decoded = NiuProfileSnapshotCodec.decodePhoto(legacy, NiuPhotoModel.WIND)
+        assertNotNull(decoded)
+        assertEquals("adaptive", false, decoded!!.adaptive)
+        assertEquals("adaptiveTransfer", false, decoded.adaptiveTransfer)
+        assertEquals("autoReconnect", false, decoded.autoReconnect)
+        assertEquals(current[NiuPhotoField.INTERVAL], decoded[NiuPhotoField.INTERVAL])
     }
 
     @Test fun fxRecoveryIsBoundedDebouncedAndUserDriven() {

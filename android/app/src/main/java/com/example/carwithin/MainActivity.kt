@@ -2207,7 +2207,7 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 if (state.model == InstrumentModel.NIU_FX_PRO_2025) {
                     Setting(SettingsSymbols.Bolt, Red, "黑屏恢复（FX Pro）",
-                        "先补关键帧带 SPS/PPS；仍黑屏再点一次进行有界深度重连，不自动续传",
+                        "先补关键帧带 SPS/PPS；仍黑屏再点一次进行有界深度重连，不自动续传；仅一次用户会话限次，导航忙/已停止时不重连",
                         enabled = state.outputRunning) { service.recoverNiuBlackScreen() }
                     Rule()
                 }
@@ -2219,6 +2219,29 @@ class MainActivity : ComponentActivity() {
                     currentPreviewFrame = service::currentPreviewFrame,
                     requestFrames = service::requestNiuFrames,
                 )
+                if (state.niuLinkStage.isNotEmpty() || state.niuLastReply.isNotEmpty() ||
+                    state.niuRecoveryStatus.isNotEmpty()) {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (state.niuLinkStage.isNotEmpty()) {
+                            Text("小牛链路：${state.niuLinkStage}（画面是否显示无法由 App 证明）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (state.niuLastReply.isNotEmpty()) {
+                            Text(state.niuLastReply,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (state.niuRecoveryStatus.isNotEmpty()) {
+                            Text("黑屏恢复：${state.niuRecoveryStatus}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
         }
     }

@@ -20,6 +20,8 @@ public final class MirrorSession {
         default void acknowledged(long elapsed) {}
         default void transportLost(String reason) { finished(reason); }
         default void linkReady() {}
+        default void niuTcpConnected() {}
+        default void niuValidReply(long latencyMillis) {}
     }
     private static final class KcpLinkLost extends IOException {
         KcpLinkLost() { super("九号七寸 KCP 确认超时"); }
@@ -153,7 +155,13 @@ public final class MirrorSession {
         NiuConnection niuLink = profile.niuTcp() && route!=null
             ? new NiuConnection(route, niuFormat, niuOptions) : null;
         boolean niuMap = niuLink != null && profile.fps() == NiuSettingsKt.NIU_MAP_FPS;
-        if (niuLink != null) niuLink.setReplyLogger(listener::log);
+        if (niuLink != null) {
+            niuLink.setReplyLogger(listener::log);
+            niuLink.setLinkObserver(new NiuConnection.LinkObserver() {
+                @Override public void tcpConnected() { listener.niuTcpConnected(); }
+                @Override public void validReply(long latencyMillis) { listener.niuValidReply(latencyMillis); }
+            });
+        }
         shouqu=sq;
         ZxmotoConnection zx = (profile.transport()==StreamProfile.Transport.ZXMOTO_820R_TCP || profile.zxmoto500rr()) && route!=null
             ? new ZxmotoConnection(profile, listener) : null;
@@ -280,6 +288,9 @@ public final class MirrorSession {
             long began=SystemClock.elapsedRealtime(),nextFrame=began,nextBeat=began+1000,nextSync=niuLink!=null?began+niuGopSeconds*1000L:thinker==null?began+500:began,nextStats=began+1000,firstPts=-1,lastSubmittedAt=-1;
             long niuBeatMs=niuOptions==null?2000L:Math.max(1000L,niuOptions.heartbeatIntervalMillis());
             boolean niuBeatEnabled=niuLink!=null && (niuOptions==null || niuOptions.heartbeatEnabled());
+            boolean niuIdleHeartbeat=niuLink!=null && niuOptions!=null &&
+                NiuIdleHeartbeatPolicy.idleModeActive(niuOptions.heartbeatEnabled(), niuOptions.idleHeartbeatEnabled());
+            boolean niuPeriodicHeartbeat=niuBeatEnabled && !niuIdleHeartbeat;
             long nextNiuBeat=niuBeatEnabled?began+niuBeatMs:Long.MAX_VALUE;
             boolean niuDynamic=niuLink!=null && niuOptions!=null && niuOptions.dynamicFps();
             int niuSourceFps=niuOptions==null?fps:Math.max(1,Math.min(60,niuOptions.sourceFps()>0?niuOptions.sourceFps():fps));
@@ -471,10 +482,11 @@ public final class MirrorSession {
                     }
                 }
                 now=SystemClock.elapsedRealtime();
-                if(niuBeatEnabled && packets[0]>0 && now>=nextNiuBeat) {
+                if(niuPeriodicHeartbeat && packets[0]>0 && now>=nextNiuBeat) {
                     niuLink.heartbeat();
                     nextNiuBeat=now+niuBeatMs;
                 }
+                if(niuIdleHeartbeat && packets[0]>0) niuLink.heartbeatIfIdleDue();
                 long fresh=source.freshFrames();sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh);
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
@@ -506,7 +518,7 @@ public final class MirrorSession {
                     long elapsed=Math.max(1,now-lastStatsAt);
                     String rates=String.format(Locale.US,"来源 %.1f FPS · 编码 %.1f FPS",(sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed);
                     listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(tcp?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
-                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":niuLink!=null?"小牛 TCP 已发送 "+packets[0]+" 帧 / 回包 "+niuLink.replies()+" 次":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
+                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":niuLink!=null?"小牛 TCP 已发送 "+packets[0]+" 帧 / 有效回包 "+niuLink.validReplies()+" 次"+(niuLink.lastValidReplyAgeMillis() < 0 ? "；尚无有效回复" : "；最近有效回复 "+niuLink.lastValidReplyAgeMillis()+" ms 前，耗时 "+niuLink.lastValidReplyLatencyMillis()+" ms")+"；画面显示未知":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+fps+" FPS");
                     if(niuDynamic) {
                         int dynamicTarget=NiuAutoFrameRateSchedule.capped(niuSchedule.target(now),niuMaxFps);

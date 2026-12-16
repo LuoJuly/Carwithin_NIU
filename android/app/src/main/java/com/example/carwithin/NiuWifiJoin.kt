@@ -166,6 +166,77 @@ internal fun niuHistoryAfterPresetDelete(
     else -> profiles.filter { it.name != deletedName }
 }
 
+internal data class NiuConfirmedEntry(
+    val vehicleDigest: String,
+    val profileFingerprint: String,
+)
+
+internal fun niuConfirmedVehicleDigestValid(value: String?): Boolean =
+    value != null && value.matches(Regex("[0-9a-f]{64}"))
+
+/** One-way fingerprint used only to bind confirmation metadata to a saved profile; never stored password. */
+internal fun niuProfileFingerprint(profile: NiuJoinProfile): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(
+        ("niu-profile-v1\u0000" + profile.name + "\u0000" + profile.password).toByteArray(Charsets.UTF_8),
+    )
+    return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+}
+
+internal fun niuConfirmedEntryValid(entry: NiuConfirmedEntry): Boolean =
+    niuConfirmedVehicleDigestValid(entry.vehicleDigest) &&
+        entry.profileFingerprint.matches(Regex("[0-9a-f]{64}"))
+
+internal fun niuConfirmedProfileSaved(savedProfiles: List<NiuJoinProfile>, submitted: NiuJoinProfile?): Boolean {
+    if (submitted == null || !submitted.valid() || submitted.password.isEmpty()) return false
+    return savedProfiles.any {
+        it.valid() && it.password.isNotEmpty() &&
+            it.name == submitted.name && it.password == submitted.password
+    }
+}
+
+internal fun niuConfirmedEntriesPruned(
+    entries: List<NiuConfirmedEntry>,
+    savedProfiles: List<NiuJoinProfile>,
+): List<NiuConfirmedEntry> {
+    val validFingerprints = savedProfiles
+        .filter { it.valid() && it.password.isNotEmpty() }
+        .map(::niuProfileFingerprint)
+        .toSet()
+    return entries
+        .filter { niuConfirmedEntryValid(it) && it.profileFingerprint in validFingerprints }
+        .distinct()
+        .takeLast(64)
+}
+
+internal fun niuEncodeConfirmedEntries(entries: List<NiuConfirmedEntry>): ByteArray =
+    entries.take(64).joinToString("\n") { it.vehicleDigest + ":" + it.profileFingerprint }.toByteArray(Charsets.UTF_8)
+
+internal fun niuDecodeConfirmedEntries(bytes: ByteArray): List<NiuConfirmedEntry> {
+    if (bytes.isEmpty()) return emptyList()
+    val lines = bytes.decodeToString().split('\n')
+    if (lines.any { it.isEmpty() }) return emptyList()
+    val entries = lines.map { line ->
+        val parts = line.split(':')
+        if (parts.size != 2) return emptyList()
+        NiuConfirmedEntry(parts[0], parts[1]).takeIf(::niuConfirmedEntryValid) ?: return emptyList()
+    }
+    return entries.distinct().take(64)
+}
+
+/** UI label separating merely saved local history from a vehicle-confirmed success. */
+internal fun niuHistoryConfirmLabel(confirmed: Boolean): String =
+    if (confirmed) "已确认成功" else "仅保存"
+
+/** Only a fresh, explicitly configured-network acceptance may mark a saved profile confirmed. */
+internal fun niuSetupConfirmationEligible(
+    mode: NiuConnectionMode,
+    replyClass: NiuReplyClass,
+    submittedProfilePresent: Boolean,
+    statusVerified: Boolean,
+): Boolean = mode == NiuConnectionMode.CONFIGURED_NETWORK &&
+    replyClass == NiuReplyClass.ACCEPTED &&
+    submittedProfilePresent && statusVerified
+
 internal class NiuJoinStore(private val prefs: SharedPreferences) {
     fun exampleHidden(id: String) = prefs.getBoolean("$id.hideExample", false)
     fun hideExample(id: String) { prefs.edit().putBoolean("$id.hideExample", true).apply() }
@@ -203,12 +274,14 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     fun save(id: String, profile: NiuJoinProfile?) {
         if (profile == null) {
             prefs.edit().remove(id).apply()
+            if (niuHistorySaveAllowed(id)) pruneConfirmed(id)
             return
         }
         require(profile.valid())
         val name = profile.name.toByteArray()
         val raw = byteArrayOf(name.size.toByte()) + name + profile.password.toByteArray()
         prefs.edit().putString(id, encrypt(id, raw)).apply()
+        if (niuHistorySaveAllowed(id)) pruneConfirmed(id)
     }
 
     fun read(id: String): NiuJoinProfile? {
@@ -220,40 +293,108 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     }
 
     private fun historyKey(id: String) = "$id.history"
+    private fun confirmedKey(id: String) = "$id.confirmed"
 
     fun history(id: String): List<NiuJoinProfile> = runCatching {
         val raw = prefs.getString(historyKey(id), null) ?: return@runCatching emptyList()
         decodeProfiles(decrypt(historyKey(id), raw))
     }.getOrDefault(emptyList())
 
+    private fun savedProfiles(id: String): List<NiuJoinProfile> =
+        history(id) + listOfNotNull(runCatching { read(id) }.getOrNull()?.takeIf { it.valid() })
+
+    private fun confirmedEntries(id: String): List<NiuConfirmedEntry> = runCatching {
+        val raw = prefs.getString(confirmedKey(id), null) ?: return@runCatching emptyList()
+        niuDecodeConfirmedEntries(decrypt(confirmedKey(id), raw))
+    }.getOrDefault(emptyList())
+
+    private fun writeConfirmed(id: String, entries: List<NiuConfirmedEntry>) {
+        val key = confirmedKey(id)
+        if (entries.isEmpty()) {
+            prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putString(key, encrypt(key, niuEncodeConfirmedEntries(entries))).apply()
+        }
+    }
+
+    private fun pruneConfirmed(id: String) {
+        val existing = confirmedEntries(id)
+        if (existing.isEmpty()) return
+        val pruned = niuConfirmedEntriesPruned(existing, savedProfiles(id))
+        if (pruned != existing) writeConfirmed(id, pruned)
+    }
+
+    /** Confirmed history names for this exact masked vehicle identity only; no cross-vehicle reuse. */
+    fun confirmedNames(id: String, vehicleDigest: String?): Set<String> {
+        if (!niuConfirmedVehicleDigestValid(vehicleDigest)) return emptySet()
+        val fingerprints = confirmedEntries(id)
+            .filter { it.vehicleDigest == vehicleDigest }
+            .map { it.profileFingerprint }
+            .toSet()
+        if (fingerprints.isEmpty()) return emptySet()
+        return history(id)
+            .filter { it.valid() && it.password.isNotEmpty() && niuProfileFingerprint(it) in fingerprints }
+            .map { it.name }
+            .toSet()
+    }
+
     /** Only an explicit configured-network preset save records history; never call from setup form. */
     fun rememberProfile(id: String, profile: NiuJoinProfile?) {
         if (profile == null || !profile.valid() || !niuHistorySaveAllowed(id)) return
         val next = (listOf(profile) + history(id).filter { it.name != profile.name }).take(10)
         saveHistory(id, next)
+        pruneConfirmed(id)
+    }
+
+    /**
+     * Marks an explicitly saved profile as confirmed for one stable masked vehicle digest.
+     * Never stores a second password; manual/QR-only profiles do not match saved history
+     * and are rejected. Returns true only when the confirmation metadata was written.
+     */
+    fun rememberConfirmed(id: String, vehicleDigest: String?, profile: NiuJoinProfile?): Boolean {
+        if (!niuHistorySaveAllowed(id) || !niuConfirmedVehicleDigestValid(vehicleDigest)) return false
+        val saved = savedProfiles(id)
+        if (!niuConfirmedProfileSaved(saved, profile)) return false
+        val target = profile ?: return false
+        val fingerprint = niuProfileFingerprint(target)
+        val entries = niuConfirmedEntriesPruned(confirmedEntries(id), saved)
+        val next = (entries.filterNot {
+            it.vehicleDigest == vehicleDigest && it.profileFingerprint == fingerprint
+        } + NiuConfirmedEntry(vehicleDigest!!, fingerprint)).takeLast(64)
+        writeConfirmed(id, next)
+        return true
     }
 
     fun forgetProfileName(id: String, name: String): Boolean = runCatching {
         val current = history(id)
+        val existingConfirmed = confirmedEntries(id)
         val next = niuHistoryAfterPresetDelete(current, name, clearAll = false)
-        if (next.size == current.size) return@runCatching true
-        val clear = encodeProfiles(next)
+        val savedPreset = listOfNotNull(runCatching { read(id) }.getOrNull()?.takeIf { it.valid() })
+        val nextConfirmed = niuConfirmedEntriesPruned(existingConfirmed, next + savedPreset)
+        if (next.size == current.size && nextConfirmed == existingConfirmed) return@runCatching true
         val editor = prefs.edit()
         if (next.isEmpty()) editor.remove(historyKey(id))
-        else editor.putString(historyKey(id), encrypt(historyKey(id), clear))
+        else editor.putString(historyKey(id), encrypt(historyKey(id), encodeProfiles(next)))
+        if (nextConfirmed.isEmpty()) editor.remove(confirmedKey(id))
+        else editor.putString(confirmedKey(id), encrypt(confirmedKey(id), niuEncodeConfirmedEntries(nextConfirmed)))
         editor.commit()
     }.getOrDefault(false)
 
     fun clearHistory(id: String): Boolean =
-        runCatching { prefs.edit().remove(historyKey(id)).commit() }.getOrDefault(false)
+        runCatching {
+            prefs.edit().remove(historyKey(id)).remove(confirmedKey(id)).commit()
+        }.getOrDefault(false)
 
     /** Remove a preset and its same-name history in one commit; other configured networks stay. */
     fun deletePreset(id: String, presetName: String?, clearAllHistory: Boolean = false): Boolean =
         runCatching {
             val remaining = niuHistoryAfterPresetDelete(history(id), presetName, clearAllHistory)
+            val remainingConfirmed = niuConfirmedEntriesPruned(confirmedEntries(id), remaining)
             val editor = prefs.edit().remove(id)
             if (remaining.isEmpty()) editor.remove(historyKey(id))
             else editor.putString(historyKey(id), encrypt(historyKey(id), encodeProfiles(remaining)))
+            if (remainingConfirmed.isEmpty()) editor.remove(confirmedKey(id))
+            else editor.putString(confirmedKey(id), encrypt(confirmedKey(id), niuEncodeConfirmedEntries(remainingConfirmed)))
             editor.commit()
         }.getOrDefault(false)
 
@@ -390,7 +531,8 @@ internal fun niuReconnectAllowed(
     setupSessionMatches: Boolean,
     outputIdle: Boolean,
     sourceMatches: Boolean,
-): Boolean = tokenMatches && modelAndModeMatch && targetMatches && setupSessionMatches && outputIdle && sourceMatches
+    independentBusy: Boolean = false,
+): Boolean = tokenMatches && modelAndModeMatch && targetMatches && setupSessionMatches && outputIdle && sourceMatches && !independentBusy
 
 internal const val NIU_TEMP_HOTSPOT_UNUSED_TIMEOUT_MS = 120_000L
 
@@ -474,8 +616,14 @@ internal sealed interface NiuTempHotspotStatus {
     data object Idle : NiuTempHotspotStatus
     data object Starting : NiuTempHotspotStatus
     data class Ready(val ssid: String, val adopted: Boolean) : NiuTempHotspotStatus
-    data class Failed(val message: String) : NiuTempHotspotStatus
+    data class Failed(val message: String, val systemStopped: Boolean = false) : NiuTempHotspotStatus
 }
+
+/** Explicit attribution only while a session is actually using this app's temporary hotspot. */
+internal fun niuTempHotspotLostMessage(activeSession: Boolean, systemStopped: Boolean): String? =
+    if (activeSession && systemStopped) {
+        "本应用临时热点被系统关闭，当前小牛投屏连接已失去热点；未确认仪表恢复，请重新创建临时热点或改用手动热点。"
+    } else null
 
 internal interface NiuLocalHotspotScheduler {
     /** Returns a cancellation callback for the scheduled action. */
@@ -504,11 +652,18 @@ internal class NiuLocalHotspotController(
 ) {
     private val mutableStatus = MutableStateFlow<NiuTempHotspotStatus>(NiuTempHotspotStatus.Idle)
     val status: StateFlow<NiuTempHotspotStatus> = mutableStatus.asStateFlow()
+    /** UI/service observer for explicit loss attribution; never included in persisted state. */
+    var onStatusChanged: ((NiuTempHotspotStatus) -> Unit)? = null
     private var generation = 0L
     private var reservation: Any? = null
     private var activeProfile: NiuJoinProfile? = null
     private var adopted = false
     private var cancelUnusedTimer: (() -> Unit)? = null
+
+    private fun setStatus(next: NiuTempHotspotStatus) {
+        mutableStatus.value = next
+        onStatusChanged?.invoke(next)
+    }
 
     @Synchronized
     fun start(): Boolean {
@@ -520,7 +675,7 @@ internal class NiuLocalHotspotController(
         reservation = null
         activeProfile = null
         adopted = false
-        mutableStatus.value = NiuTempHotspotStatus.Starting
+        setStatus(NiuTempHotspotStatus.Starting)
         val callback = object : NiuLocalHotspotBackend.Callback {
             override fun onStarted(reservation: Any, credentials: NiuLocalHotspotCredentials?) =
                 handleStarted(token, reservation, credentials)
@@ -535,7 +690,7 @@ internal class NiuLocalHotspotController(
                 generation++
                 cancelUnusedTimer?.invoke()
                 cancelUnusedTimer = null
-                mutableStatus.value = NiuTempHotspotStatus.Failed(backend.exceptionMessage(error))
+                setStatus(NiuTempHotspotStatus.Failed(backend.exceptionMessage(error)))
             }
         }
         return true
@@ -547,9 +702,9 @@ internal class NiuLocalHotspotController(
         generation++
         cancelUnusedTimer = null
         releaseInternal()
-        mutableStatus.value = NiuTempHotspotStatus.Failed(
+        setStatus(NiuTempHotspotStatus.Failed(
             "创建临时热点超时，未收到系统确认；请重试或手动开启系统个人热点。"
-        )
+        ))
     }
 
     @Synchronized
@@ -558,9 +713,9 @@ internal class NiuLocalHotspotController(
         if (current is NiuTempHotspotStatus.Starting || current is NiuTempHotspotStatus.Ready) return
         generation++
         releaseInternal()
-        mutableStatus.value = NiuTempHotspotStatus.Failed(message.ifBlank {
+        setStatus(NiuTempHotspotStatus.Failed(message.ifBlank {
             "临时热点不可用；请手动开启系统个人热点。"
-        })
+        }))
     }
 
     @Synchronized
@@ -578,15 +733,15 @@ internal class NiuLocalHotspotController(
             this.reservation = null
             activeProfile = null
             adopted = false
-            mutableStatus.value = NiuTempHotspotStatus.Failed(
+            setStatus(NiuTempHotspotStatus.Failed(
                 "系统返回的临时热点不是有效 WPA2 配置或缺少可用名称/密码，未采用；请手动开启个人热点。"
-            )
+            ))
             return
         }
         this.reservation = reservation
         activeProfile = profile
         adopted = false
-        mutableStatus.value = NiuTempHotspotStatus.Ready(profile.name, false)
+        setStatus(NiuTempHotspotStatus.Ready(profile.name, false))
         cancelUnusedTimer?.invoke()
         val timerToken = generation
         cancelUnusedTimer = scheduler.postDelayed(unusedTimeoutMs) { handleUnusedTimeout(timerToken) }
@@ -599,9 +754,9 @@ internal class NiuLocalHotspotController(
         generation++
         cancelUnusedTimer = null
         releaseInternal()
-        mutableStatus.value = NiuTempHotspotStatus.Failed(
+        setStatus(NiuTempHotspotStatus.Failed(
             "临时热点长时间未使用，已关闭；请重新创建或手动开启系统个人热点。"
-        )
+        ))
     }
 
     @Synchronized
@@ -609,9 +764,9 @@ internal class NiuLocalHotspotController(
         if (token != generation || mutableStatus.value !is NiuTempHotspotStatus.Starting) return
         generation++
         releaseInternal()
-        mutableStatus.value = NiuTempHotspotStatus.Failed(message.ifBlank {
+        setStatus(NiuTempHotspotStatus.Failed(message.ifBlank {
             "系统未能创建临时热点；请手动开启系统个人热点。"
-        })
+        }))
     }
 
     @Synchronized
@@ -621,9 +776,10 @@ internal class NiuLocalHotspotController(
         if (current !is NiuTempHotspotStatus.Starting && current !is NiuTempHotspotStatus.Ready) return
         generation++
         releaseInternal()
-        mutableStatus.value = NiuTempHotspotStatus.Failed(
-            "临时热点已被系统关闭，请重新创建或手动开启系统个人热点。"
-        )
+        setStatus(NiuTempHotspotStatus.Failed(
+            "临时热点已被系统关闭，请重新创建或手动开启系统个人热点。",
+            systemStopped = true,
+        ))
     }
 
     private fun releaseInternal() {
@@ -644,8 +800,10 @@ internal class NiuLocalHotspotController(
         generation++
         releaseInternal()
         if (active) {
-            mutableStatus.value = if (reason.isNullOrBlank()) NiuTempHotspotStatus.Idle
-            else NiuTempHotspotStatus.Failed(reason)
+            setStatus(
+                if (reason.isNullOrBlank()) NiuTempHotspotStatus.Idle
+                else NiuTempHotspotStatus.Failed(reason),
+            )
         }
         return active
     }
@@ -695,7 +853,7 @@ internal class NiuLocalHotspotController(
         adopted = true
         cancelUnusedTimer?.invoke()
         cancelUnusedTimer = null
-        mutableStatus.value = NiuTempHotspotStatus.Ready(active.name, true)
+        setStatus(NiuTempHotspotStatus.Ready(active.name, true))
         return true
     }
 
@@ -887,6 +1045,8 @@ internal interface NiuAuthorizedNetworkSetup {
     /** Negotiated BLE protocol version for this setup capability, checked separately from mode. */
     val setupProtocolVersion: Int? get() = null
     fun supportsSetup(mode: NiuConnectionMode): Boolean
+    /** Precise user-facing reason when setup cannot be submitted; null when it can. */
+    fun setupBlockReason(mode: NiuConnectionMode): String? = null
     fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply
 }
 
@@ -950,6 +1110,33 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
             (mode == NiuConnectionMode.DASHBOARD_WIFI && link.canPrepareDashboard) ||
             (mode == NiuConnectionMode.CONFIGURED_NETWORK && vehicleNetwork == true))
 
+    override fun setupBlockReason(mode: NiuConnectionMode): String? {
+        val block: String? = try {
+            when {
+                stopped || bound <= 0L || !link.authorized() || link.generation != bound ->
+                    "车辆授权会话已失效、未开启通知或已变化，未发送网络信息。"
+                setupVehicleName.isBlank() || setupVehicleName != link.vehicleName ||
+                    setupDeviceDigest != link.deviceDigest ->
+                    "当前账户车辆或所选蓝牙设备与授权会话不匹配，未发送网络信息。"
+                vehicleNetwork == null ->
+                    "车辆配网能力未知（未声明 sup_conf_network），未发送网络信息。"
+                !link.navigationIdle() ->
+                    "车辆导航或投屏正忙，暂不能提交配网，未发送网络信息。"
+                mode == NiuConnectionMode.PHONE_HOTSPOT -> null
+                mode == NiuConnectionMode.DASHBOARD_WIFI ->
+                    if (link.canPrepareDashboard) null
+                    else "当前车辆会话不支持请求仪表热点，未发送网络信息。"
+                mode == NiuConnectionMode.CONFIGURED_NETWORK ->
+                    if (vehicleNetwork == true) null
+                    else "车辆未声明支持已配置网络（sup_conf_network=false），仅支持手机热点，未发送网络信息。"
+                else -> "当前连接方式不支持车辆配网，未发送网络信息。"
+            }
+        } catch (_: Exception) {
+            "车辆配网会话不可用，未发送网络信息。"
+        }
+        return block
+    }
+
     @Synchronized override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply {
         if (request === NiuNetworkRequest.PrepareDashboard) {
             val mode = NiuConnectionMode.DASHBOARD_WIFI
@@ -986,14 +1173,27 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         return reply?.takeIf { it.generation == bound && isAuthorized() && link.navigationIdle() }
     }
 
-    // An AP reports its own TCP service separately from client-mode hotspot association.
+    // The dashboard's own AP TCP service is always read through the TCP route. It must
+    // never be polled through the hotspot status method, even when the vehicle supports
+    // configuring another network. Reads reuse the same authorized snapshot query.
     @Synchronized fun dashboardTcpReady(timeoutMillis: Long): Boolean {
-        if (!supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return false
-        val reply = requestProjectionStatus(timeoutMillis) ?: return false
+        if (timeoutMillis <= 0 || !supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return false
+        if (!isAuthorized() || !link.navigationIdle()) return false
+        val reply = link.readTcpStatus(1, bound, timeoutMillis) ?: return false
+        if (reply.generation != bound || !isAuthorized() || !link.navigationIdle()) return false
         if (reply.navigation != NiuProjectionNavigationReply.ALLOWED_IDLE) return false
-        var ready = false
-        niuDecodeProjectionStatus(reply.data, onTcpStatus = { ready = it == 2 })
-        return ready
+        var tcpRaw: Int? = null
+        var hotspotState = NiuVehicleHotspotState.UNKNOWN
+        var structurallyValid = false
+        niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data, onFieldsValid = { state, tcp ->
+            structurallyValid = true
+            hotspotState = state
+            tcpRaw = tcp
+        })
+        // Dashboard AP TCP-only snapshots without vehicle hotspot fields or IPv4 are valid
+        // (the AP route uses the gateway), but an explicit hotspot failure state 2 or a
+        // structurally invalid snapshot must never be reported as TCP ready.
+        return structurallyValid && hotspotState != NiuVehicleHotspotState.FAILED && tcpRaw == 2
     }
 }
 
@@ -1281,6 +1481,11 @@ internal class NiuNetworkSetupAttempt(
 ) {
     val generation = session.generation()
     val vehicle = setup.setupVehicleName
+    /** Wait route is bound to this attempt's mode; dashboard AP never waits on hotspot polls. */
+    val waitRoute: NiuNetworkWaitRoute = when (mode) {
+        NiuConnectionMode.DASHBOARD_WIFI -> NiuNetworkWaitRoute.TCP
+        else -> setup.networkWaitRoute
+    }
     private var submitted = false
     private var completed = false
     var accepted = false
@@ -1396,6 +1601,7 @@ internal fun NiuNetworkSetupDialog(
     var status by remember(model, mode) { mutableStateOf("") }
     var busy by remember(model, mode) { mutableStateOf(false) }
     var sent by remember(model, mode) { mutableStateOf(false) }
+    var retryable by remember(model, mode) { mutableStateOf(false) }
     var startAfterSetup by remember(model, mode) { mutableStateOf(false) }
     var pageActive by remember(model, mode) { mutableStateOf(true) }
     var autoStarted by remember(model, mode) { mutableStateOf(false) }
@@ -1448,15 +1654,22 @@ internal fun NiuNetworkSetupDialog(
             runCatching { service.niuJoinStore.read(joinId) }.getOrNull()
         else null
     }
+    var historyVersion by remember(model, mode) { mutableStateOf(0) }
     val localHistory = remember(model, mode, joinId, presetRefresh) {
         if (mode == NiuConnectionMode.CONFIGURED_NETWORK && joinId != null)
             runCatching { service.niuJoinStore.history(joinId) }.getOrDefault(emptyList())
         else emptyList()
     }
+    val confirmedHistoryNames = remember(model, mode, joinId, presetRefresh, historyVersion) {
+        if (mode == NiuConnectionMode.CONFIGURED_NETWORK && joinId != null)
+            service.niuConfirmedHistoryNames(joinId)
+        else emptySet()
+    }
     val boundInfo = remember(boundProfile) { niuDashboardJoinInfo(boundProfile) }
     val close = {
         pageActive = false
         wifiDiag?.takeIf { it.active() }?.cancel("关闭配网页")
+        // Adopted hotspots stay alive for the handoff/retry session; only unused ones are released.
         if (mode == NiuConnectionMode.PHONE_HOTSPOT) service.releaseNiuTempHotspotIfUnused()
         dismiss()
     }
@@ -1677,6 +1890,7 @@ internal fun NiuNetworkSetupDialog(
             }
         }
         sent = true
+        retryable = false
         busy = true
         password = ""
         val joinLabel = if (dashboard) {
@@ -1688,6 +1902,7 @@ internal fun NiuNetworkSetupDialog(
         scope.launch {
             var pendingJoin: NiuDashboardJoinSnapshot? = null
             var autoStartedLocal = false
+            var succeeded = false
             suspend fun tryAutoStartAfterSetup(
                 replyClass: NiuReplyClass,
                 presetSame: Boolean,
@@ -1901,12 +2116,16 @@ internal fun NiuNetworkSetupDialog(
                                 if (dashboard) {
                                     val adapter = setup.setup as? NiuHotspotAdapter
                                     val ready = adapter != null && withTimeoutOrNull(8_000L) {
+                                        var first = true
                                         while (setup.live(service.setupSession(setup)) && pageActive &&
                                             lifecycleResumed) {
+                                            delay(NiuNetworkWaitRoute.TCP.delayMs(first))
+                                            first = false
+                                            if (!setup.live(service.setupSession(setup)) || !pageActive ||
+                                                !lifecycleResumed) break
                                             if (runInterruptible(Dispatchers.IO) { adapter.dashboardTcpReady(1500L) }) {
                                                 return@withTimeoutOrNull true
                                             }
-                                            delay(500L)
                                         }
                                         false
                                     } == true
@@ -1919,7 +2138,7 @@ internal fun NiuNetworkSetupDialog(
                                         }
                                     }
                                 } else {
-                                    val route = setup.setup.networkWaitRoute
+                                    val route = setup.waitRoute
                                     withTimeoutOrNull(route.budgetMs) readOnly@{
                                         var first = true
                                         while (setup.live(service.setupSession(setup)) && pageActive &&
@@ -1978,12 +2197,15 @@ internal fun NiuNetworkSetupDialog(
                                 return@setup
                             }
                             NiuReplyClass.BUSY, NiuReplyClass.ABNORMAL, NiuReplyClass.REJECTED -> {
-                                status = when (reply) {
-                                    NiuNetworkReply.ChannelOccupied ->
+                                val blockReason = if (reply === NiuNetworkReply.Rejected)
+                                    runCatching { setup.setup.setupBlockReason(mode) }.getOrNull() else null
+                                status = when {
+                                    !blockReason.isNullOrBlank() -> blockReason
+                                    reply === NiuNetworkReply.ChannelOccupied ->
                                         "车辆报告 Wi-Fi 通道被占用。请先结束其他投屏，再手动重试；未启动投屏。"
-                                    NiuNetworkReply.BluetoothOccupied ->
+                                    reply === NiuNetworkReply.BluetoothOccupied ->
                                         "车辆报告蓝牙通道被占用。请先结束其他蓝牙连接，再手动重试；未启动投屏。"
-                                    is NiuNetworkReply.Abnormal -> niuAbnormalReplyMessage(reply.code)
+                                    reply is NiuNetworkReply.Abnormal -> niuAbnormalReplyMessage(reply.code)
                                     else ->
                                         "未获配网确认（仪表拒绝或当前会话不允许该操作）。请核对蓝牙连接、车辆状态与能力，勿反复提交；未启动投屏。"
                                 }
@@ -2009,16 +2231,20 @@ internal fun NiuNetworkSetupDialog(
                                 status = "配网适配器不可用，未确认 TCP 就绪，未启动投屏。"
                                 return@setup
                             }
-                            val ready = withTimeoutOrNull(15_000L) {
-                                delay(2500L)
+                            val ready = withTimeoutOrNull(NiuNetworkWaitRoute.TCP.budgetMs) {
+                                var first = true
                                 while (setup.live(service.setupSession(setup)) && pageActive && lifecycleResumed) {
-                                    delay(500L)
+                                    delay(NiuNetworkWaitRoute.TCP.delayMs(first))
+                                    first = false
+                                    if (!setup.live(service.setupSession(setup)) || !pageActive ||
+                                        !lifecycleResumed) break
                                     if (runInterruptible(Dispatchers.IO) { adapter.dashboardTcpReady(1500L) }) {
                                         return@withTimeoutOrNull true
                                     }
                                 }
                                 false
-                            }
+                            } == true
+                            if (ready) succeeded = true
                             if (ready == true) {
                                 diag.stage(NiuWifiDiagnosticStage.TCP, "仪表报告新 TCP 服务已就绪")
                             }
@@ -2050,13 +2276,13 @@ internal fun NiuNetworkSetupDialog(
                             }
                         } else if (reply is NiuNetworkReply.DashboardReady) {
                             service.niuBleLog.record("蓝牙配网：成功（仪表热点已返回）")
+                            succeeded = true
                             diag.finish("仪表热点信息已返回，需保存并绑定预设；本次未自动启动投屏")
                             status = if (startRequested)
                                 "仪表返回热点信息，请先保存并绑定预设；本次未自动启动投屏。" else ""
                             ap = reply.profile
                         }
                     } else {
-                        val submitted = replyClass == NiuReplyClass.ACCEPTED
                         val waiting = when (replyClass) {
                             NiuReplyClass.REUSED ->
                                 "仪表已有连接，仅复核本次 IP、本机网段和路由；未发送新配置。"
@@ -2070,10 +2296,9 @@ internal fun NiuNetworkSetupDialog(
                             else -> "仪表已明确接受本次配置，开始等待入网、IP 与 TCP"
                         })
                         status = waiting
-                        val route = setup.setup.networkWaitRoute
-                        if (submitted) delay(1_000L)
+                        val route = setup.waitRoute
                         withTimeout(route.budgetMs) waitStatus@{
-                            var first = submitted
+                            var first = true
                             while (setup.live(service.setupSession(setup)) && pageActive && lifecycleResumed) {
                                 delay(route.delayMs(first))
                                 first = false
@@ -2124,6 +2349,15 @@ internal fun NiuNetworkSetupDialog(
                                     else -> waiting
                                 }
                                 if (service.applyNiuSetupStatus(setup, info)) {
+                                    succeeded = true
+                                    if (niuSetupConfirmationEligible(
+                                            mode = mode,
+                                            replyClass = replyClass,
+                                            submittedProfilePresent = profile != null,
+                                            statusVerified = true,
+                                        ) && service.markNiuNetworkConfirmed(setup, profile)) {
+                                        historyVersion++
+                                    }
                                     service.niuBleLog.record("蓝牙配网：成功（TCP 已确认）")
                                     if (replyClass != NiuReplyClass.REUSED) {
                                         diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
@@ -2172,6 +2406,7 @@ internal fun NiuNetworkSetupDialog(
                     })
                     when (outcome) {
                         is NiuDashboardJoinOutcome.Joined -> {
+                            succeeded = true
                             diag.stage(
                                 NiuWifiDiagnosticStage.IP,
                                 "已加入绑定仪表热点并确认有效 IPv4（名称与地址已隐藏）",
@@ -2233,6 +2468,7 @@ internal fun NiuNetworkSetupDialog(
             } finally {
                 if (diag.active()) diag.cancel("本次配网流程结束")
                 busy = false
+                if (!succeeded && pageActive) retryable = true
                 val heldLink = bleLink
                 if (heldLink != null) {
                     bleLink = null
@@ -2375,7 +2611,7 @@ internal fun NiuNetworkSetupDialog(
             } else {
                 val ready = service.newNiuNetworkSetup(model, mode)
                 if (ready == null) {
-                    val msg = "车辆已授权，但当前车辆/车型未提供该配网方式能力（或已有其他投屏/连接占用），未发送网络信息。"
+                    val msg = service.niuNetworkSetupUnavailableReason(model, mode)
                     pendingDraft = null
                     link.cancel(msg)
                     diag.fail(msg)
@@ -2535,6 +2771,9 @@ internal fun NiuNetworkSetupDialog(
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
+                        Text("当前无法提交：" + service.niuNetworkSetupUnavailableReason(model, mode),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (readiness == NiuSetupBleReadiness.NeedLogin) {
                             TextButton(enabled = !busy, onClick = { credentialDialog = true }) { Text("登录/导入车辆凭据") }
                         }
@@ -2618,7 +2857,7 @@ internal fun NiuNetworkSetupDialog(
                             }
                         }
                         if (localHistory.isNotEmpty()) {
-                            Text("本机历史网络（仅本机加密保存，最多 10 条，可切换/删除）：",
+                            Text("本机历史网络（仅本机加密保存，最多 10 条；已确认成功与仅保存分开标记）：",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             localHistory.forEach { item ->
@@ -2631,7 +2870,7 @@ internal fun NiuNetworkSetupDialog(
                                         password = item.password
                                         presetOrigin = "history"
                                         status = "已填入本机历史网络，请核对车辆后确认发送；不会自动发送。"
-                                    }) { Text("填入 ${item.name}") }
+                                    }) { Text("填入 ${item.name} · ${niuHistoryConfirmLabel(item.name in confirmedHistoryNames)}") }
                                     TextButton(onClick = {
                                         val removed = runCatching {
                                             service.niuJoinStore.forgetProfileName(joinId, item.name)
@@ -2718,6 +2957,9 @@ internal fun NiuNetworkSetupDialog(
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
+                        Text("当前无法提交：" + service.niuNetworkSetupUnavailableReason(model, mode),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (readiness == NiuSetupBleReadiness.NeedLogin) {
                             TextButton(enabled = !busy, onClick = { credentialDialog = true }) { Text("登录/导入车辆凭据") }
                         }
@@ -2762,6 +3004,16 @@ internal fun NiuNetworkSetupDialog(
                 }
                 ap?.let { Text("绑定仪表热点「" + it.name + "」？启动时会请求加入，不会覆盖已有预设。") }
                 if (status.isNotEmpty()) Text(status)
+                if (retryable && !busy) {
+                    TextButton(onClick = {
+                        attempt = null
+                        sent = false
+                        retryable = false
+                        password = ""
+                        presetOrigin = null
+                        status = "上一次配网未完成；请重新核对网络并点击发送，可能需重新输入密码。不会自动重发。"
+                    }) { Text("重新手动发起") }
+                }
             }
         },
         confirmButton = {

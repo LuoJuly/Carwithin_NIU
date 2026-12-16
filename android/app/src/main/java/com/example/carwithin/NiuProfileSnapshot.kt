@@ -29,6 +29,8 @@ internal data class NiuWifiProfileSnapshot(
     val replyLogging: Boolean,
     val sourceFrameRate: NiuSourceFrameRate,
     val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
+    /** Independent Android NIO idle compatibility option; legacy snapshots decode as off. */
+    val idleHeartbeatEnabled: Boolean = false,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -63,6 +65,7 @@ internal object NiuProfileSnapshotCodec {
         replyLogging = settings.replyLogging,
         sourceFrameRate = settings.sourceFrameRate,
         aspectCompensation = settings.aspectCompensation,
+        idleHeartbeatEnabled = settings.idleHeartbeatEnabled,
     )
 
     fun encodeWifi(snapshot: NiuWifiProfileSnapshot, model: InstrumentModel, mode: NiuConnectionMode): String? {
@@ -90,6 +93,7 @@ internal object NiuProfileSnapshotCodec {
             put("beat", snapshot.heartbeatEnabled)
             put("beatInt", snapshot.heartbeatIntervalSeconds)
             put("beatTimeout", snapshot.heartbeatTimeoutSeconds)
+            put("idleBeat", snapshot.idleHeartbeatEnabled)
             put("replyLog", snapshot.replyLogging)
             put("source", snapshot.sourceFrameRate.name)
             put("aspect", snapshot.aspectCompensation.enabled)
@@ -145,6 +149,7 @@ internal object NiuProfileSnapshotCodec {
                 horizontalPercent = aspectHorizontal,
                 verticalPercent = aspectVertical,
             ),
+            idleHeartbeatEnabled = if (json.has("idleBeat")) bool(json, "idleBeat") ?: return null else false,
         )
         return snapshot.takeIf(::validWifi)
     }
@@ -189,6 +194,7 @@ internal object NiuProfileSnapshotCodec {
             replyLogging = snapshot.replyLogging,
             sourceFrameRate = snapshot.sourceFrameRate,
             aspectCompensation = snapshot.aspectCompensation,
+            idleHeartbeatEnabled = snapshot.idleHeartbeatEnabled,
         )
     }
 
@@ -239,15 +245,20 @@ internal object NiuProfileSnapshotCodec {
             if (value !in field.range) return null
             values[field] = value
         }
+        // Legacy snapshots written before the adaptive/reconnect switches existed stay readable
+        // with those optional switches off; a present but wrong-typed value still fails closed.
         return NiuPhotoOptions(
             model = model,
             values = values,
             skipSame = bool(json, "skipSame") ?: return null,
-            adaptive = bool(json, "adaptive") ?: return null,
-            adaptiveTransfer = bool(json, "adaptiveTransfer") ?: return null,
-            autoReconnect = bool(json, "autoReconnect") ?: return null,
+            adaptive = optionalBool(json, "adaptive", false) ?: return null,
+            adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
+            autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
         )
     }
+
+    private fun optionalBool(json: JSONObject, key: String, fallback: Boolean): Boolean? =
+        if (!json.has(key)) fallback else json.opt(key) as? Boolean
 
     fun savePhoto(prefs: SharedPreferences, model: NiuPhotoModel, options: NiuPhotoOptions): Boolean {
         val raw = encodePhoto(options.copy(model = model)) ?: return false

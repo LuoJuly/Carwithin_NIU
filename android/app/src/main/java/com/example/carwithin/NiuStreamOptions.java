@@ -28,7 +28,8 @@ public record NiuStreamOptions(
     boolean dynamicFps,
     int sourceFps,
     boolean separateParameterSets,
-    boolean sendParameterSetsOnChange
+    boolean sendParameterSetsOnChange,
+    boolean idleHeartbeatEnabled
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -48,6 +49,19 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds = 0;
         }
         sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+    }
+
+    /** Old canonical constructor retained for existing callers; idle compatibility defaults off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, false);
     }
 
     public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
@@ -97,8 +111,11 @@ public record NiuStreamOptions(
         return heartbeatIntervalSeconds * 1000L;
     }
 
-    /** Zero disables heartbeat-timeout detection. */
+    /** Zero disables configured heartbeat-timeout detection (idle compatibility has its own 10 s rule). */
     public long heartbeatTimeoutMillis() {
         return heartbeatTimeoutSeconds * 1000L;
     }
+
+    public static final long IDLE_HEARTBEAT_WRITE_MS = 3_000L;
+    public static final long IDLE_HEARTBEAT_READ_MS = 10_000L;
 }

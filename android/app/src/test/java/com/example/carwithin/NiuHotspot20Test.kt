@@ -396,4 +396,86 @@ class NiuHotspot20Test {
             NiuNetworkRequest.JoinPhoneHotspot(profile) { false }, 7, 5000))
         assertEquals(1, writes)
     }
+
+    @Test fun phoneHotspotTypeZeroIsRejectedWithoutWriteAndTypeOneRequiresAuthorization() {
+        fun state21(data: ByteArray): ByteArray {
+            val body = byteArrayOf(0x5a, 0xa5.toByte(), 0, 43, 0x81.toByte()) +
+                ByteArray(40) { (data[it] + 0x33).toByte() }
+            return body + body.sum().toByte() + byteArrayOf(0x96.toByte())
+        }
+        for (version in listOf(20, 21)) {
+            for (vehicleNetwork in listOf(false, true)) {
+                var writes = 0
+                var keyNow: String? = key
+                val link = NiuPhoneHotspot20(
+                    "FX", 7, { keyNow }, { true }, version,
+                    supportsVehicleNetwork = vehicleNetwork,
+                ) { op, _ ->
+                    if (op.isQuery) op.receive(
+                        if (version == 20) replies(idle).reduce { a, b -> a + b } else state21(idle)
+                    ) else {
+                        writes++
+                        if (version == 20) assertEquals(1, op.frame[11].toInt())
+                        else assertEquals(1, (op.frame[9].toInt() - 0x33).toByte().toInt())
+                        op.receive(if (version == 20) packet(0xb3, 0) else hex("5aa500049333c996"))
+                    }
+                }
+                // `type` is a protocol parameter: 0 and explicit vehicle type 4 are rejected.
+                assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 0, 7, 5000))
+                assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 4, 7, 5000))
+                assertEquals(0, writes)
+                if (vehicleNetwork) {
+                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+                    assertEquals(0, writes)
+                } else {
+                    // Authorization protection stays in front of the single write.
+                    keyNow = null
+                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+                    assertEquals(0, writes)
+                    keyNow = key
+                    assertSame(NiuNetworkReply.Accepted, link.startHotConfig(profile, 1, 7, 5000))
+                    assertEquals(1, writes)
+                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 0, 7, 5000))
+                    assertEquals(1, writes)
+                }
+            }
+        }
+    }
+
+    @Test fun dashboardTcpReadyUsesTcpQueryAndRequiresConnectedHotspotNotFailureState() {
+        var current = idle.clone().also { it[4] = 2 } // hotspot DISCONNECTED (0), TCP ready (2)
+        var reads = 0
+        val link = NiuPhoneHotspot20(
+            "FX", 7, { key }, { true }, 20, supportsVehicleNetwork = true,
+        ) { op, _ ->
+            if (op.isQuery) {
+                reads++
+                op.receive(replies(current).reduce { a, b -> a + b })
+            } else { op.receive(packet(0xb3, 0)); byteArrayOf(1) }
+        }
+        val adapter = NiuHotspotAdapter(link)
+        assertTrue(adapter.dashboardTcpReady(500)) // TCP route reads TCP snapshot once
+        assertEquals(1, reads)
+        // Hotspot status 2 (FAILED) with TCP raw 2 must not be reported as ready.
+        current = current.copyOf().also { it[6] = 2 }
+        assertFalse(adapter.dashboardTcpReady(500))
+        assertEquals(2, reads)
+        // Connected hotspot (3) with TCP raw 2 is ready, but TCP raw 1 is still waiting.
+        current = current.copyOf().also { it[6] = 3 }
+        assertTrue(adapter.dashboardTcpReady(500))
+        current = current.copyOf().also { it[4] = 1 }
+        assertFalse(adapter.dashboardTcpReady(500))
+        assertEquals(4, reads)
+        // TCP-only partial snapshot (no hotspot field, no IPv4) is a valid AP TCP-ready state.
+        current = byteArrayOf(78, 87, 0, 2, 2).copyOf(40)
+        assertTrue(adapter.dashboardTcpReady(500))
+        assertEquals(5, reads)
+        // A snapshot with only hotspot and no TCP field is not ready.
+        current = byteArrayOf(78, 87, 0, 3, 3).copyOf(40)
+        assertFalse(adapter.dashboardTcpReady(500))
+        // Invalid padding is structurally rejected even when TCP raw status says 2.
+        current = byteArrayOf(78, 87, 0, 2, 2).copyOf(40).also { it[39] = 2 }
+        assertFalse(adapter.dashboardTcpReady(500))
+        assertEquals(7, reads)
+    }
 }

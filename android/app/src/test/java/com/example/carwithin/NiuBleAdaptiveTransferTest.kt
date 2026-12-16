@@ -166,6 +166,36 @@ class NiuBleAdaptiveTransferTest {
         assertFalse(adaptive.fallbackToUpperBytes())
     }
 
+    @Test fun adaptivePerFrameSamplesAndFirstFrameKeepConfiguredDefaultsWithoutCumulativeDrift() {
+        val wind = NiuPhotoOptions(NiuPhotoModel.WIND)
+        assertEquals(300, wind[NiuPhotoField.INTERVAL])
+        assertEquals(300L, wind.intervalMs(30))
+        assertFalse(wind.adaptiveTransfer)
+        // Per-image adaptive spacing only adds to the configured 300ms base and never lowers it.
+        val adaptiveSpacing = wind.copy(adaptive = true)
+        assertEquals(300L, adaptiveSpacing.intervalMs(6))
+        assertEquals(400L, adaptiveSpacing.intervalMs(7))
+        assertEquals(500L, adaptiveSpacing.intervalMs(10))
+        assertEquals(500L, adaptiveSpacing.intervalMs(30))
+        val fresh = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)
+        // First frame / forced frame uses full configured ceilings and base interval.
+        assertEquals(60, fresh.qualityForNextFrame())
+        assertEquals(9216, fresh.byteTargetForNextFrame())
+        assertEquals(300L, fresh.intervalMs(300))
+        assertEquals(0L, fresh.backoffMs)
+        // Many healthy per-frame samples never degrade or treat cumulative totals as one frame.
+        repeat(30) { fresh.record(durationMs = 200, retransmits = 0, bytes = 4096) }
+        assertEquals(60, fresh.quality)
+        assertEquals(9216, fresh.byteTargetForNextFrame())
+        assertEquals(0L, fresh.backoffMs)
+        assertEquals(0, fresh.healthyStreak % 1)
+        // One slow frame uses only that frame's bytes for its throughput target.
+        val single = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)
+        assertTrue(single.record(durationMs = 1600, retransmits = 0, bytes = 4000))
+        assertEquals(2000, single.targetBytes)
+        assertEquals(52, single.quality)
+    }
+
     @Test fun throughputBudgetDistinguishesSlowConfirmDurationsAndRecoversGradually() {
         val fastSlow = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)
         val verySlow = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)

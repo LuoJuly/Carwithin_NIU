@@ -425,6 +425,7 @@ internal fun NiuVideoSettingsPage(
             heartbeatEnabled = draft.heartbeatEnabled,
             heartbeatIntervalSeconds = draft.heartbeatIntervalSeconds,
             heartbeatTimeoutSeconds = draft.heartbeatTimeoutSeconds,
+            idleHeartbeatEnabled = draft.idleHeartbeatEnabled,
             replyLogging = draft.replyLogging,
             sourceFrameRate = draft.sourceFrameRate,
             aspectCompensation = draft.aspectCompensation,
@@ -969,6 +970,20 @@ internal fun NiuVideoSettingsPage(
                 timeoutExpanded = false
                 touched()
             }
+            NiuSwitchRow(
+                "空闲心跳（兼容）",
+                "仅在主心跳开启时可选。主心跳关闭时不发送任何心跳，空闲策略不生效。开启后采用 Android NIO 空闲策略：写空闲超过 3 秒补发 05/09 心跳；读空闲超过 10 秒判超时（仅有效回包刷新，无效帧和本机写入不刷新；严格启动确认与退出超时不变），且不叠加周期发送。关闭策略回到上方原周期心跳间隔与超时配置。",
+                icon = SettingsSymbols.Heart,
+                accent = IconOrange,
+                checked = draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
+                enabled = !locked && draft.effectiveHeartbeatEnabled,
+            ) {
+                draft = draft.copy(idleHeartbeatEnabled = it)
+                touched()
+            }
+            Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.idleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

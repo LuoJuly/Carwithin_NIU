@@ -96,6 +96,9 @@ internal fun niuDiagnosticSettingsSummary(
         "心跳关闭"
     }
     val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
+    val idle = if (NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.idleHeartbeatEnabled)) {
+        " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
+    } else ""
     val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
     val aspect = settings.aspectCompensation
     val aspectLabel = when {
@@ -107,7 +110,7 @@ internal fun niuDiagnosticSettingsSummary(
         "源 ${settings.resolvedSourceFps()} FPS · " +
         "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
         "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment · " +
-        "$session · $heartbeat · $timeout · $replyLog · $aspectLabel"
+        "$session · $heartbeat · $timeout$idle · $replyLog · $aspectLabel"
 }
 
 /**

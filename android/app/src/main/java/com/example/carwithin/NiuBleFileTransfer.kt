@@ -420,10 +420,15 @@ internal object NiuBleFileTransfer {
         val connectionId = session.connectionId
         val mtu = sessionMtu
         val version = sessionVersion
-        // The built-in channel reports the negotiated ATT MTU, not an SDK task MTU.
-        val calculated = if (session is NiuBleMixedWriteSession && session.usesWindChannel) {
-            niuBlePayloadBudget(mtu, version)
-        } else settings.payloadBudgetFor(mtu, version)
+        // Built-in/mixed sessions always report the observed Android ATT MTU. An external
+        // session carrying an explicit navigationTaskMtu also reports ATT MTU as its write
+        // limit, so never apply the task-size 16/20 formula to that ATT value. Only sessions
+        // without a task-MTU capability keep the legacy settings task-budget calculation.
+        val calculated = when {
+            session is NiuBleMixedWriteSession -> niuBlePayloadBudget(mtu, version)
+            session.navigationTaskMtu != null -> niuBlePayloadBudget(mtu, version)
+            else -> settings.payloadBudgetFor(mtu, version)
+        }
         val taskMtu = session.navigationTaskMtu
         val budget = if (taskMtu != null) {
             when (val limits = niuBleNavigationBudget(taskMtu, version, mtu - 3, settings.payloadLimit)) {

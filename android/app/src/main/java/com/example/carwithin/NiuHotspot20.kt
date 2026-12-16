@@ -225,8 +225,9 @@ internal class NiuPhoneHotspot20(
         generation: Long,
         timeoutMs: Long,
         stillValid: () -> Boolean,
-    ) = if (type == 1 && !supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
-    else NiuNetworkReply.Rejected
+    ) = // `type` is a protocol hotspot type parameter, not a UI page number.
+        if (type == 1 && !supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
+        else NiuNetworkReply.Rejected
 
     override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long) =
         startVehicleNetworkGuarded(profile, generation, timeoutMs) { true }
@@ -290,14 +291,19 @@ internal class NiuPhoneHotspot20(
         } finally { operation.frame.fill(0) }
     }
 
-    override fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply? {
-        if (type != 1 || timeoutMs <= 0 || !current(generation)) return null
+    private fun readProjectionStatus(generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply? {
+        if (timeoutMs <= 0 || !current(generation)) return null
         val query = NiuHotspot20.query(sessionKey() ?: return null, protocolVersion, canBus)
         val data = exchange(query, timeoutMs) ?: return null
         if (!current(generation) || data.size != 40) return null
         return NiuAuthorizedProjectionStatusReply(generation, NiuProjectionNavigationReply.ALLOWED_IDLE, data)
     }
 
+    // Hotspot and TCP reads share one authorized snapshot query; only the caller's wait
+    // route and mode decide which view it needs, never a fabricated second command.
+    override fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long) =
+        if (type == 1) readProjectionStatus(generation, timeoutMs) else null
+
     override fun readHotspotStatus(generation: Long, timeoutMs: Long) =
-        if (supportsVehicleNetwork) readTcpStatus(1, generation, timeoutMs) else null
+        if (supportsVehicleNetwork) readProjectionStatus(generation, timeoutMs) else null
 }

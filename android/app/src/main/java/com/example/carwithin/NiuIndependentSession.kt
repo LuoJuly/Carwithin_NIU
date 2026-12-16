@@ -161,6 +161,8 @@ internal class NiuIndependentSession(
             var nextSync = began
             var nextNetworkCheck = began
             val beatMs = options.heartbeatIntervalMillis().coerceAtLeast(1000L)
+            val beatEnabled = options.heartbeatEnabled()
+            val idleBeatEnabled = options.idleHeartbeatEnabled()
             var nextBeat = Long.MAX_VALUE
             val gopMs = gopSeconds * 1000L
             val screenStart = began
@@ -226,7 +228,9 @@ internal class NiuIndependentSession(
                         if (!conn.startWithFirstFrame(frame)) continue
                         firstSent = true
                         connected = true
-                        nextBeat = SystemClock.elapsedRealtime() + beatMs
+                        nextBeat = if (NiuIdleHeartbeatPolicy.periodicModeActive(beatEnabled, idleBeatEnabled)) {
+                            SystemClock.elapsedRealtime() + beatMs
+                        } else Long.MAX_VALUE
                         framesSent++
                         state(true, "已连接小牛仪表，正在发送 H.264 画面", "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS")
                     } else {
@@ -317,9 +321,20 @@ internal class NiuIndependentSession(
                 if (inFlight > 0 && afterDrain - lastEncoderActivity > codecStallMs) {
                     throw IOException("H.264 编码器输出停顿超时，已停止发送并释放资源")
                 }
-                if (firstSent && afterDrain >= nextBeat) {
-                    conn.heartbeat()
-                    nextBeat = SystemClock.elapsedRealtime() + beatMs
+                if (!stopping.get() && firstSent) {
+                    if (NiuIdleHeartbeatPolicy.periodicHeartbeatDue(
+                            firstSent, beatEnabled, idleBeatEnabled, nextBeat, afterDrain,
+                        )
+                    ) {
+                        conn.heartbeat()
+                        nextBeat = SystemClock.elapsedRealtime() + beatMs
+                    } else if (NiuIdleHeartbeatPolicy.idleHeartbeatEligible(
+                            firstSent, beatEnabled, idleBeatEnabled,
+                        )
+                    ) {
+                        // Same compatibility gate as MirrorSession: writes idle >3s only, read idle >10s.
+                        conn.heartbeatIfIdleDue()
+                    }
                 }
                 if (!firstSent && now - began > 15_000L) {
                     throw IOException("15 秒内未生成可独立解码的首帧，已停止发送，请检查画面来源")

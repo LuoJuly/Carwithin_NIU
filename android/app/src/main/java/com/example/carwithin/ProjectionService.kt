@@ -180,6 +180,9 @@ internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
     val output: String = "投屏未开始",
+    val niuLinkStage: String = "",
+    val niuLastReply: String = "",
+    val niuRecoveryStatus: String = "",
     val peers: List<WifiP2pDevice> = emptyList(),
     val showAllP2pDevices: Boolean = false,
     val connected: Boolean = false,
@@ -451,7 +454,28 @@ class ProjectionService : Service() {
                 main,
             ),
             scheduler = HandlerNiuLocalHotspotScheduler(main),
-        ).also { niuTempHotspotController = it }
+        ).also { controller ->
+            controller.onStatusChanged = { status ->
+                main.post { handleNiuTempHotspotStatus(status) }
+            }
+            niuTempHotspotController = controller
+        }
+
+    private fun handleNiuTempHotspotStatus(status: NiuTempHotspotStatus) {
+        val failed = status as? NiuTempHotspotStatus.Failed ?: return
+        val current = state.value
+        val active = current.model.usesNiu && (current.outputRunning || current.connecting ||
+            current.connected || current.carLifeRunning || output != null || niuJoin.pending || independentBusy())
+        val message = niuTempHotspotLostMessage(active, failed.systemStopped) ?: return
+        record(message)
+        mutableState.update {
+            it.copy(
+                connection = message,
+                output = if (it.outputRunning || it.connecting) message else it.output,
+            )
+        }
+    }
+
     internal val niuTempHotspotState get() = tempHotspotController().status
     internal fun startNiuTempHotspot(): Boolean {
         val model = state.value.model
@@ -955,6 +979,8 @@ class ProjectionService : Service() {
         if (source != null || state.value.connecting || route != null || output != null) return
         if (state.value.model == model) return
         niuReconnectToken++
+        clearNiuRetryTimer()
+        niuRecoveryState.reset()
         releaseNiuJoin()
         releaseNiuTempHotspotOnLifecycle()
         clearLearnedNiuTarget()
@@ -1071,6 +1097,7 @@ class ProjectionService : Service() {
         if (niuIndependent != null || niuIndependentStateFlow.value.running) {
             stopIndependentNiuSource()
         }
+        clearNiuRetryTimer()
         niuWifiOwner.stop()
         releaseNiuSetupBleLink()
         releaseNiuTempHotspotOnLifecycle()
@@ -1125,6 +1152,10 @@ class ProjectionService : Service() {
         }
         if (!model.supportsAp || route != null || state.value.connecting) return
         if (model.usesNiu) {
+            // Explicit new user connection attempt starts a fresh bounded recovery session;
+            // internal retries/deep reconnect call connectNiuAp directly and keep the budget.
+            niuRecoveryState.reset()
+            mutableState.update { it.copy(niuRecoveryStatus = "") }
             connectNiuAp()
             return
         }
@@ -1454,6 +1485,40 @@ class ProjectionService : Service() {
             .getOrNull()?.takeIf { it.live(setupSession(it)) }
     }
 
+    /** Precise, redacted reason for the current page/log when network setup cannot be submitted. */
+    internal fun niuNetworkSetupUnavailableReason(model: InstrumentModel, mode: NiuConnectionMode): String {
+        if (!model.usesNiu) return "当前车型不支持小牛配网，未发送网络信息。"
+        if (mode == NiuConnectionMode.WIFI_DIRECT_P2P) {
+            return "当前连接方式不支持车辆配网（仅支持三种 Wi-Fi 配网方式），未发送网络信息。"
+        }
+        val availability = NiuAuthorizedIntegration.projectionAvailability()
+        val session = availability.session
+            ?: return "尚未建立车辆蓝牙连接（或未开启通知、车辆授权未通过），未发送网络信息。"
+        if (!availability.available) {
+            return "车辆蓝牙会话未就绪（授权未通过、已失效或已断开），未发送网络信息。"
+        }
+        if (state.value.model != model || niuSettings(model).connectionMode != mode) {
+            return "当前车型或连接方式已变化，未发送网络信息。"
+        }
+        val setup = networkSetupFor(session)
+            ?: return "当前车辆或协议未提供该配网方式能力（能力未知或未声明 sup_conf_network），未发送网络信息。"
+        val identity = niuSetupSendIdentity(
+            NiuKqiCredentialVault.current(),
+            NiuBlePresets.selected(this)?.digest,
+        ) ?: return "未登录车辆凭据，或已选蓝牙预设与当前账户车辆不一致，未发送网络信息。"
+        val deviceDigest = setup.setupDeviceDigest
+        if (deviceDigest == null || deviceDigest != identity.deviceDigest) {
+            return "车辆不匹配：授权会话与当前账户车辆或所选蓝牙设备不一致，未发送网络信息。"
+        }
+        if (setup.setupVehicleName.isBlank()) return "车辆授权会话缺少车辆名称，未发送网络信息。"
+        if (!runCatching { setup.supportsSetup(mode) }.getOrDefault(false)) {
+            val block = runCatching { setup.setupBlockReason(mode) }.getOrNull()
+            if (!block.isNullOrBlank()) return block
+            return "当前车辆会话不允许该配网方式（可能导航占用、能力未知或模式不支持），未发送网络信息。"
+        }
+        return "当前会话状态已变化，未发送网络信息。"
+    }
+
     internal fun setupSession(attempt: NiuNetworkSetupAttempt): NiuAuthorizedVehicleProjectionSession? {
         val current = state.value
         if (current.model != attempt.model || current.connecting || current.connected ||
@@ -1575,6 +1640,51 @@ class ProjectionService : Service() {
         niuLearnedProvider = attempt.session
         niuLearnedGeneration = attempt.generation
         return true
+    }
+
+    private fun currentNiuVehicleDigest(): String? {
+        val identity = niuSetupSendIdentity(
+            NiuKqiCredentialVault.current(),
+            NiuBlePresets.selected(this)?.digest,
+        ) ?: return null
+        return identity.deviceDigest.takeIf { niuConfirmedVehicleDigestValid(it) }
+    }
+
+    /** Confirmed history for the currently selected vehicle identity; unknown vehicle shows none. */
+    internal fun niuConfirmedHistoryNames(id: String): Set<String> {
+        if (!niuHistorySaveAllowed(id)) return emptySet()
+        val digest = currentNiuVehicleDigest() ?: return emptySet()
+        return runCatching { niuJoinStore.confirmedNames(id, digest) }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Marks a configured-network profile as confirmed only after an actually accepted, fresh
+     * verified result and only when it exactly matches an explicitly saved local profile.
+     * Reused/observed/timeout paths never call this; cross-vehicle identity fails closed.
+     */
+    internal fun markNiuNetworkConfirmed(
+        attempt: NiuNetworkSetupAttempt,
+        submitted: NiuJoinProfile?,
+    ): Boolean {
+        if (attempt.mode != NiuConnectionMode.CONFIGURED_NETWORK || submitted == null) return false
+        if (!attempt.accepted || !attempt.live(setupSession(attempt))) return false
+        val model = state.value.model
+        if (!model.usesNiu || model != attempt.model || niuSettings(model).connectionMode != attempt.mode) {
+            return false
+        }
+        val session = setupSession(attempt) ?: return false
+        val setup = networkSetupFor(session) ?: return false
+        val id = niuJoinKey(attempt.model, attempt.mode) ?: return false
+        if (!niuHistorySaveAllowed(id)) return false
+        val identity = niuSetupSendIdentity(
+            NiuKqiCredentialVault.current(),
+            NiuBlePresets.selected(this)?.digest,
+        ) ?: return false
+        val setupDigest = setup.setupDeviceDigest ?: return false
+        if (setupDigest != identity.deviceDigest) return false
+        return runCatching {
+            niuJoinStore.rememberConfirmed(id, identity.deviceDigest, submitted)
+        }.getOrDefault(false)
     }
 
     /** Fail-closed validation of the confirmed setup result and its exact local route. */
@@ -2251,6 +2361,10 @@ class ProjectionService : Service() {
             releaseNiuSetupBleLink()
             releaseNiuTempHotspotOnLifecycle()
             clearLearnedNiuTarget()
+            publishNiuVehicleAddress(
+                "连接方式或仪表 IP 已更改，旧地址已失效；请重新连接或读取地址。",
+                false,
+            )
             if (route != null) {
                 route = null
                 apRoute = false
@@ -2271,13 +2385,23 @@ class ProjectionService : Service() {
         if (state.value.model.usesNiu) output?.requestNiuRefresh()
     }
 
+    private fun niuNavigationBusy(): Boolean =
+        if (!state.value.model.usesNiu) false
+        else runCatching {
+            NiuAuthorizedIntegration.projectionSourceState() == NiuProjectionSessionState.BUSY
+        }.getOrDefault(false)
+
     /** FX Pro 黑屏恢复：用户点击推进，先补关键帧带 SPS/PPS，再有界深度重连，不自动续传。 */
     internal fun recoverNiuBlackScreen(): Boolean {
         val current = state.value
+        val now = SystemClock.elapsedRealtime()
+        val navigationBusy = niuNavigationBusy()
+        val running = output != null
         val result = niuRecoveryState.request(
-            SystemClock.elapsedRealtime(),
-            running = output != null,
+            now,
+            running = running,
             isFxPro = current.model == InstrumentModel.NIU_FX_PRO_2025,
+            navigationBusy = navigationBusy,
         )
         when (result.action) {
             NiuRecoveryAction.KEYFRAME -> {
@@ -2285,13 +2409,20 @@ class ProjectionService : Service() {
                 record("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS；已写入不代表已显示）")
             }
             NiuRecoveryAction.DEEP_RECONNECT -> {
-                reconnectNiuOutput()
                 record("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
+                reconnectNiuOutput()
             }
             NiuRecoveryAction.REJECTED -> record("小牛投屏：黑屏恢复未执行：${result.message}")
         }
-        if (result.action != NiuRecoveryAction.KEYFRAME) {
-            mutableState.update { it.copy(output = result.message) }
+        val summary = if (result.action == NiuRecoveryAction.DEEP_RECONNECT && output == null) {
+            "已请求第 2/2 步深度重连（正在有限重连，不自动续传）"
+        } else {
+            niuRecoveryState.status(SystemClock.elapsedRealtime(), output != null, current.model == InstrumentModel.NIU_FX_PRO_2025,
+                niuNavigationBusy())
+        }
+        mutableState.update {
+            if (result.action == NiuRecoveryAction.KEYFRAME) it.copy(niuRecoveryStatus = summary)
+            else it.copy(output = result.message, niuRecoveryStatus = summary)
         }
         return result.action != NiuRecoveryAction.REJECTED
     }
@@ -2379,7 +2510,14 @@ class ProjectionService : Service() {
         )
     }
 
+    private var niuRetryRunnable: Runnable? = null
+    private fun clearNiuRetryTimer() {
+        niuRetryRunnable?.let(main::removeCallbacks)
+        niuRetryRunnable = null
+    }
+
     private fun niuRetryContextValid(context: NiuRetryContext): Boolean {
+        if (niuNavigationBusy() || independentBusy()) return false
         val model = state.value.model
         val niu = runCatching { if (model.usesNiu) niuSettings(model) else null }.getOrNull()
         val modelAndModeMatch = model == context.model && niu != null &&
@@ -2402,17 +2540,23 @@ class ProjectionService : Service() {
             setupSessionMatches = setupSessionMatches,
             outputIdle = output == null,
             sourceMatches = sourceMatches,
+            independentBusy = independentBusy(),
         )
     }
 
     private fun cancelNiuRetryForChangedContext(context: NiuRetryContext, message: String) {
         if (context.token != niuReconnectToken) return
-        record("小牛重连已取消：车型、连接方式、仪表地址或车辆会话已变化")
+        clearNiuRetryTimer()
+        if (independentBusy()) {
+            record("小牛重连已取消：小牛独立源正在启动或运行，未接管或释放独立源网络")
+            return
+        }
+        record("小牛重连已取消：车型、连接方式、仪表地址、车辆会话已变化或车辆导航忙")
         releaseNiuJoin()
         clearNiuSetupTarget()
         releaseNiuTempHotspotOnLifecycle()
         if (output == null) {
-            mutableState.update { it.copy(connecting = false, output = message) }
+            mutableState.update { it.copy(connecting = false, output = message, niuRecoveryStatus = message) }
         }
     }
 
@@ -2420,6 +2564,12 @@ class ProjectionService : Service() {
     internal fun reconnectNiuOutput() {
         val model = state.value.model
         if (!model.usesNiu || output == null) return
+        if (niuNavigationBusy()) {
+            val message = "车辆导航忙，暂不深度重连；未断开其他会话，请稍后手动重试"
+            record("小牛深度重连未执行：$message")
+            mutableState.update { it.copy(output = message, niuRecoveryStatus = message) }
+            return
+        }
         val wasTest = state.value.testPattern
         val activeSource = source
         niuReconnectAttempts = 0
@@ -2430,35 +2580,50 @@ class ProjectionService : Service() {
     }
 
     private fun scheduleNiuRetry(context: NiuRetryContext) {
+        if (independentBusy()) {
+            clearNiuRetryTimer()
+            record("小牛重连已取消：小牛独立源正在启动或运行，未接管或释放独立源网络")
+            return
+        }
         if (!niuRetryContextValid(context)) {
+            val busy = niuNavigationBusy()
             cancelNiuRetryForChangedContext(
                 context,
-                "连接方式、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
+                if (busy) "车辆导航忙，已取消自动重连，未影响其他会话；请稍后手动重试"
+                else "连接方式、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
             )
             return
         }
         if (niuReconnectAttempts >= 5) {
+            clearNiuRetryTimer()
             releaseNiuJoin()
             clearNiuSetupTarget()
             releaseNiuTempHotspotOnLifecycle()
             mutableState.update {
-                it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连")
+                it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连",
+                    niuRecoveryStatus = "自动重连次数已用完，请手动重试")
             }
             return
         }
         val delay = (500L shl niuReconnectAttempts).coerceAtMost(8000L)
         niuReconnectAttempts++
         record("小牛 TCP 重连 $niuReconnectAttempts/5，等待 $delay ms")
-        main.postDelayed({
+        clearNiuRetryTimer()
+        val retry = Runnable {
+            niuRetryRunnable = null
             if (!niuRetryContextValid(context)) {
+                val busy = niuNavigationBusy()
                 cancelNiuRetryForChangedContext(
                     context,
-                    "连接状态、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
+                    if (busy) "车辆导航忙，已取消自动重连，未影响其他会话；请稍后手动重试"
+                    else "连接状态、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
                 )
-                return@postDelayed
+                return@Runnable
             }
             if (!connectNiuAp(context.testPattern)) scheduleNiuRetry(context)
-        }, delay)
+        }
+        niuRetryRunnable = retry
+        main.postDelayed(retry, delay)
     }
 
     private fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): String {
@@ -2510,10 +2675,11 @@ class ProjectionService : Service() {
         keepRunning()
         niuReconnectToken++
         niuReconnectAttempts = 0
+        niuRecoveryState.reset()
         autoOutput = true
         canReconnectVehicleWifi = canReconnect
         recovery.reset()
-        mutableState.update { it.copy(output = "正在接续本机 CarLife 的小牛仪表连接…") }
+        mutableState.update { it.copy(output = "正在接续本机 CarLife 的小牛仪表连接…", niuRecoveryStatus = "") }
         prepareInstrument(canReconnect)
         return true
     }
@@ -2533,6 +2699,7 @@ class ProjectionService : Service() {
         keepRunning()
         niuReconnectToken++
         niuReconnectAttempts = 0
+        niuRecoveryState.reset()
         autoOutput = withInstrument && state.value.model.isInstrument
         if (state.value.model == InstrumentModel.NIU_BLE) {
             niuBleLog.record("本机 CarLife · " + (host?.title ?: "手动启动") + " · 蓝牙图片输出")
@@ -2819,6 +2986,11 @@ class ProjectionService : Service() {
                             else "$raw；未确认仪表已退出导航或恢复，请检查连接后手动重试"
                         else raw
                         stopOutput(message)
+                        if (model.usesNiu) {
+                            mutableState.update {
+                                it.copy(niuRecoveryStatus = "最近停止/失败：${niuRecoveryFixedReason(raw)}")
+                            }
+                        }
                         if (needsVehicleNavigation) {
                             autoOutput = false
                             endVehicleNavigation()
@@ -2870,10 +3042,35 @@ class ProjectionService : Service() {
                         }, 15_000L)
                         mutableState.update {
                             it.copy(connected = true, connecting = false,
-                                connection = "小牛仪表 TCP 已连接，首帧已写入，画面待核实")
+                                connection = "小牛仪表 TCP 已连通，首帧成功写入；画面显示未知",
+                                niuLinkStage = "TCP 已连通 · 首帧写入成功 · 画面显示未知")
                         }
                         if (model.usesNiu) {
-                            niuBleLog.record("小牛投屏 · TCP 已连接且实际首帧已写入，画面待实车核实")
+                            niuBleLog.record("小牛投屏 · TCP 已连通且实际首帧已写入成功，画面显示待实车核实")
+                        }
+                    }
+                }
+            },
+            onNiuTcpConnected = {
+                main.post {
+                    if (output === session) {
+                        mutableState.update {
+                            it.copy(connection = "小牛仪表 TCP 已连通，等待首帧写入；画面未确认",
+                                niuLinkStage = "TCP 已连通 · 等待首帧写入")
+                        }
+                    }
+                }
+            },
+            onNiuValidReply = { latencyMillis ->
+                main.post {
+                    if (output === session) {
+                        val detail = if (latencyMillis >= 0) "耗时 $latencyMillis ms" else "耗时未知"
+                        mutableState.update {
+                            it.copy(
+                                niuLastReply = "最近有效回复：$detail（仅有效回包刷新；画面显示未知）",
+                                connection = "小牛仪表 TCP 已连通，首帧已写入，已收到有效回包（$detail）；画面显示未知",
+                                niuLinkStage = "TCP 已连通 · 首帧写入成功 · 有效回包 · 画面显示未知",
+                            )
                         }
                     }
                 }
@@ -2895,6 +3092,11 @@ class ProjectionService : Service() {
             testPattern = testPattern,
             connected = if (model.usesNiu) false else it.connected,
             connecting = if (model.usesNiu) true else it.connecting,
+            niuLinkStage = if (model.usesNiu) "等待小牛 TCP 连通" else it.niuLinkStage,
+            niuLastReply = if (model.usesNiu) "" else it.niuLastReply,
+            niuRecoveryStatus = if (model.usesNiu) niuRecoveryState.status(
+                SystemClock.elapsedRealtime(), true, model == InstrumentModel.NIU_FX_PRO_2025, niuNavigationBusy(),
+            ) else it.niuRecoveryStatus,
             output = when {
                 model == InstrumentModel.NINEBOT_JPEG -> "等待九号 4.3 寸仪表回应…"
                 model.usesThinkerRide -> "正在连接仪表蓝牙，请在仪表上确认配对并长按向上键（UP）"
@@ -2912,6 +3114,7 @@ class ProjectionService : Service() {
     internal fun pauseOutput() {
         autoOutput = false
         stopIndependentNiuSource()
+        clearNiuRetryTimer()
         if (niuJoin.pending || niuJoin.network != null) {
             endNiuJoin("投屏已停止")
             return
@@ -2930,6 +3133,7 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
         niuReconnectToken++
+        clearNiuRetryTimer()
         if (!retainNiuNetwork) niuRecoveryState.reset()
         val niu = state.value.model.usesNiu
         if (niu) {
@@ -2961,6 +3165,9 @@ class ProjectionService : Service() {
             it.copy(outputRunning = false, testPattern = false, output = message,
                 connected = if (niu) false else it.connected,
                 connecting = if (niu) false else it.connecting,
+                niuLinkStage = if (niu) "" else it.niuLinkStage,
+                niuLastReply = if (niu) "" else it.niuLastReply,
+                niuRecoveryStatus = if (niu && !retainNiuNetwork) "" else it.niuRecoveryStatus,
                 connection = if (niu) "小牛仪表 TCP 已断开" else it.connection)
         }
         releaseForegroundIfIdle()
@@ -3148,6 +3355,7 @@ class ProjectionService : Service() {
         NiuRideLocationService.stopRequest = null
         NiuRideLocationService.stop(this)
         NiuRideTracker.stop()
+        clearNiuRetryTimer()
         niuWifiOwner.stop()
         releaseNiuSetupBleLink()
         endWidgetSession()

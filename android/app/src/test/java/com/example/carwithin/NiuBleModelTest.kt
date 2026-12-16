@@ -2,6 +2,7 @@ package com.example.carwithin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,50 @@ class NiuBleModelTest {
         listOf(null, "NIU", "other NIU Link", "NIU Linker", "midea").forEach {
             assertFalse(niuIsLinkName(it))
         }
+    }
+
+    @Test fun presetConflictNeverGuessesVehicleFromLinkNameOrRssi() {
+        val vehicleA = niuBleDeviceDigest("AA:BB:CC:DD:EE:01")
+        val vehicleB = niuBleDeviceDigest("AA:BB:CC:DD:EE:02")
+        assertNull(niuBlePresetConflictMessage(null, vehicleA))
+        assertNull(niuBlePresetConflictMessage(vehicleA, vehicleA))
+        // Missing credentials or another vehicle's preset must not auto-connect.
+        assertTrue(niuBlePresetConflictMessage(vehicleA, null)!!.contains("无法核实"))
+        val mismatch = niuBlePresetConflictMessage(vehicleB, vehicleA)!!
+        assertTrue(mismatch.contains("不一致"))
+        assertTrue(mismatch.contains("不会自动连接"))
+        // Even NIU Link names and stronger RSSI are irrelevant to identity conflict.
+        val devices = listOf(
+            NiuBleDevice("AA:BB:CC:DD:EE:01", "NIU Link 1111", -90),
+            NiuBleDevice("AA:BB:CC:DD:EE:02", "NIU Link+ 2222", -35),
+        )
+        val matched = devices.firstOrNull { niuBleDeviceDigest(it.address) == vehicleA }!!
+        assertEquals("AA:BB:CC:DD:EE:01", matched.address)
+        assertTrue(niuBlePresetConflictMessage(vehicleB, vehicleA) != null)
+    }
+
+    @Test fun observedAttMtuAndTaskMtuStaySeparateAcrossProtocolBoundaries() {
+        assertEquals(512, NiuBleAttMtuCap)
+        assertEquals(501, niuBlePayloadBudget(512, 20))
+        assertEquals(501, niuBlePayloadBudget(513, 20))
+        assertEquals(501, niuBlePayloadBudget(517, 10))
+        assertEquals(494, niuBlePayloadBudget(512, 21))
+        assertEquals(494, niuBlePayloadBudget(517, 21))
+        assertEquals(12, niuBlePayloadBudget(23, 10))
+        assertEquals(8, niuBlePayloadBudget(23, 21))
+        // Task-layer mtu_size uses different 16/20 deductions and is never the ATT source.
+        assertEquals(496, niuBleTaskPayloadBudget(512, 20))
+        assertEquals(492, niuBleTaskPayloadBudget(512, 21))
+        assertEquals(231, niuBleTaskPayloadBudget(247, 20))
+        assertEquals(227, niuBleTaskPayloadBudget(247, 21))
+        assertEquals(236, niuBlePayloadBudget(247, 20))
+        assertEquals(229, niuBlePayloadBudget(247, 21))
+        assertTrue(niuBleTaskPayloadBudget(512, 20) != niuBlePayloadBudget(512, 20))
+        assertTrue(niuBleTaskPayloadBudget(512, 21) != niuBlePayloadBudget(512, 21))
+        // The settings preview uses the task-source formula; runtime Android ATT source stays separate.
+        assertEquals(231, NiuBleSettings(mtu = 247, protocolVersion = 20,
+            imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION).effectivePayloadBudget(null))
+        assertEquals(236, niuBlePayloadBudget(247, 20))
     }
 
     @Test fun lateLinkDisplacesOnlyAnOrdinaryDeviceInPresetMode() {

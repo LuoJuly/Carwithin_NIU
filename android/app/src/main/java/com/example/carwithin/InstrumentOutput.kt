@@ -323,6 +323,8 @@ internal class InstrumentOutput(
     niuOptions: NiuStreamOptions? = null,
     niuWheelZoom: NiuWheelZoomState? = null,
     niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
+    onNiuTcpConnected: () -> Unit = {},
+    onNiuValidReply: (Long) -> Unit = {},
 ) {
     private val session = MirrorSession(
         context, route, null, false, profile,
@@ -345,6 +347,8 @@ internal class InstrumentOutput(
         override fun acknowledged(elapsed: Long) = onAcknowledged(elapsed)
         override fun transportLost(reason: String) = onTransportLost(reason)
         override fun linkReady() = onLinkReady()
+        override fun niuTcpConnected() = onNiuTcpConnected()
+        override fun niuValidReply(latencyMillis: Long) = onNiuValidReply(latencyMillis)
     }, thinkerRideBle, niuOptions)
 
     init {

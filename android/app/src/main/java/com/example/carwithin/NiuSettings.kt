@@ -135,6 +135,17 @@ internal fun niuHeartbeatIntervalLabel(seconds: Int) = "$seconds 秒"
 internal fun niuHeartbeatTimeoutLabel(seconds: Int) =
     if (seconds <= 0) "关闭" else "$seconds 秒"
 
+/** UI label for the independent compatibility switch; never conflates it with periodic heartbeat. */
+internal fun niuIdleHeartbeatLabel(enabled: Boolean): String =
+    if (enabled) "开启（写空闲 >3 秒补发，读空闲 >10 秒超时）" else "关闭（保留原周期心跳/超时配置）"
+
+/** Effective explanation for all four main-heartbeat / idle-policy combinations. */
+internal fun niuIdleHeartbeatEffectiveLabel(heartbeatEnabled: Boolean, idleEnabled: Boolean): String = when {
+    !heartbeatEnabled -> "未生效：主心跳关闭时不发送任何心跳，空闲策略不生效"
+    idleEnabled -> "生效：仅写空闲 >3 秒补发心跳、有效读空闲 >10 秒超时，不叠加周期发送"
+    else -> "关闭：按上方原周期心跳间隔与原超时配置执行"
+}
+
 internal enum class NiuSourceFrameRate(val raw: Int, val title: String) {
     AUTO(0, "自动"),
     FPS30(30, "30 FPS"),
@@ -202,6 +213,8 @@ internal data class NiuSettings(
     val heartbeatEnabled: Boolean = true,
     val heartbeatIntervalSeconds: Int = 2,
     val heartbeatTimeoutSeconds: Int = 0,
+    /** Independent opt-in Android NIO compatibility policy; defaults off for every model. */
+    val idleHeartbeatEnabled: Boolean = false,
     val replyLogging: Boolean = false,
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
     /** Wi-Fi-only pixel aspect compensation; encoded output size never changes. */
@@ -420,6 +433,7 @@ internal data class NiuSettings(
         resolvedSourceFps,
         nxPro2025 || fxPro2025,
         fxPro2025,
+        idleHeartbeatEnabled,
     )
 
     companion object {
@@ -519,6 +533,7 @@ internal object NiuSettingsCodec {
         put("beat", settings.heartbeatEnabled)
         put("beatInt", settings.heartbeatIntervalSeconds)
         put("beatTimeout", settings.heartbeatTimeoutSeconds)
+        put("idleBeat", settings.idleHeartbeatEnabled)
         put("replyLog", settings.replyLogging)
         put("source", settings.sourceFrameRate.name)
         put("aspect", settings.aspectCompensation.enabled)
@@ -590,6 +605,8 @@ internal object NiuSettingsCodec {
             heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),
             heartbeatIntervalSeconds = json.optInt("beatInt", fallback.heartbeatIntervalSeconds),
             heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),
+            // Legacy JSON without idleBeat always stays off; old snapshots never gain heartbeats.
+            idleHeartbeatEnabled = json.optBoolean("idleBeat", false),
             replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
             aspectCompensation = NiuAspectCompensation.NONE,

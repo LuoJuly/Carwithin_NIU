@@ -259,17 +259,26 @@ class NiuTempHotspotTest {
         val backend = FakeBackend()
         val scheduler = FakeScheduler()
         val controller = NiuLocalHotspotController(backend, scheduler)
+        val statuses = mutableListOf<NiuTempHotspotStatus>()
+        controller.onStatusChanged = { statuses += it }
 
         assertTrue(controller.start())
         backend.started("current")
         backend.systemStopped()
-        assertTrue((controller.status.value as NiuTempHotspotStatus.Failed).message.contains("已被系统关闭"))
+        val failed = controller.status.value as NiuTempHotspotStatus.Failed
+        assertTrue(failed.message.contains("已被系统关闭"))
+        assertTrue(failed.systemStopped)
+        assertTrue(statuses.last() == failed)
         assertEquals(listOf<Any>("current"), backend.closed)
         backend.systemStopped()
         assertEquals(listOf<Any>("current"), backend.closed)
         backend.started("late old callback")
         assertEquals(listOf<Any>("current", "late old callback"), backend.closed)
         assertEquals(controller.status.value is NiuTempHotspotStatus.Failed, true)
+        // Attribution is only emitted while a live session is using the app's own hotspot.
+        assertTrue(niuTempHotspotLostMessage(activeSession = true, systemStopped = true)!!.contains("临时热点"))
+        assertNull(niuTempHotspotLostMessage(activeSession = false, systemStopped = true))
+        assertNull(niuTempHotspotLostMessage(activeSession = true, systemStopped = false))
     }
 
     @Test fun creationTimeoutClosesLateReservationAndAllowsFreshRetry() {
@@ -366,7 +375,10 @@ class NiuTempHotspotTest {
             niuReconnectAllowed(true, true, true, false, true, true),
             niuReconnectAllowed(true, true, true, true, false, true),
             niuReconnectAllowed(true, true, true, true, true, false),
+            niuReconnectAllowed(true, true, true, true, true, true, independentBusy = true),
         )
         assertTrue(flags.none { it })
+        // Older callers keep the previous six-flag contract when no independent source runs.
+        assertTrue(niuReconnectAllowed(true, true, true, true, true, true))
     }
 }

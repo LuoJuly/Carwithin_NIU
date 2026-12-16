@@ -50,6 +50,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile OutputStreamWrapper outputStreamWrapperForTest;
     private final int fragmentDelayMs;
     private final boolean replyLogging;
+    private final boolean idleHeartbeatEnabled;
     private final long heartbeatTimeoutMillis;
     private final int port;
     private final long ackTimeoutMillis;
@@ -72,11 +73,16 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean stopCompleted;
     private volatile boolean stopTimedOut;
     private volatile int replies;
+    private volatile int validReplies;
     private volatile long lastValidActivityNanos;
+    private volatile long lastSuccessfulWriteNanos;
+    private volatile long lastValidReplyNanos;
+    private volatile long lastValidReplyLatencyMillis = -1;
     private volatile long lastHeartbeatSentNanos;
     private volatile long lastStartSentNanos;
     private volatile long ackDeadlineNanos;
     private volatile Consumer<String> replyLogger;
+    private volatile LinkObserver linkObserver;
     private Thread reader;
 
     NiuConnection(P2pController.Route route, boolean nx2025) {
@@ -111,6 +117,8 @@ final class NiuConnection implements AutoCloseable {
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
+        this.idleHeartbeatEnabled = NiuIdleHeartbeatPolicy.idleModeActive(
+            settings.heartbeatEnabled(), settings.idleHeartbeatEnabled());
         this.heartbeatTimeoutMillis = heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
         this.port = port;
@@ -119,6 +127,10 @@ final class NiuConnection implements AutoCloseable {
 
     void setReplyLogger(Consumer<String> logger) {
         replyLogger = logger;
+    }
+
+    void setLinkObserver(LinkObserver observer) {
+        linkObserver = observer;
     }
 
     /** Test-only seam: force fragmented packet writes independently of option defaults. */
@@ -133,6 +145,17 @@ final class NiuConnection implements AutoCloseable {
 
     interface OutputStreamWrapper {
         OutputStream wrap(OutputStream raw) throws IOException;
+    }
+
+    /** Structured, non-payload observations for the active session UI. */
+    interface LinkObserver {
+        default void tcpConnected() {}
+        default void validReply(long latencyMillis) {}
+    }
+
+    /** Test-only visibility that the compatibility option reached this connection. */
+    boolean idleHeartbeatConfigured() {
+        return idleHeartbeatEnabled;
     }
 
     // Delay even the TCP handshake until the encoder has produced a self-contained picture.
@@ -168,7 +191,14 @@ final class NiuConnection implements AutoCloseable {
             out = wrapper == null ? rawOut : wrapper.wrap(rawOut);
             Consumer<String> logger = replyLogger;
             if (logger != null && replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
-            lastValidActivityNanos = System.nanoTime();
+            long started = System.nanoTime();
+            lastValidActivityNanos = started;
+            lastSuccessfulWriteNanos = started;
+            lastValidReplyNanos = 0;
+            lastValidReplyLatencyMillis = -1;
+            validReplies = 0;
+            LinkObserver observer = linkObserver;
+            if (observer != null) observer.tcpConnected();
             if (strict) {
                 drainBeforeStart();
                 awaitingAck = true;
@@ -196,6 +226,14 @@ final class NiuConnection implements AutoCloseable {
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
+    }
+
+    /** Compatibility idle heartbeat: only an explicit switch and >3s write idle trigger it. */
+    boolean heartbeatIfIdleDue() throws IOException {
+        if (!idleHeartbeatEnabled || !startCompleted || awaitingAck || closed || cancelled) return false;
+        if (!NiuIdleHeartbeatPolicy.writeIdleDue(true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
+        heartbeat();
+        return true;
     }
 
     /** 下一次带 IDR 的帧允许重发相同的独立参数集一次，随后恢复去重。 */
@@ -259,11 +297,35 @@ final class NiuConnection implements AutoCloseable {
                 throw error;
             }
             if (configuration != null) lastConfiguration = configuration;
+            lastSuccessfulWriteNanos = System.nanoTime();
         }
     }
 
     int replies() {
         return replies;
+    }
+
+    int validReplies() {
+        return validReplies;
+    }
+
+    long lastValidReplyLatencyMillis() {
+        return lastValidReplyLatencyMillis;
+    }
+
+    long lastValidReplyAgeMillis() {
+        long at = lastValidReplyNanos;
+        return at > 0 ? Math.max(0, (System.nanoTime() - at) / 1_000_000L) : -1;
+    }
+
+    private void markValidReply(long now, long referenceNanos) {
+        lastValidActivityNanos = now;
+        lastValidReplyNanos = now;
+        validReplies++;
+        lastValidReplyLatencyMillis = referenceNanos > 0
+            ? Math.max(0, (now - referenceNanos) / 1_000_000L) : -1;
+        LinkObserver observer = linkObserver;
+        if (observer != null) observer.validReply(lastValidReplyLatencyMillis);
     }
 
     /** Test-only state probe; no production caller uses these hooks. */
@@ -302,9 +364,15 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private boolean heartbeatTimeoutExpired() {
-        if (heartbeatTimeoutMillis <= 0 || awaitingAck) return false;
+        if (awaitingAck) return false;
+        long now = System.nanoTime();
+        if (idleHeartbeatEnabled) {
+            // Compatibility read idle uses only valid replies; own writes and invalid frames never refresh it.
+            return NiuIdleHeartbeatPolicy.readIdleExpired(true, lastValidActivityNanos, now);
+        }
+        if (heartbeatTimeoutMillis <= 0) return false;
         long last = lastValidActivityNanos;
-        return last > 0 && System.nanoTime() - last >= heartbeatTimeoutMillis * 1_000_000L;
+        return last > 0 && now - last >= heartbeatTimeoutMillis * 1_000_000L;
     }
 
     private void awaitNavigationAck() throws IOException {
@@ -342,6 +410,7 @@ final class NiuConnection implements AutoCloseable {
                 writeFailed = true;
                 throw error;
             }
+            lastSuccessfulWriteNanos = System.nanoTime();
         }
     }
 
@@ -360,6 +429,7 @@ final class NiuConnection implements AutoCloseable {
                 writeFailed = true;
                 throw error;
             }
+            lastSuccessfulWriteNanos = System.nanoTime();
             startSent = true;
             startCompleted = true;
         }
@@ -477,6 +547,7 @@ final class NiuConnection implements AutoCloseable {
             }
             lastValidActivityNanos = now;
             ackReceived = true;
+            markValidReply(now, lastStartSentNanos);
             if (awaitingAck) {
                 awaitingAck = false;
                 ack.countDown();
@@ -488,6 +559,7 @@ final class NiuConnection implements AutoCloseable {
             if (reply.totalLength == 14 && reply.tailValid &&
                 (reply.checksumValid || reply.isVendorHeartbeatException())) {
                 lastValidActivityNanos = now;
+                markValidReply(now, lastHeartbeatSentNanos);
                 logReply(reply, "心跳" + (reply.checksumValid ? "" : "（厂商校验例外）"), lastHeartbeatSentNanos);
             } else {
                 logReply(reply, "心跳 CRC/尾部/长度异常，已忽略", lastHeartbeatSentNanos);
@@ -497,6 +569,7 @@ final class NiuConnection implements AutoCloseable {
         if (reply.isHandshakeEcho()) {
             if (reply.tailValid && reply.checksumValid) {
                 lastValidActivityNanos = now;
+                markValidReply(now, lastStartSentNanos);
                 logReply(reply, "握手回显", lastStartSentNanos);
             } else {
                 logReply(reply, "握手回显 CRC/尾部异常，已忽略", lastStartSentNanos);

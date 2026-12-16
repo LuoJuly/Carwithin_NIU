@@ -152,7 +152,9 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "估算版本优先级：手动版本 > 实时检测 > 离线本地档案 > 示例 21。导航图片（自适应）的可用字节 = 授权会话提供的任务 mtu_size − 16（10/20）或 − 20（21），不叠加旧的 8/15/3 扣减；该输入不是系统 maximumWriteValueLength。分片有效载荷上限为 0 时自动取协议预算；手动值不会因切换版本被覆盖，实际取手动值与协议预算的较小值。",
+                    "来源区分：Android 观测 ATT MTU 大于 23 时先封顶 512，旧协议 10/20 减 11（满载 501），v2.1 减 18（满载 494）；任务层查询的 mtu_size 旧协议减 16、v2.1 减 20，两种来源不混同。" +
+                        "导航图片（自适应）的估算可用字节 = 任务 mtu_size − 16（10/20）或 − 20（21），不叠加旧 8/15/3 扣减；该输入不是系统 maximumWriteValueLength。" +
+                        "分片有效载荷上限为 0 时自动取协议预算；手动值不会被切换版本覆盖，实际取手动值与协议预算的较小值。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
