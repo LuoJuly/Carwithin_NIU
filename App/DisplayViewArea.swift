@@ -1930,6 +1930,9 @@ final class NiuNetworkSetupAttempt {
     let generation: UInt32
     private(set) var submitted = false
     private(set) var acknowledged = false
+    /// Only explicit acceptance/reuse approves an automatic start; observing and
+    /// unknown status codes merely acknowledge the reply for read-only polling.
+    private(set) var startApproved = false
     private(set) var startClaimed = false
     private var completed = false
     init(mode: NiuWifiLinkMode, generation: UInt32) {
@@ -1959,12 +1962,14 @@ final class NiuNetworkSetupAttempt {
         let decision = reply.decision(for: mode)
         guard decision.acknowledgesRequest else { return false }
         acknowledged = true
+        startApproved = decision.mayAutoStartAfterReady
         return true
     }
 
-    /// One-shot launch claim; duplicate callbacks or delayed completions cannot start twice.
+    /// One-shot launch claim; only an explicitly approved reply qualifies and
+    /// duplicate callbacks or delayed completions cannot start twice.
     func claimStart() -> Bool {
-        guard acknowledged, !startClaimed else { return false }
+        guard acknowledged, startApproved, !startClaimed else { return false }
         startClaimed = true
         return true
     }

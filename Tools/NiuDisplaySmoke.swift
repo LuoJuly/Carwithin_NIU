@@ -1551,10 +1551,30 @@ struct NiuDisplaySmoke {
         precondition(!attempt.accept(.accepted, active: 20))
         precondition(attempt.claimStart())
         precondition(!attempt.claimStart())
-        for reply in [NiuNetworkReply.statusCode(4), .abnormal(4), .rejected, .channelOccupied, .bluetoothOccupied] {
+        // Unknown status and observing acknowledge the reply for polling but never
+        // approve a start; a duplicate callback cannot upgrade the permission.
+        for reply in [NiuNetworkReply.statusCode(4), .observing] {
+            for mode in [NiuWifiLinkMode.joinedNetwork, .phoneHotspot] {
+                let observed = NiuNetworkSetupAttempt(mode: mode, generation: 20)
+                precondition(observed.request(profile, active: 20) != nil)
+                precondition(observed.accept(reply, active: 20), "reply must be acknowledged for read-only polling")
+                precondition(observed.acknowledged)
+                precondition(!observed.startApproved)
+                precondition(!observed.claimStart(), "\(reply) must never approve an automatic start")
+                precondition(!observed.accept(.accepted, active: 20), "duplicate callback cannot upgrade permission")
+                precondition(!observed.accept(.reusing, active: 20))
+                precondition(!observed.startApproved)
+                precondition(!observed.claimStart())
+            }
+        }
+        for reply in [NiuNetworkReply.abnormal(4), .rejected, .channelOccupied, .bluetoothOccupied] {
             let rejected = NiuNetworkSetupAttempt(mode: .joinedNetwork, generation: 20)
             precondition(rejected.request(profile, active: 20) != nil)
             precondition(!rejected.accept(reply, active: 20))
+            precondition(!rejected.acknowledged)
+            precondition(!rejected.startApproved)
+            precondition(!rejected.claimStart())
+            precondition(!rejected.accept(.accepted, active: 20))
             precondition(!rejected.claimStart())
         }
         let stale = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 20)
