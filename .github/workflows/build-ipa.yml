@@ -33,7 +33,25 @@ jobs:
           set -euo pipefail
           xcode-select -p
           xcodebuild -version
-          echo "XCODE_VERSION=$(xcodebuild -version | head -n 1)" >> "$GITHUB_ENV"
+          echo "XCODE_VERSION=$(xcodebuild -version | sed -n '1p')" >> "$GITHUB_ENV"
+
+      - name: Build unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          plutil -lint TDSCarKit.xcodeproj/project.pbxproj
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/Derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
 
       - name: Run NIU display smoke
         shell: bash
@@ -88,23 +106,6 @@ jobs:
             Tools/NiuBLEProjectionSmoke.swift \
             -o "$RUNNER_TEMP/niu-ble-smoke"
           "$RUNNER_TEMP/niu-ble-smoke"
-
-      - name: Build unsigned app
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcodebuild \
-            -project TDSCarKit.xcodeproj \
-            -scheme TDSCarKit \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/Derived" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build
 
       - name: Package sanitized IPA
         shell: bash
