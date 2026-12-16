@@ -4318,7 +4318,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func niuProvisioningEnvironmentMatches(gate: NiuProvisioningAssistGate,
                                                    environment: NiuProvisioningEnvironmentSnapshot,
                                                    token: UUID) -> Bool {
-        guard self.niuProvisioningGate === gate,
+        guard self.pendingNiuProvisioning?.gate === gate,
               self.pendingNiuProvisioning?.token == token else { return false }
         let currentBinding = NiuWiFiJoin.name(environment.mode)
         let currentModel = headUnitOutput.selectedTitle
@@ -4393,7 +4393,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let pendingToken = UUID()
         let pending = PendingNiuProvisioning(
             gate: gate, action: action, environment: environment, token: pendingToken)
-        self.niuProvisioningGate = gate
         self.pendingNiuProvisioning = pending
         let controller = makeNiuBluetoothController(.networkProvisioning)
         controller.provisioningGate = gate
@@ -4424,9 +4423,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if self.pendingNiuProvisioning?.token == pending.token {
             self.pendingNiuProvisioning = nil
         }
-        if self.niuProvisioningGate?.id == gateID {
-            self.niuProvisioningGate = nil
-        }
         controller.provisioningEnvironmentCurrent = nil
         controller.onProvisioningAuthorized = nil
         controller.onProvisioningState = nil
@@ -4448,9 +4444,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         pending.gate.cancel()
         self.pendingNiuProvisioning = nil
-        if self.niuProvisioningGate?.id == gateID {
-            self.niuProvisioningGate = nil
-        }
         if let ownedController {
             ownedController.provisioningEnvironmentCurrent = nil
             ownedController.onProvisioningAuthorized = nil
@@ -4532,7 +4525,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         pending.gate.markWaitingForNetwork()
         self.pendingNiuProvisioning = nil
-        self.niuProvisioningGate = nil
         controller.provisioningEnvironmentCurrent = nil
         controller.onProvisioningAuthorized = nil
         controller.onProvisioningState = nil
