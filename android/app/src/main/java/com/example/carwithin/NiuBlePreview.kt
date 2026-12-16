@@ -384,6 +384,8 @@ internal fun NiuBleImagePreviewDialog(
     onLog: (String) -> Unit = {},
     onConfirmed: (ByteArray) -> Unit = {},
     singleTest: Boolean = false,
+    preparationStatus: String? = null,
+    testConnectionValid: () -> Boolean = { false },
     onDismiss: () -> Unit,
 ) {
     val adaptive = settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION
@@ -560,6 +562,8 @@ internal fun NiuBleImagePreviewDialog(
         cancelRequested = false
     }
     val availability = NiuAuthorizedIntegration.imageAvailability()
+    val testReady = !singleTest || (preparationStatus == null && liveState.authorized &&
+        liveState.image == NiuLiveCapabilityState.BOUND)
     val imageMaxBytes = prepared?.maxBytes ?: sampleMaxBytes
     val inspection = remember(jpeg, prepared, sampleRetry) {
         prepared?.inspection ?: sampleRetry?.inspection ?: niuBleInspectJpeg(jpeg)
@@ -592,7 +596,7 @@ internal fun NiuBleImagePreviewDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    liveState.imagePreviewNotice(availability.available, availability.reason),
+                    preparationStatus ?: liveState.imagePreviewNotice(availability.available, availability.reason),
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (availability.available) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurface,
@@ -786,7 +790,7 @@ internal fun NiuBleImagePreviewDialog(
                 }
                 OutlinedButton(
                     onClick = {
-                        if (transferBusy) return@OutlinedButton
+                        if (transferBusy || !testReady) return@OutlinedButton
                         prepareFailure?.let {
                             transferStatus = "已拒绝真实发送：自定义图片准备失败（$it）"
                             return@OutlinedButton
@@ -799,6 +803,10 @@ internal fun NiuBleImagePreviewDialog(
                         }
                         val live = NiuAuthorizedIntegration.imageAvailability()
                         val session = live.session
+                        if (singleTest && (session !== availability.session || !testConnectionValid())) {
+                            transferStatus = "仪表连接或授权已变化，请重新打开测试。"
+                            return@OutlinedButton
+                        }
                         if (!live.available || session == null) {
                             transferStatus = "真实发送不可用：${live.reason}"
                             return@OutlinedButton
@@ -836,13 +844,14 @@ internal fun NiuBleImagePreviewDialog(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !transferBusy && availability.available && !summary.tooSmall &&
+                    enabled = !transferBusy && testReady && availability.available && !summary.tooSmall &&
                         jpeg.isNotEmpty() && !overAdaptiveLimit && jpegPreflight.sendable &&
                         prepareFailure == null,
                 ) {
                     Text(
                         when {
                             prepareFailure != null -> "自定义图片准备失败"
+                            !testReady -> "等待仪表就绪"
                             !jpegPreflight.sendable -> "格式预检未通过"
                             availability.available -> if (singleTest) "已停车，确认发送一次" else "通过已授权适配器发送"
                             else -> "真实发送不可用"

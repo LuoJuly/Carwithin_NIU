@@ -1314,7 +1314,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             status: niuBLECardStatus)
         let connectBLE = UIButton(type: .system)
         connectBLE.configuration = .tinted()
-        connectBLE.configuration?.title = CWL("连接设置")
+        connectBLE.configuration?.title = CWL("连接仪表")
         connectBLE.addAction(UIAction { [weak self] _ in
             if let controller = self?.projectionBluetooth {
                 controller.view.isHidden.toggle()
@@ -1327,10 +1327,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleRefreshButton.addAction(UIAction { [weak self] _ in
             self?.projectionBluetooth?.refreshOutput()
         }, for: .touchUpInside)
-        for button in [connectBLE, bleRefreshButton] {
+        let bleSettings = UIButton(type: .system)
+        bleSettings.configuration = .tinted()
+        bleSettings.configuration?.title = CWL("连接设置")
+        bleSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
+        let actions = UIStackView(arrangedSubviews: [bleSettings, connectBLE])
+        actions.distribution = .fillEqually
+        actions.spacing = 10
+        for button in [bleSettings, connectBLE, bleRefreshButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            niuBLECard.addArrangedSubview(button)
         }
+        niuBLECard.addArrangedSubview(actions)
+        niuBLECard.addArrangedSubview(bleRefreshButton)
         blePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
         blePreviewCaption.textColor = .secondaryLabel
         blePreviewCaption.numberOfLines = 0
@@ -2907,7 +2915,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                    UIApplication.shared.applicationState == .active {
                     openNiuBluetooth(.projectionExperiment)
                 } else {
-                    log("蓝牙投屏：未自动连接，请在首页点按连接设置")
+                    log("蓝牙投屏：未自动连接，请在首页点按连接仪表")
                 }
             }
             watchStartupAddress(address)

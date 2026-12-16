@@ -60,7 +60,9 @@ internal data class NiuBleUiState(
  * are posted to the main looper and checked against the live connection generation.
  */
 @SuppressLint("MissingPermission")
-internal class NiuBleController(context: Context, private val diagnostics: NiuBleDiagnosticLog) : NiuKqiImageHandoffHost {
+internal class NiuBleController(
+    context: Context, private val diagnostics: NiuBleDiagnosticLog, private val preferLink: Boolean = false,
+) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow(NiuBleUiState())
@@ -653,13 +655,14 @@ internal class NiuBleController(context: Context, private val diagnostics: NiuBl
             if (callback !== scanCallback) return@post
             val address = runCatching { result.device.address }.getOrNull()
             if (address.isNullOrBlank()) return@post
-            val name = result.scanRecord?.deviceName
-                ?: runCatching { result.device.name }.getOrNull()
+            val advertised = result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+            val cached = if (advertised == null || preferLink) runCatching { result.device.name }.getOrNull() else null
+            val name = if (preferLink && !niuIsLinkName(advertised) && niuIsLinkName(cached)) cached else advertised ?: cached
             val current = mutableState.value
             val devices = niuBleMergeDevice(
                 current.devices,
                 NiuBleDevice(address = address, name = name, rssi = result.rssi),
-                max = scanDeviceLimit, preferredDigest = preferred,
+                max = scanDeviceLimit, preferredDigest = preferred, preferLink = preferLink,
             )
             if (devices !== current.devices) mutableState.value = current.copy(devices = devices)
         }

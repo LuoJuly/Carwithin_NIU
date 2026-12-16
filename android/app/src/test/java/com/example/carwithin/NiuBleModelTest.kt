@@ -7,6 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleModelTest {
+    @Test fun linkNamesAreRankedWithoutMatchingOtherBrands() {
+        listOf("NIU Link 9913", " nIu   link+ 12 ", "NIU-Link", "NIU_LINK123").forEach {
+            assertTrue(niuIsLinkName(it))
+        }
+        listOf(null, "NIU", "other NIU Link", "NIU Linker", "midea").forEach {
+            assertFalse(niuIsLinkName(it))
+        }
+    }
+
+    @Test fun lateLinkDisplacesOnlyAnOrdinaryDeviceInPresetMode() {
+        val ordinary = NiuBleDevice("01", null, -45)
+        val saved = NiuBleDevice("02", "saved", -50)
+        val link = NiuBleDevice("03", "NIU Link 9913", -85)
+        val preferred = niuBleDeviceDigest(saved.address)
+        val devices = listOf(ordinary, saved)
+        assertSame(devices, niuBleMergeDevice(devices, link, 2, preferred))
+        val merged = niuBleMergeDevice(devices, link, 2, preferred, preferLink = true)
+        assertEquals(listOf(saved, link), merged)
+        assertSame(merged, niuBleMergeDevice(merged, link.copy(name = "cached"), 2, preferred, true))
+        assertSame(merged, niuBleMergeDevice(merged, link.copy(address = "04"), 2, preferred, true))
+    }
+
     @Test fun savedDeviceCanArriveAfterTheDisplayLimit() {
         val other = NiuBleDevice("AA:BB:CC:DD:EE:01", "Same name", -52)
         val saved = other.copy(address = "AA:BB:CC:DD:EE:02")

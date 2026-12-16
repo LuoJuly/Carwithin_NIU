@@ -1287,11 +1287,14 @@ class MainActivity : ComponentActivity() {
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
                     Text("停车后连接并授权。连续发送 CarLife 时切页或切后台会继续投屏，返回首页可停止。修改参数后请重新开始发送。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("连接设置")
+                    }
                     if (bleConnection) {
                         homePanel()
                     } else {
                         FilledTonalButton(onClick = connectBle, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text("连接设置")
+                            Text("连接仪表")
                         }
                         OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text("刷新画面")

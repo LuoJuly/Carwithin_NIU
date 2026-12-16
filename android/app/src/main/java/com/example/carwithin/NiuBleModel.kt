@@ -376,6 +376,11 @@ internal fun niuBleImageSummary(
 internal fun niuBleDisplayName(name: String?): String =
     name?.trim()?.takeIf { it.isNotEmpty() } ?: "未命名设备"
 
+internal fun niuIsLinkName(name: String?): Boolean {
+    val compact = name?.filterNot { it.isWhitespace() || it == '-' || it == '_' } ?: return false
+    return compact.startsWith("NIULink", ignoreCase = true) && compact.getOrNull(7)?.isLetter() != true
+}
+
 /** Last four address characters are enough to tell nearby devices apart on screen. */
 internal fun niuBleShortId(address: String): String {
     val compact = address.filter { it.isLetterOrDigit() }.uppercase()
@@ -396,6 +401,7 @@ internal fun niuBleMergeDevice(
     candidate: NiuBleDevice,
     max: Int = NiuBleMaxDevices,
     preferredDigest: String? = null,
+    preferLink: Boolean = false,
 ): List<NiuBleDevice> {
     if (candidate.address.isBlank() || max <= 0) return devices
     val index = devices.indexOfFirst { it.address.equals(candidate.address, ignoreCase = true) }
@@ -403,7 +409,8 @@ internal fun niuBleMergeDevice(
         val previous = devices[index]
         val merged = candidate.copy(
             address = previous.address,
-            name = candidate.name?.takeIf { it.isNotBlank() } ?: previous.name,
+            name = if (preferLink && niuIsLinkName(previous.name) && !niuIsLinkName(candidate.name))
+                previous.name else candidate.name?.takeIf { it.isNotBlank() } ?: previous.name,
         )
         if (merged == previous) return devices
         return devices.toMutableList().also { it[index] = merged }
@@ -411,6 +418,12 @@ internal fun niuBleMergeDevice(
     if (devices.size >= max) {
         if (preferredDigest != null && niuBleDeviceDigest(candidate.address) == preferredDigest) {
             return listOf(candidate) + devices.take(max - 1)
+        }
+        if (preferLink && niuIsLinkName(candidate.name)) {
+            val slot = devices.indexOfLast {
+                !niuIsLinkName(it.name) && (preferredDigest == null || niuBleDeviceDigest(it.address) != preferredDigest)
+            }
+            if (slot >= 0) return devices.toMutableList().apply { removeAt(slot); add(candidate) }
         }
         return devices
     }
