@@ -1110,6 +1110,17 @@ struct NiuDisplaySmoke {
     private static func projectionSessionCoordinator() {
         precondition(NiuHotspotState.decode(0) == .disconnected)
         precondition(NiuHotspotState.decode(1) == .connecting)
+        func preflight(_ tags: [UInt8]) -> NiuProjectionStatusDecoder.HotspotPreflight {
+            NiuProjectionStatusDecoder.preflight(Data([78,87,0] + tags + [UInt8](repeating: 0, count: 37 - tags.count)))
+        }
+        precondition(preflight([2,0,3,0]) == .submit)
+        precondition(preflight([3,1]) == .observe)
+        precondition(preflight([2,1,3,3]) == .observe)
+        precondition(preflight([2,2,3,3]) == .observe)
+        precondition(preflight([1,10,1,1,7,2,2,3,3]) == .reuse)
+        precondition(preflight([3,3,0,1]) == .reject)
+        precondition(preflight([2,9,3,3]) == .reject)
+        precondition(preflight([2,0,3,0,3,1]) == .reject)
         precondition(NiuHotspotState.decode(2) == .failed)
         precondition(NiuHotspotState.decode(3) == .connected)
         precondition(NiuHotspotState.decode(4) == .unknown)
@@ -1422,6 +1433,15 @@ struct NiuDisplaySmoke {
         precondition(!NiuNetworkProfile(ssid: "ap", password: "short").valid)
         precondition(!NiuNetworkProfile(ssid: NiuNetworkProfile.exampleSSID, password: "test-only").valid)
         precondition(NiuNetworkProfile(ssid: "NIU Link+ 123ABC", password: "test-only").valid)
+        for reply in [NiuNetworkReply.observing, .reusing] {
+            for mode in [NiuWifiLinkMode.phoneHotspot, .joinedNetwork] {
+                let attempt = NiuNetworkSetupAttempt(mode: mode, generation: 20)
+                precondition(attempt.request(profile, active: 20) != nil)
+                precondition(!attempt.accept(reply, active: 21))
+                precondition(attempt.accept(reply, active: 20) == (mode == .phoneHotspot))
+                precondition(!attempt.accept(reply, active: 20))
+            }
+        }
         for mode in NiuWifiLinkMode.allCases {
             let attempt = NiuNetworkSetupAttempt(mode: mode, generation: 20)
             precondition(!attempt.accept(.accepted, active: 20))
@@ -1473,9 +1493,9 @@ struct NiuDisplaySmoke {
             self.status = status
         }
         func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
-                            completion: @escaping (Bool) -> Void) {
+                            completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("phone\(type)")
-            completion(true)
+            completion(.accepted)
         }
         func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
                                  completion: @escaping (Bool) -> Void) {

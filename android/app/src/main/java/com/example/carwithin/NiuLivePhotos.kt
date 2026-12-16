@@ -138,18 +138,18 @@ internal fun NiuLivePhotos(
                     onConfirmed(jpeg)
                     previous = jpeg
                     count++
-                    status = "已确认 $count 张 · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    status = "已确认 $count 张 · ${jpeg.size} 字节 · $elapsed ms · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
                     if (count == 1 || count % 10 == 0) {
-                        val elapsed = SystemClock.elapsedRealtime() - start
                         val interval = options.intervalMs(result.chunks)
-                        onLog("$status · 本张耗时 $elapsed ms · 间隔 $interval ms · JPEG ${jpeg.size} 字节")
+                        onLog("$status · 目标间隔 $interval ms")
                     }
                     if (stopping) {
                         status = "已完成当前图片，按要求停止"
                         break
                     }
                     if (once) break
-                    delay(maxOf(50L, start + options.intervalMs(result.chunks) - SystemClock.elapsedRealtime()))
+                    delay(options.remainingDelayMs(result.chunks, SystemClock.elapsedRealtime() - start))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel

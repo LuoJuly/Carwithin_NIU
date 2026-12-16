@@ -1539,7 +1539,9 @@ class MainActivity : ComponentActivity() {
             Group("图片与发送参数") {
                 NiuPhotoField.entries.forEach { field ->
                     if (field != NiuPhotoField.WIDTH) Rule()
-                    Setting(Icons.Outlined.Build, Indigo, field.title, "${options[field]} ${field.unit}") { editor = field }
+                    val detail = if (field == NiuPhotoField.LIMIT) niuPhotoSizeLabel(options[field])
+                        else "${options[field]} ${field.unit}"
+                    Setting(Icons.Outlined.Build, Indigo, field.title, detail) { editor = field }
                 }
                 Rule()
                 Setting(Icons.Outlined.Settings, Blue, "恢复当前车型默认值", "", chevron = false,
@@ -1569,8 +1571,19 @@ class MainActivity : ComponentActivity() {
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
                         Text("范围 ${field.range.first}–${field.range.last} · 默认 ${model.initial(field)} ${field.unit}")
+                        if (field == NiuPhotoField.LIMIT) {
+                            Text("这是每张 JPEG 的上限，超限会自动降低质量。")
+                            Row {
+                                NiuPhotoModel.sizePresets.forEach { bytes ->
+                                    TextButton(onClick = { text = bytes.toString() }) { Text("${bytes / 1024} KiB") }
+                                }
+                            }
+                            TextButton(onClick = { text = model.initial(field).toString() }) {
+                                Text("恢复车型默认值 · ${model.initial(field)} 字节")
+                            }
+                        }
                         if (field == NiuPhotoField.INTERVAL) {
-                            TextButton(onClick = { text = "300" }) { Text("快速 300 ms") }
+                            TextButton(onClick = { text = "0" }) { Text("0 ms · 收到回执后继续") }
                         }
                     }
                 }, confirmButton = {

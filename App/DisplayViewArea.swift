@@ -1744,6 +1744,7 @@ enum NiuNetworkRequest {
 
 enum NiuNetworkReply {
     case dashboardReady(NiuNetworkProfile)
+    case observing, reusing
     case accepted
     case rejected
 }
@@ -1811,7 +1812,8 @@ final class NiuNetworkSetupAttempt {
         case (.instrumentWiFi, .dashboardReady(let profile)) where profile.valid:
             acknowledged = true
             return true
-        case (.phoneHotspot, .accepted), (.joinedNetwork, .accepted):
+        case (.phoneHotspot, .accepted), (.joinedNetwork, .accepted),
+             (.phoneHotspot, .observing), (.phoneHotspot, .reusing):
             acknowledged = true
             return true
         default: return false
@@ -2020,7 +2022,18 @@ enum NiuProjectionStatusDecoder {
 
     /// Progress is emitted only after the entire field has passed structural
     /// checks. An incomplete report can revoke an address, never supply one.
-    static func decode(_ data: Data, onIdle: () -> Void = {}, onProgress: (NiuHotspotState) -> Void)
+    enum HotspotPreflight: Equatable { case submit, observe, reuse, reject }
+
+    static func preflight(_ data: Data) -> HotspotPreflight {
+        var decision = HotspotPreflight.reject
+        let result = decode(data, onIdle: { decision = .submit },
+                            onJoining: { decision = .observe }, onProgress: { _ in })
+        if case .success(let status) = result, status.reportsTCPReady { return .reuse }
+        return decision
+    }
+
+    static func decode(_ data: Data, onIdle: () -> Void = {}, onJoining: () -> Void = {},
+                       onProgress: (NiuHotspotState) -> Void)
         -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
         guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
@@ -2064,6 +2077,7 @@ enum NiuProjectionStatusDecoder {
         }
 
         if tcpStatus == 0 && (hotspotStatus == 0 || hotspotStatus == 2) { onIdle() }
+        if (hotspotStatus == 1 || hotspotStatus == 3), (tcpStatus ?? 0) <= 2 { onJoining() }
         if let hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
         guard let address, let tcpStatus, let hotspotStatus else {
             return .failure(.missingRequiredField)
@@ -2109,7 +2123,7 @@ protocol NiuHotspotBusiness: AnyObject {
     var authorized: Bool { get }
     var navigationIdle: Bool { get }
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
-                        completion: @escaping (Bool) -> Void)
+                        completion: @escaping (NiuNetworkReply) -> Void)
     func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
                              completion: @escaping (Bool) -> Void)
     func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void)
@@ -2176,12 +2190,12 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         }
         guard profile.valid, generation == projectionSessionGeneration, supportsSetup(mode),
               handler != nil, let token = reserve(timeout: 5) else { completion(.rejected); return }
-        let reply: (Bool) -> Void = { [weak self] accepted in
+        let reply: (NiuNetworkReply) -> Void = { [weak self] result in
             guard let self, self.finish(token) else { return }
-            completion(accepted && self.supportsSetup(mode) ? .accepted : .rejected)
+            completion(self.supportsSetup(mode) ? result : .rejected)
         }
         if network == true {
-            link.startVehicleNetwork(profile, generation: generation, completion: reply)
+            link.startVehicleNetwork(profile, generation: generation) { reply($0 ? .accepted : .rejected) }
         } else {
             link.startHotConfig(profile, type: 1, generation: generation, completion: reply)
         }

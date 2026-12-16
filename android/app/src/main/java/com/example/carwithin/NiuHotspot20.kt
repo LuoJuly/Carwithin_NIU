@@ -66,20 +66,27 @@ internal class NiuPhoneHotspot20(
     override fun navigationIdle() = idle()
     private fun current(id: Long) = generation == id && authorized() && navigationIdle()
 
-    override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): Boolean {
-        if (type != 1 || timeoutMs <= 0 || !current(generation) || !profile.valid() || profile.password.isEmpty()) return false
+    override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): NiuNetworkReply {
+        val rejected = NiuNetworkReply.Rejected
+        if (type != 1 || timeoutMs <= 0 || !current(generation) || !profile.valid() || profile.password.isEmpty()) return rejected
         val start = System.nanoTime()
-        // Only submit on a link that actually implements this status table.
-        val prior = readTcpStatus(type, generation, minOf(2000L, timeoutMs)) ?: return false
+        val prior = readTcpStatus(type, generation, minOf(2000L, timeoutMs)) ?: return rejected
         var idle = false
-        val state = niuDecodeProjectionStatus(prior.data, onIdle = { idle = true })
-        if (state is NiuProjectionStatusDecode.Decoded && state.snapshot.reportsTcpReady) return true
-        if (!idle) return false
+        var joining = false
+        val state = niuDecodeProjectionStatus(prior.data, onIdle = { idle = true }, onJoining = { joining = true })
         val left = timeoutMs - (System.nanoTime() - start) / 1_000_000
-        if (left <= 0 || !current(generation)) return false
+        if (left <= 0 || !current(generation)) return rejected
+        if (state is NiuProjectionStatusDecode.Decoded && state.snapshot.reportsTcpReady) {
+            val ip = state.snapshot.serverAddress.value
+            val first = ip ushr 24
+            if (first in 1..223 && first != 127 && ip ushr 16 != 0xa9fe) return NiuNetworkReply.Reusing
+        }
+        if (joining) return NiuNetworkReply.Observing
+        if (!idle) return rejected
         val operation = NiuHotspot20.configure(profile)
         return try {
-            exchange(operation, left)?.singleOrNull() == 1.toByte() && current(generation)
+            if (exchange(operation, left)?.singleOrNull() == 1.toByte() && current(generation))
+                NiuNetworkReply.Accepted else rejected
         } finally { operation.frame.fill(0) }
     }
 

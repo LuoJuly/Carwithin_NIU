@@ -42,6 +42,34 @@ class NiuBleJpegTest {
         }
     }
 
+    @Test fun customSizeAndShortcutsPreserveQualityAndModel() {
+        assertEquals(listOf(4096, 6144, 9216), NiuPhotoModel.sizePresets)
+        for (model in NiuPhotoModel.entries) {
+            val defaults = NiuPhotoOptions(model)
+            for (bytes in NiuPhotoModel.sizePresets + listOf(1024, 3500, 5487, 9217)) {
+                val options = defaults.copy(values = mapOf(NiuPhotoField.LIMIT to bytes))
+                val settings = options.applyTo(NiuBleSettings())
+                assertEquals(if (bytes <= 9216) bytes else defaults[NiuPhotoField.LIMIT], settings.photoMaxBytes)
+                assertEquals(defaults[NiuPhotoField.FIRST], settings.firstQuality)
+                assertEquals(defaults[NiuPhotoField.NEXT], settings.subsequentQuality)
+            }
+        }
+    }
+
+    @Test fun localPacingAcceptsZeroAndSubtractsTimeSpentTransferring() {
+        for (model in NiuPhotoModel.entries) {
+            fun custom(ms: Int) = NiuPhotoOptions(model, mapOf(NiuPhotoField.INTERVAL to ms))
+            assertEquals(0L, custom(0).remainingDelayMs(10, 0L))
+            assertEquals(0L, custom(0).remainingDelayMs(10, 500L))
+            assertEquals(1L, custom(1).remainingDelayMs(10, 0L))
+            assertEquals(20L, custom(100).remainingDelayMs(10, 80L))
+            assertEquals(0L, custom(299).remainingDelayMs(10, 300L))
+            assertEquals(300L, custom(-1).intervalMs(10))
+            assertEquals(300L, custom(60001).intervalMs(10))
+            assertEquals(200L, custom(0).copy(adaptive = true).intervalMs(10))
+        }
+    }
+
     @Test fun baseline345x255WithYuv420IsTheOnlyFullyCompatibleProfile() {
         val inspection = niuBleInspectJpeg(jpeg())
         assertTrue(inspection.detail, inspection.valid)

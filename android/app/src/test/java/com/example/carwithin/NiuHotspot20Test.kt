@@ -60,10 +60,31 @@ class NiuHotspot20Test {
                 if (op.frame.size == 20) op.receive(replies(state).reduce { x,y -> x+y })
                 else { writes++; op.receive(packet(0xb3, 0)) }
             }
-            assertFalse(link.startHotConfig(profile, 1, 8, 5000))
-            assertFalse(link.startHotConfig(profile, 4, 7, 5000))
-            assertEquals(state === idle || state === ready, link.startHotConfig(profile, 1, 7, 5000))
+            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 8, 5000))
+            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 4, 7, 5000))
+            val expected = when {
+                state === idle -> NiuNetworkReply.Accepted
+                state === ready -> NiuNetworkReply.Reusing
+                state[6].toInt() == 1 -> NiuNetworkReply.Observing
+                else -> NiuNetworkReply.Rejected
+            }
+            assertSame(expected, link.startHotConfig(profile, 1, 7, 5000))
             assertEquals(if (state === idle) 1 else 0, writes)
+        }
+    }
+
+    @Test fun joiningAndPartialStatusOnlyPollUntilFreshAddress() {
+        for (state in listOf(idle.clone().also { it[6] = 3 }, ready.clone().also { it[9] = 1 },
+            byteArrayOf(78,87,0,3,1).copyOf(40), ready.clone().also { it.fill(0, 4, 8) })) {
+            var reads = 0
+            val link = NiuPhoneHotspot20("FX", 7, { key }, { true }) { op, _ ->
+                assertEquals(20, op.frame.size)
+                if (reads++ == 0) state else ready
+            }
+            val adapter = NiuHotspotAdapter(link)
+            assertSame(NiuNetworkReply.Observing, adapter.submitNetwork(NiuNetworkRequest.JoinPhoneHotspot(profile), 7, 5000))
+            assertArrayEquals(ready, adapter.requestProjectionStatus(1000)!!.data)
+            assertEquals(2, reads)
         }
     }
 
@@ -74,7 +95,7 @@ class NiuHotspot20Test {
             count++
             if (count == 1) idle else null
         }
-        assertFalse(link.startHotConfig(profile, 1, 7, 5000))
+        assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
         assertEquals(2, count)
         active = false
         assertNull(link.readTcpStatus(1, 7, 1500))

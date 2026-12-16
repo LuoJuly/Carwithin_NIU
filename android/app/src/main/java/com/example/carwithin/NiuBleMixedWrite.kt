@@ -103,7 +103,8 @@ internal class NiuBleMixedWriteSession(
     override val navigationTaskMtu = module?.taskMtu
     override val supportsGroupTailBusinessAcks get() = protocolVersion == 21 && module?.supportsV21 == true
     override val supportsMixedLegacyWrites get() = protocolVersion in setOf(10, 20)
-    private val startup = NiuPhotoStartup()
+    private val startup = NiuPhotoStartup(boundId, clockMillis)
+    private var lastBaudNote: String? = null
     private var control = 0
     private var controlWritten = false
     private var controlAccepted = false
@@ -120,21 +121,32 @@ internal class NiuBleMixedWriteSession(
     // Called only on the file worker. Never hold the BLE lock while invoking the adapter.
     internal fun awaitPhotoPreparation(cancelled: () -> Boolean, report: (String) -> Unit): String? {
         val codec = module ?: return null
+        fun stop(reason: String): String {
+            startup.cancelBaud()
+            return reason
+        }
         val deadline = System.nanoTime() + minOf(writeCompletionTimeoutMillis, 4000L) * 1_000_000L
         var last: String? = null
         while (true) {
-            if (cancelled() || Thread.currentThread().isInterrupted) return "图片准备已取消"
-            if (!ready) return "车辆授权会话已变化"
-            if (last != null && System.nanoTime() >= deadline) return "$last 超时，未发送图片"
+            if (cancelled() || Thread.currentThread().isInterrupted) return stop("图片准备已取消")
+            if (!ready) return stop("车辆授权会话已变化")
+            if (last != null && System.nanoTime() >= deadline) return stop("$last 超时，未发送图片")
             val reason = try {
-                startup.blocked(codec, request = true) ?: return if (ready) null else "车辆授权会话已变化"
-            } catch (_: RuntimeException) { return "导航准备失败，请重新连接" }
+                startup.blocked(codec, request = true) ?: run {
+                    if (!ready) return stop("车辆授权会话已变化")
+                    if (lastBaudNote != startup.baudNote) {
+                        lastBaudNote = startup.baudNote
+                        report(startup.baudNote)
+                    }
+                    return null
+                }
+            } catch (_: RuntimeException) { return stop("导航准备失败，请重新连接") }
             if (reason != last) report(reason)
             last = reason
-            if (!startup.waiting) return reason
+            if (!startup.waiting) return stop(reason)
             try { Thread.sleep(40) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return "图片准备已取消"
+                return stop("图片准备已取消")
             }
         }
     }

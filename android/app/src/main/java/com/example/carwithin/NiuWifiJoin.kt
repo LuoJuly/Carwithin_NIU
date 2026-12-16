@@ -232,7 +232,7 @@ internal interface NiuHotspotBusiness {
     val supportsVehicleNetwork: Boolean?
     fun authorized(): Boolean
     fun navigationIdle(): Boolean
-    fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): Boolean
+    fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): NiuNetworkReply
     fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): Boolean
     fun readHotspotStatus(generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
     fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
@@ -266,9 +266,11 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         }
         if (generation != bound || timeoutMillis <= 0 || !profile.valid() || profile.password.isEmpty() ||
             !supportsSetup(mode)) return NiuNetworkReply.Rejected
-        val accepted = if (vehicleNetwork == true) link.startVehicleNetwork(profile, bound, timeoutMillis)
-            else link.startHotConfig(profile, 1, bound, timeoutMillis)
-        return if (accepted && supportsSetup(mode)) NiuNetworkReply.Accepted else NiuNetworkReply.Rejected
+        val reply = if (vehicleNetwork == true) {
+            if (link.startVehicleNetwork(profile, bound, timeoutMillis)) NiuNetworkReply.Accepted
+            else NiuNetworkReply.Rejected
+        } else link.startHotConfig(profile, 1, bound, timeoutMillis)
+        return if (supportsSetup(mode)) reply else NiuNetworkReply.Rejected
     }
 
     @Synchronized override fun requestProjectionStatus(timeoutMillis: Long): NiuAuthorizedProjectionStatusReply? {
@@ -290,6 +292,9 @@ internal sealed interface NiuNetworkRequest {
 
 internal sealed interface NiuNetworkReply {
     class DashboardReady(val profile: NiuJoinProfile) : NiuNetworkReply
+    // These two preflight results require fresh status reads. Neither sent credentials.
+    data object Observing : NiuNetworkReply
+    data object Reusing : NiuNetworkReply
     data object Accepted : NiuNetworkReply
     data object Rejected : NiuNetworkReply
 }
@@ -335,8 +340,9 @@ internal class NiuNetworkSetupAttempt(
         accepted = when (mode) {
             NiuConnectionMode.DASHBOARD_WIFI -> reply is NiuNetworkReply.DashboardReady &&
                 reply.profile.valid() && reply.profile.password.isNotEmpty()
-            NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.CONFIGURED_NETWORK ->
-                reply === NiuNetworkReply.Accepted
+            NiuConnectionMode.PHONE_HOTSPOT -> reply === NiuNetworkReply.Accepted ||
+                reply === NiuNetworkReply.Observing || reply === NiuNetworkReply.Reusing
+            NiuConnectionMode.CONFIGURED_NETWORK -> reply === NiuNetworkReply.Accepted
             NiuConnectionMode.WIFI_DIRECT_P2P -> false
         }
         return accepted
@@ -418,12 +424,17 @@ internal fun NiuNetworkSetupDialog(
                                 status = ""
                                 ap = reply.profile
                             } else {
-                                status = "车辆已确认，等待连接网络和 TCP 服务…"
+                                val submitted = reply === NiuNetworkReply.Accepted
+                                val waiting = when (reply) {
+                                    NiuNetworkReply.Reusing -> "仪表已有连接，正在复核 IP 和本机网络，未发送新配置。"
+                                    NiuNetworkReply.Observing -> "仪表正在入网或等待 TCP，仅读取状态，未发送新配置。"
+                                    else -> "车辆已确认，等待连接网络和 TCP 服务…"
+                                }
+                                status = waiting
                                 val route = attempt.setup.networkWaitRoute
-                                // Allow the dashboard to process the acknowledged write before the read budget starts.
-                                delay(1_000L)
+                                if (submitted) delay(1_000L)
                                 withTimeout(route.budgetMs) waitStatus@{
-                                    var first = true
+                                    var first = submitted
                                     while (attempt.live(service.setupSession(attempt))) {
                                         delay(route.delayMs(first))
                                         first = false
@@ -443,7 +454,7 @@ internal fun NiuNetworkSetupDialog(
                                                 (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
                                                 "仪表已入网，等待 TCP 服务就绪…"
                                             info?.tcpReady == true -> "正在核对仪表 IP 和本机网络…"
-                                            else -> "车辆已确认，等待仪表加入网络…"
+                                            else -> waiting
                                         }
                                         if (route == NiuNetworkWaitRoute.HOTSPOT &&
                                             (phase == NiuProjectionSessionState.WAITING_TCP ||

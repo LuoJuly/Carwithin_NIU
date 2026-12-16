@@ -485,9 +485,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 save?.isEnabled = spec.range.contains(Int(input?.text ?? "") ?? -1)
             }, for: .editingChanged)
         }
+        if field == .limit {
+            alert.message = message + "\n" + CWL("这是每张 JPEG 的上限，超限会自动降低质量。")
+            let defaultBytes = NiuPhotoModel.current.initial(field)
+            let key = field.key
+            let choices = NiuPhotoField.sizePresets
+            for bytes in choices + (choices.contains(defaultBytes) ? [] : [defaultBytes]) {
+                let title = NiuPhotoField.sizeLabel(bytes) + (bytes == defaultBytes ? CWL("（默认）") : "")
+                alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                    UserDefaults.standard.set(bytes, forKey: key)
+                    self?.reloadVisibleSettings()
+                })
+            }
+        }
         if field == .interval {
-            alert.addAction(UIAlertAction(title: CWL("快速 300 ms"), style: .default) { [weak self] _ in
-                UserDefaults.standard.set(300, forKey: field.key)
+            alert.addAction(UIAlertAction(title: CWL("0 ms · 收到回执后继续"), style: .default) { [weak self] _ in
+                UserDefaults.standard.set(0, forKey: field.key)
                 self?.reloadVisibleSettings()
             })
         }
@@ -3185,12 +3198,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                         return
                     }
-                    progress.message = CWL("车辆已确认，等待连接网络和 TCP 服务…")
+                    let submitted: Bool
+                    let waiting: String
+                    switch reply {
+                    case .observing:
+                        submitted = false
+                        waiting = CWL("仪表正在入网或等待 TCP，仅读取状态，未发送新配置。")
+                    case .reusing:
+                        submitted = false
+                        waiting = CWL("仪表已有连接，正在复核 IP 和本机网络，未发送新配置。")
+                    default:
+                        submitted = true
+                        waiting = CWL("车辆已确认，等待连接网络和 TCP 服务…")
+                    }
+                    progress.message = waiting
                     let coordinator = source as? NiuProjectionSessionCoordinator
                     let previousRevision = setup.networkStatusRevision
                     coordinator?.invalidateNetworkSnapshot()
                     let route = setup.networkWaitRoute
-                    let settled = DispatchTime.now() + 1.0
+                    let settled = DispatchTime.now() + (submitted ? 1.0 : 0.0)
                     let deadline = settled + route.budget
                     DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                         guard let self, self.niuSetup === attempt else { return }
@@ -3221,7 +3247,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 case .usable:
                                     progress.message = CWL("正在核对仪表 IP 和本机网络…")
                                 default:
-                                    progress.message = CWL("车辆已确认，等待仪表加入网络…")
+                                    progress.message = waiting
                                 }
                             }
                             if setup.networkStatusRevision != previousRevision, source.projectionInfoReady {
@@ -3239,7 +3265,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             }
                         }
                     }
-                    poll(self, requestAt: settled + route.delay(first: true))
+                    poll(self, requestAt: settled + route.delay(first: submitted))
                 }
             }
         })
@@ -6986,7 +7012,7 @@ extension ReceiverViewController {
             let model = NiuPhotoModel.current
             let rows = fields.map { field in
                 SettingsRow.action(CWL(field.spec.title), icon: (field.spec.icon, .systemBlue), detail: {
-                    "\(field.read()) \(field.spec.unit)"
+                    field == .limit ? NiuPhotoField.sizeLabel(field.read()) : "\(field.read()) \(field.spec.unit)"
                 }) { [weak self] in self?.editPhotoField(field) }
             }
             return [

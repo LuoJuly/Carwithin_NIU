@@ -246,6 +246,14 @@ private final class MockNavigationControlModule: NiuBLEAuthorizedNavigationModul
     var navigationPreparation = NiuPhotoPreparation.unknown
     var steps: [String] = []
     var statusCode: Int?
+    var probes: [NiuBaudProbe] = []
+    var baudReplyTimedOut = false
+    var autoRead = true
+    func readBaudStatus(_ probe: NiuBaudProbe) -> Bool {
+        probes.append(probe)
+        if autoRead { probe.complete(connection: connectionGeneration, flags: probes.count == 1 ? 0 : 1 << 30) }
+        return true
+    }
     func requestBaudSync() { steps.append("baud") }
     func requestNavigationStart() { steps.append("nav") }
     func controlStatus(child: Int, decoded: Data) -> Int? { statusCode }
@@ -581,6 +589,24 @@ struct NiuBLEProjectionSmoke {
             let ended = try channel?.protectNavigationControlPayload(block)
             check(ended == nil && channel?.isReady == false, "ended photo session never reused")
             check(NiuWindPhotoChannel(context: wind, mtu: 0, key: "invalid") == nil, "missing MTU and key rejected")
+            let paceSuite = "local.photo.pacing." + UUID().uuidString
+            if let store = UserDefaults(suiteName: paceSuite) {
+                defer { store.removePersistentDomain(forName: paceSuite) }
+                check(NiuPhotoField.sizePresets == [4096, 6144, 9216], "photo size presets")
+                for bytes in NiuPhotoField.sizePresets + [1024, 3500, 5487] {
+                    store.set(bytes, forKey: NiuPhotoField.limit.key)
+                    check(NiuPhotoField.profile(store).maximumFileBytes == bytes, "photo cap applied")
+                }
+                let field = NiuPhotoField.interval
+                check(field.read(store) == 300, "missing interval uses model default")
+                for ms in [0, 1, 100, 299, 60000] {
+                    store.set(ms, forKey: field.key)
+                    check(field.read(store) == ms, "explicit local interval")
+                }
+                store.set(-1, forKey: field.key)
+                check(field.read(store) == 300, "negative interval rejected")
+                check(NiuPhotoField.delay(chunks: 9, minimum: 0, adaptive: false) == 0, "no added delay")
+            } else { check(false, "local pacing store") }
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&
                   NiuPhotoModel.wind.initial(.next) == 30 &&
@@ -4964,8 +4990,55 @@ struct NiuBLEProjectionSmoke {
         check(gatedSender.state == .completed,
               "validated legacy 04 completes the gated image transfer")
 
+        for timeout in [true, false] {
+            var time = 0.0
+            let startup = NiuPhotoStartup(clock: { time })
+            let m = MockNavigationControlModule(context: handoffContext)
+            m.baudPreparation = .required
+            m.autoRead = false
+            func poll() -> String? { startup.blocked(m, request: true) }
+            check(poll() != nil && m.probes.count == 1, "check initial status")
+            m.probes.first?.complete(connection: 0, flags: 0)
+            check(poll() != nil && m.steps.isEmpty, "ignore stale probe")
+            m.probes.first?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll() != nil && m.steps == ["baud"], "switch requested once")
+            m.baudReplyTimedOut = timeout
+            m.baudPreparation = timeout ? .failed : .ready
+            check(poll() != nil, "a write is not a status read")
+            time = timeout ? 1.19 : 1.99
+            check(poll() != nil && m.probes.count == 1, "respect readback delay")
+            time = timeout ? 1.2 : 2.0
+            check(poll() != nil && m.probes.count == 2, "fresh read required")
+            m.probes.last?.complete(connection: 0, flags: 1 << 30)
+            check(poll() != nil, "wrong connection cannot confirm")
+            m.probes.last?.complete(connection: m.connectionGeneration, flags: 1 << 30)
+            check(poll() == nil && m.steps == ["baud"], "status confirmed")
+        }
+        for scenario in 0...2 {
+            var time = 0.0
+            let startup = NiuPhotoStartup(clock: { time })
+            let m = MockNavigationControlModule(context: handoffContext)
+            m.autoRead = false
+            check(startup.blocked(m, request: true) == nil && m.probes.isEmpty, "unknown capability unchanged")
+            m.baudPreparation = .required
+            check(startup.blocked(m, request: true) != nil, "rate read started")
+            m.probes.first?.complete(connection: m.connectionGeneration, flags: scenario == 0 ? 1 << 30 : 0)
+            if scenario == 0 {
+                check(startup.blocked(m, request: true) == nil && m.steps.isEmpty, "already enabled")
+            } else {
+                check(startup.blocked(m, request: true) != nil, "switch started")
+                m.baudPreparation = .ready
+                check(startup.blocked(m, request: true) != nil, "wait after ack")
+                time = 2
+                check(startup.blocked(m, request: true) != nil, "pending readback")
+                if scenario == 2 { startup.cancelBaud() }
+                m.probes.last?.complete(connection: m.connectionGeneration, flags: scenario == 2 ? 1 << 30 : 1)
+                check(startup.blocked(m, request: true) != nil && !startup.waiting, "cancelled or still off")
+            }
+        }
         for hid in [true, false] {
-            let start = NiuPhotoStartup()
+            var time = 0.0
+            let start = NiuPhotoStartup(clock: { time })
             let m = MockNavigationControlModule(context: handoffContext)
             m.hidBacklink = hid
             m.baudPreparation = .required
@@ -4973,7 +5046,10 @@ struct NiuBLEProjectionSmoke {
             for _ in 0..<2 { check(start.blocked(m, request: true) != nil, "wait for preparation") }
             check(m.steps == (hid ? ["nav"] : ["baud"]), "single preparation request per step")
             m.baudPreparation = .ready
+            check(start.blocked(m, request: true) != nil, "wait for verification")
+            time = 2.0
             check(start.blocked(m, request: true) != nil, "wait for navigation")
+            check(m.probes.count == (hid ? 0 : 2), "HID bypass or two independent reads")
             m.navigationPreparation = .ready
             check(start.blocked(m, request: true) == nil, "both stages ready")
         }

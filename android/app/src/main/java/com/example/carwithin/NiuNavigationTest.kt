@@ -305,6 +305,7 @@ internal fun niuStatusField(input: ByteArray): ByteArray? {
 internal fun niuDecodeProjectionStatus(
     data: ByteArray,
     onIdle: () -> Unit = {},
+    onJoining: () -> Unit = {},
     onProgress: (NiuVehicleHotspotState) -> Unit = {},
 ): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
@@ -358,6 +359,7 @@ internal fun niuDecodeProjectionStatus(
     }
     // Structurally valid partial fields are progress only, never an address.
     if (tcpStatus == 0 && (hotspot == 0 || hotspot == 2)) onIdle()
+    if ((hotspot == 1 || hotspot == 3) && (tcpStatus == null || tcpStatus in 0..2)) onJoining()
     hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
         ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 服务 IPv4")

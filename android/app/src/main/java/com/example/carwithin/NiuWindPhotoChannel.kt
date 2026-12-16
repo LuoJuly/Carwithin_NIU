@@ -76,10 +76,10 @@ internal fun niuWindPhotoValid(bytes: ByteArray, settings: NiuBleSettings): Bool
 internal enum class NiuPhotoField(val title: String, val unit: String, val range: IntRange, val initial: Int) {
     WIDTH("图片宽度", "px", 64..1024, 345),
     HEIGHT("图片高度", "px", 64..1024, 255),
-    LIMIT("单图上限", "字节", 1024..9216, 9216),
+    LIMIT("图片大小上限", "字节", 1024..9216, 9216),
     FIRST("首图 JPEG 质量", "%", 1..100, 40),
     NEXT("后续 JPEG 质量", "%", 1..100, 30),
-    INTERVAL("最短发送间隔", "ms", 300..60000, 300),
+    INTERVAL("最短发送间隔", "ms", 0..60000, 300),
     PAYLOAD("分片载荷上限", "字节", 64..501, 501),
     GROUP("每组确认片数", "片", 1..30, 30);
 }
@@ -87,11 +87,19 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 internal enum class NiuPhotoModel(val title: String) {
     WIND("小牛 NX 风速 2025"), PLAY("小牛 NXT Play 2024（玩家版）");
 
+    companion object { val sizePresets = listOf(4096, 6144, 9216) }
+
     fun initial(field: NiuPhotoField) = if (this == WIND) field.initial else when (field) {
         NiuPhotoField.LIMIT -> 3500
         NiuPhotoField.FIRST -> 50
         else -> field.initial
     }
+}
+
+internal fun niuPhotoSizeLabel(bytes: Int): String {
+    val kib = if (bytes % 1024 == 0) (bytes / 1024).toString()
+        else String.format(java.util.Locale.ROOT, "%.2f", bytes / 1024.0)
+    return "$kib KiB · $bytes 字节"
 }
 
 internal data class NiuPhotoOptions(
@@ -107,6 +115,9 @@ internal data class NiuPhotoOptions(
         val base = get(NiuPhotoField.INTERVAL)
         return if (adaptive) base + (if (chunks > 8) 200L else if (chunks > 6) 100L else 0L) else base.toLong()
     }
+
+    fun remainingDelayMs(chunks: Int, elapsedMs: Long): Long =
+        (intervalMs(chunks) - elapsedMs).coerceAtLeast(0L)
 
     fun applyTo(base: NiuBleSettings) = base.copy(
         imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION, protocolVersion = 0,

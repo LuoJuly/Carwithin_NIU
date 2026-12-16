@@ -66,10 +66,10 @@ class NiuWifiJoinTest {
         val events = mutableListOf<String>()
         override fun authorized() = true
         override fun navigationIdle() = idle
-        override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): Boolean {
+        override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): NiuNetworkReply {
             events.add("phone$type")
             onWrite()
-            return true
+            return NiuNetworkReply.Accepted
         }
         override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): Boolean {
             events.add("vehicle")
@@ -146,6 +146,23 @@ class NiuWifiJoinTest {
             assertTrue(attempt.accepted)
             assertNull(attempt.request(vehicle, profile))
             assertFalse(attempt.accept(vehicle, NiuNetworkReply.Accepted))
+        }
+    }
+
+    @Test fun readOnlyPreflightIsSingleUseAndOnlyForTheCurrentPhoneHotspot() {
+        for (reply in listOf(NiuNetworkReply.Observing, NiuNetworkReply.Reusing)) {
+            val vehicle = Vehicle()
+            for (mode in listOf(NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.CONFIGURED_NETWORK)) {
+                val attempt = vehicle.attempt(mode)
+                assertNotNull(attempt.request(vehicle, profile))
+                assertEquals(mode == NiuConnectionMode.PHONE_HOTSPOT, attempt.accept(vehicle, reply))
+                assertFalse(attempt.accept(vehicle, reply))
+                assertNull(attempt.request(vehicle, profile))
+            }
+            val stale = vehicle.attempt(NiuConnectionMode.PHONE_HOTSPOT)
+            assertNotNull(stale.request(vehicle, profile))
+            vehicle.id++
+            assertFalse(stale.accept(vehicle, reply))
         }
     }
 

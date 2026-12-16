@@ -4243,9 +4243,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateImageTransferControls(preserveStatus: true)
     }
 
-    private func nextPhoto(_ id: UUID, chunks: Int) {
+    private func nextPhoto(_ id: UUID, chunks: Int, skipped: Bool = false) {
         let interval = NiuPhotoField.delay(chunks: chunks, minimum: NiuPhotoField.interval.read(), adaptive: NiuPhotoField.adaptive)
-        let wait = max(0.05, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
+        let wait = max(skipped ? 0.05 : 0, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
     }
 
@@ -4274,7 +4274,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     return
                 }
                 if !self.forceNextFrame && NiuPhotoField.skipSame && photo.jpegData == self.lastPhoto {
-                    self.nextPhoto(id, chunks: 1)
+                    self.nextPhoto(id, chunks: 1, skipped: true)
                     return
                 }
                 self.forceNextFrame = false
@@ -4422,6 +4422,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } else if result.completed {
             if let sent, sent.count == result.byteCount, !isDisposed, connectedPeripheral != nil {
                 onConfirmedJPEG?(sent)
+                if livePhotoID != nil {
+                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - lastCapture) * 1000)
+                    appendDiagnosticLog(.photoStage("连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · \(elapsed) ms"))
+                }
             }
             imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节（传输确认不代表仪表已显示）。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .succeeded,
@@ -6760,17 +6764,24 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness {
     }
 
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
-                        completion: @escaping (Bool) -> Void) {
-        guard profile.valid, generation == self.generation, type == 1 else { completion(false); return }
+                        completion: @escaping (NiuNetworkReply) -> Void) {
+        guard profile.valid, !profile.password.isEmpty, generation == self.generation, type == 1,
+              authorized, navigationIdle else { completion(.rejected); return }
         readTCPStatus(type: type, generation: generation) { [weak self] data in
-            guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else { completion(false); return }
-            var idle = false
-            let prior = NiuProjectionStatusDecoder.decode(data, onIdle: { idle = true }, onProgress: { _ in })
-            if case .success(let status) = prior, status.reportsTCPReady { completion(true); return }
-            guard idle,
-                  let write = NiuHotspot20.configure(ssid: profile.ssid, password: profile.password)
-            else { completion(false); return }
-            host.sendNetwork(write, owner: self, timeout: 3.2) { reply in completion(reply == Data([1])) }
+            guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else {
+                completion(.rejected); return
+            }
+            switch NiuProjectionStatusDecoder.preflight(data) {
+            case .reuse: completion(.reusing); return
+            case .observe: completion(.observing); return
+            case .reject: completion(.rejected); return
+            case .submit: break
+            }
+            guard let write = NiuHotspot20.configure(ssid: profile.ssid, password: profile.password)
+            else { completion(.rejected); return }
+            host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
+                completion(reply == Data([1]) ? .accepted : .rejected)
+            }
         }
     }
 

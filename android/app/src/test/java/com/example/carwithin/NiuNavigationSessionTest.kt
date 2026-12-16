@@ -124,6 +124,10 @@ class NiuNavigationSessionTest {
         var status = 0
         var rejection = 0
         var baud = NiuPhotoPreparation.UNKNOWN
+        val probes = mutableListOf<NiuBaudProbe>()
+        var replyTimeout = false
+        var autoRead = true
+        var clockOffset = 0L
         var nav = NiuPhotoPreparation.UNKNOWN
         var hid: Boolean? = null
         val steps = mutableListOf<String>()
@@ -140,6 +144,12 @@ class NiuNavigationSessionTest {
             override val baudPreparation get() = baud
             override val navigationPreparation get() = nav
             override val hidBacklink get() = hid
+            override val baudReplyTimedOut get() = replyTimeout
+            override fun readBaudStatus(probe: NiuBaudProbe): Boolean {
+                probes.add(probe)
+                if (autoRead) probe.complete(connectionId, if (probes.size == 1) 0 else 1 shl 30)
+                return true
+            }
             override fun requestBaudSync() { steps.add("baud") }
             override fun requestNavigationStart() { steps.add("nav") }
             override fun controlStatus(child: Int, decoded: ByteArray): Int = status
@@ -154,7 +164,7 @@ class NiuNavigationSessionTest {
         var expireAt = 0
         var silentAfterWrite = false
         val session = NiuBleMixedWriteSession(this, writeCompletionTimeoutMillis = 250L,
-            clockMillis = { if (expireAt == 0) System.nanoTime() / 1_000_000L else now })
+            clockMillis = { if (expireAt == 0) System.nanoTime() / 1_000_000L + clockOffset else now })
         private var tail = 0
         override fun wake() {
             val write = session.nextWrite() ?: return
@@ -245,11 +255,15 @@ class NiuNavigationSessionTest {
                 baud = NiuPhotoPreparation.REQUIRED
                 nav = NiuPhotoPreparation.REQUIRED
             }
-            fun attempt() = NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success
+            val startup = NiuPhotoStartup(42) { link.now }
+            fun attempt() = startup.blocked(link.navigationModule, request = true) == null
             repeat(2) { assertFalse(attempt()) }
             assertEquals(if (hid) listOf("nav") else listOf("baud"), link.steps)
             link.baud = NiuPhotoPreparation.READY
             assertFalse(attempt())
+            link.now += 2000
+            assertFalse(attempt())
+            assertEquals(if (hid) 0 else 2, link.probes.size)
             assertEquals(if (hid) listOf("nav") else listOf("baud","nav"), link.steps)
             assertTrue(link.order.isEmpty())
             link.nav = NiuPhotoPreparation.READY
@@ -263,13 +277,84 @@ class NiuNavigationSessionTest {
             nav = NiuPhotoPreparation.REQUIRED
         }
         val result = NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session, isCancelled = {
-            if (link.steps == listOf("baud")) link.baud = NiuPhotoPreparation.READY
+            if (link.steps == listOf("baud")) {
+                link.baud = NiuPhotoPreparation.READY
+                link.clockOffset += 2000L
+            }
             if (link.steps == listOf("baud", "nav")) link.nav = NiuPhotoPreparation.READY
             false
         })
         assertTrue(result.success)
         assertEquals(listOf("baud", "nav"), link.steps)
         assertEquals(listOf(1, 2), link.order.take(2))
+    }
+
+    @Test fun baudReadbackIsFreshBoundToGrantAndNeverInferredFromWrite() {
+        for (timeout in listOf(false, true)) {
+            val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED; autoRead = false }
+            val startup = NiuPhotoStartup(42) { link.now }
+            fun poll() = startup.blocked(link.navigationModule, true)
+            assertNotNull(poll())
+            link.probes.single().complete(41, 0)
+            assertNotNull(poll())
+            assertTrue(link.steps.isEmpty())
+            link.probes.single().complete(42, 0)
+            assertNotNull(poll())
+            link.baud = if (timeout) NiuPhotoPreparation.FAILED else NiuPhotoPreparation.READY
+            link.replyTimeout = timeout
+            assertNotNull(poll())
+            link.now = if (timeout) 1199L else 1999L
+            assertNotNull(poll())
+            assertEquals(1, link.probes.size)
+            link.now++
+            assertNotNull(poll())
+            assertEquals(2, link.probes.size)
+            link.probes.first().complete(42, 1 shl 30)
+            link.probes.last().complete(43, 1 shl 30)
+            assertNotNull(poll())
+            link.probes.last().complete(42, 1 shl 30)
+            assertNull(poll())
+            assertNull(poll())
+            assertEquals(listOf("baud"), link.steps)
+        }
+    }
+
+    @Test fun baudAlreadyEnabledOrStillOffOrCancelled() {
+        for (case in 0..2) {
+            val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED; autoRead = false }
+            val startup = NiuPhotoStartup(42) { link.now }
+            fun poll() = startup.blocked(link.navigationModule, true)
+            assertNotNull(poll())
+            link.probes.single().complete(42, if (case == 0) 1 shl 30 else 0)
+            if (case == 0) {
+                assertNull(poll())
+                assertTrue(link.steps.isEmpty())
+            } else {
+                assertNotNull(poll())
+                link.baud = NiuPhotoPreparation.READY
+                assertNotNull(poll())
+                link.now = 2000
+                assertNotNull(poll())
+                if (case == 2) startup.cancelBaud()
+                link.probes.last().complete(42, if (case == 2) 1 shl 30 else 1)
+                assertNotNull(poll())
+                assertFalse(startup.waiting)
+                assertEquals(listOf("baud"), link.steps)
+            }
+        }
+    }
+
+    @Test fun noSwitchOnUnknownCapabilityOrAfterReadTimeout() {
+        val link = Link(20).apply { autoRead = false }
+        assertNull(link.session.awaitPhotoPreparation({ false }) {})
+        assertTrue(link.probes.isEmpty())
+        link.baud = NiuPhotoPreparation.REQUIRED
+        val reason = link.session.awaitPhotoPreparation({ false }) {}
+        assertTrue(reason?.contains("超时") == true)
+        link.probes.single().complete(42, 0)
+        assertNotNull(link.session.awaitPhotoPreparation({ false }) {})
+        assertTrue(link.steps.isEmpty())
+        assertTrue(link.order.isEmpty())
     }
 
     @Test fun lostPreparationOrCancellationStopsBeforeFirstControl() {

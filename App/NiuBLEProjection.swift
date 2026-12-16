@@ -6035,8 +6035,94 @@ protocol NiuBLEAuthorizedNavigationChecksumSource: AnyObject {
 /// authorization. There is deliberately no default implementation.
 enum NiuPhotoPreparation { case unknown, required, pending, ready, failed }
 
+/// One callback target per authenticated status read, never shared with writes or file ACKs.
+final class NiuBaudProbe {
+    private let lock = NSLock()
+    private let generation: UInt64
+    private var result: Bool?
+    init(_ generation: UInt64) { self.generation = generation }
+    var enabled: Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return result
+    }
+    func complete(connection: UInt64, flags: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation > 0, connection == generation, result == nil else { return }
+        result = (flags & (1 << 30)) != 0
+    }
+}
+
 final class NiuPhotoStartup {
+    private var initial: NiuBaudProbe?
+    private var verification: NiuBaudProbe?
+    private var verifyAt: TimeInterval?
     private var baudRequested = false
+    private var verified = false
+    private var stopped = false
+    private(set) var baudNote = "蓝牙速率未验证，当前适配器没有报告速率状态"
+    private let clock: () -> TimeInterval
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+    }
+
+    func cancelBaud() {
+        if !verified && initial != nil { stopped = true }
+    }
+
+    private func verifyBaud(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
+        if verified { return nil }
+        if !baudRequested {
+            if initial == nil && request {
+                let probe = NiuBaudProbe(module.connectionGeneration)
+                initial = probe
+                guard module.readBaudStatus(probe) else {
+                    stopped = true
+                    return "无法读取蓝牙速率状态，未请求切换"
+                }
+            }
+            guard let enabled = initial?.enabled else { return pending("等待蓝牙速率状态") }
+            if enabled {
+                verified = true
+                baudNote = "蓝牙速率状态已开启，无需切换"
+                return nil
+            }
+            guard request else { return pending("等待蓝牙速率同步") }
+            guard module.hidBacklink != true, module.baudPreparation == .required else {
+                stopped = true
+                return "速率同步条件已变化，请重新连接"
+            }
+            baudRequested = true
+            module.requestBaudSync()
+            return pending("等待蓝牙速率切换回执")
+        }
+
+        guard module.baudReplyTimedOut || module.baudPreparation == .ready else {
+            return pending("等待蓝牙速率切换回执")
+        }
+        let now = clock()
+        if verifyAt == nil { verifyAt = now + (module.baudReplyTimedOut ? 1.2 : 2.0) }
+        guard let verifyAt, now >= verifyAt else { return pending("等待回读蓝牙速率状态") }
+        if verification == nil && request {
+            let probe = NiuBaudProbe(module.connectionGeneration)
+            verification = probe
+            guard module.readBaudStatus(probe) else {
+                stopped = true
+                return "蓝牙速率回读未启动，请重新连接"
+            }
+        }
+        guard let switched = verification?.enabled else { return pending("等待仪表确认蓝牙速率状态") }
+        guard switched else {
+            stopped = true
+            return "回读未确认蓝牙速率切换，请重新连接"
+        }
+        verified = true
+        baudNote = "蓝牙速率切换已由仪表状态回读确认"
+        return nil
+    }
+
     private var navigationRequested = false
     private var baudExpected = false
     private var navigationExpected = false
@@ -6050,18 +6136,23 @@ final class NiuPhotoStartup {
     func blocked(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
         waiting = false
         guard module.isReady else { return "车辆会话不可用" }
+        if stopped { return "速率验证已中止，请重新连接" }
         if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
-        if module.hidBacklink != true {
-            if module.baudPreparation == .required || module.baudPreparation == .pending { baudExpected = true }
-            if module.baudPreparation == .required && request && !baudRequested {
-                baudRequested = true
-                module.requestBaudSync()
+        if module.hidBacklink == true && initial == nil {
+            baudNote = "HID 回连，无需请求速率切换"
+        } else {
+            let state = module.baudPreparation
+            if state == .required || state == .pending { baudExpected = true }
+            if state == .unknown && baudExpected { return "蓝牙速率确认丢失，请重新连接" }
+            if state == .failed && !(baudRequested && module.baudReplyTimedOut) {
+                return "蓝牙速率同步失败，请重新连接"
             }
-            switch module.baudPreparation {
-            case .required, .pending: return pending("等待蓝牙速率同步")
-            case .unknown where baudExpected: return "蓝牙速率确认丢失，请重新连接"
-            case .failed: return "蓝牙速率同步失败，请重新连接"
-            default: break
+            if initial != nil || state == .required {
+                if let reason = verifyBaud(module, request: request) { return reason }
+            } else if state == .pending {
+                return pending("等待蓝牙速率同步")
+            } else if state == .ready {
+                baudNote = "适配器报告速率就绪，未验证切换"
             }
         }
         guard module.isReady else { return "车辆会话不可用" }
@@ -6097,6 +6188,8 @@ extension NiuBLEAuthorizedNavigationModule {
     var hidBacklink: Bool? { nil }
     var baudPreparation: NiuPhotoPreparation { .unknown }
     var navigationPreparation: NiuPhotoPreparation { .unknown }
+    func readBaudStatus(_ probe: NiuBaudProbe) -> Bool { false }
+    var baudReplyTimedOut: Bool { false }
     func requestBaudSync() {}
     func requestNavigationStart() {}
     func controlStatus(child: Int, decoded: Data) -> Int? { nil }
@@ -6107,6 +6200,8 @@ protocol NiuBLEAuthorizedNavigationModule: AnyObject {
     var hidBacklink: Bool? { get }
     var baudPreparation: NiuPhotoPreparation { get }
     var navigationPreparation: NiuPhotoPreparation { get }
+    func readBaudStatus(_ probe: NiuBaudProbe) -> Bool
+    var baudReplyTimedOut: Bool { get }
     func requestBaudSync()
     func requestNavigationStart()
     func controlStatus(child: Int, decoded: Data) -> Int?
@@ -6237,6 +6332,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
 
     var isReady: Bool { isBound }
     private let startup = NiuPhotoStartup()
+    private var lastBaudNote: String?
     var onPhotoEvent: ((String) -> Void)?
     var isPreparingPhoto: Bool { startup.waiting && isBound }
 
@@ -6245,6 +6341,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     func cancelPhotoPreparation() {
+        startup.cancelBaud()
         (module as? NiuWindPhotoChannel)?.stopPreparation()
     }
 
@@ -6254,6 +6351,10 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         wind?.advancePreparation()
         let reason = startup.blocked(module, request: true)
         guard isBound else { return "车辆授权会话已变化" }
+        if reason == nil && lastBaudNote != startup.baudNote {
+            lastBaudNote = startup.baudNote
+            onPhotoEvent?(startup.baudNote)
+        }
         return wind?.preparationMessage ?? reason
     }
 
@@ -8824,13 +8925,19 @@ enum NiuPhotoField: String, CaseIterable {
         switch self {
         case .width: return ("图片宽度", "px", 64...1024, 345, "arrow.left.and.right")
         case .height: return ("图片高度", "px", 64...1024, 255, "arrow.up.and.down")
-        case .limit: return ("单图上限", "字节", 1024...9216, 9216, "photo")
+        case .limit: return ("图片大小上限", "字节", 1024...9216, 9216, "photo")
         case .first: return ("首图 JPEG 质量", "%", 1...100, 40, "slider.horizontal.3")
         case .next: return ("后续 JPEG 质量", "%", 1...100, 30, "slider.horizontal.3")
-        case .interval: return ("最短发送间隔", "ms", 300...60000, 300, "timer")
+        case .interval: return ("最短发送间隔", "ms", 0...60000, 300, "timer")
         case .payload: return ("分片载荷上限", "字节", 64...501, 501, "square.stack")
         case .group: return ("每组确认片数", "片", 1...30, 30, "checkmark.shield")
         }
+    }
+
+    static let sizePresets = [4096, 6144, 9216]
+    static func sizeLabel(_ bytes: Int) -> String {
+        let kib = bytes % 1024 == 0 ? String(bytes / 1024) : String(format: "%.2f", Double(bytes) / 1024)
+        return "\(kib) KiB · \(bytes) 字节"
     }
 
     static var prefix: String { "niu.photo." + NiuPhotoModel.current.rawValue + "." }
@@ -8844,8 +8951,7 @@ enum NiuPhotoField: String, CaseIterable {
         return Double(minimum + extra) / 1000
     }
     func read(_ defaults: UserDefaults = .standard) -> Int {
-        let n = defaults.integer(forKey: key)
-        if spec.range.contains(n) { return n }
+        if let n = defaults.object(forKey: key) as? Int, spec.range.contains(n) { return n }
         if self == .interval && NiuPhotoModel.current == .wind && defaults.integer(forKey: "niu.photo.pace") == 1 { return 300 }
         return NiuPhotoModel.current.initial(self)
     }

@@ -8,6 +8,9 @@ internal interface NiuBleNavigationModule {
     val hidBacklink: Boolean? get() = null
     val baudPreparation: NiuPhotoPreparation get() = NiuPhotoPreparation.UNKNOWN
     val navigationPreparation: NiuPhotoPreparation get() = NiuPhotoPreparation.UNKNOWN
+    // Only an authenticated status read may complete this probe. File ACKs never reach it.
+    fun readBaudStatus(probe: NiuBaudProbe): Boolean = false
+    val baudReplyTimedOut: Boolean get() = false
     fun requestBaudSync() {}
     fun requestNavigationStart() {}
     fun controlStatus(child: Int, decoded: ByteArray): Int? = null
@@ -53,8 +56,81 @@ internal fun NiuBleNavigationModule.accepts(version: Int, target: Int, child: In
 
 internal enum class NiuPhotoPreparation { UNKNOWN, REQUIRED, PENDING, READY, FAILED }
 
-internal class NiuPhotoStartup {
+/** A new object per read prevents delayed callbacks from satisfying a later request. */
+internal class NiuBaudProbe(val generation: Long) {
+    @Volatile var enabled: Boolean? = null
+        private set
+    @Synchronized fun complete(connection: Long, flags: Int) {
+        if (generation > 0 && connection == generation && enabled == null)
+            enabled = (flags and (1 shl 30)) != 0
+    }
+}
+
+internal class NiuPhotoStartup(private val generation: Long, private val clock: () -> Long) {
+    private var initial: NiuBaudProbe? = null
+    private var verification: NiuBaudProbe? = null
+    private var verifyAt: Long? = null
     private var baudRequested = false
+    private var verified = false
+    private var stopped = false
+    var baudNote = "蓝牙速率未验证，当前适配器没有报告速率状态"
+        private set
+
+    @Synchronized fun cancelBaud() {
+        if (!verified && (initial != null || baudRequested)) stopped = true
+    }
+
+    private fun verifyBaud(module: NiuBleNavigationModule, request: Boolean): String? {
+        if (stopped) return "速率验证已中止，请重新连接"
+        if (verified) return null
+        if (!baudRequested) {
+            if (initial == null && request) {
+                val probe = NiuBaudProbe(generation)
+                initial = probe
+                if (!module.readBaudStatus(probe)) {
+                    stopped = true
+                    return "无法读取蓝牙速率状态，未请求切换"
+                }
+            }
+            val enabled = initial?.enabled ?: return pending("等待蓝牙速率状态")
+            if (enabled) {
+                verified = true
+                baudNote = "蓝牙速率状态已开启，无需切换"
+                return null
+            }
+            if (!request) return pending("等待蓝牙速率同步")
+            // Never act on an old "off" reading after the adapter's capability changed.
+            if (module.hidBacklink == true || module.baudPreparation != NiuPhotoPreparation.REQUIRED) {
+                stopped = true
+                return "速率同步条件已变化，请重新连接"
+            }
+            baudRequested = true
+            module.requestBaudSync()
+            return pending("等待蓝牙速率切换回执")
+        }
+        if (!module.baudReplyTimedOut && module.baudPreparation != NiuPhotoPreparation.READY)
+            return pending("等待蓝牙速率切换回执")
+        val now = clock()
+        if (verifyAt == null) verifyAt = now + if (module.baudReplyTimedOut) 1200L else 2000L
+        if (now < requireNotNull(verifyAt)) return pending("等待回读蓝牙速率状态")
+        if (verification == null && request) {
+            val probe = NiuBaudProbe(generation)
+            verification = probe
+            if (!module.readBaudStatus(probe)) {
+                stopped = true
+                return "蓝牙速率回读未启动，请重新连接"
+            }
+        }
+        val switched = verification?.enabled ?: return pending("等待仪表确认蓝牙速率状态")
+        if (!switched) {
+            stopped = true
+            return "回读未确认蓝牙速率切换，请重新连接"
+        }
+        verified = true
+        baudNote = "蓝牙速率切换已由仪表状态回读确认"
+        return null
+    }
+
     private var navigationRequested = false
     private var baudExpected = false
     private var navigationExpected = false
@@ -72,18 +148,21 @@ internal class NiuPhotoStartup {
     // to one grant, with completion reported by the module on the next check.
     @Synchronized fun blocked(module: NiuBleNavigationModule, request: Boolean): String? {
         waiting = false
+        if (stopped) return "速率验证已中止，请重新连接"
         if (module.synchronizingBaudRate == true) return pending("蓝牙速率同步中")
-        if (module.hidBacklink != true) {
-            if (module.baudPreparation in unconfirmed) baudExpected = true
-            if (module.baudPreparation == NiuPhotoPreparation.REQUIRED && request && !baudRequested) {
-                baudRequested = true
-                module.requestBaudSync()
-            }
-            when (module.baudPreparation) {
-                NiuPhotoPreparation.REQUIRED, NiuPhotoPreparation.PENDING -> return pending("等待蓝牙速率同步")
-                NiuPhotoPreparation.FAILED -> return "蓝牙速率同步失败，请重新连接"
-                NiuPhotoPreparation.UNKNOWN -> if (baudExpected) return "蓝牙速率确认丢失，请重新连接"
-                NiuPhotoPreparation.READY -> Unit
+        if (module.hidBacklink == true && initial == null) {
+            baudNote = "HID 回连，无需请求速率切换"
+        } else {
+            val state = module.baudPreparation
+            if (state in unconfirmed) baudExpected = true
+            when {
+                state == NiuPhotoPreparation.UNKNOWN && baudExpected -> return "蓝牙速率确认丢失，请重新连接"
+                state == NiuPhotoPreparation.FAILED && !(baudRequested && module.baudReplyTimedOut) ->
+                    return "蓝牙速率同步失败，请重新连接"
+                initial != null || state == NiuPhotoPreparation.REQUIRED ->
+                    verifyBaud(module, request)?.let { return it }
+                state == NiuPhotoPreparation.PENDING -> return pending("等待蓝牙速率同步")
+                state == NiuPhotoPreparation.READY -> baudNote = "适配器报告速率就绪，未验证切换"
             }
         }
         if (module.synchronizingBaudRate == true) return pending("蓝牙速率同步中")
