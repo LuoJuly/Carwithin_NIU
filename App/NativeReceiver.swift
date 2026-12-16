@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import CoreGraphics
+import CoreVideo
 
 /// All listener/session state is confined to queue. UI callbacks are always main-thread.
 final class NativeReceiver {
@@ -142,6 +143,18 @@ final class NativeReceiver {
     /// 手动重置 ZXMOTO EYLink 链路（设置页「重置 EYLink 连接」按钮）。
     func reconnectEylinkLink() {
         eylink.reconnectNow()
+    }
+
+    /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
+    func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
+                             onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+                             requestKeyframe: @escaping () -> Void) {
+        niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+                             onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+    }
+
+    func appendNiuIndependentFrame(_ pixelBuffer: CVPixelBuffer) {
+        niu.append(pixelBuffer)
     }
 
     /// 内部刷新小牛画面：不重连 TCP，只重建编解码器并请求新的 CarPlay 关键帧。

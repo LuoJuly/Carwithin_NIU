@@ -1,0 +1,960 @@
+import CoreImage
+import CoreVideo
+import Foundation
+import ImageIO
+import ReplayKit
+import UniformTypeIdentifiers
+import VideoToolbox
+
+/// 系统 ReplayKit 上传扩展：只接收视频帧（不使用麦克风/音频），不访问网络服务。
+/// - 每帧降采样后经本机 127.0.0.1 回环 + AES-GCM 认证加密会话送达 App；
+/// - 若用户在独立投屏里配置了小牛 Wi-Fi，则扩展自己编码并通过现有 NIU TCP 协议发送，
+///   从而在用户切换到其他 App、主 App 被挂起时仍保持 Wi-Fi 投屏；
+/// - 停止/暂停/系统错误时关闭回环监听并清理共享端口，不把画面写到磁盘。
+final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
+    private let stateLock = NSLock()
+    private let processingQueue = DispatchQueue(label: "CarWithin.niu.broadcast.processing", qos: .userInitiated)
+    private let watchdogQueue = DispatchQueue(label: "CarWithin.niu.broadcast.watchdog", qos: .utility)
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private var defaults: UserDefaults?
+    private var secret = Data()
+    private var sessionID = UUID()
+    private var server: NiuScreenLoopbackServer?
+    private var sender: NiuBroadcastWifiSender?
+    private var watchdog: DispatchSourceTimer?
+    private var lastSampleAt: TimeInterval = 0
+    private var lastAcceptedAt: TimeInterval = 0
+    private var lastSequence: UInt32 = 0
+    private var frameCount = 0
+    private var lastStatusMessage = ""
+    private var paused = false
+    private var processingInFlight = false
+    private var framesSinceStart = 0
+    private var didReportNoFrame = false
+    private var terminated = false
+    private var wifiProblem: String?
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        guard let shared = NiuBroadcastSharedStore.sharedDefaults() else {
+            finishWithMessage("无法访问 App Group 共享容器，请检查主 App 与直播扩展的 App Groups 签名授权。")
+            return
+        }
+        guard let current = NiuBroadcastSharedStore.currentSession(defaults: shared) else {
+            finishWithMessage("没有已初始化的屏幕直播会话，请先在 CarWithin 中点击开始独立投屏。")
+            return
+        }
+        defaults = shared
+        secret = current.secret
+        sessionID = current.session
+        stateLock.lock()
+        terminated = false
+        wifiProblem = nil
+        stateLock.unlock()
+        let loopback = NiuScreenLoopbackServer(secret: current.secret, sessionID: current.session)
+        do {
+            let port = try loopback.start()
+            NiuBroadcastSharedStore.save(port: port, defaults: shared)
+            server = loopback
+        } catch {
+            finishWithMessage("无法建立本机回环通道：\(error.localizedDescription)")
+            return
+        }
+        if let configuration = NiuBroadcastSharedStore.loadConfiguration(defaults: shared),
+           configuration.targetAddress.count > 0 {
+            let wifi = NiuBroadcastWifiSender(configuration: configuration, sessionID: current.session)
+            sender = wifi
+            wifi.onStatus = { [weak self] state, message in
+                guard let self else { return }
+                self.stateLock.lock()
+                self.wifiProblem = state == "error" ? message : nil
+                self.stateLock.unlock()
+                self.publishStatus(state: state, message: message)
+            }
+            wifi.start()
+        }
+        lastSampleAt = ProcessInfo.processInfo.systemUptime
+        lastAcceptedAt = lastSampleAt
+        publishStatus(state: "waiting", message: "屏幕直播已开始，等待系统画面帧（仅视频，不采集麦克风）。")
+        startWatchdog()
+    }
+
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        guard sampleBufferType == .video else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        stateLock.lock()
+        lastSampleAt = now
+        let isPaused = paused
+        let inFlight = processingInFlight
+        let tooSoon = now - lastAcceptedAt < (1.0 / 12.0)
+        if !isPaused && !inFlight && !tooSoon {
+            processingInFlight = true
+            lastAcceptedAt = now
+        } else {
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
+
+        processingQueue.async { [weak self] in
+            defer {
+                self?.stateLock.lock()
+                self?.processingInFlight = false
+                self?.stateLock.unlock()
+            }
+            guard let self else { return }
+            self.processVideo(sampleBuffer)
+        }
+    }
+
+    private func processVideo(_ sampleBuffer: CMSampleBuffer) {
+        guard sessionIsCurrent() else {
+            DispatchQueue.main.async { [weak self] in
+                self?.terminateOnce("直播会话已被新的独立投屏会话替换或主 App 已停止，屏幕直播已结束。")
+            }
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            markNoFrame("系统未提供画面（无像素缓冲），可能被系统遮挡或隐私过滤。")
+            return
+        }
+        let sourceWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let sourceHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard sourceWidth > 0, sourceHeight > 0 else {
+            markNoFrame("系统提供了空画面（0×0），可能被系统隐私遮挡。")
+            return
+        }
+        let configuration = defaults.flatMap { NiuBroadcastSharedStore.loadConfiguration(defaults: $0) }
+        // 输出尺寸：优先与仪表编码目标一致；否则按直播回环 480 宽等比。
+        let outputWidth: Int
+        let outputHeight: Int
+        if let configuration, configuration.width > 0, configuration.height > 0 {
+            outputWidth = configuration.width
+            outputHeight = configuration.height
+        } else {
+            let targetWidth = 480.0
+            let aspect = Double(sourceHeight) / Double(max(1, sourceWidth))
+            outputWidth = Int(targetWidth)
+            outputHeight = max(64, Int((targetWidth * aspect).rounded()))
+        }
+        var source = CIImage(cvPixelBuffer: pixelBuffer)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[AnyHashable: Any]]
+        if let raw = attachments?.first?[RPVideoSampleOrientationKey] as? NSNumber {
+            let orientation = raw.int32Value
+            if (2...8).contains(orientation) {
+                source = source.oriented(forExifOrientation: orientation)
+            }
+        }
+        guard let output = makeOutputBuffer(from: source, width: outputWidth, height: outputHeight) else {
+            markNoFrame("无法把屏幕帧降采样到仪表尺寸（内存不足）。")
+            return
+        }
+        // 本机回环：压缩 JPEG（有界体积），供主 App 读取并喂给仪表/蓝牙路径。
+        if let cgImage = ciContext.createCGImage(CIImage(cvPixelBuffer: output),
+                                                 from: CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)) {
+            let jpegData = NSMutableData()
+            if let destination = CGImageDestinationCreateWithData(jpegData as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
+                let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.52]
+                CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+                if CGImageDestinationFinalize(destination), jpegData.length > 0, jpegData.length <= NiuScreenIPC.maximumPayloadBytes {
+                    stateLock.lock()
+                    lastSequence &+= 1
+                    let sequence = lastSequence
+                    stateLock.unlock()
+                    server?.update(jpegData: jpegData as Data, width: outputWidth, height: outputHeight,
+                                   timestampMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000))
+                }
+            }
+        }
+        // 扩展自有 Wi-Fi 发送：维持应用切到后台后的仪表输出，不依赖主 App 存活。
+        if let sender, !isPausedNow {
+            sender.enqueue(output)
+        }
+        stateLock.lock()
+        frameCount += 1
+        framesSinceStart += 1
+        didReportNoFrame = false
+        stateLock.unlock()
+        if frameCount == 1 || frameCount % 60 == 0 {
+            stateLock.lock()
+            let problem = wifiProblem
+            stateLock.unlock()
+            if let problem, !problem.isEmpty {
+                publishStatus(state: "error", message: problem)
+            } else {
+                publishStatus(state: "live", message: "正在直播本机屏幕（仅视频）· 已处理 \(frameCount) 帧")
+            }
+        }
+    }
+
+    private var isPausedNow: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return paused
+    }
+
+    private func makeOutputBuffer(from source: CIImage, width: Int, height: Int) -> CVPixelBuffer? {
+        guard width > 0, height > 0 else { return nil }
+        var buffer: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                  attributes as CFDictionary, &buffer) == kCVReturnSuccess,
+              let buffer else { return nil }
+        let extent = source.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let scale = min(CGFloat(width) / extent.width, CGFloat(height) / extent.height)
+        let scaledWidth = extent.width * scale
+        let scaledHeight = extent.height * scale
+        let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: (CGFloat(width) - scaledWidth) / 2,
+                                               y: (CGFloat(height) - scaledHeight) / 2))
+        let background = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        let composed = scaled.composited(over: background).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        ciContext.render(composed, to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                         colorSpace: CGColorSpaceCreateDeviceRGB())
+        return buffer
+    }
+
+    private func markNoFrame(_ message: String) {
+        server?.clearFrame()
+        stateLock.lock()
+        let shouldReport = !didReportNoFrame
+        if shouldReport { didReportNoFrame = true }
+        stateLock.unlock()
+        if shouldReport { publishStatus(state: "error", message: message) }
+    }
+
+    override func broadcastPaused() {
+        stateLock.lock()
+        paused = true
+        stateLock.unlock()
+        server?.clearFrame()
+        sender?.pause()
+        publishStatus(state: "paused", message: "系统屏幕直播已暂停；暂停期间不发送旧画面。")
+    }
+
+    override func broadcastResumed() {
+        stateLock.lock()
+        paused = false
+        lastSampleAt = ProcessInfo.processInfo.systemUptime
+        stateLock.unlock()
+        sender?.resume()
+        publishStatus(state: "waiting", message: "系统屏幕直播已恢复，等待新的屏幕帧。")
+    }
+
+    override func broadcastFinished() {
+        let wasConfigured = server != nil || sender != nil
+        stopResources()
+        if wasConfigured {
+            publishStatus(state: "stopped", message: "系统屏幕直播已结束。")
+        }
+    }
+
+    private func finishWithMessage(_ message: String) {
+        terminateOnce(message)
+    }
+
+    private func sessionIsCurrent() -> Bool {
+        guard let defaults else { return false }
+        guard let current = NiuBroadcastSharedStore.currentSession(defaults: defaults),
+              current.session == sessionID else { return false }
+        return !NiuBroadcastSharedStore.isStopRequested(sessionID: sessionID, defaults: defaults)
+    }
+
+    private func terminateOnce(_ message: String) {
+        stateLock.lock()
+        if terminated { stateLock.unlock(); return }
+        terminated = true
+        stateLock.unlock()
+        stopResources()
+        publishStatus(state: "stopped", message: message)
+        let error = NSError(domain: "CarWithin.NiuBroadcast", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: message])
+        finishBroadcastWithError(error)
+    }
+
+    private func stopResources() {
+        watchdog?.cancel(); watchdog = nil
+        server?.stop(); server = nil
+        sender?.stop(); sender = nil
+        stateLock.lock()
+        paused = false
+        processingInFlight = false
+        stateLock.unlock()
+        if let defaults {
+            if let current = NiuBroadcastSharedStore.currentSession(defaults: defaults), current.session == sessionID {
+                defaults.removeObject(forKey: NiuBroadcastSharedStore.portKey)
+            }
+        }
+    }
+
+    private func startWatchdog() {
+        let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+        timer.schedule(deadline: .now() + 1, repeating: .seconds(1), leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.stateLock.lock()
+            let paused = self.paused
+            let silence = now - self.lastSampleAt
+            self.stateLock.unlock()
+            if !self.sessionIsCurrent() {
+                self.terminateOnce("主 App 已停止独立投屏，或该直播会话已被新会话替换，系统屏幕直播已结束。")
+                return
+            }
+            guard !paused else { return }
+            if silence > 5 {
+                self.server?.clearFrame()
+                self.publishStatus(state: "error",
+                                   message: "超过 5 秒未收到系统屏幕帧：主机可能被挂起、直播被遮挡或画面已停止更新；已暂停发送旧帧。")
+            }
+        }
+        timer.resume()
+        watchdog = timer
+    }
+
+    private func publishStatus(state: String, message: String) {
+        guard let defaults else { return }
+        // 已被新会话替换的旧扩展不得覆盖新会话的状态。
+        if let current = NiuBroadcastSharedStore.currentSession(defaults: defaults), current.session != sessionID {
+            return
+        }
+        stateLock.lock()
+        let changed = message != lastStatusMessage
+        if changed { lastStatusMessage = message }
+        let count = frameCount
+        stateLock.unlock()
+        guard changed || state == "live" else { return }
+        NiuBroadcastSharedStore.save(status: NiuBroadcastStatus(state: state, message: message,
+                                                               updatedAt: Date().timeIntervalSince1970, frames: count),
+                                     defaults: defaults)
+    }
+
+    // MARK: - 扩展自有 Wi-Fi 发送（核心协议发送在 NiuBroadcastWifiSender）
+}
+
+// MARK: - 轻量 H.264 编码器（仅扩展目标使用，避免依赖主 App UI/解码会话）
+
+private final class BroadcastEncoderCallbackBox {
+    var handler: ((Result<(Data, Bool), Error>) -> Void)?
+}
+
+private let broadcastCompressionCallback: VTCompressionOutputCallback = { reference, _, status, infoFlags, sampleBuffer in
+    guard let reference else { return }
+    let box = Unmanaged<BroadcastEncoderCallbackBox>.fromOpaque(reference).takeUnretainedValue()
+    let handler = box.handler
+    box.handler = nil
+    guard status == noErr else {
+        handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: Int(status),
+                                  userInfo: [NSLocalizedDescriptionKey: "VideoToolbox 编码失败 \(status)"])))
+        return
+    }
+    if infoFlags.contains(.frameDropped) || sampleBuffer == nil {
+        handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: -1,
+                                  userInfo: [NSLocalizedDescriptionKey: "VideoToolbox 丢帧"])))
+        return
+    }
+    guard let sampleBuffer, CMSampleBufferDataIsReady(sampleBuffer),
+          let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+        handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: -2,
+                                  userInfo: [NSLocalizedDescriptionKey: "编码输出为空"])))
+        return
+    }
+    var isKeyframe = true
+    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+       let first = attachments.first, let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+        isKeyframe = !notSync
+    }
+    let length = CMBlockBufferGetDataLength(block)
+    var avcc = Data(count: length)
+    let copyStatus = avcc.withUnsafeMutableBytes { raw -> OSStatus in
+        guard let base = raw.baseAddress else { return -1 }
+        return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: base)
+    }
+    guard copyStatus == kCMBlockBufferNoErr else {
+        handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: Int(copyStatus),
+                                  userInfo: [NSLocalizedDescriptionKey: "读取编码数据失败"])))
+        return
+    }
+    var annexB = Data()
+    var offset = 0
+    while offset + 4 <= avcc.count {
+        let nalLength = Int(avcc[offset]) << 24 | Int(avcc[offset + 1]) << 16 |
+            Int(avcc[offset + 2]) << 8 | Int(avcc[offset + 3])
+        offset += 4
+        guard nalLength > 0, offset + nalLength <= avcc.count else { break }
+        annexB.append(contentsOf: [0, 0, 0, 1])
+        annexB.append(avcc[offset..<(offset + nalLength)])
+        offset += nalLength
+    }
+    if isKeyframe, let format = CMSampleBufferGetFormatDescription(sampleBuffer) {
+        var sets = Data()
+        var count = 0
+        for index in 0..<2 {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            var total = 0
+            var headerLength: Int32 = 0
+            let parameterStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                parameterSetSizeOut: &size, parameterSetCountOut: &total,
+                nalUnitHeaderLengthOut: &headerLength
+            )
+            if parameterStatus == noErr, let pointer, size > 0 {
+                sets.append(contentsOf: [0, 0, 0, 1])
+                sets.append(pointer, count: size)
+                count += 1
+            }
+        }
+        if count == 2 { annexB = sets + annexB }
+    }
+    guard !annexB.isEmpty else {
+        handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: -3,
+                                  userInfo: [NSLocalizedDescriptionKey: "无 H.264 输出"])))
+        return
+    }
+    handler?(.success((annexB, isKeyframe)))
+}
+
+private final class BroadcastH264Encoder {
+    private var session: VTCompressionSession?
+    private let box = BroadcastEncoderCallbackBox()
+    private let fps: Int
+
+    init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeIntervalSeconds: Int) throws {
+        self.fps = max(1, min(30, fps))
+        var created: VTCompressionSession?
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferMetalCompatibilityKey: true
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
+            codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
+            imageBufferAttributes: attributes as CFDictionary, compressedDataAllocator: nil,
+            outputCallback: broadcastCompressionCallback,
+            refcon: Unmanaged.passUnretained(box).toOpaque(), compressionSessionOut: &created
+        )
+        guard status == noErr, let created else {
+            throw NSError(domain: "NiuBroadcastEncoder", code: Int(status),
+                          userInfo: [NSLocalizedDescriptionKey: "无法创建 VideoToolbox 编码会话 \(status)"])
+        }
+        session = created
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel,
+                             value: kVTProfileLevel_H264_High_AutoLevel)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
+                             value: NSNumber(value: max(300_000, bitrate)))
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                             value: NSNumber(value: max(1, keyframeIntervalSeconds * self.fps)))
+        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+                             value: NSNumber(value: max(1, keyframeIntervalSeconds)))
+        VTCompressionSessionPrepareToEncodeFrames(created)
+    }
+
+    deinit {
+        if let session {
+            VTCompressionSessionInvalidate(session)
+        }
+    }
+
+    func encode(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime, forceKeyframe: Bool) -> (Data, Bool)? {
+        guard let session else { return nil }
+        var output: Result<(Data, Bool), Error>?
+        box.handler = { output = $0 }
+        let properties: [CFString: Any] = forceKeyframe
+            ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] : [:]
+        let status = VTCompressionSessionEncodeFrame(
+            session, imageBuffer: pixelBuffer, presentationTimeStamp: presentationTime,
+            duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+            frameProperties: properties as CFDictionary, sourceFrameRefcon: nil, infoFlagsOut: nil
+        )
+        guard status == noErr else { return nil }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        guard case .success(let value)? = output else { return nil }
+        return value
+    }
+}
+
+// MARK: - NIU TCP 协议（扩展自有 Wi-Fi 发送；复用现有端口 11119 与标准帧格式）
+
+private enum NiuBroadcastWire {
+    static let port: UInt16 = 11119
+    static let handshake = Data([0x5a, 0xa5, 0x00, 0x0a, 0x05, 0x09, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1c, 0xd3, 0x96])
+    static let start = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x07, 0x00, 0x34, 0x68, 0x96])
+    static let end = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x08, 0x00, 0x60, 0xb2, 0x96])
+    static let fragmentSize = 4096
+
+    /// 与 App/NiuOutput 相同的小牛分片格式：0 标准倒计数，1 时间戳＋字节偏移，2 时间戳＋倒计数。
+    static func packets(for accessUnit: Data, timestampSeconds: UInt64, timestampMilliseconds: UInt64,
+                        format: Int, useChecksum: Bool) -> [Data] {
+        guard !accessUnit.isEmpty, accessUnit.count <= 0xFF_FFFF else { return [] }
+        let count = (accessUnit.count + fragmentSize - 1) / fragmentSize
+        var result: [Data] = []
+        result.reserveCapacity(count)
+        let base = accessUnit.startIndex
+        for index in 0..<count {
+            let startIndex = base + index * fragmentSize
+            let endIndex = min(startIndex + fragmentSize, accessUnit.endIndex)
+            let chunkLength = endIndex - startIndex
+            var packet = Data()
+            packet.append(contentsOf: [0x5a, 0xa5])
+            switch format {
+            case 1:
+                // 时间戳＋字节偏移：5A A5 | u16(16+chunk) | 03 05 | u32BE(ms) | 4C | u32BE(full) | u32BE(offset) | chunk | 96
+                let wireLength = 16 + chunkLength
+                appendUInt16(wireLength, to: &packet)
+                packet.append(contentsOf: [0x03, 0x05])
+                appendUInt32(UInt32(truncatingIfNeeded: timestampMilliseconds), to: &packet)
+                packet.append(0x4c)
+                appendUInt32(UInt32(accessUnit.count), to: &packet)
+                appendUInt32(UInt32(index * fragmentSize), to: &packet)
+                packet.append(accessUnit[startIndex..<endIndex])
+                packet.append(0x96)
+            case 2:
+                // 时间戳＋倒计数：u8(分片号 % 255) + u32BE(Unix 秒) + u32BE(全帧) + u16BE(剩余分片) + chunk + CRC16 + 96
+                let wireLength = 16 + chunkLength
+                appendUInt16(wireLength, to: &packet)
+                packet.append(contentsOf: [0x03, 0x05])
+                packet.append(UInt8(index % 255))
+                appendUInt32(UInt32(truncatingIfNeeded: timestampSeconds), to: &packet)
+                appendUInt32(UInt32(accessUnit.count), to: &packet)
+                appendUInt16(count - 1 - index, to: &packet)
+                packet.append(accessUnit[startIndex..<endIndex])
+                appendUInt16(Int(crc16(packet)), to: &packet)
+                packet.append(0x96)
+            default:
+                // 标准倒计数：u24BE(整帧长度) + u16BE(倒计数) + chunk + CRC16/0000 + 96
+                let wireLength = 13 + chunkLength + 3
+                appendUInt16(wireLength, to: &packet)
+                packet.append(contentsOf: [0x03, 0x05])
+                packet.append(contentsOf: [0, 0, 0, 0, 0, 0])
+                appendUInt24(accessUnit.count, to: &packet)
+                appendUInt16(count - 1 - index, to: &packet)
+                packet.append(accessUnit[startIndex..<endIndex])
+                appendUInt16(useChecksum ? Int(crc16(packet)) : 0, to: &packet)
+                packet.append(0x96)
+            }
+            result.append(packet)
+        }
+        return result
+    }
+
+    private static func appendUInt16(_ value: Int, to data: inout Data) {
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
+    }
+
+    private static func appendUInt24(_ value: Int, to data: inout Data) {
+        data.append(UInt8((value >> 16) & 0xff))
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
+    }
+
+    private static func appendUInt32(_ value: UInt32, to data: inout Data) {
+        data.append(UInt8((value >> 24) & 0xff))
+        data.append(UInt8((value >> 16) & 0xff))
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8(value & 0xff))
+    }
+
+    static func crc16(_ data: Data) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in data {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xE32A : crc >> 1
+            }
+        }
+        return crc
+    }
+}
+
+private final class NiuBroadcastWifiSender {
+    private let configuration: NiuBroadcastWifiConfiguration
+    private let sessionID: UUID
+    private let queue = DispatchQueue(label: "CarWithin.niu.broadcast.wifi", qos: .userInitiated)
+    private let gateLock = NSLock()
+    private var encoder: BroadcastH264Encoder?
+    private var descriptor: Int32 = -1
+    private var readDescriptor: Int32 = -1
+    private var readerGeneration = 0
+    private var running = false
+    private var paused = false
+    private var pendingPixelBuffer: CVPixelBuffer?
+    private var drainScheduled = false
+    private var nextConnectAt: TimeInterval = 0
+    private var connectAttempts = 0
+    private var frameIndex: Int64 = 0
+    private var waitingForStartAck = false
+    private var startAcknowledged = false
+    private var startRefused: UInt8?
+    private var ackStartedAt: TimeInterval = 0
+    private var lastReplyAt: TimeInterval = 0
+    var onStatus: ((String, String) -> Void)?
+
+    init(configuration: NiuBroadcastWifiConfiguration, sessionID: UUID) {
+        self.configuration = configuration
+        self.sessionID = sessionID
+    }
+
+    private var runningNow: Bool {
+        gateLock.lock()
+        defer { gateLock.unlock() }
+        return running
+    }
+
+    func start() {
+        gateLock.lock()
+        running = true
+        gateLock.unlock()
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                self.encoder = try BroadcastH264Encoder(
+                    width: max(160, self.configuration.width), height: max(96, self.configuration.height),
+                    fps: max(1, min(20, self.configuration.frameRate)),
+                    bitrate: max(300_000, self.configuration.bitrate),
+                    keyframeIntervalSeconds: 1
+                )
+            } catch {
+                self.onStatus?("error", "扩展 Wi-Fi 编码器初始化失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 有界队列：最多保留一张最新待编码帧，网络慢或重连阻塞时丢弃中间帧而不是无限排队。
+    func enqueue(_ pixelBuffer: CVPixelBuffer) {
+        let shouldSchedule: Bool = gateLock.withLock {
+            pendingPixelBuffer = pixelBuffer
+            if drainScheduled || !running { return false }
+            drainScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        queue.async { [weak self] in self?.drainPending() }
+    }
+
+    private func drainPending() {
+        while true {
+            let shouldContinue = runningNow
+            let next: CVPixelBuffer? = gateLock.withLock {
+                guard running, let buffer = pendingPixelBuffer else {
+                    pendingPixelBuffer = nil
+                    drainScheduled = false
+                    return nil
+                }
+                pendingPixelBuffer = nil
+                return buffer
+            }
+            guard shouldContinue, let next else { break }
+            autoreleasepool {
+                processFrame(next)
+            }
+        }
+    }
+
+    private func processFrame(_ pixelBuffer: CVPixelBuffer) {
+        guard runningNow, !paused, let encoder else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard ensureConnection(now: now) else { return }
+        if let refused = startRefused {
+            onStatus?("error", "仪表拒绝导航启动（状态 \(refused)），已停止扩展 Wi-Fi 发送。")
+            closeConnection(sendStop: false)
+            return
+        }
+        if waitingForStartAck && !startAcknowledged {
+            if now - ackStartedAt > 10 {
+                onStatus?("error", "仪表未在 10 秒内确认导航启动，扩展 Wi-Fi 已停止本次连接。")
+                closeConnection(sendStop: false)
+            }
+            return // 严格模式下未收到 06/07 成功确认前绝不发视频
+        }
+        let fps = Int64(max(1, min(20, configuration.frameRate)))
+        guard let (annexB, _) = encoder.encode(
+            pixelBuffer,
+            presentationTime: CMTime(value: frameIndex, timescale: CMTimeScale(fps)),
+            forceKeyframe: frameIndex % fps == 0
+        ) else { return }
+        frameIndex += 1
+        let format = configuration.fragmentFormat ?? (configuration.useTimestampCountdown ? 2 : 0)
+        let timestampMs = UInt64(Date().timeIntervalSince1970 * 1000)
+        let packets = NiuBroadcastWire.packets(
+            for: annexB, timestampSeconds: timestampMs / 1000, timestampMilliseconds: timestampMs,
+            format: format, useChecksum: configuration.useChecksum ?? true
+        )
+        guard !packets.isEmpty else { return }
+        do {
+            for packet in packets {
+                try write(packet)
+                if configuration.fragmentDelayMilliseconds > 0 {
+                    Thread.sleep(forTimeInterval: Double(configuration.fragmentDelayMilliseconds) / 1000)
+                }
+            }
+            if frameIndex == 1 || frameIndex % 90 == 0 {
+                let ackText = startAcknowledged ? "仪表已确认导航启动" : "兼容模式（未等待启动 ACK）"
+                onStatus?("live", "扩展 Wi-Fi 输出中 · \(configuration.width)×\(configuration.height) · \(ackText) · 第 \(frameIndex) 帧")
+            }
+        } catch {
+            onStatus?("error", "扩展 Wi-Fi 写入失败，将丢弃旧帧并在下一帧有限重连：\(error.localizedDescription)")
+            closeConnection(sendStop: false)
+        }
+    }
+
+    func pause() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.paused = true
+            self.gateLock.withLock { self.pendingPixelBuffer = nil }
+        }
+    }
+
+    func resume() {
+        queue.async { [weak self] in self?.paused = false }
+    }
+
+    func stop() {
+        gateLock.withLock {
+            running = false
+            pendingPixelBuffer = nil
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.closeConnection(sendStop: true)
+            self.encoder = nil
+            self.onStatus?("stopped", "扩展 Wi-Fi 输出已停止。")
+        }
+    }
+
+    private func ensureConnection(now: TimeInterval) -> Bool {
+        if descriptor >= 0 { return true }
+        guard now >= nextConnectAt else { return false }
+        nextConnectAt = now + 2.0
+        guard connectAttempts < 30 else {
+            onStatus?("error", "扩展 Wi-Fi 连续 30 次连接失败，已停止重试。")
+            return false
+        }
+        connectAttempts += 1
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var noSignal: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+        if !configuration.localAddress.isEmpty {
+            var local = sockaddr_in()
+            local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            local.sin_family = sa_family_t(AF_INET)
+            local.sin_port = 0
+            if inet_pton(AF_INET, configuration.localAddress, &local.sin_addr) != 1 {
+                Darwin.close(fd)
+                onStatus?("error", "扩展 Wi-Fi 本机地址无效 \(configuration.localAddress)")
+                return false
+            }
+            let bindResult = withUnsafePointer(to: &local) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                    Darwin.bind(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bindResult == 0 else {
+                Darwin.close(fd)
+                onStatus?("error", "扩展 Wi-Fi 无法绑定本机地址 \(configuration.localAddress)；请保持该网络可用。")
+                return false
+            }
+        }
+        var remote = sockaddr_in()
+        remote.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        remote.sin_family = sa_family_t(AF_INET)
+        remote.sin_port = NiuBroadcastWire.port.bigEndian
+        guard inet_pton(AF_INET, configuration.targetAddress, &remote.sin_addr) == 1 else {
+            Darwin.close(fd)
+            onStatus?("error", "扩展 Wi-Fi 仪表地址无效：\(configuration.targetAddress)")
+            return false
+        }
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let connectResult = withUnsafePointer(to: &remote) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                Darwin.connect(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connectResult != 0 {
+            guard errno == EINPROGRESS else {
+                Darwin.close(fd)
+                onStatus?("error", "扩展 Wi-Fi 无法连接仪表 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
+                return false
+            }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&pfd, 1, 1500) > 0 else {
+                Darwin.close(fd)
+                onStatus?("error", "扩展 Wi-Fi 连接仪表超时 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
+                return false
+            }
+            var socketError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length)
+            guard socketError == 0 else {
+                Darwin.close(fd)
+                onStatus?("error", "扩展 Wi-Fi 连接仪表失败（errno \(socketError)）")
+                return false
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        descriptor = fd
+        startAcknowledged = false
+        startRefused = nil
+        waitingForStartAck = false
+        ackStartedAt = 0
+        frameIndex = 0 // 重连后首帧强制关键帧
+        readerGeneration += 1
+        let generation = readerGeneration
+        let rx = dup(fd)
+        if rx >= 0 {
+            readDescriptor = rx
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                self?.readReplies(fd: rx, generation: generation)
+            }
+        }
+        do {
+            if configuration.strictStart {
+                try write(NiuBroadcastWire.start)
+                waitingForStartAck = true
+                ackStartedAt = now
+                connectAttempts = 0
+                onStatus?("waiting", "扩展 Wi-Fi 已连接 \(configuration.targetAddress):\(NiuBroadcastWire.port)，等待仪表确认导航启动…")
+            } else {
+                try write(NiuBroadcastWire.handshake)
+                Thread.sleep(forTimeInterval: 0.35)
+                try write(NiuBroadcastWire.start)
+                waitingForStartAck = false
+                connectAttempts = 0
+                onStatus?("live", "扩展 Wi-Fi 已连接 \(configuration.localAddress) → \(configuration.targetAddress):\(NiuBroadcastWire.port)，开始发送画面（兼容模式未等待启动 ACK）")
+            }
+            return true
+        } catch {
+            closeConnection(sendStop: false)
+            onStatus?("error", "扩展 Wi-Fi 启动写入失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func write(_ data: Data) throws {
+        guard descriptor >= 0 else {
+            throw NSError(domain: "NiuBroadcastWifi", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "未连接"])
+        }
+        let sent = data.withUnsafeBytes { raw -> Int32 in
+            guard let base = raw.baseAddress else { return -1 }
+            var total = 0
+            while total < data.count {
+                let result = Darwin.send(descriptor, base.advanced(by: total), data.count - total, 0)
+                if result <= 0 { return result }
+                total += result
+            }
+            return Int32(total)
+        }
+        guard sent == Int32(data.count) else {
+            throw NSError(domain: "NiuBroadcastWifi", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "TCP 写入不完整或连接已断开"])
+        }
+    }
+
+    /// 持续解析仪表回包：严格模式仅 06/07 状态 0 才允许发送视频，并处理拒绝/断连/心跳。
+    private func readReplies(fd: Int32, generation: Int) {
+        var buffer = Data()
+        while true {
+            let alive: Bool = queue.sync { self.readerGeneration == generation && self.descriptor >= 0 }
+            guard alive else { break }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let polled = poll(&pfd, 1, 200)
+            if polled < 0 { break }
+            if polled == 0 { continue }
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            let received = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if received <= 0 { break }
+            buffer.append(contentsOf: chunk[0..<received])
+            while buffer.count >= 4 {
+                let bytes = [UInt8](buffer)
+                guard bytes[0] == 0x5a, bytes[1] == 0xa5 else {
+                    buffer.removeFirst()
+                    continue
+                }
+                let declared = Int(bytes[2]) << 8 | Int(bytes[3])
+                guard declared >= 6, declared <= 4096 else {
+                    buffer.removeFirst()
+                    continue
+                }
+                guard buffer.count >= 4 + declared else { break }
+                let frame = Data(buffer.prefix(4 + declared))
+                buffer.removeFirst(4 + declared)
+                queue.async { [weak self] in
+                    self?.handleReply(frame, generation: generation)
+                }
+            }
+        }
+        queue.async { [weak self] in
+            guard let self, self.readerGeneration == generation, self.descriptor >= 0 else { return }
+            if self.startRefused == nil {
+                self.onStatus?("error", "仪表连接已断开（未收到结束确认），等待下一帧重试。")
+            }
+            self.closeConnection(sendStop: false)
+        }
+    }
+
+    private func handleReply(_ frame: Data, generation: Int) {
+        guard readerGeneration == generation else { return }
+        let bytes = [UInt8](frame)
+        guard bytes.count >= 10, bytes[0] == 0x5a, bytes[1] == 0xa5, bytes.last == 0x96 else { return }
+        let declared = Int(bytes[2]) << 8 | Int(bytes[3])
+        guard declared == bytes.count - 4 else { return }
+        let checksumOffset = bytes.count - 3
+        let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
+        guard checksum == NiuBroadcastWire.crc16(frame.prefix(checksumOffset)) else { return }
+        let type = bytes[4], subtype = bytes[5], sequence = bytes[6]
+        let payloadEnd = bytes.count - 3
+        if type == 0x06, subtype == 0x07, sequence == 0, payloadEnd - 7 == 1 {
+            let status = bytes[7]
+            if status == 0 {
+                startAcknowledged = true
+                startRefused = nil
+                waitingForStartAck = false
+                lastReplyAt = ProcessInfo.processInfo.systemUptime
+                onStatus?("live", "仪表已确认导航启动（06/07 状态 0），扩展 Wi-Fi 开始发送画面。")
+            } else {
+                startRefused = status
+                waitingForStartAck = false
+                onStatus?("error", "仪表拒绝导航启动（06/07 状态 \(status)）。")
+                closeConnection(sendStop: false)
+            }
+        } else if type == 0x06, subtype == 0x09, sequence == 0 {
+            lastReplyAt = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    private func closeConnection(sendStop: Bool) {
+        readerGeneration += 1
+        let rx = readDescriptor
+        readDescriptor = -1
+        if rx >= 0 {
+            Darwin.shutdown(rx, SHUT_RDWR)
+            Darwin.close(rx)
+        }
+        guard descriptor >= 0 else { return }
+        let fd = descriptor
+        descriptor = -1
+        frameIndex = 0 // 下次连接强制发送关键帧
+        if sendStop {
+            _ = NiuBroadcastWire.end.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.send(fd, base, NiuBroadcastWire.end.count, 0)
+            }
+        }
+        Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+        waitingForStartAck = false
+        startAcknowledged = false
+    }
+}

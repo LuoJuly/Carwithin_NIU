@@ -10,6 +10,7 @@ on:
       - Sources/**
       - TDSCarKit.xcodeproj/**
       - Tools/Niu*Smoke.swift
+      - NiuBroadcastExtension/**
       - Tools/UpdateSmoke.swift
   workflow_dispatch:
 
@@ -66,6 +67,16 @@ jobs:
             Tools/NiuBLEImageFrameSmoke.swift \
             -o "$RUNNER_TEMP/niu-ble-image-frame-smoke"
           "$RUNNER_TEMP/niu-ble-image-frame-smoke"
+
+      - name: Run NIU source smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            App/NiuIndependentCore.swift \
+            Tools/NiuSourceSmoke.swift \
+            -o "$RUNNER_TEMP/niu-source-smoke"
+          "$RUNNER_TEMP/niu-source-smoke"
 
       - name: Run NIU BLE projection smoke
         shell: bash
@@ -163,6 +174,18 @@ jobs:
           test "$widget_build" = "$bundle_build"
           unzip -tq "$out/$ipa_name" "$widget/ProjectionWidget"
           echo "Verified ProjectionWidget.appex $widget_version ($widget_build)"
+          broadcast="Payload/TDSCarKit.app/PlugIns/NiuBroadcastExtension.appex"
+          unzip -p "$out/$ipa_name" "$broadcast/Info.plist" > "$RUNNER_TEMP/broadcast.plist"
+          broadcast_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/broadcast.plist")"
+          broadcast_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/broadcast.plist")"
+          broadcast_point="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$RUNNER_TEMP/broadcast.plist")"
+          broadcast_mode="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RPBroadcastProcessMode' "$RUNNER_TEMP/broadcast.plist")"
+          test "$broadcast_point" = com.apple.broadcast-services-upload
+          test "$broadcast_mode" = RPBroadcastProcessModeSampleBuffer
+          test "$broadcast_version" = "$bundle_version"
+          test "$broadcast_build" = "$bundle_build"
+          unzip -tq "$out/$ipa_name" "$broadcast/NiuBroadcastExtension"
+          echo "Verified NiuBroadcastExtension.appex $broadcast_version ($broadcast_build)"
           extensions="0"
           if [ -d "$stage/Payload/TDSCarKit.app/PlugIns" ]; then
             extensions="$(find "$stage/Payload/TDSCarKit.app/PlugIns" -maxdepth 1 -type d -name '*.appex' | wc -l | tr -d ' ')"

@@ -726,6 +726,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             currentProjectionFrameProvider != nil &&
             (livePhotoID != nil ? !singleFrame && !forceNextFrame : livePhotoButton.isEnabled)
     }
+    /// 来源选择变化或独立投屏启动后，刷新已挂载蓝牙页使用的 provider 与按钮状态。
+    func reloadProjectionSourceBinding() {
+        guard isViewLoaded else { return }
+        updateImageTransferControls(preserveStatus: true)
+        onProjectionChange?()
+    }
+
     func refreshOutput() {
         guard canRefreshOutput else { return }
         if livePhotoID != nil {
@@ -1138,6 +1145,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // adapter is ready; no default provider exists in this app.
 
     var windPhotoEnabled = false
+    /// 来源为独立投屏（手机整屏/地图/仪表）时，连续发送读取独立帧而不是 CarPlay 本地画面。
+    var usesIndependentProjectionSource = false
     private let livePhotoButton = UIButton(type: .system)
     private var livePhotoID: UUID?
     private weak var photoSource: NiuBLEAuthorizedNavigationProvider?
@@ -4592,6 +4601,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let hasImage = preparedImage != nil
         let formatCompatible = preparedImage?.inspection.isCompatible ?? false
         let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil && imagePreparationID == nil
+        livePhotoButton.setTitle(usesIndependentProjectionSource ? CWL("连续发送独立来源画面") : CWL("连续发送 CarPlay 画面"), for: .normal)
         livePhotoButton.isEnabled = idle && readiness.usableBytes != nil && !isLocalLoopbackRunning
             && currentProjectionFrameProvider != nil
         imageContinuousButton.isEnabled = idle
@@ -4726,12 +4736,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func confirmLivePhotos() {
         guard livePhotoID == nil, !authorizedIntegration.isTransferActive else { return }
-        let alert = UIAlertController(title: CWL("连续发送 CarPlay 画面"),
-            message: CWL("当前 CarPlay 画面将发送到已授权仪表。首图收到完整回执后才继续，离开页面或传输失败即停止。"), preferredStyle: .alert)
+        let sourceName = usesIndependentProjectionSource ? CWL("独立来源画面") : CWL("CarPlay 画面")
+        let alert = UIAlertController(title: CWL("连续发送") + sourceName,
+            message: CWL("当前") + sourceName + CWL("将发送到已授权仪表。首图收到完整回执后才继续，离开页面、来源停止或传输失败即停止。"), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         let epoch = connectionEpoch
         alert.addAction(UIAlertAction(title: CWL("已停车，开始发送"), style: .destructive) { [weak self] _ in
             guard let self, self.connectionEpoch == epoch, !self.authorizedIntegration.isTransferActive,
+                  self.currentProjectionFrameProvider != nil,
                   let provider = self.navigationProvider, self.isNavigationProviderLive(provider) else { return }
             let id = UUID()
             self.livePhotoID = id
@@ -5125,7 +5137,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed, viewIfLoaded?.window != nil, !authorizedIntegration.isTransferActive,
               let provider = navigationProvider, provider === photoSource, isNavigationProviderLive(provider),
               let frame = currentProjectionFrameProvider?() else {
-            endLivePhotos(currentProjectionAvailabilityNote ?? CWL("当前 CarPlay 画面或授权通道不可用，已停止。"))
+            let fallback = usesIndependentProjectionSource
+                ? CWL("独立来源未运行或暂无新帧，已停止。")
+                : CWL("当前 CarPlay 画面或授权通道不可用，已停止。")
+            endLivePhotos(currentProjectionAvailabilityNote ?? fallback)
             return
         }
         var profile = imageProfile

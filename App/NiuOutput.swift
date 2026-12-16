@@ -255,13 +255,33 @@ final class NiuOutput: @unchecked Sendable {
     func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
                onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+              independent: false, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+    }
+
+    /// 独立来源（手机整屏/地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
+    func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
+                          onState: @escaping (String) -> Void,
+                          onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+              independent: true, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+    }
+
+    private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
+                       independent: Bool, onState: @escaping (String) -> Void,
+                       onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
-                           linkMode: linkMode,
+                           linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            requestKeyframe: requestKeyframe)
         session = next
         next.start()
+    }
+
+    /// 独立来源的最新原始帧入口；会话内部只保留最新一帧并在编码队列合并积压，不排队历史帧。
+    func append(_ pixelBuffer: CVPixelBuffer) {
+        session?.ingest(pixelBuffer)
     }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
@@ -302,6 +322,7 @@ final class NiuOutput: @unchecked Sendable {
         let linkMode: NiuWifiLinkMode
         let settings: NiuVideoSettings
         let geometry: NiuAspectGeometry
+        let independentSource: Bool
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
@@ -354,6 +375,8 @@ final class NiuOutput: @unchecked Sendable {
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
         private var latest: CVPixelBuffer?
+        private var incomingPixelBuffer: CVPixelBuffer?
+        private var ingestScheduled = false
         private var decoded: CVPixelBuffer?
         private var decodeError: Error?
         private var encoded: Result<H264EncodedFrame, Error>?
@@ -375,12 +398,14 @@ final class NiuOutput: @unchecked Sendable {
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String,
              linkMode: NiuWifiLinkMode,
+             independent: Bool,
              settings: NiuVideoSettings, onState: @escaping (String) -> Void,
              onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.linkMode = linkMode
+            self.independentSource = independent
             let adaptedSettings = settings.adapted(for: linkMode)
             self.settings = adaptedSettings
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
@@ -776,7 +801,8 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentWasKeyframe = false
             }
             let deadline = ProcessInfo.processInfo.systemUptime + 15
-            while active && ProcessInfo.processInfo.systemUptime < deadline {
+            var waitingReported = false
+            while active && (independentSource || ProcessInfo.processInfo.systemUptime < deadline) {
                 let first: H264EncodedFrame? = queue.sync { [self] in
                     guard active, !waitingForIDR, latest != nil,
                           let frame = encode(at: ProcessInfo.processInfo.systemUptime),
@@ -784,10 +810,17 @@ final class NiuOutput: @unchecked Sendable {
                     return frame
                 }
                 if let first { return first }
-                requestKeyframeThrottled()
+                if independentSource {
+                    if !waitingReported {
+                        waitingReported = true
+                        report("TCP 已连接，等待独立来源首帧（手机整屏/地图/仪表）…")
+                    }
+                } else {
+                    requestKeyframeThrottled()
+                }
                 Thread.sleep(forTimeInterval: 0.08)
             }
-            if active {
+            if active && !independentSource {
                 let reason = "15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源并重新启动。"
                 report(reason)
                 onLog(reason)
@@ -964,7 +997,40 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        /// 只在编码队列上调用；raw CVPixelBuffer 入口合并且只保留最新帧，避免排队旧帧。
+        func ingest(_ image: CVPixelBuffer) {
+            guard independentSource else { return }
+            let shouldSchedule: Bool = lock.withLock {
+                guard !cancelled, acceptingFrames else { return false }
+                incomingPixelBuffer = image
+                if ingestScheduled { return false }
+                ingestScheduled = true
+                return true
+            }
+            guard shouldSchedule else { return }
+            queue.async { [self] in
+                while true {
+                    let next: CVPixelBuffer? = lock.withLock {
+                        guard !cancelled, acceptingFrames, let value = incomingPixelBuffer else {
+                            ingestScheduled = false
+                            incomingPixelBuffer = nil
+                            return nil
+                        }
+                        incomingPixelBuffer = nil
+                        return value
+                    }
+                    guard let next else { break }
+                    autoreleasepool {
+                        latest = next
+                        waitingForIDR = false
+                        lock.withLock { decoded = nil; decodeError = nil }
+                    }
+                }
+            }
+        }
+
         func append(_ data: Data, keyframe: Bool) {
+            guard !independentSource else { return }
             var resetDecoder = false
             var accepted = false
             lock.lock()
@@ -1276,7 +1342,7 @@ final class NiuOutput: @unchecked Sendable {
                 guard active else { return }
                 encoder?.invalidate()
                 encoder = nil
-                if resetSource {
+                if resetSource, !independentSource {
                     decoder?.invalidate()
                     decoder = nil
                     previousSample = nil
@@ -1329,7 +1395,7 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentWasKeyframe = false
                 decoder?.invalidate()
                 decoder = nil
-                waitingForIDR = true
+                waitingForIDR = !independentSource
                 lock.withLock { decoded = nil; decodeError = nil }
             }
             finishNavigation(asynchronously: true)
@@ -1361,6 +1427,7 @@ final class NiuOutput: @unchecked Sendable {
             encoder?.invalidate()
             encoder = nil
             latest = nil
+            lock.withLock { incomingPixelBuffer = nil; ingestScheduled = false }
         }
     }
 }

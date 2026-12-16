@@ -394,6 +394,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var blePreviewRatio: NSLayoutConstraint?
     private let blePresetButton = UIButton(type: .system)
     private weak var projectionBluetooth: NiuBluetoothViewController?
+    // 小牛独立投屏（手机整屏/独立地图/骑行仪表）与 CarPlay 互斥；默认来源保持 CarPlay。
+    private let independentCoordinator = NiuIndependentCoordinator()
+    private let independentPanel = NiuIndependentPanelView()
+    private var independentWifiSessionID: UUID?
     // The user returns from Bluetooth diagnostics to Wi-Fi setup on the same link.
     private var networkBluetooth: NiuBluetoothViewController?
     private let niuCardStatus = UILabel()
@@ -1643,6 +1647,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuBLECard.addArrangedSubview(bleOutputPreview)
         showBLEOutput(nil)
         stack.addArrangedSubview(niuBLECard)
+        configureIndependentPanel()
+        independentPanel.isHidden = true
+        stack.addArrangedSubview(independentPanel)
 
         configureConnectionCard(airPlayCard, title: CWL("AirPlay 连接"), symbol: "airplayvideo", color: .systemBlue,
             instructions: CWL("接收设备与 iPhone 连同一 Wi-Fi。启动 CarPlay 后，可在这里选择设备。"),
@@ -2005,6 +2012,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
+        independentCoordinator.stop(reason: nil)
         ae6MemoryTimer?.invalidate()
         updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
@@ -2735,6 +2743,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func removeBLEConnection() {
         stopBLEStatsTimer()
         bleStatsLabel.text = bleTransferStatsText(nil)
+        if independentCoordinator.isRunningIndependent && independentCoordinator.channel == .ble {
+            independentCoordinator.stop(reason: nil)
+        }
         guard let controller = projectionBluetooth else { return }
         projectionBluetooth = nil
         controller.onProjectionChange = nil
@@ -2794,8 +2805,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard visible else { removeBLEConnection(); return }
         startBLEStatsTimer()
         refreshBLEStats()
-        bleRefreshButton.isEnabled = running && displayedVideo && projectionBluetooth?.canRefreshOutput == true
-        let source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
+        let independentBLE = independentCoordinator.isRunningIndependent && independentCoordinator.channel == .ble
+        bleRefreshButton.isEnabled = running && (displayedVideo || independentBLE) && projectionBluetooth?.canRefreshOutput == true
+        let source: String
+        if independentBLE {
+            source = CWL("独立来源已就绪：") + independentCoordinator.activeMode.title
+        } else if running && NiuIndependentSettings.sourceMode().isIndependent && outputMode == .niuBLE {
+            source = CWL("等待独立来源画面")
+        } else {
+            source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
+        }
         let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
         niuBLECardStatus.text = [NiuPhotoModel.current.title,
             "\(size) · JPEG ≤ \(NiuPhotoField.limit.read()) 字节 · 最短间隔 \(NiuPhotoField.interval.read()) ms",
@@ -3061,6 +3080,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
+        if modeControl.selectedSegmentIndex == 1,
+           (outputMode == .niu || outputMode == .niuBLE),
+           NiuIndependentSettings.sourceMode().isIndependent {
+            startIndependentProjection(mode: NiuIndependentSettings.sourceMode())
+            return
+        }
         stopVogeTestPattern()
         let startupAt = ProcessInfo.processInfo.systemUptime
         if modeControl.selectedSegmentIndex == 1 {
@@ -5599,11 +5624,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         hondaMirrorButton.isEnabled = true
         hondaMirrorButton.setTitle(CWL("恢复仪表投屏页"), for: .normal)
         displayedVideo = false; didRequestImmediatePiP = false
+        independentCoordinator.stop(reason: nil)
+        independentWifiSessionID = nil
+        independentPanel.updatePreview(nil)
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
+        updateIndependentPanelState()
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
         log(CWL("CarPlay 接收已停止"))
     }
@@ -5764,6 +5793,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.setTitle(remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏"), for: .normal)
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : remote ? CWL("请选择接收端") : CWL("准备就绪")
+        updateIndependentPanelState()
         refreshCurrentNetwork(requestPermission: false)
     }
     private func setEditing(_ value: Bool) {
@@ -5813,6 +5843,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func willResignActive() {
         guard running else { return }
+        if independentCoordinator.isRunningIndependent {
+            // 独立来源不使用 CarPlay 音频/画中画保活；手机整屏由直播扩展继续 Wi-Fi 输出。
+            return
+        }
         if widgetSession { saveWidgetPreview() }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
@@ -5832,6 +5866,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let form = settingsReturnWiFiForm {
             settingsReturnWiFiForm = nil
             readWiFiNameAfterSettingsReturn(for: form)
+        }
+        if running, independentCoordinator.isRunningIndependent {
+            refreshNetworkAddresses()
+            updateIndependentPanelState()
+            return
         }
         refreshNetworkAddresses()
         refreshProjectionActivity()
@@ -6022,6 +6061,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCheckTask?.cancel()
         receiverBrowser.stop()
         guard running else { return }
+        if independentCoordinator.isRunningIndependent {
+            if independentCoordinator.activeMode == .phoneScreen && independentCoordinator.channel == .wifi {
+                log(CWL("手机整屏由直播扩展继续经 Wi-Fi 输出；主 App 可能被挂起，返回后恢复预览。"))
+                return
+            }
+            let message = CWL("独立投屏需要保持 CarWithin 在前台；已进入后台并停止。")
+            log(message)
+            stop()
+            statusLabel.text = message
+            return
+        }
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
@@ -7007,6 +7057,7 @@ extension ReceiverViewController {
         refreshNetworkSummary()
         refreshVideoOutputSummary()
         updateVideoAspect()
+        updateIndependentPanelState()
         reloadVisibleSettings()
     }
     @objc private func audioSettingChanged() {
@@ -8801,6 +8852,278 @@ extension ReceiverViewController {
         receiver.press(control)
     }
 
+    // MARK: - 小牛独立投屏（手机整屏 / 独立地图 / 骑行仪表）
+
+    private func configureIndependentPanel() {
+        independentCoordinator.onPreview = { [weak self] image, status in
+            self?.independentPanel.updatePreview(image, status: status)
+        }
+        independentPanel.onModeChange = { [weak self] mode in
+            guard let self, !self.running, !self.waitingForNetwork else { return }
+            NiuIndependentSettings.setSourceMode(mode)
+            if mode.isIndependent {
+                self.independentCoordinator.stop(reason: nil)
+            }
+            self.updateIndependentPanelState()
+            self.reloadVisibleSettings()
+        }
+        independentPanel.onOpenDetails = { [weak self] in self?.openIndependentProjectionDetails() }
+        independentPanel.onToggleOutput = { [weak self] in
+            guard let self, !self.waitingForNetwork else { return }
+            if self.independentCoordinator.isRunningIndependent {
+                self.stop()
+            } else if !self.running {
+                self.startIndependentProjection(mode: NiuIndependentSettings.sourceMode())
+            }
+        }
+    }
+
+    private func updateIndependentPanelState(status: String? = nil) {
+        guard isViewLoaded else { return }
+        let mode = NiuIndependentSettings.sourceMode()
+        let visible = modeControl.selectedSegmentIndex == 1 && (outputMode == .niu || outputMode == .niuBLE)
+        independentPanel.isHidden = !visible
+        guard visible else { return }
+        let runningIndependent = independentCoordinator.isRunningIndependent
+        independentPanel.setMode(mode)
+        independentPanel.refresh(mode: mode, running: runningIndependent,
+                                 status: status ?? (runningIndependent ? independentCoordinator.currentStatus : nil))
+        if let controller = projectionBluetooth {
+            bindNiuBLEProjectionFrameProvider(controller)
+        }
+        if !running {
+            startButton.isEnabled = !waitingForNetwork
+            if mode.isIndependent {
+                startButton.isEnabled = !waitingForNetwork
+                startButton.setTitle(outputMode == .niu ? CWL("启动小牛独立投屏") : CWL("启动小牛蓝牙独立投屏"), for: .normal)
+                startButton.configuration?.image = UIImage(systemName: "play.fill")
+                if status == nil {
+                    statusLabel.text = identity == nil
+                        ? CWL("独立来源无需 MFi 身份：") + mode.title + CWL("，点击开始即可。")
+                        : CWL("独立来源已选择：") + mode.title
+                }
+                if mode == .phoneScreen, let problem = NiuIndependentSettings.phoneScreenSigningProblem() {
+                    startButton.isEnabled = false
+                    statusLabel.text = problem
+                    independentPanel.refresh(mode: mode, running: false, status: problem)
+                }
+            } else {
+                startButton.isEnabled = identity != nil
+                startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                startButton.configuration?.image = UIImage(systemName: "play.fill")
+                if status == nil {
+                    statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("准备就绪")
+                }
+            }
+        }
+    }
+
+    private func openIndependentProjectionDetails() {
+        guard modeControl.selectedSegmentIndex == 1, outputMode == .niu || outputMode == .niuBLE,
+              presentedViewController == nil else { return }
+        let mode = NiuIndependentSettings.sourceMode()
+        guard mode.isIndependent else {
+            statusLabel.text = CWL("当前为 CarPlay 默认来源；选择独立来源后再打开独立控制页。")
+            return
+        }
+        let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode)
+        controller.onModeChange = { [weak self] mode in
+            guard let self, !self.running else { return }
+            NiuIndependentSettings.setSourceMode(mode)
+            self.independentPanel.setMode(mode)
+            self.updateIndependentPanelState()
+        }
+        controller.onRequestStart = { [weak self] in
+            guard let self, !self.running, !self.waitingForNetwork else { return }
+            let selected = NiuIndependentSettings.sourceMode()
+            guard selected.isIndependent else { return }
+            self.startIndependentProjection(mode: selected)
+        }
+        controller.onRequestStop = { [weak self] in
+            guard let self, self.independentCoordinator.isRunningIndependent else { return }
+            self.stop()
+        }
+        let navigation = UINavigationController(rootViewController: controller)
+        present(navigation, animated: true)
+    }
+
+    private func independentTargetSize(for mode: HeadUnitOutput) -> CGSize {
+        if mode == .niuBLE {
+            return CGSize(width: max(64, NiuPhotoField.width.read()),
+                          height: max(64, NiuPhotoField.height.read()))
+        }
+        let resolution = NiuVideoSettings.load().resolution
+        return CGSize(width: resolution.width, height: resolution.height)
+    }
+
+    private func startIndependentProjection(mode: NiuProjectionSourceMode) {
+        guard !running, !waitingForNetwork, mode.isIndependent else { return }
+        let output = outputMode
+        guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
+        view.endEditing(true)
+        let targetSize = independentTargetSize(for: output)
+        switch output {
+        case .niu:
+            let link = NiuWifiLinkSettings.load()
+            let target = niuProvisioningTarget(for: link.mode) ??
+                link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
+            if let problem = NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target) {
+                let message = CWL("无法启动小牛独立投屏：") + problem
+                statusLabel.text = message
+                updateNiuStatus(message)
+                updateIndependentPanelState(status: message)
+                log(message)
+                return
+            }
+            let local = localCarPlayAddress ?? ReceiverConfiguration.wifiIPv4Address() ??
+                ReceiverConfiguration.localIPv4Addresses().first ?? ""
+            var wifiConfiguration: NiuBroadcastWifiConfiguration?
+            if mode == .phoneScreen {
+                guard NiuBroadcastSharedStore.ensureSharedDefaults() != nil else {
+                    let message = CWL("手机整屏需要主 App 与直播扩展共享 App Group 容器；当前签名未包含该授权或不可用。独立地图与骑行仪表不需要此授权，可直接使用。")
+                    statusLabel.text = message
+                    updateNiuStatus(message)
+                    updateIndependentPanelState(status: message)
+                    log(message)
+                    return
+                }
+                guard NiuIndependentSettings.availableBroadcastExtensionIdentifier() != nil else {
+                    let message = CWL("当前安装包未包含 ReplayKit 屏幕直播扩展（可能被侧载工具剥离）；手机整屏不可用。独立地图与骑行仪表不受影响。")
+                    statusLabel.text = message
+                    updateNiuStatus(message)
+                    updateIndependentPanelState(status: message)
+                    log(message)
+                    return
+                }
+                let settings = NiuVideoSettings.load()
+                let adapted = settings.adapted(for: link.mode)
+                wifiConfiguration = NiuBroadcastWifiConfiguration(
+                    targetAddress: target, localAddress: local, linkModeRaw: link.mode.rawValue,
+                    width: settings.resolution.width, height: settings.resolution.height,
+                    bitrate: settings.bitrate,
+                    frameRate: min(15, max(4, settings.effectiveFrameRate)),
+                    useTimestampCountdown: adapted.format == .timestampCountdown,
+                    strictStart: adapted.strictStart,
+                    fragmentDelayMilliseconds: min(3, max(0, adapted.fragmentDelayMs)),
+                    fragmentFormat: adapted.format.rawValue,
+                    useChecksum: adapted.checksum == .crc16
+                )
+            }
+            let token = UUID()
+            localStartupID = token
+            independentWifiSessionID = token
+            let started = independentCoordinator.start(mode: mode, channel: .wifi, targetSize: targetSize,
+                                                       wifiConfiguration: wifiConfiguration)
+            guard started else {
+                localStartupID = nil
+                independentWifiSessionID = nil
+                let message = independentCoordinator.currentStatus
+                statusLabel.text = message
+                updateNiuStatus(message)
+                updateIndependentPanelState(status: message)
+                return
+            }
+            if mode != .phoneScreen {
+                independentCoordinator.onFrame = { [weak self] buffer in
+                    guard let self, self.running, self.localStartupID == token,
+                          self.independentCoordinator.isRunningIndependent else { return }
+                    self.receiver.appendNiuIndependentFrame(buffer)
+                }
+            } else {
+                // 手机整屏 Wi-Fi 由 ReplayKit 扩展独占 TCP 发送，主 App 只读取回环帧用于预览，避免双发送者。
+                independentCoordinator.onFrame = nil
+            }
+            independentCoordinator.onStatus = { [weak self] message in
+                guard let self, self.localStartupID == token, self.outputMode == .niu else { return }
+                self.updateNiuStatus(message)
+                self.statusLabel.text = message
+                self.independentPanel.refresh(mode: mode, running: true, status: message)
+            }
+            independentCoordinator.onPreview = { [weak self] image, message in
+                guard let self, self.localStartupID == token else { return }
+                self.independentPanel.updatePreview(image, status: message)
+            }
+            running = true
+            modeControl.isEnabled = false
+            setEditing(false)
+            UIApplication.shared.isIdleTimerDisabled = true
+            displayedVideo = false
+            startButton.setTitle(CWL("停止小牛独立投屏"), for: .normal)
+            startButton.configuration?.image = UIImage(systemName: "stop.fill")
+            startButton.isEnabled = true
+            statusLabel.text = independentCoordinator.currentStatus
+            updateNiuStatus(independentCoordinator.currentStatus)
+            independentPanel.refresh(mode: mode, running: true, status: independentCoordinator.currentStatus)
+            refreshNiuBLECard()
+            log(CWL("小牛 Wi-Fi 独立投屏已启动：") + mode.title + " → \(target):\(NiuProtocol.port)")
+            if mode != .phoneScreen {
+                receiver.startNiuIndependent(localAddress: local, targetAddress: target, linkMode: link.mode,
+                    onState: { [weak self] message in
+                        guard let self, self.running, self.localStartupID == token, self.outputMode == .niu else { return }
+                        // 独立来源时 NiuOutput 的连接状态只作为传输状态，不覆盖更具体的画面来源错误。
+                        if message.contains("TCP") || message.contains("投屏") || message.contains("仪表") {
+                            self.updateNiuStatus(message)
+                            if !self.independentCoordinator.currentStatus.contains("权限") {
+                                self.statusLabel.text = message
+                            }
+                        }
+                    },
+                    onLog: { [weak self] message in
+                        DispatchQueue.main.async {
+                            guard let self, self.localStartupID == token else { return }
+                            self.log(message)
+                        }
+                    },
+                    requestKeyframe: {})
+            } else {
+                log(CWL("手机整屏：请点击独立投屏页中的系统屏幕直播按钮并选择 CarWithin 屏幕直播开始；扩展将独占 Wi-Fi 发送。"))
+            }
+        case .niuBLE:
+            let token = UUID()
+            localStartupID = token
+            let started = independentCoordinator.start(mode: mode, channel: .ble, targetSize: targetSize,
+                                                       wifiConfiguration: nil)
+            guard started else {
+                localStartupID = nil
+                let message = independentCoordinator.currentStatus
+                statusLabel.text = message
+                updateIndependentPanelState(status: message)
+                return
+            }
+            independentCoordinator.onFrame = nil
+            independentCoordinator.onStatus = { [weak self] message in
+                guard let self, self.localStartupID == token else { return }
+                self.statusLabel.text = message
+                self.independentPanel.refresh(mode: mode, running: true, status: message)
+                self.refreshNiuBLECard()
+            }
+            independentCoordinator.onPreview = { [weak self] image, message in
+                guard let self, self.localStartupID == token else { return }
+                self.independentPanel.updatePreview(image, status: message)
+            }
+            running = true
+            modeControl.isEnabled = false
+            setEditing(false)
+            UIApplication.shared.isIdleTimerDisabled = true
+            displayedVideo = false
+            startButton.setTitle(CWL("停止小牛蓝牙独立投屏"), for: .normal)
+            startButton.configuration?.image = UIImage(systemName: "stop.fill")
+            startButton.isEnabled = true
+            statusLabel.text = independentCoordinator.currentStatus
+            independentPanel.refresh(mode: mode, running: true, status: independentCoordinator.currentStatus)
+            refreshNiuBLECard()
+            log(CWL("小牛蓝牙独立投屏已启动：") + mode.title + CWL("（无需 CarPlay，车辆授权仍由蓝牙页执行）"))
+            if NiuBLEPreset.selected != nil, presentedViewController == nil,
+               UIApplication.shared.applicationState == .active {
+                openNiuBluetooth(.projectionExperiment)
+            } else {
+                log(CWL("蓝牙投屏：请在首页打开“连接仪表”，连接并授权后连续发送当前来源画面"))
+            }
+        default:
+            break
+        }
+    }
+
     private func makeNiuBluetoothController(_ mode: NiuBluetoothViewController.PresentationMode) -> NiuBluetoothViewController {
         if mode == .diagnostics, outputMode == .niu, let owner = networkBluetooth,
            owner.ownsNetworkSession, owner.parent == nil {
@@ -8866,17 +9189,32 @@ extension ReceiverViewController {
         controller.onWheelDirection = { [weak self] direction in
             self?.dispatchNiuWheel(direction)
         }
-        // The continuous test page calls this on the main thread. It only reads
-        // the already displayed local video and never captures other apps.
-        if #available(iOS 17.4, macCatalyst 17.4, *) {
+        bindNiuBLEProjectionFrameProvider(controller)
+        return controller
+    }
+
+    /// 蓝牙实验页可能先于来源选择/独立投屏启动而挂载；每次来源变化都重新绑定，避免缓存旧 provider。
+    private func bindNiuBLEProjectionFrameProvider(_ controller: NiuBluetoothViewController) {
+        let independent = outputMode == .niuBLE && NiuIndependentSettings.sourceMode().isIndependent
+        controller.usesIndependentProjectionSource = independent
+        if independent {
+            controller.currentProjectionFrameProvider = { [weak self] in
+                guard let self, NiuIndependentSettings.sourceMode().isIndependent,
+                      self.independentCoordinator.channel == .ble else { return nil }
+                return self.independentCoordinator.freshFrameForBLE()
+            }
+            controller.currentProjectionAvailabilityNote = CWL("独立来源未运行或暂无新帧：请在首页开始独立投屏并等待预览出现。")
+        } else if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running, self.displayedVideo else { return nil }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
+            controller.currentProjectionAvailabilityNote = nil
         } else {
+            controller.currentProjectionFrameProvider = nil
             controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17.4，无法读取投屏画面；可用“动态样图”测试本地链路。")
         }
-        return controller
+        controller.reloadProjectionSourceBinding()
     }
 
     private func reloadVehiclePresets() {
