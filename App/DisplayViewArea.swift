@@ -2809,7 +2809,7 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
         let end = endedAt ?? now
         let total = max(0, Int(((end - startedAt) * 1000).rounded()))
         let parts: [String] = entries.map { entry in
-            let elapsed = max(0, Int(((entry.endedAt ?? now) - entry.startedAt) * 1000).rounded())
+            let elapsed = max(0, Int(((((entry.endedAt ?? now) - entry.startedAt) * 1000)).rounded()))
             switch entry.status {
             case .confirmed:
                 return "\(entry.stage.title) 完成 \(elapsed)ms"
