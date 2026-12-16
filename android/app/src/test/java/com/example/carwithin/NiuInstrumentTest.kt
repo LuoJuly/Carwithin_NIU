@@ -95,7 +95,7 @@ class NiuInstrumentTest {
     fun sourceCanvasKeepsNiuStreamAtItsActualSize() {
         val phoneWidth = 1220
         val phoneHeight = 2656
-        assertEquals(984 to 320, resolveCarLifeCanvas(
+        assertEquals(784 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_NXT_HYPER, phoneWidth, phoneHeight))
         assertEquals(800 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_480, phoneWidth, phoneHeight))

@@ -204,6 +204,8 @@ internal data class NiuSettings(
     val heartbeatTimeoutSeconds: Int = 0,
     val replyLogging: Boolean = false,
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
+    /** Wi-Fi-only pixel aspect compensation; encoded output size never changes. */
+    val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     /** Model identity from [defaultFor], never persisted; dimensions never imply this policy. */
     val nxPro2026: Boolean = false,
     val nxPro2025: Boolean = false,
@@ -329,6 +331,7 @@ internal data class NiuSettings(
         if (configuredIpOverride.isNotBlank() && NiuIpv4.parse(configuredIpOverride) == null) {
             return "已配置网络中的仪表 IP 地址格式无效。"
         }
+        aspectCompensation.validationMessage()?.let { return it }
         return null
     }
 
@@ -347,6 +350,8 @@ internal data class NiuSettings(
             }
         }
 
+        val aspect = next.aspectCompensation
+        val aspectDefaults = NiuAspectCompensation.defaultFor(model, next.width, next.height)
         return next.copy(
             fps = next.fps.takeIf { it in niuFrameRateOptions } ?: 60,
             fixedMbps = next.fixedMbps.takeIf { it in niuFixedBitrateMbps } ?: 6,
@@ -367,6 +372,15 @@ internal data class NiuSettings(
             configuredIpOverride = next.configuredIpOverride.trim().let {
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
+            aspectCompensation = NiuAspectCompensation(
+                enabled = aspect.enabled,
+                horizontalPercent = aspect.horizontalPercent.takeIf {
+                    it in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
+                } ?: aspectDefaults.horizontalPercent,
+                verticalPercent = aspect.verticalPercent.takeIf {
+                    it in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
+                } ?: aspectDefaults.verticalPercent,
+            ),
             nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
             nxPro2025 = model == InstrumentModel.NIU_NX_PRO_2025,
             fxPro2025 = model == InstrumentModel.NIU_FX_PRO_2025,
@@ -449,6 +463,7 @@ internal data class NiuSettings(
                 heartbeatTimeoutSeconds = if (fx25) 15 else if (u3Reference) 10 else 0,
                 replyLogging = fx25,
                 sourceFrameRate = if (u3Reference || nx25 || fx25) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
+                aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxPro2026 = nxProReference,
                 nxPro2025 = nx25,
                 fxPro2025 = fx25,
@@ -506,6 +521,9 @@ internal object NiuSettingsCodec {
         put("beatTimeout", settings.heartbeatTimeoutSeconds)
         put("replyLog", settings.replyLogging)
         put("source", settings.sourceFrameRate.name)
+        put("aspect", settings.aspectCompensation.enabled)
+        put("aspectH", settings.aspectCompensation.horizontalPercent)
+        put("aspectV", settings.aspectCompensation.verticalPercent)
     }.toString()
 
     fun decode(
@@ -574,8 +592,30 @@ internal object NiuSettingsCodec {
             heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),
             replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
+            aspectCompensation = NiuAspectCompensation.NONE,
         )
-        return candidate.sanitizedFor(model)
+        val sanitized = candidate.sanitizedFor(model)
+        val aspectDefaults = NiuAspectCompensation.defaultFor(model, sanitized.width, sanitized.height)
+        val aspectEnabled = if (json.has("aspect")) {
+            json.optBoolean("aspect", aspectDefaults.enabled)
+        } else aspectDefaults.enabled
+        val aspectHorizontal = if (json.has("aspectH")) {
+            json.optInt("aspectH", aspectDefaults.horizontalPercent)
+                .takeIf { it in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT }
+                ?: aspectDefaults.horizontalPercent
+        } else aspectDefaults.horizontalPercent
+        val aspectVertical = if (json.has("aspectV")) {
+            json.optInt("aspectV", aspectDefaults.verticalPercent)
+                .takeIf { it in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT }
+                ?: aspectDefaults.verticalPercent
+        } else aspectDefaults.verticalPercent
+        return sanitized.copy(
+            aspectCompensation = NiuAspectCompensation(
+                enabled = aspectEnabled,
+                horizontalPercent = aspectHorizontal,
+                verticalPercent = aspectVertical,
+            ),
+        )
     }
 
     private inline fun <reified T : Enum<T>> enumValue(raw: String, fallback: T): T =

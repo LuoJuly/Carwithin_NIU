@@ -97,11 +97,17 @@ internal fun niuDiagnosticSettingsSummary(
     }
     val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
     val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
+    val aspect = settings.aspectCompensation
+    val aspectLabel = when {
+        !aspect.enabled -> "比例补偿关"
+        aspect.hasEffect() -> "比例补偿 水平${aspect.horizontalPercent}%/垂直${aspect.verticalPercent}%"
+        else -> "比例补偿不改变画面（${aspect.horizontalPercent}%/${aspect.verticalPercent}%）"
+    }
     return "${profile.width()}×${profile.height()} · H.264 ${profile.fps()} FPS · " +
         "源 ${settings.resolvedSourceFps()} FPS · " +
         "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
         "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment · " +
-        "$session · $heartbeat · $timeout · $replyLog"
+        "$session · $heartbeat · $timeout · $replyLog · $aspectLabel"
 }
 
 /**

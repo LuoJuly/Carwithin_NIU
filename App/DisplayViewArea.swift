@@ -181,6 +181,209 @@ struct NiuResolution: Equatable, Sendable {
     }
 }
 
+/// 小牛 Wi-Fi 投屏的画面比例补偿。两轴独立可调 50%–150%；关闭、两轴均为 100%
+/// 或两轴数值相等时画面与未启用补偿完全相同。仅影响小牛 Wi-Fi 输出，不改变发送尺寸。
+struct NiuAspectCompensation: Equatable, Sendable {
+    static let minimumPercent = 50
+    static let maximumPercent = 150
+    static let stepPercent = 5
+    static let percentages: [Int] = Array(stride(from: minimumPercent, through: maximumPercent, by: stepPercent))
+    static let disabled = NiuAspectCompensation()
+    static let nxtHyperDefault = NiuAspectCompensation(isEnabled: true, horizontalPercent: 125, verticalPercent: 100)
+
+    var isEnabled: Bool
+    var horizontalPercent: Int {
+        didSet { horizontalPercent = Self.clamp(horizontalPercent) }
+    }
+    var verticalPercent: Int {
+        didSet { verticalPercent = Self.clamp(verticalPercent) }
+    }
+
+    init(isEnabled: Bool = false, horizontalPercent: Int = 100, verticalPercent: Int = 100) {
+        self.isEnabled = isEnabled
+        self.horizontalPercent = Self.clamp(horizontalPercent)
+        self.verticalPercent = Self.clamp(verticalPercent)
+    }
+
+    static func clamp(_ percent: Int) -> Int {
+        max(minimumPercent, min(maximumPercent, percent))
+    }
+
+    /// 只有开启且两轴比例不同才改变像素比例；相等或均为 100% 都退回普通渲染路径。
+    var isEffective: Bool {
+        isEnabled && horizontalPercent != verticalPercent
+    }
+
+    var horizontalScale: Double { Double(horizontalPercent) / 100 }
+    var verticalScale: Double { Double(verticalPercent) / 100 }
+
+    var label: String {
+        CWL("水平 {1}% / 垂直 {2}%", [String(horizontalPercent), String(verticalPercent)])
+    }
+}
+
+/// 小牛 Wi-Fi 源布局与输出 FIT 的纯几何。`planDisplay`、摘要、日志和 `fittedImage`
+/// 共用同一份计算结果，避免源画布与缩放规则不一致。
+struct NiuAspectGeometry: Equatable, Sendable {
+    struct Size: Equatable, Sendable {
+        let width: Int
+        let height: Int
+    }
+
+    struct RenderRect: Equatable, Sendable {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+        let scaleX: Double
+        let scaleY: Double
+    }
+
+    /// 小牛 Wi-Fi CarPlay 源画布上限：单边不超过 4K 宽，面积不超过 1920×1080，
+    /// 避免极端补偿比例产生失控的源尺寸；短边仍尽量放大到 320。
+    static let maximumSourceSide = 3840
+    static let maximumSourceArea = NiuResolution.maximumArea
+
+    let outputWidth: Int
+    let outputHeight: Int
+    let compensation: NiuAspectCompensation
+    /// 补偿要求 CarPlay 使用的逻辑布局（W×Y/X 与 H），尚未按最短边放大。
+    let layoutSize: Size
+    /// 实际请求的 CarPlay 源画布尺寸（偶数，按现有最短边 320 规则放大，并受上限约束）。
+    let sourceSize: Size
+
+    init(resolution: NiuResolution, compensation: NiuAspectCompensation) {
+        let width = max(0, resolution.width)
+        let height = max(0, resolution.height)
+        self.outputWidth = width
+        self.outputHeight = height
+        self.compensation = compensation
+        guard width > 0, height > 0 else {
+            self.layoutSize = Size(width: width, height: height)
+            self.sourceSize = Size(width: width, height: height)
+            return
+        }
+        guard compensation.isEffective else {
+            self.layoutSize = Size(width: width, height: height)
+            let canvas = resolution.sourceCanvas
+            self.sourceSize = Size(width: canvas.width, height: canvas.height)
+            return
+        }
+        let x = Double(compensation.horizontalPercent)
+        let y = Double(compensation.verticalPercent)
+        let baseWidth = Self.evenRounded(Double(width) * y / x)
+        let baseHeight = Self.evenRounded(Double(height))
+        self.layoutSize = Size(width: baseWidth, height: baseHeight)
+        self.sourceSize = Self.boundedSourceSize(baseWidth: baseWidth, baseHeight: baseHeight)
+    }
+
+    var usesCompensation: Bool { compensation.isEffective }
+    var sourceWidth: Int { sourceSize.width }
+    var sourceHeight: Int { sourceSize.height }
+
+    /// 源尺寸等于输出尺寸且无需补偿时才允许直接复用输入缓冲（保持原快速路径）。
+    func canReuseSource(actualWidth: Int, actualHeight: Int) -> Bool {
+        !usesCompensation && actualWidth == outputWidth && actualHeight == outputHeight
+    }
+
+    /// 无补偿时保持原有居中 FIT；有补偿时先按 X:Y 相对缩放，再居中 FIT 到固定输出。
+    /// 实际源与请求不同也走同一 FIT，不会裁剪或二次拉伸/放大。
+    func renderRect(actualWidth: Int, actualHeight: Int) -> RenderRect {
+        let outWidth = Double(outputWidth), outHeight = Double(outputHeight)
+        let sourceWidth = Double(max(0, actualWidth)), sourceHeight = Double(max(0, actualHeight))
+        guard outWidth > 0, outHeight > 0, sourceWidth > 0, sourceHeight > 0 else {
+            return RenderRect(x: 0, y: 0, width: 0, height: 0, scaleX: 0, scaleY: 0)
+        }
+        let relativeX = usesCompensation ? compensation.horizontalScale : 1
+        let relativeY = usesCompensation ? compensation.verticalScale : 1
+        let virtualWidth = sourceWidth * relativeX
+        let virtualHeight = sourceHeight * relativeY
+        let fit = min(outWidth / virtualWidth, outHeight / virtualHeight)
+        let scaleX = relativeX * fit
+        let scaleY = relativeY * fit
+        let drawnWidth = sourceWidth * scaleX
+        let drawnHeight = sourceHeight * scaleY
+        return RenderRect(x: (outWidth - drawnWidth) / 2,
+                          y: (outHeight - drawnHeight) / 2,
+                          width: drawnWidth, height: drawnHeight,
+                          scaleX: scaleX, scaleY: scaleY)
+    }
+
+    var compensationLabel: String {
+        CWL("画面比例补偿 水平 {1}% / 垂直 {2}%", [
+            String(compensation.horizontalPercent), String(compensation.verticalPercent)
+        ])
+    }
+
+    /// 状态栏/日志里的源尺寸提示；未启用或等比时与旧文案保持完全一致。
+    var sourceHint: String {
+        let base = sourceWidth == outputWidth && sourceHeight == outputHeight
+            ? "" : " · 源 \(sourceWidth)×\(sourceHeight)"
+        return usesCompensation ? base + " · " + compensationLabel : base
+    }
+
+    /// 设置页使用的有效摘要，明确当前是否生效以及源/输出尺寸。
+    var effectiveSummary: String {
+        let state: String
+        if !compensation.isEnabled {
+            state = CWL("关（水平 {1}% / 垂直 {2}% 未生效）", [
+                String(compensation.horizontalPercent), String(compensation.verticalPercent)
+            ])
+        } else if !usesCompensation {
+            state = CWL("开（水平 {1}% / 垂直 {2}%，画面不变）", [
+                String(compensation.horizontalPercent), String(compensation.verticalPercent)
+            ])
+        } else {
+            state = CWL("开（水平 {1}% / 垂直 {2}%）", [
+                String(compensation.horizontalPercent), String(compensation.verticalPercent)
+            ])
+        }
+        return CWL("画面比例补偿：{1} · 源 {2}×{3} → 输出 {4}×{5}", [
+            state, String(sourceWidth), String(sourceHeight),
+            String(outputWidth), String(outputHeight)
+        ])
+    }
+
+    private static func evenRounded(_ value: Double) -> Int {
+        guard value.isFinite, value > 0 else { return 2 }
+        let half = max(1, Int((value / 2).rounded()))
+        return half * 2
+    }
+
+    private static func evenFloor(_ value: Double) -> Int {
+        guard value.isFinite, value > 0 else { return 2 }
+        return max(2, Int(value.rounded(.down)) & ~1)
+    }
+
+    private static func boundedSourceSize(baseWidth: Int, baseHeight: Int) -> Size {
+        let minimumSide = DisplayViewArea.minimumSide
+        let shortest = max(1, min(baseWidth, baseHeight))
+        let minimumScale = max(1, (minimumSide + shortest - 1) / shortest)
+        var width = baseWidth * minimumScale
+        var height = baseHeight * minimumScale
+        var scale = 1.0
+        if width > maximumSourceSide { scale = min(scale, Double(maximumSourceSide) / Double(width)) }
+        if height > maximumSourceSide { scale = min(scale, Double(maximumSourceSide) / Double(height)) }
+        if width * height > maximumSourceArea {
+            scale = min(scale, (Double(maximumSourceArea) / Double(width * height)).squareRoot())
+        }
+        if scale < 1 {
+            width = evenFloor(Double(width) * scale)
+            height = evenFloor(Double(height) * scale)
+            while width > maximumSourceSide { width = max(2, width - 2) }
+            while height > maximumSourceSide { height = max(2, height - 2) }
+            while width * height > maximumSourceArea {
+                if width >= height, width > 2 { width -= 2 }
+                else if height > 2 { height -= 2 }
+                else { break }
+            }
+        }
+        width = max(minimumSide, width)
+        height = max(minimumSide, height)
+        return Size(width: width, height: height)
+    }
+}
+
 /// NIU 发送模式。Android 标准尺寸、iOS 车型预设与自定义分开保存。
 enum NiuPreset: String, CaseIterable, Sendable {
     case nxtHyper336 = "android.800x336"
@@ -4171,6 +4374,73 @@ enum NiuModelStore {
         guard preset == .niuOS800x480, linkMode == .wifiDirectP2P else { return nil }
         save(.nxWindPro2026, defaults: defaults)
         return .nxWindPro2026
+    }
+}
+
+/// 小牛 Wi-Fi 画面比例补偿的按车型隔离存档。旧存档缺少新增字段时：
+/// 只有 NXT Hyper 800×260（`.nxtHyper260`）默认开启 125% / 100%，
+/// 其他车型、尺寸和旧 `.nxtHyper336` 默认关闭 100% / 100%。
+enum NiuAspectCompensationStore {
+    static let keyPrefix = "niuVideo.aspectCompensation."
+    private static let enabledSuffix = "enabled"
+    private static let horizontalSuffix = "horizontal"
+    private static let verticalSuffix = "vertical"
+
+    static func scopeKey(preset: NiuPreset, model: NiuModelIdentity? = nil) -> String {
+        model?.rawValue ?? preset.rawValue
+    }
+
+    private static func prefix(preset: NiuPreset, model: NiuModelIdentity?) -> String {
+        keyPrefix + scopeKey(preset: preset, model: model) + "."
+    }
+
+    static func enabledKey(preset: NiuPreset, model: NiuModelIdentity? = nil) -> String {
+        prefix(preset: preset, model: model) + enabledSuffix
+    }
+
+    static func horizontalKey(preset: NiuPreset, model: NiuModelIdentity? = nil) -> String {
+        prefix(preset: preset, model: model) + horizontalSuffix
+    }
+
+    static func verticalKey(preset: NiuPreset, model: NiuModelIdentity? = nil) -> String {
+        prefix(preset: preset, model: model) + verticalSuffix
+    }
+
+    static func defaultCompensation(preset: NiuPreset, resolution: NiuResolution) -> NiuAspectCompensation {
+        preset == .nxtHyper260 && resolution == .w260 ? .nxtHyperDefault : .disabled
+    }
+
+    static func hasAnyStoredValue(defaults: UserDefaults = .standard) -> Bool {
+        defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix(keyPrefix) }
+    }
+
+    static func load(preset: NiuPreset, model: NiuModelIdentity? = nil,
+                     resolution: NiuResolution, defaults: UserDefaults = .standard) -> NiuAspectCompensation {
+        var value = defaultCompensation(preset: preset, resolution: resolution)
+        let enabled = enabledKey(preset: preset, model: model)
+        let horizontal = horizontalKey(preset: preset, model: model)
+        let vertical = verticalKey(preset: preset, model: model)
+        if defaults.object(forKey: enabled) != nil {
+            value.isEnabled = defaults.bool(forKey: enabled)
+        }
+        if defaults.object(forKey: horizontal) != nil {
+            value.horizontalPercent = defaults.integer(forKey: horizontal)
+        }
+        if defaults.object(forKey: vertical) != nil {
+            value.verticalPercent = defaults.integer(forKey: vertical)
+        }
+        return value
+    }
+
+    static func save(_ compensation: NiuAspectCompensation, preset: NiuPreset,
+                     model: NiuModelIdentity? = nil, resolution: NiuResolution,
+                     defaults: UserDefaults = .standard) {
+        let normalized = NiuAspectCompensation(isEnabled: compensation.isEnabled,
+                                               horizontalPercent: compensation.horizontalPercent,
+                                               verticalPercent: compensation.verticalPercent)
+        defaults.set(normalized.isEnabled, forKey: enabledKey(preset: preset, model: model))
+        defaults.set(normalized.horizontalPercent, forKey: horizontalKey(preset: preset, model: model))
+        defaults.set(normalized.verticalPercent, forKey: verticalKey(preset: preset, model: model))
     }
 }
 

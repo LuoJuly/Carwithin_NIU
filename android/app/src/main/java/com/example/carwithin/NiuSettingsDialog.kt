@@ -354,6 +354,8 @@ internal fun NiuVideoSettingsPage(
     var delayExpanded by remember { mutableStateOf(false) }
     var refreshExpanded by remember { mutableStateOf(false) }
     var sourceExpanded by remember { mutableStateOf(false) }
+    var aspectHorizontalExpanded by remember { mutableStateOf(false) }
+    var aspectVerticalExpanded by remember { mutableStateOf(false) }
     var heartbeatExpanded by remember { mutableStateOf(false) }
     var timeoutExpanded by remember { mutableStateOf(false) }
     val snapshotContext = LocalContext.current
@@ -424,6 +426,7 @@ internal fun NiuVideoSettingsPage(
             heartbeatTimeoutSeconds = draft.heartbeatTimeoutSeconds,
             replyLogging = draft.replyLogging,
             sourceFrameRate = draft.sourceFrameRate,
+            aspectCompensation = draft.aspectCompensation,
         )
         if (service.applyNiuSettings(model, next, resetDisplayArea = resetArea)) return true
         error = "当前无法保存小牛设置，请先停止投屏和 CarLife。"
@@ -646,6 +649,71 @@ internal fun NiuVideoSettingsPage(
             Text("顶部留白按当前尺寸独立保存；修改分片格式或普通尺寸不会改变已保存的边距。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    Group("画面比例补偿") {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            NiuSwitchRow(
+                "画面比例补偿",
+                "修正仪表像素比例，例如 NXT Hyper 图标纵向拉伸。固定输出 ${preview.width}×${preview.height} 与分片协议不变，不裁剪画面。",
+                icon = SettingsSymbols.Sliders,
+                accent = IconTeal,
+                checked = draft.aspectCompensation.enabled,
+                enabled = !locked,
+            ) {
+                draft = draft.copy(
+                    aspectCompensation = draft.aspectCompensation.copy(enabled = it),
+                )
+                touched()
+            }
+            NiuDropdownRow(
+                label = "水平比例",
+                value = "${draft.aspectCompensation.horizontalPercent}%",
+                icon = SettingsSymbols.Width,
+                accent = IconBlue,
+                options = niuAspectPercentOptions.map { "$it%" },
+                enabled = !locked && draft.aspectCompensation.enabled,
+                expanded = aspectHorizontalExpanded,
+                setExpanded = { aspectHorizontalExpanded = it },
+            ) { index ->
+                draft = draft.copy(
+                    aspectCompensation = draft.aspectCompensation.copy(
+                        horizontalPercent = niuAspectPercentOptions[index],
+                    ),
+                )
+                aspectHorizontalExpanded = false
+                touched()
+            }
+            NiuDropdownRow(
+                label = "垂直比例",
+                value = "${draft.aspectCompensation.verticalPercent}%",
+                icon = SettingsSymbols.Height,
+                accent = IconBlue,
+                options = niuAspectPercentOptions.map { "$it%" },
+                enabled = !locked && draft.aspectCompensation.enabled,
+                expanded = aspectVerticalExpanded,
+                setExpanded = { aspectVerticalExpanded = it },
+            ) { index ->
+                draft = draft.copy(
+                    aspectCompensation = draft.aspectCompensation.copy(
+                        verticalPercent = niuAspectPercentOptions[index],
+                    ),
+                )
+                aspectVerticalExpanded = false
+                touched()
+            }
+            Text(
+                "当前生效：${draft.aspectCompensation.effectiveSummary(preview.width, preview.height)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "水平与垂直比例均可单独调整 50%–150%，步进 5%。修改后需重新启动 CarLife 或测试图生效，已保存边距继续生效。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 

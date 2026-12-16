@@ -69,7 +69,8 @@ struct NiuDisplaySmoke {
         acknowledgementGate()
         heartbeatState()
         margins(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1600×520 canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats and margins")
+        aspectCompensation(defaults)
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1280×520 compensated / 1600×520 disabled canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats, margins and aspect compensation")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -2934,6 +2935,207 @@ struct NiuDisplaySmoke {
             index = end
         }
         return result
+    }
+
+    private static func aspectCompensation(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let otherCases: [(NiuPreset, NiuResolution)] = [
+            (.nxtHyper336, .w336), (.niuOS800x480, .w800), (.niuOS480x192, .w192),
+            (.niuOS1024x600, .w1024), (.nxPro2025, .w800), (.fxPro2025, .w800),
+            (.nxtMaster2025, .w336), (.u3All2026, .w192), (.custom, .w260)
+        ]
+
+        // Defaults and boundaries: only NXT Hyper 800×260 defaults to on 125% / 100%.
+        precondition(NiuAspectCompensation.disabled == NiuAspectCompensation(isEnabled: false, horizontalPercent: 100, verticalPercent: 100))
+        precondition(NiuAspectCompensation.nxtHyperDefault == NiuAspectCompensation(isEnabled: true, horizontalPercent: 125, verticalPercent: 100))
+        precondition(!NiuAspectCompensation.disabled.isEffective)
+        precondition(NiuAspectCompensation.nxtHyperDefault.isEffective)
+        precondition(!NiuAspectCompensation(isEnabled: true, horizontalPercent: 100, verticalPercent: 100).isEffective)
+        precondition(!NiuAspectCompensation(isEnabled: true, horizontalPercent: 125, verticalPercent: 125).isEffective,
+                     "equal axes must keep the normal rendering path")
+        precondition(NiuAspectCompensation.percentages == Array(stride(from: 50, through: 150, by: 5)))
+        precondition(NiuAspectCompensation.percentages.first == 50 && NiuAspectCompensation.percentages.last == 150)
+        var clamped = NiuAspectCompensation(isEnabled: true, horizontalPercent: 10, verticalPercent: 999)
+        precondition(clamped.horizontalPercent == 50 && clamped.verticalPercent == 150)
+        clamped.horizontalPercent = 49
+        clamped.verticalPercent = 151
+        precondition(clamped.horizontalPercent == 50 && clamped.verticalPercent == 150)
+        clamped.horizontalPercent = 150
+        clamped.verticalPercent = 50
+        precondition(clamped.horizontalPercent == 150 && clamped.verticalPercent == 50)
+
+        precondition(NiuAspectCompensationStore.defaultCompensation(preset: .nxtHyper260, resolution: .w260) == .nxtHyperDefault)
+        precondition(NiuAspectCompensationStore.defaultCompensation(preset: .nxtHyper260, resolution: .w336) == .disabled)
+        precondition(NiuAspectCompensationStore.defaultCompensation(preset: .nxtHyper336, resolution: .w336) == .disabled)
+        for (preset, resolution) in otherCases {
+            precondition(NiuAspectCompensationStore.defaultCompensation(preset: preset, resolution: resolution) == .disabled,
+                         "\(preset) must default to disabled 100/100")
+        }
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == .nxtHyperDefault)
+        for (preset, resolution) in otherCases {
+            precondition(NiuAspectCompensationStore.load(preset: preset, model: preset.modelIdentity,
+                                                          resolution: resolution, defaults: defaults) == .disabled,
+                         "\(preset) must load disabled 100/100 without saved keys")
+        }
+
+        // Legacy saved options missing new fields: Hyper default on, others off.
+        defaults.set(NiuPreset.nxtHyper260.rawValue, forKey: NiuPresetStore.key)
+        defaults.set(800, forKey: "niuVideo.width")
+        defaults.set(260, forKey: "niuVideo.height")
+        defaults.set(60, forKey: "niuVideo.frameRate")
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == .nxtHyperDefault)
+        defaults.set(NiuPreset.nxtHyper336.rawValue, forKey: NiuPresetStore.key)
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper336, resolution: .w336, defaults: defaults) == .disabled)
+        defaults.set(NiuPreset.custom.rawValue, forKey: NiuPresetStore.key)
+        precondition(NiuAspectCompensationStore.load(preset: .custom, resolution: .w260, defaults: defaults) == .disabled)
+
+        // Manual off and edits persist, including partial/out-of-range legacy values.
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let hyperEdited = NiuAspectCompensation(isEnabled: true, horizontalPercent: 130, verticalPercent: 90)
+        NiuAspectCompensationStore.save(hyperEdited, preset: .nxtHyper260, model: nil, resolution: .w260, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == hyperEdited)
+        let fxEdited = NiuAspectCompensation(isEnabled: true, horizontalPercent: 150, verticalPercent: 50)
+        NiuAspectCompensationStore.save(fxEdited, preset: .fxPro2025, model: .fxPro2025, resolution: .w800, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                      resolution: .w800, defaults: defaults) == fxEdited)
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == hyperEdited,
+                     "editing FX Pro must not leak into Hyper")
+        let hyperOff = NiuAspectCompensation(isEnabled: false, horizontalPercent: 130, verticalPercent: 90)
+        NiuAspectCompensationStore.save(hyperOff, preset: .nxtHyper260, model: nil, resolution: .w260, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == hyperOff)
+        precondition(NiuAspectCompensationStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                      resolution: .w800, defaults: defaults) == fxEdited,
+                     "manual off on Hyper must not reset FX Pro")
+        for (preset, resolution) in otherCases where preset != .fxPro2025 {
+            precondition(NiuAspectCompensationStore.load(preset: preset, model: preset.modelIdentity,
+                                                          resolution: resolution, defaults: defaults) == .disabled,
+                         "\(preset) must stay at its own default")
+        }
+        let presetScoped = NiuAspectCompensation(isEnabled: true, horizontalPercent: 110, verticalPercent: 90)
+        NiuAspectCompensationStore.save(presetScoped, preset: .niuOS800x480, model: nil, resolution: .w800, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .niuOS800x480, model: nil,
+                                                      resolution: .w800, defaults: defaults) == presetScoped)
+        precondition(NiuAspectCompensationStore.load(preset: .niuOS800x480, model: .nxWindPro2026,
+                                                      resolution: .w800, defaults: defaults) == .disabled,
+                     "explicit model scope must not inherit preset-only preferences")
+
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let enabledKey = NiuAspectCompensationStore.enabledKey(preset: .nxtHyper260)
+        let horizontalKey = NiuAspectCompensationStore.horizontalKey(preset: .nxtHyper260)
+        let verticalKey = NiuAspectCompensationStore.verticalKey(preset: .nxtHyper260)
+        defaults.set(false, forKey: enabledKey)
+        let partialOff = NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults)
+        precondition(!partialOff.isEnabled && partialOff.horizontalPercent == 125 && partialOff.verticalPercent == 100)
+        defaults.removeObject(forKey: enabledKey)
+        defaults.set(135, forKey: horizontalKey)
+        defaults.set(95, forKey: verticalKey)
+        let partialValues = NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults)
+        precondition(partialValues.isEnabled && partialValues.horizontalPercent == 135 && partialValues.verticalPercent == 95)
+        defaults.set(1, forKey: horizontalKey)
+        defaults.set(999, forKey: verticalKey)
+        let clampedStored = NiuAspectCompensationStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults)
+        precondition(clampedStored.horizontalPercent == 50 && clampedStored.verticalPercent == 150)
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+
+        // Geometry: Hyper default requests 1280×520 -> 800×260; disabled stays 1600×520.
+        let defaultGeometry = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault)
+        precondition(defaultGeometry.usesCompensation)
+        precondition(defaultGeometry.layoutSize == NiuAspectGeometry.Size(width: 640, height: 260))
+        precondition(defaultGeometry.sourceSize == NiuAspectGeometry.Size(width: 1280, height: 520))
+        let defaultRect = defaultGeometry.renderRect(actualWidth: 1280, actualHeight: 520)
+        precondition(abs(defaultRect.x) < 0.0001 && abs(defaultRect.y) < 0.0001)
+        precondition(abs(defaultRect.width - 800) < 0.0001 && abs(defaultRect.height - 260) < 0.0001)
+        precondition(abs(defaultRect.scaleX - 0.625) < 0.0001 && abs(defaultRect.scaleY - 0.5) < 0.0001)
+        precondition(abs(defaultRect.scaleX / defaultRect.scaleY - 1.25) < 0.0001)
+        precondition(!defaultGeometry.canReuseSource(actualWidth: 800, actualHeight: 260))
+
+        let disabledGeometry = NiuAspectGeometry(resolution: .w260, compensation: .disabled)
+        precondition(!disabledGeometry.usesCompensation)
+        precondition(disabledGeometry.sourceSize == NiuAspectGeometry.Size(width: 1600, height: 520))
+        let disabledRect = disabledGeometry.renderRect(actualWidth: 1600, actualHeight: 520)
+        precondition(abs(disabledRect.x) < 0.0001 && abs(disabledRect.y) < 0.0001)
+        precondition(abs(disabledRect.width - 800) < 0.0001 && abs(disabledRect.height - 260) < 0.0001)
+        precondition(abs(disabledRect.scaleX - 0.5) < 0.0001 && abs(disabledRect.scaleY - 0.5) < 0.0001)
+        precondition(disabledGeometry.canReuseSource(actualWidth: 800, actualHeight: 260))
+
+        let equalGeometry = NiuAspectGeometry(resolution: .w260, compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 125, verticalPercent: 125))
+        precondition(!equalGeometry.usesCompensation)
+        precondition(equalGeometry.sourceSize == disabledGeometry.sourceSize)
+        precondition(equalGeometry.renderRect(actualWidth: 1600, actualHeight: 520) == disabledRect)
+        precondition(equalGeometry.canReuseSource(actualWidth: 800, actualHeight: 260))
+        precondition(equalGeometry.sourceHint == disabledGeometry.sourceHint)
+        let equalHundred = NiuAspectGeometry(resolution: .w260, compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 100, verticalPercent: 100))
+        precondition(!equalHundred.usesCompensation && equalHundred.sourceSize == disabledGeometry.sourceSize)
+        precondition(equalHundred.renderRect(actualWidth: 1600, actualHeight: 520) == disabledRect)
+
+        // Other models keep their original source canvas and disabled defaults.
+        for (preset, resolution) in otherCases {
+            let canvas = resolution.sourceCanvas
+            let geometry = NiuAspectGeometry(resolution: resolution,
+                                              compensation: NiuAspectCompensationStore.defaultCompensation(preset: preset, resolution: resolution))
+            precondition(geometry.sourceSize == NiuAspectGeometry.Size(width: canvas.width, height: canvas.height),
+                         "\(preset) source canvas must remain unchanged")
+            precondition(!geometry.usesCompensation)
+        }
+
+        // 50% / 150% boundaries remain even, bounded, at least 320 on standard presets, and fit without crop.
+        let extremes: [(Int, Int)] = [(50, 150), (150, 50)]
+        let standardResolutions: [NiuResolution] = [.w260, .w336, .w192, .w800, .w1024, .w360, .w320, .w480]
+        for (horizontal, vertical) in extremes {
+            let compensation = NiuAspectCompensation(isEnabled: true, horizontalPercent: horizontal, verticalPercent: vertical)
+            for resolution in standardResolutions {
+                let geometry = NiuAspectGeometry(resolution: resolution, compensation: compensation)
+                let source = geometry.sourceSize
+                precondition(source.width % 2 == 0 && source.height % 2 == 0)
+                precondition(source.width >= 320 && source.height >= 320,
+                             "\(resolution.title) \(horizontal)/\(vertical) source must keep min 320, got \(source.width)×\(source.height)")
+                precondition(source.width <= NiuAspectGeometry.maximumSourceSide && source.height <= NiuAspectGeometry.maximumSourceSide)
+                precondition(source.width * source.height <= NiuAspectGeometry.maximumSourceArea)
+                let rect = geometry.renderRect(actualWidth: source.width, actualHeight: source.height)
+                precondition(rect.x >= -0.01 && rect.y >= -0.01)
+                precondition(rect.width <= Double(resolution.width) + 0.01 && rect.height <= Double(resolution.height) + 0.01)
+                precondition(abs(rect.x + rect.width / 2 - Double(resolution.width) / 2) < 0.01)
+                precondition(abs(rect.y + rect.height / 2 - Double(resolution.height) / 2) < 0.01)
+                let expectedRatio = Double(horizontal) / Double(vertical)
+                precondition(abs(rect.scaleX / rect.scaleY - expectedRatio) < 0.001,
+                             "\(resolution.title) relative scale must be X:Y")
+            }
+        }
+        let ultraWide = NiuResolution(width: 1920, height: 240)
+        let boundedGeometry = NiuAspectGeometry(resolution: ultraWide, compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150))
+        let boundedSource = boundedGeometry.sourceSize
+        precondition(boundedSource.width % 2 == 0 && boundedSource.height % 2 == 0)
+        precondition(boundedSource.width <= NiuAspectGeometry.maximumSourceSide && boundedSource.height <= NiuAspectGeometry.maximumSourceSide)
+        precondition(boundedSource.width * boundedSource.height <= NiuAspectGeometry.maximumSourceArea,
+                     "extreme compensation must stay bounded")
+        precondition(boundedSource.width >= 320 && boundedSource.height >= 320,
+                     "1920×240 at 50%/150% must clamp short side to min 320")
+
+        // Actual source differs or equals output: general centered FIT with X:Y, no fast-path bypass or crop.
+        let fallbackRect = defaultGeometry.renderRect(actualWidth: 1600, actualHeight: 520)
+        precondition(fallbackRect.x >= 0 && fallbackRect.y >= 0)
+        precondition(fallbackRect.width <= 800.001 && fallbackRect.height <= 260.001)
+        precondition(abs(fallbackRect.scaleX / fallbackRect.scaleY - 1.25) < 0.001)
+        precondition(abs(fallbackRect.x + fallbackRect.width / 2 - 400) < 0.01)
+        precondition(abs(fallbackRect.y + fallbackRect.height / 2 - 130) < 0.01)
+        let equalActualRect = defaultGeometry.renderRect(actualWidth: 800, actualHeight: 260)
+        precondition(abs(equalActualRect.scaleX - 1.0) < 0.0001 && abs(equalActualRect.scaleY - 0.8) < 0.0001)
+        precondition(equalActualRect.width <= 800.001 && equalActualRect.height <= 260.001)
+        precondition(!defaultGeometry.canReuseSource(actualWidth: 800, actualHeight: 260),
+                     "equal dimensions must not bypass active compensation")
+
+        // Display summary/log hint agree with geometry; margins still work on compensated source dimensions.
+        precondition(defaultGeometry.sourceHint.contains("1280×520"))
+        precondition(defaultGeometry.sourceHint.contains("125%") && defaultGeometry.sourceHint.contains("100%"))
+        precondition(defaultGeometry.effectiveSummary.contains("125%") && defaultGeometry.effectiveSummary.contains("800×260"))
+        precondition(disabledGeometry.sourceHint == " · 源 1600×520")
+        precondition(disabledGeometry.effectiveSummary.contains("关"))
+        precondition(equalGeometry.sourceHint == disabledGeometry.sourceHint)
+        DisplayViewArea(top: 8, bottom: 4).save(output: 63, instrument: "800x260", defaults: defaults)
+        let area = DisplayViewArea.load(output: 63, instrument: "800x260", defaults: defaults)
+            .rect(width: defaultGeometry.sourceWidth, height: defaultGeometry.sourceHeight)
+        precondition(area == DisplayViewArea.Rect(x: 0, y: 8, width: 1280, height: 508))
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 
     private static func margins(_ defaults: UserDefaults) {

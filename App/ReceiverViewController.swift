@@ -446,12 +446,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     /// 小屏仪表的 CarPlay 源画布会比发送尺寸大，状态与设置里需要同时给出两者。
     private func niuSendSummary(_ settings: NiuVideoSettings) -> String {
-        let source = settings.resolution.sourceCanvas
-        guard source.width != settings.resolution.width || source.height != settings.resolution.height else {
-            return settings.resolution.title
+        let geometry = settings.aspectGeometry
+        let base: String
+        if geometry.sourceWidth == settings.resolution.width && geometry.sourceHeight == settings.resolution.height {
+            base = settings.resolution.title
+        } else {
+            base = CWL("{1}（CarPlay 源 {2}×{3}）", [settings.resolution.title,
+                String(geometry.sourceWidth), String(geometry.sourceHeight)])
         }
-        return CWL("{1}（CarPlay 源 {2}×{3}）", [settings.resolution.title,
-            String(source.width), String(source.height)])
+        guard geometry.usesCompensation else { return base }
+        return base + " · " + geometry.compensationLabel
     }
     /// NIU 预设按画面尺寸分组保存边距，默认全屏。
     private var niuViewAreaVariant: String? {
@@ -623,8 +627,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               let timeout = NiuHeartbeatTimeout(rawValue: snap.heartbeatTimeout),
               NiuResolution.valid(width: snap.width, height: snap.height) else { return nil }
         var next = current // 保留当前 model 身份与连接方式/IP（IP 不在视频设置中）
-        next.preset = .custom // 避免固定预设尺寸覆盖恢复后的尺寸
-        next.resolution = NiuResolution(width: snap.width, height: snap.height)
+        let restoredResolution = NiuResolution(width: snap.width, height: snap.height)
+        let keepsHyperScope = current.preset == .nxtHyper260 && restoredResolution == .w260
+        next.preset = keepsHyperScope ? .nxtHyper260 : .custom // 避免固定预设尺寸覆盖恢复后的尺寸
+        next.resolution = restoredResolution
+        next.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: next.preset, model: next.model, resolution: next.resolution)
         next.frameRate = frameRate
         next.quality = quality
         next.bitrateLimit = bitrate
@@ -2088,9 +2096,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 发送尺寸由仪表设置决定；CarPlay 源画布每边至少 320 像素，小屏按整数倍放大，
             // NiuOutput 再缩到仪表尺寸编码。源 60 FPS 时每帧运动量减半，P 帧更小。
             let settings = NiuVideoSettings.load()
-            let canvas = settings.resolution.sourceCanvas
+            let geometry = settings.aspectGeometry
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: canvas.width, height: canvas.height,
+            return DisplayPlan(width: geometry.sourceWidth, height: geometry.sourceHeight,
                                fps: settings.resolvedSourceFPS, codec: .h264, iconWidthMM: icon)
         }
         if let profile = outputMode.motorcycleProfile {
@@ -7714,6 +7722,9 @@ extension ReceiverViewController {
             // 车型默认保留原始 SPS；用户之后仍可在 SPS 设置里手动选择等级。
             settings.spsLevel = .auto
         }
+        // 车型/尺寸切换后读取目标车型自己的画面比例补偿，避免旧车型设置泄漏或覆盖目标设置。
+        settings.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: settings.preset, model: settings.model, resolution: settings.resolution)
         settings.save()
         if modelSelection {
             applyNiuModelLinkSelection(settings.model, preferredMode: preferredMode)
@@ -7862,6 +7873,60 @@ extension ReceiverViewController {
         change(&settings)
         settings.save()
         refreshNiuIdleStatus()
+    }
+
+    /// 小牛 Wi-Fi 画面比例补偿：按车型独立保存，修改后下次启动 CarPlay 生效。
+    private func niuAspectSection() -> SettingsSection {
+        let settings = NiuVideoSettings.load()
+        let compensation = settings.aspectCompensation
+        let geometry = settings.aspectGeometry
+        return SettingsSection(CWL("画面比例补偿"), footer: geometry.effectiveSummary + "\n" + CWL("仅用于小牛 Wi-Fi。水平与垂直可调 50%–150%（5% 步进）。关闭或两轴相等时画面不变，按车型保存，下次启动 CarPlay 生效。"), [
+            niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),
+                         value: compensation.isEnabled) { [unowned self] value in
+                self.saveNiuAspect { $0.isEnabled = value }
+            },
+            SettingsRow.page(CWL("水平比例"), icon: ("arrow.left.and.right", .systemBlue),
+                             detail: { "\(NiuVideoSettings.load().aspectCompensation.horizontalPercent)%" }) { [unowned self] in
+                self.niuAspectPercentPage(horizontal: true)
+            },
+            SettingsRow.page(CWL("垂直比例"), icon: ("arrow.up.and.down", .systemBlue),
+                             detail: { "\(NiuVideoSettings.load().aspectCompensation.verticalPercent)%" }) { [unowned self] in
+                self.niuAspectPercentPage(horizontal: false)
+            }
+        ])
+    }
+
+    private func saveNiuAspect(_ change: (inout NiuAspectCompensation) -> Void) {
+        guard !running else { return }
+        var settings = NiuVideoSettings.load()
+        change(&settings.aspectCompensation)
+        settings.save()
+        refreshNiuIdleStatus()
+    }
+
+    fileprivate func niuAspectPercentPage(horizontal: Bool) -> SettingsPageController {
+        let title = horizontal ? CWL("水平比例") : CWL("垂直比例")
+        return page(title) { [unowned self] in
+            let rows = NiuAspectCompensation.percentages.map { value in
+                var row = SettingsRow.action("\(value)%") { [unowned self] in
+                    guard !self.running else { return }
+                    self.saveNiuAspect { compensation in
+                        if horizontal {
+                            compensation.horizontalPercent = value
+                        } else {
+                            compensation.verticalPercent = value
+                        }
+                    }
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = {
+                    let compensation = NiuVideoSettings.load().aspectCompensation
+                    return (horizontal ? compensation.horizontalPercent : compensation.verticalPercent) == value
+                }
+                return row
+            }
+            return [SettingsSection(footer: CWL("可选 50%–150%，5% 步进。关闭或两轴相等时画面不变，下次启动 CarPlay 生效。"), rows)]
+        }
     }
 
     fileprivate func niuHeartbeatIntervalPage() -> SettingsPageController {
@@ -9225,6 +9290,7 @@ extension ReceiverViewController {
                     .note(niuStatus, icon: ("info.circle.fill", .systemGray))
                 ]),
                 niuTransportSection(),
+                niuAspectSection(),
                 viewAreaSection()
             ]
         case .tailingSeven:

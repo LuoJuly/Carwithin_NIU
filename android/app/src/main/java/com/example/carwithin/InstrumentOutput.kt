@@ -217,7 +217,11 @@ internal class VideoPreview {
         }
     }
 
-    fun source(profile: StreamProfile, displayArea: OutputDisplayArea): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    fun source(
+        profile: StreamProfile,
+        displayArea: OutputDisplayArea,
+        aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
+    ): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
         private var drawn = -1L
         private var fresh = false
         private var updates = 0L
@@ -230,7 +234,13 @@ internal class VideoPreview {
                 val displayArea = displayArea.bounded(canvas.width, canvas.height)
                 val usableWidth = canvas.width - displayArea.left - displayArea.right
                 val usableHeight = canvas.height - displayArea.top - displayArea.bottom
-                val bounds = profile.rect(picture.width, picture.height, usableWidth, usableHeight)
+                val bounds = if (aspectCompensation.hasEffect()) {
+                    niuAspectFitRect(
+                        picture.width, picture.height, usableWidth, usableHeight, aspectCompensation,
+                    )
+                } else {
+                    profile.rect(picture.width, picture.height, usableWidth, usableHeight)
+                }
                 area.set(displayArea.left + bounds[0], displayArea.top + bounds[1],
                     displayArea.left + bounds[2], displayArea.top + bounds[3])
                 canvas.drawColor(Color.BLACK)
@@ -262,6 +272,41 @@ internal class VideoPreview {
     }
 }
 
+/** Compensated fallback for the built-in test pattern when no decoded preview exists. */
+private fun niuAspectTestPatternSource(
+    profile: StreamProfile,
+    displayArea: OutputDisplayArea,
+    compensation: NiuAspectCompensation,
+): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    override fun draw(canvas: Canvas, paint: Paint, frame: Int): Boolean {
+        val area = displayArea.bounded(canvas.width, canvas.height)
+        val usableWidth = canvas.width - area.left - area.right
+        val usableHeight = canvas.height - area.top - area.bottom
+        val bounds = niuAspectFitRect(
+            TestPattern.WIDTH, TestPattern.HEIGHT, usableWidth, usableHeight, compensation,
+        )
+        canvas.drawColor(Color.BLACK)
+        canvas.save()
+        try {
+            canvas.clipRect(area.left, area.top, canvas.width - area.right, canvas.height - area.bottom)
+            val left = area.left + bounds[0]
+            val top = area.top + bounds[1]
+            val right = area.left + bounds[2]
+            val bottom = area.top + bounds[3]
+            canvas.clipRect(left, top, right, bottom)
+            canvas.translate(left, top)
+            canvas.scale(
+                (right - left) / TestPattern.WIDTH,
+                (bottom - top) / TestPattern.HEIGHT,
+            )
+            TestPattern.draw(canvas, paint, frame, profile.fps())
+        } finally {
+            canvas.restore()
+        }
+        return true
+    }
+}
+
 internal class InstrumentOutput(
     context: Context,
     route: P2pController.Route,
@@ -277,8 +322,17 @@ internal class InstrumentOutput(
     onLinkReady: () -> Unit = {},
     niuOptions: NiuStreamOptions? = null,
     niuWheelZoom: NiuWheelZoomState? = null,
+    niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
 ) {
-    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
+    private val session = MirrorSession(
+        context, route, null, false, profile,
+        when {
+            preview != null -> preview.source(profile, displayArea, niuAspectCompensation)
+            niuAspectCompensation.hasEffect() ->
+                niuAspectTestPatternSource(profile, displayArea, niuAspectCompensation)
+            else -> null
+        },
+        object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
                 !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&

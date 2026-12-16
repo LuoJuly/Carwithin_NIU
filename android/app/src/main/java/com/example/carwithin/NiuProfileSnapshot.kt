@@ -28,6 +28,7 @@ internal data class NiuWifiProfileSnapshot(
     val heartbeatTimeoutSeconds: Int,
     val replyLogging: Boolean,
     val sourceFrameRate: NiuSourceFrameRate,
+    val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -61,6 +62,7 @@ internal object NiuProfileSnapshotCodec {
         heartbeatTimeoutSeconds = settings.heartbeatTimeoutSeconds,
         replyLogging = settings.replyLogging,
         sourceFrameRate = settings.sourceFrameRate,
+        aspectCompensation = settings.aspectCompensation,
     )
 
     fun encodeWifi(snapshot: NiuWifiProfileSnapshot, model: InstrumentModel, mode: NiuConnectionMode): String? {
@@ -90,6 +92,9 @@ internal object NiuProfileSnapshotCodec {
             put("beatTimeout", snapshot.heartbeatTimeoutSeconds)
             put("replyLog", snapshot.replyLogging)
             put("source", snapshot.sourceFrameRate.name)
+            put("aspect", snapshot.aspectCompensation.enabled)
+            put("aspectH", snapshot.aspectCompensation.horizontalPercent)
+            put("aspectV", snapshot.aspectCompensation.verticalPercent)
         }.toString()
     }
 
@@ -102,9 +107,21 @@ internal object NiuProfileSnapshotCodec {
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         if (int(json, "v") != VERSION || string(json, "kind") != "wifi") return null
         if (string(json, "model") != model.name || string(json, "mode") != mode.name) return null
+        val width = int(json, "w") ?: return null
+        val height = int(json, "h") ?: return null
+        val aspectDefaults = NiuAspectCompensation.defaultFor(model, width, height)
+        val aspectEnabled = if (json.has("aspect")) {
+            bool(json, "aspect") ?: return null
+        } else aspectDefaults.enabled
+        val aspectHorizontal = if (json.has("aspectH")) {
+            int(json, "aspectH") ?: return null
+        } else aspectDefaults.horizontalPercent
+        val aspectVertical = if (json.has("aspectV")) {
+            int(json, "aspectV") ?: return null
+        } else aspectDefaults.verticalPercent
         val snapshot = NiuWifiProfileSnapshot(
-            width = int(json, "w") ?: return null,
-            height = int(json, "h") ?: return null,
+            width = width,
+            height = height,
             fps = int(json, "fps") ?: return null,
             autoBitrate = bool(json, "auto") ?: return null,
             fixedMbps = int(json, "mbps") ?: return null,
@@ -123,6 +140,11 @@ internal object NiuProfileSnapshotCodec {
             heartbeatTimeoutSeconds = int(json, "beatTimeout") ?: return null,
             replyLogging = bool(json, "replyLog") ?: return null,
             sourceFrameRate = enumValue<NiuSourceFrameRate>(string(json, "source")) ?: return null,
+            aspectCompensation = NiuAspectCompensation(
+                enabled = aspectEnabled,
+                horizontalPercent = aspectHorizontal,
+                verticalPercent = aspectVertical,
+            ),
         )
         return snapshot.takeIf(::validWifi)
     }
@@ -136,7 +158,9 @@ internal object NiuProfileSnapshotCodec {
             s.autoRefreshMs in niuAutoRefreshOptions &&
             s.spsLevel in niuSpsLevels &&
             s.heartbeatIntervalSeconds in niuHeartbeatIntervals &&
-            s.heartbeatTimeoutSeconds in niuHeartbeatTimeouts
+            s.heartbeatTimeoutSeconds in niuHeartbeatTimeouts &&
+            s.aspectCompensation.horizontalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT &&
+            s.aspectCompensation.verticalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
     }
 
     /** 恢复视频发送参数，保留当前网络、连接方式、车型身份与滚轮设置。 */
@@ -164,6 +188,7 @@ internal object NiuProfileSnapshotCodec {
             heartbeatTimeoutSeconds = snapshot.heartbeatTimeoutSeconds,
             replyLogging = snapshot.replyLogging,
             sourceFrameRate = snapshot.sourceFrameRate,
+            aspectCompensation = snapshot.aspectCompensation,
         )
     }
 

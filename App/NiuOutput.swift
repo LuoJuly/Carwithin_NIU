@@ -301,6 +301,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 保存的连接方式；每次重连都按它重新选择本机地址，不会回退到其他方式。
         let linkMode: NiuWifiLinkMode
         let settings: NiuVideoSettings
+        let geometry: NiuAspectGeometry
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
@@ -380,7 +381,10 @@ final class NiuOutput: @unchecked Sendable {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.linkMode = linkMode
-            self.settings = settings.adapted(for: linkMode)
+            let adaptedSettings = settings.adapted(for: linkMode)
+            self.settings = adaptedSettings
+            self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
+                                              compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -905,9 +909,8 @@ final class NiuOutput: @unchecked Sendable {
                 if now - lastReport >= 5 {
                     lastReport = now
                     let resolution = settings.resolution
-                    let source = resolution.sourceCanvas
-                    let sourceHint = source.width == resolution.width && source.height == resolution.height
-                        ? "" : " · 源 \(source.width)×\(source.height)"
+                    let sourceHint = geometry.sourceHint
+                    let compensationLog = geometry.usesCompensation ? geometry.sourceHint : ""
                     let elapsed = now - lastReportAt
                     let deltaFrames = framesSent - lastReportFrames
                     let actualFPS = elapsed > 0 ? Double(deltaFrames) / elapsed : 0
@@ -923,9 +926,9 @@ final class NiuOutput: @unchecked Sendable {
                     let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
                     let sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
                     if automatic {
-                        onLog("\(sentSummary)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
+                        onLog("\(sentSummary)\(compensationLog)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
                     } else {
-                        onLog(sentSummary)
+                        onLog("\(sentSummary)\(compensationLog)")
                     }
                 }
             }
@@ -1170,8 +1173,10 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
-            let width = settings.resolution.width, height = settings.resolution.height
-            if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+            let width = geometry.outputWidth, height = geometry.outputHeight
+            let sourceWidth = CVPixelBufferGetWidth(image)
+            let sourceHeight = CVPixelBufferGetHeight(image)
+            if geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight) { return image }
             var buffer: CVPixelBuffer?
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                              [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -1179,11 +1184,22 @@ final class NiuOutput: @unchecked Sendable {
                 throw ConfigurationError(CWL("无法分配小牛仪表缩放画面（{1}）", [String(describing: status)]))
             }
             let source = CIImage(cvPixelBuffer: image)
-            let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
-            let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let positioned = scaled.transformed(by: CGAffineTransform(
-                translationX: (CGFloat(width) - scaled.extent.width) / 2,
-                y: (CGFloat(height) - scaled.extent.height) / 2))
+            let scaled: CIImage
+            let positioned: CIImage
+            if geometry.usesCompensation {
+                let rect = geometry.renderRect(actualWidth: sourceWidth, actualHeight: sourceHeight)
+                scaled = source.transformed(by: CGAffineTransform(scaleX: CGFloat(rect.scaleX),
+                                                                  y: CGFloat(rect.scaleY)))
+                positioned = scaled.transformed(by: CGAffineTransform(
+                    translationX: CGFloat(rect.x) - scaled.extent.minX,
+                    y: CGFloat(rect.y) - scaled.extent.minY))
+            } else {
+                let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
+                scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                positioned = scaled.transformed(by: CGAffineTransform(
+                    translationX: (CGFloat(width) - scaled.extent.width) / 2,
+                    y: (CGFloat(height) - scaled.extent.height) / 2))
+            }
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
                               to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
@@ -1510,6 +1526,8 @@ struct NiuVideoSettings: Equatable {
     var format: NiuFragmentFormat = .countdown
     /// 标准分片尾部 2 字节；时间戳＋字节偏移格式没有校验字段。
     var checksum: NiuFragmentChecksum = .crc16
+    /// 画面比例补偿按车型独立保存；全新安装默认对齐 NXT Hyper 800×260。
+    var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
 
@@ -1580,7 +1598,8 @@ struct NiuVideoSettings: Equatable {
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
-        guard knownKeys.contains(where: { defaults.object(forKey: $0) != nil }) else {
+        guard knownKeys.contains(where: { defaults.object(forKey: $0) != nil })
+                || NiuAspectCompensationStore.hasAnyStoredValue(defaults: defaults) else {
             let settings = NiuVideoSettings()
             settings.save(defaults: defaults)
             return settings
@@ -1601,6 +1620,9 @@ struct NiuVideoSettings: Equatable {
         // 显式车型身份与分辨率分开；旧 800×480 + P2P 存档在缺失身份时迁移为 NX。
         settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
                                                linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
+        settings.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: settings.preset, model: settings.model,
+            resolution: settings.resolution, defaults: defaults)
         // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型用 U3 参考，自定义沿用 60 FPS / 6 Mbps。
         // 已保存的显式选择随后覆盖。
         if let modelDefaults = settings.preset.modelTransportDefaults {
@@ -1723,6 +1745,8 @@ struct NiuVideoSettings: Equatable {
         defaults.set(spsLevel.rawValue, forKey: packetKey(Self.spsLevelKey))
         NiuFragmentFormatStore.save(format, defaults: defaults)
         defaults.set(checksum.rawValue, forKey: packetKey(Self.checksumKey))
+        NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,
+                                        resolution: resolution, defaults: defaults)
         transport.save(defaults: defaults)
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
@@ -1744,6 +1768,11 @@ struct NiuVideoSettings: Equatable {
     /// 动态档的有效发送帧率：min(60, 解析后的源帧率)，至少 1；固定档保持原值。
     /// 码率、SPS 等级和编码器配置统一使用它，动态档不会出现 0 FPS 或除零。
     var effectiveFrameRate: Int { frameRate.effectiveFrameRate(resolvedSourceFPS: resolvedSourceFPS) }
+
+    /// 供 planDisplay、摘要、日志与 fittedImage 共用的源布局/缩放协议。
+    var aspectGeometry: NiuAspectGeometry {
+        NiuAspectGeometry(resolution: resolution, compensation: aspectCompensation)
+    }
 
     var bitrate: Int {
         if let explicit = bitrateLimit.bitsPerSecond { return explicit }

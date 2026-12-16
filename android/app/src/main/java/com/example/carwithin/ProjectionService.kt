@@ -89,30 +89,51 @@ internal fun resolveCarLifeCanvas(
     phoneWidth: Int,
     phoneHeight: Int,
     niuProfile: StreamProfile? = null,
-): Pair<Int, Int> = when (mode) {
-    CarLifeResolutionMode.PHONE_PROPORTIONAL ->
-        proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
-    CarLifeResolutionMode.INSTRUMENT_SMOOTH -> {
-        val profile = model.profile
-        if (profile != null) {
-            val maxLong = maxOf(1104, maxOf(profile.width(), profile.height())).coerceAtMost(1920)
-            val maxShort = maxOf(720, minOf(profile.width(), profile.height())).coerceAtMost(1080)
-            proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false, maxLong = maxLong, maxShort = maxShort)
-        } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true, maxLong = 1280, maxShort = 720)
+    aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.defaultFor(model),
+): Pair<Int, Int> {
+    val activeAspect = if (model.usesNiu && aspectCompensation.hasEffect()) {
+        aspectCompensation
+    } else {
+        NiuAspectCompensation.NONE
     }
-    CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL -> {
-        val profile = model.profile
-        if (profile != null) {
-            if (model.usesNiu) {
-                val effective = niuProfile ?: profile
-                niuCarLifeCanvas(effective.width(), effective.height())
-            } else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
-        } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+    return when (mode) {
+        CarLifeResolutionMode.PHONE_PROPORTIONAL ->
+            proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+        CarLifeResolutionMode.INSTRUMENT_SMOOTH -> {
+            val profile = if (activeAspect.hasEffect()) {
+                niuProfile ?: model.profile
+            } else {
+                model.profile
+            }
+            if (profile != null) {
+                val maxLong = maxOf(1104, maxOf(profile.width(), profile.height())).coerceAtMost(1920)
+                val maxShort = maxOf(720, minOf(profile.width(), profile.height())).coerceAtMost(1080)
+                val (layoutWidth, layoutHeight) =
+                    activeAspect.requestedSourceLayout(profile.width(), profile.height())
+                proportionalCanvasSize(
+                    layoutWidth, layoutHeight,
+                    forceLandscape = false, maxLong = maxLong, maxShort = maxShort,
+                )
+            } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true, maxLong = 1280, maxShort = 720)
+        }
+        CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL -> {
+            val profile = model.profile
+            if (profile != null) {
+                if (model.usesNiu) {
+                    val effective = niuProfile ?: profile
+                    if (activeAspect.hasEffect()) {
+                        val (layoutWidth, layoutHeight) =
+                            activeAspect.requestedSourceLayout(effective.width(), effective.height())
+                        niuCompensatedCarLifeCanvas(layoutWidth, layoutHeight)
+                    } else niuCarLifeCanvas(effective.width(), effective.height())
+                } else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
+            } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+        }
+        CarLifeResolutionMode.HD_1080 -> 1920 to 1080
+        CarLifeResolutionMode.HD_900 -> 1600 to 900
+        CarLifeResolutionMode.HD_720 -> 1280 to 720
+        CarLifeResolutionMode.SD_480 -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
     }
-    CarLifeResolutionMode.HD_1080 -> 1920 to 1080
-    CarLifeResolutionMode.HD_900 -> 1600 to 900
-    CarLifeResolutionMode.HD_720 -> 1280 to 720
-    CarLifeResolutionMode.SD_480 -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
 }
 
 /**
@@ -124,6 +145,27 @@ internal fun niuCarLifeCanvas(width: Int, height: Int): Pair<Int, Int> {
     val factor = if (shortSide < 320) 320.0 / shortSide else 1.0
     fun align8(value: Double) = ((value / 8.0) + 0.5).toInt() * 8
     return align8(width * factor) to align8(height * factor)
+}
+
+/** Aspect-compensated source canvas: same minimum short side, plus upper bounds. */
+internal fun niuCompensatedCarLifeCanvas(width: Int, height: Int): Pair<Int, Int> {
+    val rawWidth = width.coerceAtLeast(1).toDouble()
+    val rawHeight = height.coerceAtLeast(1).toDouble()
+    val shortSide = minOf(rawWidth, rawHeight)
+    val factor = if (shortSide < 320) 320.0 / shortSide else 1.0
+    var scaledWidth = rawWidth * factor
+    var scaledHeight = rawHeight * factor
+    val landscape = scaledWidth >= scaledHeight
+    val maxWidth = if (landscape) 1920.0 else 1080.0
+    val maxHeight = if (landscape) 1080.0 else 1920.0
+    val fit = minOf(1.0, maxWidth / scaledWidth, maxHeight / scaledHeight)
+    scaledWidth *= fit
+    scaledHeight *= fit
+    fun align8(value: Double, limit: Int): Int {
+        val rounded = ((value / 8.0) + 0.5).toInt() * 8
+        return rounded.coerceIn(320, limit and -8)
+    }
+    return align8(scaledWidth, maxWidth.toInt()) to align8(scaledHeight, maxHeight.toInt())
 }
 
 internal fun browserCanvasSize(width: Int, height: Int): Pair<Int, Int>? {
@@ -527,8 +569,11 @@ class ProjectionService : Service() {
         val savedResMode = CarLifeResolutionMode.entries.find { it.name == savedResKey }
             ?: defaultCarLifeResolutionMode(initialModel)
         val (phoneW, phoneH) = phoneScreenSize()
+        val initialNiu = if (initialModel.usesNiu) niuSettings(initialModel) else null
         val (canvasW, canvasH) = resolveCarLifeCanvas(
-            savedResMode, initialModel, phoneW, phoneH, niuEffectiveProfile(initialModel),
+            savedResMode, initialModel, phoneW, phoneH,
+            initialNiu?.toStreamProfile(initialModel),
+            initialNiu?.aspectCompensation ?: NiuAspectCompensation.NONE,
         )
         mutableState.update {
             it.copy(fps = settings.getInt("fps", DEFAULT_CARLIFE_FPS).takeIf { fps -> fps in carLifeFrameRates } ?: DEFAULT_CARLIFE_FPS,
@@ -1839,7 +1884,12 @@ class ProjectionService : Service() {
 
     internal fun resolvedCanvasFor(mode: CarLifeResolutionMode, model: InstrumentModel = state.value.model): Pair<Int, Int> {
         val (phoneW, phoneH) = phoneScreenSize()
-        return resolveCarLifeCanvas(mode, model, phoneW, phoneH, niuEffectiveProfile(model))
+        val niu = if (model.usesNiu) niuSettings(model) else null
+        return resolveCarLifeCanvas(
+            mode, model, phoneW, phoneH,
+            niu?.toStreamProfile(model),
+            niu?.aspectCompensation ?: NiuAspectCompensation.NONE,
+        )
     }
 
     internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings {
@@ -2378,6 +2428,7 @@ class ProjectionService : Service() {
             else -> preset
         }
         val niuOptions = niu?.toStreamOptions()
+        val niuAspect = niu?.aspectCompensation ?: NiuAspectCompensation.NONE
         val wheelZoom = niu?.let { NiuWheelZoomState(it.wheelZoomEnabled, it.wheelInvert) }
         val wheelIntegration = wheelZoom?.let { zoom ->
             NiuWheelIntegration(zoom) {
@@ -2476,6 +2527,7 @@ class ProjectionService : Service() {
             },
             niuOptions = niuOptions,
             niuWheelZoom = wheelZoom,
+            niuAspectCompensation = niuAspect,
         )
         recovery.beginTransport()
         output = session
