@@ -181,4 +181,147 @@ final class ANTBMSCardConfigurationTests: XCTestCase {
         XCTAssertTrue(ANTBMSCardConfiguration.Scene.charging.fields.contains(.remaining))
     }
 
+    func testInstrumentStripIsAppendedWithoutChangingLegacyStyleValues() {
+        let styles = ANTBMSCardConfiguration.Style.allCases
+        XCTAssertEqual(styles.map(\.rawValue), [0, 1, 2, 3])
+        XCTAssertEqual(styles.map(\.title), ["经典两行", "大字卡片", "竖版卡片", "仪表简条"])
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 0).style, .classic)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 1).style, .prominent)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 2).style, .vertical)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 3).style, .instrumentStrip)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 4).style, .classic)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: 99).style, .classic)
+        XCTAssertEqual(ANTBMSCardConfiguration(styleRawValue: -1).style, .classic)
+    }
+
+    func testInstrumentStripShowsFirstThreeFieldsInOrderWithoutDeviceName() {
+        var card = ANTBMSCardConfiguration(savedFields: ["power", "voltage", "charge", "temperature", "current"])
+        card.style = .instrumentStrip
+        XCTAssertEqual(card.fields, [.power, .voltage, .charge, .temperature, .current])
+        XCTAssertEqual(card.lines(for: reading()), ["-1018W  82.78V  78%"])
+        XCTAssertFalse(card.lines(for: reading()).joined().contains(reading().family.shortName))
+        card.apply(.riding)
+        card.style = .instrumentStrip
+        XCTAssertEqual(card.lines(for: reading()), ["78%  82.78V  -1018W"])
+    }
+
+    func testInstrumentStripKeepsAlarmAndUnknownValues() {
+        var card = ANTBMSCardConfiguration(savedFields: ["temperature", "cellDelta"])
+        card.style = .instrumentStrip
+        let missing = reading(cells: [nil, nil], temperatures: [], protection: 1)
+        XCTAssertEqual(card.lines(for: missing), ["--°C  压差 --mV · 告警"])
+        XCTAssertEqual(card.lines(for: missing).count, 1)
+        let healthy = reading(cells: [nil, nil], temperatures: [])
+        XCTAssertEqual(card.lines(for: healthy), ["--°C  压差 --mV"])
+        var unavailable = reading()
+        unavailable.available.remove("charge")
+        unavailable.available.remove("voltage")
+        unavailable.available.remove("power")
+        card = ANTBMSCardConfiguration(savedFields: ["charge", "voltage", "power"])
+        card.style = .instrumentStrip
+        XCTAssertEqual(card.lines(for: unavailable), ["--%  --V  --W"])
+    }
+
+    func testInstrumentStripLayoutShrinksThenDropsItemsWhenOverwide() {
+        var card = ANTBMSCardConfiguration(savedFields: ["charge", "voltage", "power"])
+        card.style = .instrumentStrip
+        let value = reading()
+        let measure: (String, CGFloat) -> CGFloat = { text, size in CGFloat(text.count) * size }
+        let full = card.instrumentStripLayout(for: value, availableWidth: 1000, fontSize: 20,
+                                             minimumFontSize: 10, measure: measure)
+        XCTAssertEqual(full.text, "78%  82.78V  -1018W")
+        XCTAssertEqual(full.itemCount, 3)
+        XCTAssertEqual(full.fontSize, 20)
+        let shrunk = card.instrumentStripLayout(for: value, availableWidth: 300, fontSize: 20,
+                                               minimumFontSize: 10, measure: measure)
+        XCTAssertEqual(shrunk.itemCount, 3)
+        XCTAssertLessThan(shrunk.fontSize, 20)
+        XCTAssertGreaterThanOrEqual(shrunk.fontSize, 10)
+        XCTAssertLessThanOrEqual(measure(shrunk.text, shrunk.fontSize), 300)
+        let reduced = card.instrumentStripLayout(for: value, availableWidth: 100, fontSize: 20,
+                                                minimumFontSize: 10, measure: measure)
+        XCTAssertEqual(reduced.itemCount, 1)
+        XCTAssertEqual(reduced.text, "78%")
+        XCTAssertEqual(reduced.fontSize, 20)
+    }
+
+    func testInstrumentStripLayoutRetainsAlarmAndHandlesInvalidRanges() {
+        var card = ANTBMSCardConfiguration(savedFields: ["charge", "voltage", "power"])
+        card.style = .instrumentStrip
+        let alarm = reading(protection: 1)
+        let measure: (String, CGFloat) -> CGFloat = { text, size in CGFloat(text.count) * size }
+        let narrowAlarm = card.instrumentStripLayout(for: alarm, availableWidth: 80, fontSize: 20,
+                                                   minimumFontSize: 10, measure: measure)
+        XCTAssertEqual(narrowAlarm.itemCount, 1)
+        XCTAssertTrue(narrowAlarm.text.contains("告警"))
+        XCTAssertLessThanOrEqual(measure(narrowAlarm.text, narrowAlarm.fontSize), 80)
+        let zeroWidth = card.instrumentStripLayout(for: alarm, availableWidth: 0, fontSize: 20,
+                                                   minimumFontSize: 10, measure: measure)
+        XCTAssertEqual(zeroWidth.itemCount, 1)
+        XCTAssertTrue(zeroWidth.text.contains("告警"))
+        XCTAssertGreaterThanOrEqual(zeroWidth.fontSize, 1)
+        XCTAssertTrue(zeroWidth.fontSize.isFinite)
+        let invalid = card.instrumentStripLayout(for: alarm, availableWidth: .nan, fontSize: -3,
+                                                 minimumFontSize: .nan, measure: measure)
+        XCTAssertEqual(invalid.itemCount, 1)
+        XCTAssertTrue(invalid.text.contains("告警"))
+        XCTAssertTrue(invalid.fontSize.isFinite)
+        XCTAssertGreaterThanOrEqual(invalid.fontSize, 1)
+        let emptyFields = ANTBMSCardConfiguration(savedFields: ["charge", "voltage", "temperature", "current",
+                                                                 "power", "cellDelta"])
+        var emptyStrip = emptyFields
+        emptyStrip.style = .instrumentStrip
+        XCTAssertEqual(emptyStrip.instrumentStripTokens(for: reading()).count, 3)
+        XCTAssertEqual(ANTBMSCardConfiguration.instrumentStripFieldLimit, 3)
+    }
+
+    func testSwitchingToInstrumentStripAndBackPreservesFieldsAndPreferences() {
+        let original = ANTBMSCardConfiguration(savedFields: ["cellDelta", "voltage"], sizeRawValue: 2,
+            positionRawValue: 3, backgroundRawValue: 0, modeRawValue: 1, styleRawValue: 1,
+            lossDisplayRawValue: 1, anchorX: 0.2, anchorY: 0.6)
+        var card = original
+        card.style = .instrumentStrip
+        XCTAssertEqual(card.fields, original.fields)
+        XCTAssertEqual(card.size, original.size)
+        XCTAssertEqual(card.position, original.position)
+        XCTAssertEqual(card.background, original.background)
+        XCTAssertEqual(card.mode, original.mode)
+        XCTAssertEqual(card.lossDisplay, original.lossDisplay)
+        XCTAssertEqual(card.customAnchor, original.customAnchor)
+        let saved = ANTBMSCardConfiguration(savedFields: card.fields.map(\.rawValue),
+            sizeRawValue: card.size.rawValue, positionRawValue: card.position.rawValue,
+            backgroundRawValue: card.background.rawValue, modeRawValue: card.mode.rawValue,
+            styleRawValue: card.style.rawValue, lossDisplayRawValue: card.lossDisplay.rawValue,
+            anchorX: card.customAnchor?.x, anchorY: card.customAnchor?.y)
+        XCTAssertEqual(saved, card)
+        card.style = .classic
+        XCTAssertEqual(card.fields, original.fields)
+        XCTAssertEqual(card.background, original.background)
+        XCTAssertEqual(card.size, original.size)
+        XCTAssertEqual(card.position, original.position)
+        XCTAssertEqual(card.lossDisplay, original.lossDisplay)
+        XCTAssertEqual(card.customAnchor, original.customAnchor)
+        let restored = ANTBMSCardConfiguration(savedFields: card.fields.map(\.rawValue),
+            sizeRawValue: card.size.rawValue, positionRawValue: card.position.rawValue,
+            backgroundRawValue: card.background.rawValue, modeRawValue: card.mode.rawValue,
+            styleRawValue: card.style.rawValue, lossDisplayRawValue: card.lossDisplay.rawValue,
+            anchorX: card.customAnchor?.x, anchorY: card.customAnchor?.y)
+        XCTAssertEqual(restored.style, .classic)
+        XCTAssertEqual(restored.fields, original.fields)
+    }
+
+    func testEveryStyleRendersAndNonStripStylesKeepFamilyAndLines() {
+        let value = reading()
+        let expectedClassic = ["蚂蚁  78%  82.78V  14°C", "-12.3A  -1018W  压差 6mV"]
+        for style in ANTBMSCardConfiguration.Style.allCases {
+            var card = ANTBMSCardConfiguration()
+            card.style = style
+            XCTAssertFalse(card.lines(for: value).isEmpty)
+            if style != .instrumentStrip {
+                XCTAssertEqual(card.lines(for: value), expectedClassic)
+                XCTAssertEqual(card.lines(for: value).joined(), expectedClassic.joined())
+            }
+        }
+    }
+
 }

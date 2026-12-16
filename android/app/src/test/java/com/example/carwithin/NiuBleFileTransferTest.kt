@@ -392,9 +392,74 @@ class NiuBleFileTransferTest {
         assertEquals(501, budget(512, 20, limit = 506))
         // The adaptive task budget stays the more conservative limit when it is smaller.
         assertEquals(231, budget(247, 20, profile = NiuBleImageProfile.ADAPTIVE_NAVIGATION))
-        // Version 21 keeps its previous behavior.
-        assertEquals(499, budget(517, 21))
+        // Version 21 caps JPEG payload at 494 bytes (509-byte frame with 15-byte envelope).
+        assertEquals(NiuBleV21MaxPayload, budget(517, 21))
+        assertEquals(494, budget(512, 21))
+        assertEquals(494, budget(517, 21, limit = 506))
+        assertEquals(400, budget(517, 21, limit = 400))
         assertEquals(82, budget(100, 21))
+        // Legacy 10/20 stays unchanged at high MTU.
+        assertEquals(501, budget(517, 20))
+    }
+
+    @Test fun version21ActualTransferRespects494BytePayloadAndLogsStageDiagnostics() {
+        val file = ByteArray(600) { (it * 5).toByte() }
+        val loopback = NiuBleLocalLoopbackSession(
+            mtu = 517,
+            protocolVersion = 21,
+            dropOneChunk = true,
+        )
+        val diagnostics = NiuBleDiagnosticLog(capacity = 64)
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 517, protocolVersion = 21),
+            loopback,
+            diagnostics = diagnostics,
+        ) {
+            loopback.assembledBytes()?.contentEquals(file) == true
+        }
+        assertTrue(result.reason ?: "success", result.success)
+        assertEquals(2, result.chunks)
+        assertEquals(1, result.retransmits)
+        assertTrue(loopback.writePayloadSizes.all { it <= 494 })
+        assertTrue(loopback.writePayloadSizes.all { it + NiuBleV21FrameOverhead <= 509 })
+        assertEquals(494, loopback.writePayloadSizes.maxOrNull())
+        val lines = diagnostics.snapshot().vehicle
+        assertTrue(lines.any { it.contains("发送完成") && it.contains("阶段耗时") && it.contains("补发 1 次") })
+        assertTrue(lines.any { it.contains("已提交补发") })
+        assertTrue(lines.any { it.contains("v2.1 图片说明") })
+    }
+
+    @Test fun version21ActualTransferShrinksForSmallerObservedWriteLimit() {
+        val file = ByteArray(600) { (it * 5).toByte() }
+        val loopback = NiuBleLocalLoopbackSession(mtu = 247, protocolVersion = 21)
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings(mtu = 247, protocolVersion = 21),
+            loopback,
+        ) {
+            loopback.assembledBytes()?.contentEquals(file) == true
+        }
+        assertTrue(result.reason ?: "success", result.success)
+        assertEquals(229, loopback.writePayloadSizes.maxOrNull())
+        assertTrue(loopback.writePayloadSizes.all { it + NiuBleV21FrameOverhead <= 244 })
+        assertEquals(3, result.chunks)
+    }
+
+    @Test fun failedTransferDiagnosticsIncludeFailureStageAndElapsed() {
+        val diagnostics = NiuBleDiagnosticLog(capacity = 32)
+        val session = FakeSession { through -> NiuBleFileAck(999, through, emptyList()) }
+        val result = NiuBleFileTransfer.transfer(
+            ByteArray(200),
+            settings(mtu = 100, protocolVersion = 21),
+            session,
+            diagnostics = diagnostics,
+        )
+        assertFalse(result.success)
+        val lines = diagnostics.snapshot().vehicle
+        assertTrue(lines.any {
+            it.contains("发送停止") && it.contains("位置：业务确认") && it.contains("已耗时")
+        })
     }
 
     @Test fun authorizedWriteModeFallsBackUnlessLegacyAndSupported() {

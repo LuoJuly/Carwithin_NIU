@@ -57,6 +57,62 @@ class NiuVehicleEnvelopeTest {
         }
     }
 
+    @Test fun dashboardBleNamedFlagIsStoredCompatibleAndConflictsStayUnknown() {
+        val response = org.json.JSONObject("""{"features":[
+            {"featureName":"dashboard_ble","isSupport":true},
+            {"featureName":"wifi_navigation","isSupport":1}
+        ]}""")
+        val flags = NiuKqiCloud.projectionFeatures(response)
+        assertEquals(mapOf("dashboard_ble" to true, "wifi_navigation" to true), flags)
+        assertEquals("仪表蓝牙：车辆声明支持", niuVehicleDashboardBleLabel(flags))
+        assertEquals("仪表蓝牙：车辆声明不支持",
+            niuVehicleDashboardBleLabel(mapOf("dashboard_ble" to false)))
+
+        val conflict = NiuKqiCloud.projectionFeatures(org.json.JSONObject("""{"features":[
+            {"featureName":"dashboard_ble","isSupport":true},
+            {"featureName":"dashboard_ble","isSupport":false}
+        ]}"""))
+        assertFalse(conflict.containsKey("dashboard_ble"))
+        assertEquals("仪表蓝牙：未声明（未知）", niuVehicleDashboardBleLabel(conflict))
+        // Numeric type or unrelated names never invent dashboard_ble.
+        val numeric = NiuKqiCloud.projectionFeatures(org.json.JSONObject("""{"features":[
+            {"featureType":99,"isSupport":true},{"featureName":"dashboard","isSupport":true}
+        ]}"""))
+        assertTrue(numeric.isEmpty())
+        assertEquals("仪表蓝牙：未声明（未知）", niuVehicleDashboardBleLabel(numeric))
+
+        val k = key()
+        val stored = value.copy(projectionFeatures = flags)
+        assertEquals(stored, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(stored, k), k))
+        // Old stored records without any new field still open and report unknown.
+        assertEquals(value, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(value, k), k))
+        assertEquals("仪表蓝牙：未声明（未知）", niuVehicleDashboardBleLabel(value.projectionFeatures))
+    }
+
+    @Test fun featureDicUnknownIdsAcceptOnlyExplicitDashboardBleAndKeepConflictsUnknown() {
+        val dict = NiuKqiCloud.projectionFeatures(org.json.JSONObject("""{"featureDic":{
+            "17":{"isSupport":true},
+            "999":{"featureName":"dashboard_ble","isSupport":true},
+            "998":{"feature_name":"wifi_navigation","isSupport":true},
+            "997":{"featureType":16,"isSupport":true}
+        }}"""))
+        assertEquals(mapOf("wifi_navigation" to true, "dashboard_ble" to true), dict)
+        assertEquals("仪表蓝牙：车辆声明支持", niuVehicleDashboardBleLabel(dict))
+
+        val falseDict = NiuKqiCloud.projectionFeatures(org.json.JSONObject("""{"featureDic":{
+            "999":{"featureName":"dashboard_ble","isSupport":0}
+        }}"""))
+        assertEquals(mapOf("dashboard_ble" to false), falseDict)
+        assertEquals("仪表蓝牙：车辆声明不支持", niuVehicleDashboardBleLabel(falseDict))
+
+        val conflict = NiuKqiCloud.projectionFeatures(org.json.JSONObject("""{
+            "features":[{"featureName":"dashboard_ble","isSupport":true}],
+            "featureDic":{"999":{"featureName":"dashboard_ble","isSupport":false}}
+        }"""))
+        assertFalse(conflict.containsKey("dashboard_ble"))
+        assertEquals("仪表蓝牙：未声明（未知）", niuVehicleDashboardBleLabel(conflict))
+    }
+
     @Test fun domesticVehiclesUseSerialAndModelFromItems() {
         val cars = NiuKqiCloud.parseBoundVehicles(org.json.JSONObject("""{"data":{"items":[
             {"sn_id":" TEST0001 ","scooter_name":"A","sku_name":"NX","product_type":"B"},

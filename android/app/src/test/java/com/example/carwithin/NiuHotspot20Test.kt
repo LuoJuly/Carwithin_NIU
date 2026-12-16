@@ -362,4 +362,38 @@ class NiuHotspot20Test {
         assertNull(link.readTcpStatus(1, 7, 1500))
         assertEquals(2, count)
     }
+
+    @Test fun writeRechecksSelectionAndCancellationAfterPrestatusButQueriesStayAvailable() {
+        var allow = true
+        var flipOnce = true
+        var writes = 0
+        var queries = 0
+        val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, 20) { op, _ ->
+            if (op.isQuery) {
+                queries++
+                val received = op.receive(replies(idle).reduce { a, b -> a + b })
+                // Selection changes or the page is cancelled after the non-sensitive pre-read.
+                if (flipOnce) { allow = false; flipOnce = false }
+                received
+            } else {
+                writes++
+                op.receive(packet(0xb3, 0))
+            }
+        }
+        assertSame(NiuNetworkReply.Rejected, link.startHotConfigGuarded(profile, 1, 7, 5000) { allow })
+        assertEquals(1, queries)
+        assertEquals(0, writes)
+        // Read-only status queries do not carry credentials and remain available.
+        assertNotNull(link.readTcpStatus(1, 7, 1500))
+        assertEquals(0, writes)
+
+        allow = true
+        assertSame(NiuNetworkReply.Accepted, link.startHotConfigGuarded(profile, 1, 7, 5000) { allow })
+        assertEquals(1, writes)
+
+        val adapter = NiuHotspotAdapter(link)
+        assertSame(NiuNetworkReply.Rejected, adapter.submitNetwork(
+            NiuNetworkRequest.JoinPhoneHotspot(profile) { false }, 7, 5000))
+        assertEquals(1, writes)
+    }
 }

@@ -52,9 +52,69 @@ internal data class BatteryCardConfig(
     val loss: Int = 2,
     val anchorX: Float? = null,
     val anchorY: Float? = null,
+    val instrumentStrip: Boolean = false,
 ) {
     fun fieldsFor(reading: BmsReading) =
         if (automatic) BatteryField.entries.take(6).filter { it.available(reading) }.ifEmpty { fields } else fields
+
+    val styleIndex get() = when {
+        instrumentStrip -> 2
+        prominent -> 1
+        else -> 0
+    }
+
+    fun withStyle(index: Int): BatteryCardConfig = when (index) {
+        2 -> copy(prominent = false, instrumentStrip = true)
+        1 -> copy(prominent = true, instrumentStrip = false)
+        else -> copy(prominent = false, instrumentStrip = false)
+    }
+}
+
+internal const val BATTERY_STRIP_FIELD_LIMIT = 3
+private const val BATTERY_STRIP_REFERENCE_WIDTH = 320f
+private const val BATTERY_STRIP_REFERENCE_HEIGHT = 38f
+private const val BATTERY_STRIP_PADDING = 12f
+private const val BATTERY_STRIP_BASE_TEXT_SIZE = 20f
+private const val BATTERY_STRIP_MIN_TEXT_SIZE = 12f
+
+internal fun batteryStripTokens(fields: List<BatteryField>, reading: BmsReading): List<String> =
+    fields.take(BATTERY_STRIP_FIELD_LIMIT).map { it.value(reading) }
+
+internal fun batteryStripText(tokens: List<String>, hasAlarm: Boolean): String {
+    val metrics = tokens.joinToString("  ")
+    return when {
+        !hasAlarm -> metrics
+        metrics.isEmpty() -> "告警"
+        else -> "$metrics · 告警"
+    }
+}
+
+internal data class BatteryStripLayout(val text: String, val fontSize: Float, val itemCount: Int)
+
+internal fun batteryStripLayout(tokens: List<String>, hasAlarm: Boolean, maxWidth: Float,
+    baseSize: Float = BATTERY_STRIP_BASE_TEXT_SIZE, minSize: Float = BATTERY_STRIP_MIN_TEXT_SIZE,
+    measure: (String, Float) -> Float): BatteryStripLayout {
+    val width = if (maxWidth.isFinite() && maxWidth > 0f) maxWidth else 1f
+    val base = if (baseSize.isFinite() && baseSize > 0f) baseSize else BATTERY_STRIP_BASE_TEXT_SIZE
+    val minimum = if (minSize.isFinite() && minSize > 0f) minOf(base, minSize) else minOf(base, BATTERY_STRIP_MIN_TEXT_SIZE)
+    val selected = tokens.take(BATTERY_STRIP_FIELD_LIMIT).ifEmpty { listOf("") }
+    for (count in selected.size downTo 1) {
+        val text = batteryStripText(selected.take(count), hasAlarm)
+        val baseWidth = measure(text, base)
+        if (!baseWidth.isFinite() || baseWidth <= width) {
+            return BatteryStripLayout(text, base, count)
+        }
+        val minimumWidth = measure(text, minimum)
+        if (!minimumWidth.isFinite() || minimumWidth <= width) {
+            val fitted = (base * width / baseWidth).coerceIn(minimum, base)
+            return BatteryStripLayout(text, fitted, count)
+        }
+        if (count == 1) {
+            val fitted = (base * width / baseWidth).coerceIn(1f, base)
+            return BatteryStripLayout(text, fitted, 1)
+        }
+    }
+    return BatteryStripLayout(batteryStripText(selected.take(1), hasAlarm), 1f, 1)
 }
 
 internal data class BatteryCardFrame(
@@ -83,6 +143,7 @@ internal class BatteryCard(context: Context, private val render: (BatteryCardFra
         loss = prefs.getInt("loss", 2).coerceIn(0, 2),
         anchorX = prefs.getFloat("x", -1f).takeIf { it in 0f..1f },
         anchorY = prefs.getFloat("y", -1f).takeIf { it in 0f..1f },
+        instrumentStrip = prefs.getBoolean("instrumentStrip", false),
     ))
     val config = mutable.asStateFlow()
     private val current = MutableStateFlow(BatteryCardFrame(config.value, null, null, readingEnabled = false))
@@ -91,6 +152,7 @@ internal class BatteryCard(context: Context, private val render: (BatteryCardFra
     fun update(config: BatteryCardConfig) {
         prefs.edit().putBoolean("enabled", config.enabled).putBoolean("automatic", config.automatic)
             .putString("fields", config.fields.joinToString(",") { it.name }).putBoolean("prominent", config.prominent)
+            .putBoolean("instrumentStrip", config.instrumentStrip)
             .putInt("size", config.size).putInt("position", config.position).putInt("background", config.background)
             .putInt("loss", config.loss).putFloat("x", config.anchorX ?: -1f).putFloat("y", config.anchorY ?: -1f).apply()
         mutable.value = config
@@ -146,8 +208,20 @@ internal fun drawBatteryCard(canvas: Canvas, paint: Paint, frame: BatteryCardFra
     val cfg = frame.config
     val lines: List<Pair<String, Float>>
     val r = frame.reading
+    var stripLayout: BatteryStripLayout? = null
     if (r == null) {
         lines = listOf(frame.statusLabel to 1f)
+    } else if (cfg.instrumentStrip) {
+        lines = emptyList()
+        val fields = cfg.fieldsFor(r)
+        paint.typeface = Typeface.DEFAULT_BOLD
+        stripLayout = batteryStripLayout(
+            batteryStripTokens(fields, r), r.hasAlarm,
+            BATTERY_STRIP_REFERENCE_WIDTH - BATTERY_STRIP_PADDING * 2,
+        ) { text, size ->
+            paint.textSize = size
+            paint.measureText(text)
+        }
     } else {
         val fields = cfg.fieldsFor(r)
         val name = frame.name ?: "BMS"
@@ -167,9 +241,17 @@ internal fun drawBatteryCard(canvas: Canvas, paint: Paint, frame: BatteryCardFra
         }
     }
     val margin = minOf(maxOf(6f, width * 0.007f), minOf(width, height) / 4)
-    paint.typeface = Typeface.DEFAULT
-    val referenceWidth = lines.maxOf { (line, scale) -> paint.textSize = 18f * scale; paint.measureText(line) } + 28
-    val referenceHeight = lines.sumOf { (it.second * 25).toDouble() }.toFloat() + 20
+    val referenceWidth: Float
+    val referenceHeight: Float
+    val layout = stripLayout
+    if (layout != null) {
+        referenceWidth = BATTERY_STRIP_REFERENCE_WIDTH
+        referenceHeight = BATTERY_STRIP_REFERENCE_HEIGHT
+    } else {
+        paint.typeface = Typeface.DEFAULT
+        referenceWidth = lines.maxOf { (line, scale) -> paint.textSize = 18f * scale; paint.measureText(line) } + 28
+        referenceHeight = lines.sumOf { (it.second * 25).toDouble() }.toFloat() + 20
+    }
     val availableWidth = width - 2 * margin
     val availableHeight = height - 2 * margin
     val cardScale = minOf(width * listOf(0.36f, 0.46f, 0.58f)[cfg.size] / referenceWidth,
@@ -183,13 +265,22 @@ internal fun drawBatteryCard(canvas: Canvas, paint: Paint, frame: BatteryCardFra
     canvas.scale(cardScale, cardScale)
     paint.color = Color.argb(listOf(115, 219, 255)[cfg.background], 18, 29, 42)
     canvas.drawRoundRect(0f, 0f, referenceWidth, referenceHeight, 12f, 12f, paint)
-    var baseline = 10f
-    lines.forEach { (line, scale) ->
-        paint.color = Color.WHITE
-        paint.textSize = 18f * scale
-        baseline += 18f * scale
-        canvas.drawText(line, 14f, baseline, paint)
-        baseline += 7f * scale
+    if (layout != null) {
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textSize = layout.fontSize
+        paint.color = if (r?.hasAlarm == true) Color.rgb(255, 179, 64) else Color.WHITE
+        val metrics = paint.fontMetrics
+        val baseline = (referenceHeight - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
+        canvas.drawText(layout.text, BATTERY_STRIP_PADDING, baseline, paint)
+    } else {
+        var baseline = 10f
+        lines.forEach { (line, scale) ->
+            paint.color = Color.WHITE
+            paint.textSize = 18f * scale
+            baseline += 18f * scale
+            canvas.drawText(line, 14f, baseline, paint)
+            baseline += 7f * scale
+        }
     }
     canvas.restore()
     return android.graphics.RectF(x, y, x + cardWidth, y + cardHeight)

@@ -28,10 +28,10 @@ internal data class NiuKqiCredentials(
     val panelSize: String? = null,
 ) {
     val normalizedMac: String
-        get() = bleMac.replace(":", "").replace("-", "").lowercase()
+        get() = niuNormalizedMacCompact(bleMac) ?: bleMac.trim().lowercase()
 
     fun matchesPeer(peer: String): Boolean = validForStorage() &&
-        normalizedMac == peer.replace(":", "").replace("-", "").lowercase()
+        normalizedMac == niuNormalizedMacCompact(peer)
 
     fun validForStorage(): Boolean = normalizedMac.matches(Regex("[0-9a-f]{12}")) &&
         blePassword.isNotBlank() && protocolVersion in setOf(10, 20, 21)
@@ -48,6 +48,11 @@ internal data class NiuKqiCredentials(
         }
     }
 }
+
+/** Canonical 12-char lower-case MAC or null; accepts common separators and surrounding spaces. */
+internal fun niuNormalizedMacCompact(raw: String?): String? =
+    raw?.trim()?.replace(Regex("[\\s:._-]"), "")?.lowercase()
+        ?.takeIf { it.matches(Regex("[0-9a-f]{12}")) }
 
 internal sealed interface NiuKqiHandshakeOutcome {
     /** Send this lowercase hex frame on the writable characteristic. */

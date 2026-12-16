@@ -463,6 +463,26 @@ struct NiuBLEProjectionSmoke {
         precondition(NiuKqiCloud.projectionFeatures(numericInfo) == [
             "cast_navigation": true, "bluetooth_pic_navigation": true,
             "sup_conf_network": false, "p2p_navigation": true])
+        precondition(NiuKqiCloud.projectionFeatures([
+            "features": [["featureName": "dashboard_ble", "isSupport": "1"]]
+        ]) == ["dashboard_ble": true])
+        let dashboardConflict = NiuKqiCloud.projectionFeatures([
+            "features": [["featureName": "dashboard_ble", "isSupport": true],
+                         ["feature_name": "dashboard_ble", "is_support": 0]]
+        ])
+        precondition(dashboardConflict["dashboard_ble"] == nil,
+                     "conflicting dashboard_ble declarations stay unknown")
+        precondition(NiuKqiCloud.projectionFeatures([
+            "featureDic": ["99": ["featureName": "dashboard_ble", "isSupport": 1]]
+        ]) == ["dashboard_ble": true])
+        precondition(NiuKqiCloud.projectionFeatures([
+            "features": [["featureType": 16, "isSupport": 1]],
+            "featureDic": ["99": ["featureName": "dashboard_ble", "isSupport": 1, "featureType": 16]]
+        ]) == ["cast_navigation": true, "dashboard_ble": true],
+            "unknown featureDic id must only parse the explicitly named dashboard_ble")
+        precondition(NiuKqiCloud.projectionFeatures([
+            "features": [["featureType": 53, "isSupport": 1]]
+        ]) == [:], "unnamed numeric dashboard ids are never guessed")
         precondition(NiuKqiCloud.screenSize("800x480") == "800×480")
         precondition(NiuKqiCloud.screenSize("invalid") == nil)
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
@@ -2201,8 +2221,20 @@ struct NiuBLEProjectionSmoke {
               "negative user limit is rejected")
         check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 247, protocolVersion: 30) == nil,
               "unsupported protocol is rejected")
-        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 21) == 497,
-              "frame cap still applies")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 21) == 494,
+              "v21 conservative payload cap applies")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 20) == 501,
+              "legacy payload cap is not lowered by the v21 conservative cap")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 21,
+                                                             userLimit: 300) == 300,
+              "user payload limit still caps v21")
+        check(NiuAdaptiveNavigationImageProfile.usableBytes(mtuSize: 1000, protocolVersion: 21,
+                                                             gattWriteLimit: 500) == 485,
+              "observed GATT write length still caps v21 after framing overhead")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 517, protocolVersion: 21) == 494,
+              "v21 framing stays capped at 494 payload bytes above MTU 512")
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 517, protocolVersion: 20) == 501,
+              "legacy framing keeps 501 payload bytes")
         check(imageProfile.acknowledgementGroupCount(chunkCount: 61) == 3,
               "grouping is 30 chunks plus the last partial group")
         check(imageProfile.acknowledgementGroupCount(chunkCount: 30) == 1
@@ -5767,6 +5799,255 @@ struct NiuBLEProjectionSmoke {
                 && stoppedChannel.writtenFrames.count == 1
                 && gateModule.cleanupCount == 1,
               "handoff invalidation stops queued data and fails the sender closed")
+
+        // Real v2.1 wind photo channel: plain frames, two control confirmations,
+        // 494-byte payload cap, observed write limit and group tail ACK.
+        let v21Peer = UUID(uuidString: "12345678-1234-1234-1234-1234567890AB")!
+        let v21Context = NiuLiveVehicleConnectionContext(peerIdentifier: v21Peer,
+                                                         connectionGeneration: 11,
+                                                         protocolVersion: 21)
+        let v21Wind = NiuWindPhotoChannel(context: v21Context, mtu: 512, key: "")
+        check(v21Wind != nil && v21Wind?.protocolVersion == 21 && v21Wind?.isReady == true
+                && v21Wind?.supportsV21NavigationControl == true
+                && v21Wind?.targetID == 0x12
+                && v21Wind?.navigationPreparation == NiuPhotoPreparation.unknown,
+              "real v21 wind module instantiates without legacy AES navigation preparation")
+        if let v21Wind {
+            let legacyBlock = Data(repeating: 0x22, count: 16)
+            check((try? v21Wind.protectNavigationControlPayload(legacyBlock)) == nil
+                    && (try? v21Wind.unprotectNavigationControlReplyPayload(legacyBlock)) == nil,
+                  "v21 wind module never uses the v20 AES control block")
+            let v21Policy = (v21Wind as NiuBLEAuthorizedNavigationChecksumSource).fileChecksumPolicy
+            check(v21Policy?.target == 0x12 && v21Policy?.algorithm == .sum16,
+                  "v21 wind preset keeps V3/non-V4 target 0x12 and sum16")
+        }
+        check(NiuWindPhotoChannel(context: NiuLiveVehicleConnectionContext(
+                    peerIdentifier: v21Peer, connectionGeneration: 0, protocolVersion: 21),
+                                  mtu: 512, key: "") == nil,
+              "unbound v21 channel context is rejected")
+        check(NiuWindPhotoChannel(context: wind, mtu: 512, key: "") == nil,
+              "v20 channel still requires its negotiated legacy key")
+        check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509,
+                                               userLimit: 501, protocolVersion: 21) == 494
+                && NiuWindPhotoChannel.payloadLimit(mtu: 453, observed: 450,
+                                                    userLimit: 501, protocolVersion: 21) == 435
+                && NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509,
+                                                    userLimit: 300, protocolVersion: 21) == 300
+                && NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509,
+                                                    userLimit: 501, protocolVersion: 20) == 501,
+              "v21 real channel caps payload at 494 and shrinks to observed write limit")
+        let rejectedV21Wind = NiuWindPhotoChannel(context: v21Context, mtu: 512, key: "")!
+        let wrongV21Generation = NiuLiveVehicleConnectionContext(peerIdentifier: v21Peer,
+                                                                 connectionGeneration: 12,
+                                                                 protocolVersion: 21)
+        let wrongV21Handoff = NiuBLEAuthorizedNavigationHandoff()
+        check(wrongV21Handoff.resolve(context: wrongV21Generation,
+                                      moduleFactory: { _ in rejectedV21Wind }) == nil
+                && rejectedV21Wind.isReady == false,
+              "v21 real module is rejected and cleaned when generation changes")
+        let wrongV21PeerChannel = NiuWindPhotoChannel(context: v21Context, mtu: 512, key: "")!
+        let wrongV21Peer = NiuLiveVehicleConnectionContext(peerIdentifier: UUID(),
+                                                           connectionGeneration: 11,
+                                                           protocolVersion: 21)
+        let wrongV21PeerHandoff = NiuBLEAuthorizedNavigationHandoff()
+        check(wrongV21PeerHandoff.resolve(context: wrongV21Peer,
+                                          moduleFactory: { _ in wrongV21PeerChannel }) == nil
+                && wrongV21PeerChannel.isReady == false,
+              "v21 real module is rejected for another device")
+        if let v21Wind = NiuWindPhotoChannel(context: v21Context, mtu: 512, key: "") {
+            // v2.1 must not issue the v20-only mode/status preparation writes.
+            var v21PreparationWrites = 0
+            v21Wind.writePreparation = { _, done in
+                v21PreparationWrites += 1
+                done(true)
+            }
+            let v21PrepProvider = NiuBLEAuthorizedNavigationModuleProvider(
+                context: v21Context, module: v21Wind)
+            check(v21PrepProvider.pollPhotoPreparation() == nil
+                    && !v21PrepProvider.isPreparingPhoto
+                    && v21PreparationWrites == 0,
+                  "v21 real module skips v20-specific preparation writes")
+            let v21Handoff = NiuBLEAuthorizedNavigationHandoff()
+            let v21Caps = v21Handoff.resolve(context: v21Context,
+                                             moduleFactory: { _ in v21Wind })
+            let v21Provider = v21Handoff.provider
+            check(v21Caps?.capabilities == NiuLiveAdapterCapabilitySet.bluetoothNavigation
+                    && v21Provider?.isReady == true && v21Provider?.controlStage == .idle,
+                  "real authorized v21 handoff binds the wind module")
+            if let v21Provider {
+            let smallWindChannel = MockGatedNavigationChannel()
+            smallWindChannel.connectionGeneration = UInt32(v21Context.connectionGeneration)
+            smallWindChannel.protocolVersion = 21
+            smallWindChannel.mtu = 453
+            smallWindChannel.maximumWriteLength = 450
+            smallWindChannel.navigationControlGate = v21Provider
+            smallWindChannel.provider = v21Provider
+            let smallWindTransport = NiuBLEProjectionNavigationTransport(
+                channel: smallWindChannel, timeout: 2)
+            let smallReadiness = NiuBLEAuthorizedIntegration.readiness(
+                profile: NiuAdaptiveNavigationImageProfile(),
+                transport: smallWindTransport,
+                fileChecksumPolicy: NiuBLEFileChecksumPolicy(versionTableV3: true,
+                                                             versionTableV4: false))
+            check(smallReadiness == .ready(usableBytes: 435),
+                  "real v21 wind readiness shrinks to observed physical write length")
+            let v21Gated = MockGatedNavigationChannel()
+            v21Gated.connectionGeneration = UInt32(v21Context.connectionGeneration)
+            v21Gated.protocolVersion = 21
+            v21Gated.mtu = 512
+            v21Gated.navigationControlGate = v21Provider
+            v21Gated.provider = v21Provider
+            let v21RealTransport = NiuBLEProjectionNavigationTransport(channel: v21Gated, timeout: 2)
+            let v21RealSender = try! NiuBLEProjectionSender(
+                transport: v21RealTransport,
+                configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                             maximumFileBytes: 65535,
+                                                             chunkGroupSize: 30,
+                                                             acknowledgementTimeout: 0.5,
+                                                             checksum: .sum16)
+            )
+            let v21Payload = syntheticPayload(count: 1200)
+            try! v21RealSender.begin(fileData: v21Payload, width: 345, height: 255,
+                                     speedKmh: nil, now: 0)
+            let v21Descriptor = v21RealSender.lastTransferDescriptor!
+            check(v21Descriptor.payloadBudget == 494 && v21Descriptor.chunkCount == 3
+                    && v21Descriptor.checksumValue == NiuBLEFileChecksum.sum16(v21Payload)
+                    && v21RealTransport.usesWindChannel,
+                  "real v21 sender builds 494-byte chunks and sum16 checksum")
+            check(v21Gated.writtenFrames.count == 1
+                    && v21Gated.writtenFrames[0] == NiuBLEImageFrame.start(
+                        version: 21, target: 0x12,
+                        chunkCount: Int(v21Descriptor.chunkCount),
+                        fileChecksum: v21Descriptor.checksumValue)!,
+                  "v21 start is the only frame released before first confirmation")
+            func v21ControlReply(subtype: Int) -> Data {
+                var frame = Data([0x5A, 0xA5, 0x00, 0x05, 0x8D, 0x12, UInt8(subtype)])
+                let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+                frame.append(UInt8(sum))
+                frame.append(0x96)
+                return frame
+            }
+            func v21ChunkAck(index: UInt16) -> Data {
+                let encoded = try! NiuBLEProjectionInnerAckCodec.encode(
+                    echoedIndex: UInt32(index), status: .success)
+                var frame = Data([0x5A, 0xA5, 0x00, 23, 0x8D, 0x12, 0x03])
+                let indexValue = UInt32(index)
+                frame.append(UInt8(truncatingIfNeeded: indexValue >> 24))
+                frame.append(UInt8(truncatingIfNeeded: indexValue >> 16))
+                frame.append(UInt8(truncatingIfNeeded: indexValue >> 8))
+                frame.append(UInt8(truncatingIfNeeded: indexValue))
+                frame.append(contentsOf: encoded.dropFirst(4))
+                let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+                frame.append(UInt8(sum))
+                frame.append(0x96)
+                return frame
+            }
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 1))
+            check(v21Gated.writtenFrames.count == 2
+                    && v21Gated.writtenFrames[1] == NiuBLEImageFrame.info(
+                        version: 21, target: 0x12, width: 345, height: 255,
+                        jpegLength: 1200)!,
+                  "v21 start reply releases only the plain image-info frame")
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 2))
+            let v21ChunkFrames = Array(v21Gated.writtenFrames.dropFirst(2))
+            check(v21Provider.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.ready
+                    && v21ChunkFrames.count == Int(v21Descriptor.chunkCount)
+                    && v21ChunkFrames.allSatisfy { $0.count <= 509 && $0.count >= 24 }
+                    && v21ChunkFrames.allSatisfy { $0[0] == 0x5A && $0[1] == 0xA5 },
+                  "v21 info reply releases plain chunks within the observed write limit")
+            let v21Tail = v21Descriptor.chunkCount - 1
+            let v21Ack = v21Provider.parseNavigationAcknowledgement(
+                v21ChunkAck(index: v21Tail), sessionToken: v21RealTransport.sessionToken)
+            check(v21Ack == NiuBLEProjectionAcknowledgement(
+                    sessionToken: v21RealTransport.sessionToken,
+                    confirmedThroughIndex: v21Tail),
+                  "real v21 provider parses strict chunk group ACK")
+            if let v21Ack {
+                try! v21RealSender.receive(v21Ack, now: 0.1)
+            }
+            check(v21RealSender.state == .completed,
+                  "real v21 wind group tail business ACK completes the transfer")
+            }
+            v21Handoff.invalidate()
+            check(v21Wind.isReady == false,
+                  "invalidating the authorized handoff cleans up the real v21 module")
+        }
+
+        // Explicit cancel drops queued/in-flight writes and releases the photo
+        // without pretending the transfer completed; stale completions are ignored.
+        let cancelChannel = MockMixedChannel()
+        cancelChannel.protocolVersion = 21
+        cancelChannel.mtu = 512
+        cancelChannel.maximumWriteLength = 509
+        cancelChannel.supportsWriteWithoutResponse = false
+        cancelChannel.autoComplete = false
+        let cancelTransport = NiuBLEProjectionNavigationTransport(channel: cancelChannel,
+                                                                   timeout: 2,
+                                                                   now: { 0 })
+        let cancelSender = try! NiuBLEProjectionSender(
+            transport: cancelTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.5)
+        )
+        try! cancelSender.begin(fileData: syntheticPayload(count: 1200),
+                                width: 345,
+                                height: 255,
+                                speedKmh: nil,
+                                now: 0)
+        check(cancelSender.isActive && cancelTransport.pendingWriteCount > 0,
+              "v21 sender queues control/data writes before cancel")
+        cancelSender.cancel()
+        check(!cancelSender.isActive && cancelTransport.pendingWriteCount == 0
+                && cancelTransport.state == .idle && cancelSender.state == .idle,
+              "cancel drops queued writes and releases the photo")
+        let writesAfterCancel = cancelChannel.writes.count
+        if !cancelChannel.completions.isEmpty {
+            cancelChannel.finishNext(.success(()))
+        }
+        check(cancelChannel.writes.count == writesAfterCancel,
+              "stale canceled write completion cannot trigger another write")
+        try! cancelSender.begin(fileData: syntheticPayload(count: 400),
+                                width: 345,
+                                height: 255,
+                                speedKmh: nil,
+                                now: 1)
+        check(cancelChannel.writes.count == writesAfterCancel + 1,
+              "canceled queued metadata/chunks are not replayed by the next transfer")
+        cancelSender.cancel()
+        cancelTransport.invalidate()
+
+        // Stage timing/retransmit diagnostics from the real trace vocabulary.
+        let diagnosticTrace = [
+            NiuBLEProjectionTransferEvent(stage: .startQueued, at: 0, elapsed: 0,
+                                          byteCount: 1200, chunkCount: 3),
+            NiuBLEProjectionTransferEvent(stage: .startAccepted, at: 0.012, elapsed: 0.012,
+                                          byteCount: 1200, chunkCount: 3),
+            NiuBLEProjectionTransferEvent(stage: .infoAccepted, at: 0.025, elapsed: 0.025,
+                                          byteCount: 1200, chunkCount: 3),
+            NiuBLEProjectionTransferEvent(stage: .groupConfirmed, at: 0.090, elapsed: 0.090,
+                                          byteCount: 1200, chunkCount: 3, index: 1),
+            NiuBLEProjectionTransferEvent(stage: .retransmitRequested, at: 0.120, elapsed: 0.120,
+                                          byteCount: 1200, chunkCount: 3, index: 1, missingCount: 2),
+            NiuBLEProjectionTransferEvent(stage: .completed, at: 0.180, elapsed: 0.180,
+                                          byteCount: 1200, chunkCount: 3)
+        ]
+        let diagnosticLine = NiuBLEProjectionTransferDiagnostics.summary(
+            trace: diagnosticTrace, byteCount: 1200, chunkCount: 3)
+        check(diagnosticLine.contains("开始确认 12ms")
+                && diagnosticLine.contains("图片信息确认 25ms")
+                && diagnosticLine.contains("全部确认 180ms")
+                && diagnosticLine.contains("重传共 2 片")
+                && diagnosticLine.contains("分片 3 · 字节 1200"),
+              "stage timing and retransmit diagnostics summarize the real trace")
+        let cancelledLine = NiuBLEProjectionTransferDiagnostics.summary(
+            trace: [NiuBLEProjectionTransferEvent(stage: .cancelled, at: 0.050, elapsed: 0.050,
+                                                  byteCount: 1200, chunkCount: 3)],
+            byteCount: 1200, chunkCount: 3)
+        check(cancelledLine.contains("已取消 50ms")
+                && cancelledLine.contains("仪表画面未确认为已显示"),
+              "cancel diagnostic reports the stage and does not claim display")
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

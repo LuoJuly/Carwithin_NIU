@@ -403,9 +403,11 @@ public enum NiuBLEProjectionFraming {
     public static func payloadBudget(mtu: Int, protocolVersion: Int) -> Int {
         guard mtu > 0, protocolVersion > 0 else { return 0 }
         if protocolVersion >= 21 {
-            // v2.1 keeps its existing framing and notification deduction.
+            // v2.1 keeps its existing framing and notification deduction, with
+            // the real-device-observed conservative 494-byte payload ceiling.
             let notificationOverhead = mtu > 23 ? 3 : 0
-            return max(0, mtu - 15 - notificationOverhead)
+            let budget = max(0, mtu - 15 - notificationOverhead)
+            return min(budget, NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
         }
         // Legacy v10/v20 always reserves the three ATT bytes, including MTU 23,
         // so 23 becomes 23 - 8 - 3 = 12.
@@ -1151,6 +1153,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         photo = nil
         currentState = .closed
         writeInFlight = false
+        writeToken &+= 1
         pendingFrames.removeAll()
         inFlightMessage = nil
         inFlightTailCompletion = nil
@@ -1159,6 +1162,28 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         writeObservers.removeAll()
         lock.unlock()
         cancelPendingChannelWrite()
+    }
+
+    /// Explicit stop/cancel while the connection may remain valid: drop all
+    /// queued and in-flight writes, invalidate their completion tokens and
+    /// release the photo reservation so stale callbacks cannot write or extend
+    /// a later transfer. The transport itself stays reusable after a completed
+    /// control handshake; an ambiguous partial control exchange fails closed
+    /// through the existing verified module cleanup instead.
+    func cancelActivePhoto() {
+        lock.lock()
+        let hadWork = photo != nil || writeInFlight || !pendingFrames.isEmpty
+        photo = nil
+        pendingFrames.removeAll()
+        writeInFlight = false
+        writeToken &+= 1
+        inFlightMessage = nil
+        inFlightTailCompletion = nil
+        inFlightRetransmitCompletion = nil
+        if case .writing = currentState { currentState = .idle }
+        lock.unlock()
+        if hadWork { cancelPendingChannelWrite() }
+        (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelActivePhotoControl()
     }
 
     /// Control frames always request a response. Legacy JPEG interior chunks are
@@ -1629,7 +1654,7 @@ public final class NiuBLEProjectionSender {
                                   groupTailTransport.observedMaximumWriteLength - 8)
         }
         if transport.protocolVersion == 21 {
-            effectiveBudget = min(effectiveBudget, NiuBLEImageFrame.maximumFrameBytes - 15)
+            effectiveBudget = min(effectiveBudget, NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
         }
         guard effectiveBudget > 0 else {
             throw NiuBLEProjectionError.invalidTransport
@@ -1924,6 +1949,34 @@ public final class NiuBLEProjectionSender {
         tailWriteCompleted = true
         bufferedAcknowledgement = nil
         lastCompletedAt = nil
+        lastNow = nil
+    }
+
+    /// Cancel one in-flight photo without scheduling a next transfer. The
+    /// session binding and pacing history are cleared, pending transport writes
+    /// and stale completion callbacks are dropped, and the sender becomes idle.
+    public func cancel() {
+        guard isActive else { return }
+        if let nav = transport as? NiuBLEProjectionNavigationTransport {
+            nav.cancelActivePhoto()
+            photoID = nil
+        } else {
+            endPhoto(success: false)
+        }
+        state = .idle
+        boundSessionToken = nil
+        fileData = Data()
+        payloadBudget = 0
+        chunkCount = 0
+        groupStart = 0
+        expectedIndex = 0
+        groupSentAt = 0
+        groupSubmittedAt = 0
+        groupToken &+= 1
+        selectiveRetryToken &+= 1
+        selectiveRetry = nil
+        tailWriteCompleted = true
+        bufferedAcknowledgement = nil
         lastNow = nil
     }
 
@@ -2798,8 +2851,11 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
     /// Frame-size caps so a user limit can never build an oversized frame.
     /// Legacy JPEG data is capped at 501 bytes even on a 512/517 ATT MTU; the
     /// adaptive task budget keeps its existing more conservative deduction.
+    /// v2.1 uses the conservative 494-byte payload observed compatible on 08;
+    /// it still yields to the negotiated task MTU, observed GATT write length,
+    /// framing overhead and the existing user payload limit.
     public static let legacyMaximumPayload = NiuBLEProjectionFraming.legacyJPEGPayloadCap
-    public static let v21MaximumPayload = 497
+    public static let v21MaximumPayload = 494
     public static let minimumSide = 32
     public static let maximumSide = 1024
 
@@ -3872,6 +3928,75 @@ public enum NiuBLEProjectionRetransmitCounter {
     }
 }
 
+/// Redacted per-stage diagnostics for one real image transfer. It reports only
+/// stage names, elapsed milliseconds, chunk/group counts and retransmit counts.
+public enum NiuBLEProjectionTransferDiagnostics {
+    public static func summary(trace: [NiuBLEProjectionTransferEvent],
+                               byteCount: Int = 0,
+                               chunkCount: Int = 0) -> String {
+        guard !trace.isEmpty else { return "图片传输诊断：无阶段记录" }
+        func ms(_ elapsed: TimeInterval) -> Int {
+            max(0, Int((elapsed * 1000).rounded()))
+        }
+        var parts: [String] = []
+        var confirmedGroups = 0
+        var firstGroupMilliseconds: Int?
+        var lastGroupMilliseconds: Int?
+        var finalEvent: NiuBLEProjectionTransferEvent?
+        for event in trace {
+            switch event.stage {
+            case .startQueued:
+                parts.append("提交开始 \(ms(event.elapsed))ms")
+            case .startAccepted:
+                parts.append("开始确认 \(ms(event.elapsed))ms")
+            case .infoAccepted:
+                parts.append("图片信息确认 \(ms(event.elapsed))ms")
+            case .groupConfirmed:
+                confirmedGroups += 1
+                if firstGroupMilliseconds == nil { firstGroupMilliseconds = ms(event.elapsed) }
+                lastGroupMilliseconds = ms(event.elapsed)
+            case .retransmitRequested:
+                let index = event.index.map { String($0) } ?? "-"
+                parts.append("重传请求 #\(index) 缺 \(event.missingCount) 片 @\(ms(event.elapsed))ms")
+            case .completed:
+                parts.append("全部确认 \(ms(event.elapsed))ms")
+                finalEvent = event
+            case .failed:
+                parts.append("失败 @\(ms(event.elapsed))ms")
+                finalEvent = event
+            case .cancelled:
+                parts.append("已取消 @\(ms(event.elapsed))ms")
+                finalEvent = event
+            case .staleReplyRejected:
+                let index = event.index.map { String($0) } ?? "-"
+                parts.append("丢弃过期回执 #\(index) @\(ms(event.elapsed))ms")
+            case .blocked:
+                parts.append("已阻止 @\(ms(event.elapsed))ms")
+                finalEvent = event
+            }
+        }
+        if confirmedGroups > 0 {
+            let first = firstGroupMilliseconds ?? 0
+            let last = lastGroupMilliseconds ?? first
+            parts.append("分片确认 \(confirmedGroups) 组（\(first)–\(last)ms）")
+        }
+        let retransmits = NiuBLEProjectionRetransmitCounter.chunkCount(in: trace)
+        if retransmits > 0 {
+            parts.append("重传共 \(retransmits) 片")
+        }
+        let bytes = max(byteCount, finalEvent?.byteCount ?? 0)
+        let chunks = max(chunkCount, finalEvent?.chunkCount ?? 0)
+        var line = "图片传输诊断" + " · " + parts.joined(separator: " → ")
+        if chunks > 0 || bytes > 0 {
+            line += " · " + "分片 \(chunks) · 字节 \(bytes)"
+        }
+        if !trace.contains(where: { $0.stage == .completed }) {
+            line += " · " + "仪表画面未确认为已显示"
+        }
+        return line
+    }
+}
+
 /// Narrowly typed in-process integration for an explicitly injected authorized
 /// session. It owns the wheel router and one image transfer at a time, gates
 /// readiness from the injected transport, and stops/cancels without touching a
@@ -3937,7 +4062,8 @@ public final class NiuBLEAuthorizedIntegration {
         guard observed >= 0 else { return .invalidWriteLimit(observed) }
         if (transport as? NiuBLEProjectionNavigationTransport)?.usesWindChannel == true {
             let limit = NiuWindPhotoChannel.payloadLimit(mtu: transport.mtu, observed: observed,
-                                                         userLimit: profile.userPayloadLimit)
+                                                         userLimit: profile.userPayloadLimit,
+                                                         protocolVersion: transport.protocolVersion)
             guard limit > 0 else { return .invalidBudget(mtu: transport.mtu, protocolVersion: transport.protocolVersion) }
             return .ready(usableBytes: limit)
         }
@@ -4076,14 +4202,25 @@ public final class NiuBLEAuthorizedIntegration {
 
     public func stop() {
         guard let sender = activeSender else { return }
-        appendTrace(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        let descriptor = sender.lastTransferDescriptor
+        appendTrace(.cancelled, at: now)
         lastResult = NiuBLETransferResult(completed: false,
                                           cancelled: true,
                                           byteCount: activeByteCount,
-                                          chunkCount: Int(sender.lastTransferDescriptor?.chunkCount ?? 0),
-                                          payloadBudget: sender.lastTransferDescriptor?.payloadBudget ?? 0,
+                                          chunkCount: Int(descriptor?.chunkCount ?? 0),
+                                          payloadBudget: descriptor?.payloadBudget ?? 0,
                                           error: nil)
+        sender.cancel()
         clearActiveTransfer()
+    }
+
+    /// Records actual control confirmation stages as soon as a notification is
+    /// observed, so timing diagnostics come from the reply arrival, not from a
+    /// later UI poll. Only stages supplied by the injected gate are recorded.
+    public func recordControlStage(at now: TimeInterval) {
+        guard activeSender != nil else { return }
+        refreshControlStage(at: now)
     }
 
     private func deliver(_ handling: NiuWheelHandling) -> NiuWheelHandling {
@@ -6381,6 +6518,26 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         (module as? NiuWindPhotoChannel)?.stopPreparation()
     }
 
+    /// Normal stop of the active navigation image. A completed control handshake
+    /// returns to idle so the next photo can perform both confirmations again.
+    /// A handshake still in flight is ambiguous (an old reply cannot be told
+    /// apart from a new one without a wire token), so it takes the existing
+    /// verified module cleanup path instead of guessing or replaying.
+    func cancelActivePhotoControl() {
+        guard isBound else { return }
+        let ambiguous = controlState == .awaitingStart || controlState == .awaitingInfo
+        dispatchedControl = nil
+        activeDescriptor = nil
+        if ambiguous {
+            invalidate()
+            return
+        }
+        if controlState == .ready || controlState == .idle {
+            controlState = .idle
+        }
+        gateChangeHandler?()
+    }
+
     func pollPhotoPreparation() -> String? {
         guard isBound else { return "车辆授权会话已变化" }
         let wind = module as? NiuWindPhotoChannel
@@ -8425,7 +8582,8 @@ enum NiuKqiCloud {
         ("bluetooth_pic_navigation", "蓝牙图片导航"),
         ("bluetooth_navigation", "蓝牙导航提示"),
         ("p2p_navigation", "Wi-Fi 直连"),
-        ("sup_conf_network", "车辆网络配置")
+        ("sup_conf_network", "车辆网络配置"),
+        ("dashboard_ble", "仪表蓝牙")
     ]
 
     static func projectionFeatures(_ data: [String: Any]) -> [String: Bool] {
@@ -8433,13 +8591,19 @@ enum NiuKqiCloud {
                      "52": "sup_conf_network", "54": "p2p_navigation"]
         var flags = [String: Bool]()
         var conflicts = Set<String>()
-        func ingest(_ row: [String: Any], id: String? = nil) {
+        func ingest(_ row: [String: Any], id: String? = nil, namedOnly: String? = nil) {
             var names = Set<String>()
-            if let key = firstString(in: row, keys: ["featureName", "feature_name"]),
-               projectionLabels.contains(where: { $0.0 == key }) { names.insert(key) }
-            if let id, let key = types[id] { names.insert(key) }
-            for field in ["featureType", "feature_type"] {
-                if let raw = row[field], let key = types[String(describing: raw)] { names.insert(key) }
+            let explicitName = firstString(in: row, keys: ["featureName", "feature_name"])
+            if let namedOnly {
+                guard explicitName == namedOnly else { return }
+                names.insert(namedOnly)
+            } else {
+                if let key = explicitName,
+                   projectionLabels.contains(where: { $0.0 == key }) { names.insert(key) }
+                if let id, let key = types[id] { names.insert(key) }
+                for field in ["featureType", "feature_type"] {
+                    if let raw = row[field], let key = types[String(describing: raw)] { names.insert(key) }
+                }
             }
             guard names.count == 1, let key = names.first else { conflicts.formUnion(names); return }
             guard let value = row["isSupport"] ?? row["is_support"] else { return }
@@ -8457,6 +8621,12 @@ enum NiuKqiCloud {
         if let dict = data["featureDic"] as? [String: Any] {
             for id in types.keys {
                 if let row = dict[id] as? [String: Any] { ingest(row, id: id) }
+            }
+            // Only the explicitly named dashboard_ble marker is accepted from
+            // unknown numeric ids; other unrelated featureDic rows stay untouched.
+            for (rawID, rawRow) in dict where types[rawID] == nil {
+                guard let row = rawRow as? [String: Any] else { continue }
+                ingest(row, namedOnly: "dashboard_ble")
             }
         }
         for key in conflicts { flags.removeValue(forKey: key) }
@@ -8694,13 +8864,46 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         let label: String
         let panel: String?
         let flags: [String: Bool]
+        let bleName: String?
+        let boundPeerDigest: String?
+        let protocolVersion: Int
+    }
+
+    /// Same opaque digest used by `NiuLocalDashboardProfile.hashIdentifier`, kept
+    /// local so this file stays independent of UI/settings helpers. Only a record
+    /// actually bound to one peer yields a digest; an unbound `permits` wildcard
+    /// never counts as a match.
+    private func digest(for id: UUID) -> String {
+        let normalized = id.uuidString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let value = SHA256.hash(data: Data("carkit.niu.local-dashboard.v1:\(normalized)".utf8))
+        return value.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func summary(for saved: NiuSavedVehicle) -> ProjectionSummary {
+        let value = saved.credential
+        return ProjectionSummary(label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
+                                 panel: value.panelSize,
+                                 flags: value.projectionFeatures ?? [:],
+                                 bleName: value.bleName,
+                                 boundPeerDigest: saved.peer.map { digest(for: $0) },
+                                 protocolVersion: value.protocolVersion)
     }
 
     func projectionSummary() -> ProjectionSummary? {
         lock.lock(); defer { lock.unlock() }
-        guard let value = read().0?.credential else { return nil }
-        return ProjectionSummary(label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
-                                 panel: value.panelSize, flags: value.projectionFeatures ?? [:])
+        guard let saved = read().0 else { return nil }
+        return summary(for: saved)
+    }
+
+    func boundPeerDigest() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let saved = read().0, let peer = saved.peer else { return nil }
+        return digest(for: peer)
+    }
+
+    func isExactBound(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return read().0?.peer == id
     }
 
     func selectedVehicle() -> String? { projectionSummary()?.label }
@@ -8967,7 +9170,8 @@ enum NiuInstructionResult: Equatable {
 /// A photo channel exists only for the granted connection. No vehicle commands
 /// are issued when the channel is attached.
 final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
-    NiuBLEAuthorizedNavigationModuleCleanup, NiuBLEAuthorizedNavigationChecksumSource {
+    NiuBLEAuthorizedNavigationModuleCleanup, NiuBLEAuthorizedNavigationChecksumSource,
+    NiuBLEAuthorizedNavigationV21Module {
     let peerUUID: UUID
     let connectionGeneration: UInt64
     let protocolVersion: Int
@@ -8976,38 +9180,55 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
     var targetID: Int { fileChecksumPolicy!.target }
     private var key: String?
-    var isReady: Bool { key != nil }
+    private var active = true
+    var isReady: Bool { active && (protocolVersion == 21 || key != nil) }
+    /// v2.1 navigation control uses the plain frame codec and the strict two
+    /// confirmations; the legacy AES session block is never reused for it.
+    var supportsV21NavigationControl: Bool { protocolVersion == 21 }
 
     // This channel uses the negotiated ATT MTU directly, without SDK task overhead.
-    static func payloadLimit(mtu: Int, observed: Int, userLimit: Int) -> Int {
-        guard (23...517).contains(mtu), observed >= 0, userLimit >= 0 else { return 0 }
-        let budget = NiuBLEProjectionFraming.payloadBudget(mtu: mtu, protocolVersion: 20)
-        return min(budget, observed > 0 ? max(0, observed - 8) : budget, userLimit > 0 ? userLimit : budget)
+    static func payloadLimit(mtu: Int, observed: Int, userLimit: Int, protocolVersion: Int = 20) -> Int {
+        guard (23...517).contains(mtu), observed >= 0, userLimit >= 0,
+              [10, 20, 21].contains(protocolVersion) else { return 0 }
+        let budget = NiuBLEProjectionFraming.payloadBudget(mtu: mtu, protocolVersion: protocolVersion)
+        let overhead = protocolVersion >= 21 ? 15 : 8
+        let observedBudget = observed > 0 ? max(0, observed - overhead) : budget
+        return min(budget, observedBudget, userLimit > 0 ? userLimit : budget)
     }
 
     init?(context: NiuLiveVehicleConnectionContext, mtu: Int, key: String) {
-        guard [10, 20].contains(context.protocolVersion), context.connectionGeneration > 0,
-              (23...517).contains(mtu),
-              (key.utf8.count == 16 || (key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit })),
-              (try? NiuKqiCrypto.keyData(key).count) == 16 else { return nil }
+        guard [10, 20, 21].contains(context.protocolVersion), context.connectionGeneration > 0,
+              (23...517).contains(mtu) else { return nil }
+        let storedKey: String?
+        if context.protocolVersion == 21 {
+            // v2.1 frames/ACKs are not encrypted with the v20 session block;
+            // an empty or legacy key is deliberately ignored.
+            storedKey = nil
+        } else {
+            guard (key.utf8.count == 16 || (key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit })),
+                  (try? NiuKqiCrypto.keyData(key).count) == 16 else { return nil }
+            storedKey = key
+        }
         peerUUID = context.peerIdentifier
         connectionGeneration = context.connectionGeneration
         protocolVersion = context.protocolVersion
         self.mtu = mtu
-        self.key = key
+        self.key = storedKey
         if protocolVersion != 20 { navigationPreparation = .unknown }
     }
 
     private func transform(_ data: Data, decrypt: Bool) throws -> Data? {
-        guard let key, data.count == 16 else { return nil }
+        guard protocolVersion != 21, let key, data.count == 16 else { return nil }
         let result = try NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(Array(data)), key: key, decrypt: decrypt)
         return Data(NiuKqiCrypto.hexToBytes(result))
     }
     func protectNavigationControlPayload(_ payload: Data) throws -> Data? {
-        try transform(payload, decrypt: false)
+        guard protocolVersion != 21 else { return nil }
+        return try transform(payload, decrypt: false)
     }
     func unprotectNavigationControlReplyPayload(_ protected: Data) throws -> Data? {
-        try transform(protected, decrypt: true)
+        guard protocolVersion != 21 else { return nil }
+        return try transform(protected, decrypt: true)
     }
     // The initial write and status read are scoped to one authorized V20 connection.
     private enum Preparation: UInt8 {
@@ -9088,6 +9309,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     func endAuthorizedNavigationModule() {
         stopPreparation()
         writePreparation = nil
+        active = false
         key = nil
     }
 }

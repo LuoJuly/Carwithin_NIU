@@ -490,7 +490,7 @@ final class ANTBMSController: NSObject {
         bmsCardPreview.update(reading: bmsClient.freshReading, configuration: bmsCardConfiguration,
                              aspectRatio: aspectRatio, family: bmsClient.selectedFamily)
         return page("BMS 卡片显示") { [unowned self] in
-            var sections = [SettingsSection("布局", footer: "修改后自动保存并同步到投屏。九号右下角使用中号竖版，保留已选字段和顺序。可在预览中拖动微调。", [
+            var sections = [SettingsSection("布局", footer: "修改后自动保存并同步到投屏。九号右下角使用中号竖版，保留已选字段和顺序。仪表简条单行显示字段顺序中的前三项，不显示设备名。可在预览中拖动微调。", [
                 .action(CWL("九号右下角"), icon: ("rectangle.bottomthird.inset.filled", .systemBlue)) { [unowned self] in
                     self.bmsCardConfiguration.useNinebotCorner()
                     self.saveBMSCardConfiguration()

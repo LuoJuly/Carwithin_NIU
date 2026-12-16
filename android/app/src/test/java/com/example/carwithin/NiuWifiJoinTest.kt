@@ -238,6 +238,81 @@ class NiuWifiJoinTest {
         assertNull(stopped.request(vehicle, profile))
     }
 
+    @Test fun identityCheckFailureBlocksRequestAndAcceptBeforeWrite() {
+        val vehicle = Vehicle()
+        var valid = true
+        val attempt = NiuNetworkSetupAttempt(
+            vehicle, NiuConnectionMode.PHONE_HOTSPOT, InstrumentModel.NIU_NXT_HYPER, vehicle,
+        ) { valid }
+        assertNotNull(attempt.request(vehicle, profile))
+        valid = false
+        assertFalse(attempt.live(vehicle))
+        assertFalse(attempt.accept(vehicle, NiuNetworkReply.Accepted))
+        assertFalse(attempt.accepted)
+
+        val blocked = NiuNetworkSetupAttempt(
+            vehicle, NiuConnectionMode.PHONE_HOTSPOT, InstrumentModel.NIU_NXT_HYPER, vehicle,
+        ) { false }
+        assertNull(blocked.request(vehicle, profile))
+    }
+
+    @Test fun wifiSessionDiagnosticsAreStagedRedactedTimedAndIsolatedPerSession() {
+        val now = longArrayOf(0L)
+        val log = NiuBleDiagnosticLog(capacity = 32, clock = { 1_000L })
+        val first = NiuWifiSessionDiagnostics(
+            log, NiuConnectionMode.PHONE_HOTSPOT, sessionId = 1, clock = { now[0] },
+        )
+        first.stage(NiuWifiDiagnosticStage.BLUETOOTH, "开始连接绑定设备")
+        now[0] = 120L
+        first.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "授权已验证")
+        now[0] = 150L
+        first.fail("授权被拒绝")
+        val firstCount = log.snapshot().vehicle.size
+        // Late callback from a finished session is ignored and cannot pollute a later session.
+        first.stage(NiuWifiDiagnosticStage.CONFIG_SUBMIT, "晚到回调")
+        assertEquals(firstCount, log.snapshot().vehicle.size)
+
+        val second = NiuWifiSessionDiagnostics(
+            log, NiuConnectionMode.CONFIGURED_NETWORK, sessionId = 2, clock = { now[0] },
+        )
+        now[0] = 200L
+        second.stage(NiuWifiDiagnosticStage.CONFIG_SUBMIT, "密码=do-not-log")
+        now[0] = 240L
+        second.once(NiuWifiDiagnosticStage.INBOUND, "等待入网")
+        second.once(NiuWifiDiagnosticStage.INBOUND, "不应重复")
+        now[0] = 300L
+        second.finish("流程走完")
+
+        val lines = log.snapshot().vehicle
+        assertTrue(lines.any {
+            it.contains("PHONE_HOTSPOT") && it.contains("会话#1") &&
+                it.contains("蓝牙准备") && it.contains("阶段完成") && it.contains("阶段耗时 120 ms")
+        })
+        assertTrue(lines.any {
+            it.contains("会话#1") && it.contains("车辆授权") && it.contains("阶段开始") &&
+                it.contains("总耗时 120 ms")
+        })
+        assertTrue(lines.any {
+            it.contains("会话#1") && it.contains("失败位置：车辆授权") &&
+                it.contains("阶段耗时 30 ms") && it.contains("总耗时 150 ms")
+        })
+        assertTrue(lines.any {
+            it.contains("CONFIGURED_NETWORK") && it.contains("会话#2") &&
+                it.contains("配置提交") && it.contains("阶段开始") && it.contains("总耗时 50 ms")
+        })
+        assertTrue(lines.any {
+            it.contains("会话#2") && it.contains("配置提交") && it.contains("阶段完成") &&
+                it.contains("阶段耗时 40 ms")
+        })
+        assertTrue(lines.any { it.contains("会话#2") && it.contains("仪表入网") && it.contains("等待入网") })
+        assertEquals(1, lines.count {
+            it.contains("会话#2") && it.contains("仪表入网") && it.contains("阶段开始")
+        })
+        assertTrue(lines.none { it.contains("不应重复") })
+        assertTrue(lines.none { it.contains("do-not-log") })
+        assertTrue(lines.none { it.contains("晚到回调") })
+    }
+
     @Test fun automaticLookupWaitsForTcpAndDropsStaleReplies() {
         val vehicle = Vehicle()
         var elapsed = 0L

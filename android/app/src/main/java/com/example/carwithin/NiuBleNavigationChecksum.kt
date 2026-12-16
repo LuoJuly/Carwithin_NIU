@@ -118,7 +118,7 @@ internal fun niuBleReflectedCrc32(bytes: ByteArray, polynomial: Long): Long {
 
 internal const val NiuBleNavigationLegacyTaskOverhead = 16
 internal const val NiuBleNavigationV21TaskOverhead = 20
-internal const val NiuBleNavigationV21FrameLimit = NiuBleImageFrame.MAX_FRAME_BYTES - 15
+internal const val NiuBleNavigationV21FrameLimit = NiuBleV21MaxPayload
 internal const val NiuBleNavigationLegacyFrameLimit = NiuBleLegacyMaxPayload
 
 internal sealed interface NiuBleNavigationBudgetResult {

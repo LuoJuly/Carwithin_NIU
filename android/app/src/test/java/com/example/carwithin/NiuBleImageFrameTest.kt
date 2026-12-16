@@ -382,6 +382,8 @@ class NiuBleImageFrameTest {
         assertNull(NiuBleImageFrame.chunk(21, 0x12, -1, false, byteArrayOf(1)))
         assertNull(NiuBleImageFrame.chunk(11, 0x12, 0, false, byteArrayOf(1)))
         assertNull(NiuBleImageFrame.chunk(21, 0x100, 0, false, byteArrayOf(1)))
+        // The generic encoder keeps its original 512-byte frame capability for v21 too;
+        // the 494-byte JPEG payload ceiling is enforced by the actual v21 send layer.
         assertNull(NiuBleImageFrame.chunk(21, 0x12, 0, false, ByteArray(498)))
         assertEquals(512, NiuBleImageFrame.chunk(21, 0x12, 0, false, ByteArray(497))!!.size)
         assertNull(NiuBleImageFrame.chunk(20, 0x12, 0, false, ByteArray(505)))

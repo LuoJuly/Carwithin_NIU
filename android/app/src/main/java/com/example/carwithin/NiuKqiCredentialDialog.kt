@@ -334,7 +334,7 @@ internal fun NiuKqiCredentialDialog(
                                             color = if (supported == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-                                Text("云端配置仅供参考。手机热点需单独验证，改装仪表以实测为准。",
+                                Text("云端配置仅供参考。仪表蓝牙仅为车辆级声明，不能指认附近广播设备；已配置网络标记不代表手机热点可用或不可用，手机热点需单独验证，改装仪表以实测为准。",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 TextButton(onClick = { confirmRemove = true }, enabled = !busy) {
                                     Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)

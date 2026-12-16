@@ -37,6 +37,12 @@ class NiuBlePreviewTest {
         assertEquals(89, niuBlePayloadBudget(100, 20))
         assertEquals(89, niuBlePayloadBudget(100, 10))
         assertEquals(82, niuBlePayloadBudget(100, 21))
+        // v21 preview budget applies the 494-byte JPEG payload cap (509-byte frame).
+        assertEquals(494, niuBlePayloadBudget(517, 21))
+        assertEquals(494, niuBlePayloadBudget(512, 21))
+        assertEquals(509, NiuBleV21CompatibleMaxFrameBytes)
+        // Legacy 10/20 keeps its existing ceiling when larger.
+        assertEquals(501, niuBlePayloadBudget(517, 20))
     }
 
     @Test fun chunkAndAckCountsIncludeTheTailGroup() {

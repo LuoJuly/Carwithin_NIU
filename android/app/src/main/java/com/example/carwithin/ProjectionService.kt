@@ -1094,7 +1094,36 @@ class ProjectionService : Service() {
     internal fun newNiuNetworkSetup(model: InstrumentModel, mode: NiuConnectionMode): NiuNetworkSetupAttempt? {
         val session = niuValidatedProvider() ?: return null
         val setup = networkSetupFor(session) ?: return null
-        return runCatching { NiuNetworkSetupAttempt(session, mode, model, setup) }
+        val identity = niuSetupSendIdentity(
+            NiuKqiCredentialVault.current(),
+            NiuBlePresets.selected(this)?.digest,
+        ) ?: return null
+        val deviceDigest = setup.setupDeviceDigest ?: return null
+        if (identity.deviceDigest != deviceDigest) return null
+        val expectedVehicle = setup.setupVehicleName
+        val identityCheck = {
+            runCatching {
+                val credentialsNow = NiuKqiCredentialVault.current()
+                val protocol = setup.setupProtocolVersion
+                val protocolSupported = credentialsNow != null && protocol != null &&
+                    protocol == credentialsNow.protocolVersion &&
+                    protocol in setOf(20, 21) &&
+                    credentialsNow.projectionFeatures["wifi_navigation"] == true &&
+                    credentialsNow.projectionFeatures["sup_conf_network"] != null
+                niuSetupSendStillValid(
+                    expected = identity,
+                    currentCredentials = credentialsNow,
+                    currentSelectedDigest = NiuBlePresets.selected(this)?.digest,
+                    sessionAuthorized = session.isReady(),
+                    sessionDeviceDigest = setup.setupDeviceDigest,
+                    sameVehicle = networkSetupFor(session) === setup &&
+                        setup.setupVehicleName == expectedVehicle,
+                    protocolSupported = protocolSupported,
+                    modeSupported = setup.supportsSetup(mode),
+                )
+            }.getOrDefault(false)
+        }
+        return runCatching { NiuNetworkSetupAttempt(session, mode, model, setup, identityCheck) }
             .getOrNull()?.takeIf { it.live(setupSession(it)) }
     }
 
@@ -2438,6 +2467,9 @@ class ProjectionService : Service() {
                         mutableState.update {
                             it.copy(connected = true, connecting = false,
                                 connection = "小牛仪表 TCP 已连接，首帧已写入，画面待核实")
+                        }
+                        if (model.usesNiu) {
+                            niuBleLog.record("小牛投屏 · TCP 已连接且实际首帧已写入，画面待实车核实")
                         }
                     }
                 }

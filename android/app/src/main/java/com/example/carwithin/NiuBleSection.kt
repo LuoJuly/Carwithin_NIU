@@ -151,6 +151,7 @@ internal fun NiuBleSection(
     diagnosticsExtraExperimental: (@Composable ColumnScope.() -> Unit)? = null,
     onManualConnect: (() -> Unit)? = null,
     requestFrames: (Boolean) -> Unit = {},
+    capabilityMode: NiuConnectionMode? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -192,7 +193,17 @@ internal fun NiuBleSection(
     var liveAuthState by remember { mutableStateOf(liveHost.state) }
     var open by remember { mutableStateOf(homeDismiss != null) }
     var target by remember { mutableStateOf(if (homeDismiss != null && !selectingPreset) NiuBlePresets.selected(context) else null) }
-    val scanPreference = if (selectingPreset) NiuBlePresets.selected(context)?.digest else target?.digest
+    var currentVehicle by remember(context) { mutableStateOf(NiuKqiCredentialVault.current()) }
+    LaunchedEffect(context) {
+        withContext(Dispatchers.IO) { NiuKqiCredentialVault.install(context.applicationContext) }
+        currentVehicle = NiuKqiCredentialVault.current()
+    }
+    val currentVehicleDigest = niuCurrentVehicleDigest(currentVehicle)
+    val scanPreference = niuPresetScanPreference(
+        selectingPreset,
+        currentVehicleDigest,
+        if (selectingPreset) NiuBlePresets.selected(context)?.digest else target?.digest,
+    )
     var confirmed by remember(state.connectedAddress, liveAuthState.authorized) { mutableStateOf<ByteArray?>(null) }
     var previewOpen by remember { mutableStateOf(false) }
     var streamOpen by remember { mutableStateOf(false) }
@@ -322,7 +333,10 @@ internal fun NiuBleSection(
             liveAuthState = next
             if (next.status != previous.status || next.image != previous.image) {
                 val detail = if (next.authorized) " · " + next.imageChannelSummary(controller.liveObservedMtu()) else ""
-                latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}$detail")
+                val v21Note = if (next.authorized && next.context?.protocolVersion == 21) {
+                    " · v2.1 图片不发送旧版进入/状态指令，需仪表已进入图片导航"
+                } else ""
+                latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}$detail$v21Note")
             }
             val bindingContext = next.context
             if (next.authorized && bindingContext != null) {
@@ -474,6 +488,37 @@ internal fun NiuBleSection(
     if (open && homeDismiss != null) {
         var presets by remember { mutableStateOf(NiuBlePresets.all(context)) }
         var selected by remember { mutableStateOf(NiuBlePresets.selected(context)) }
+        val currentDigest = currentVehicleDigest
+        val verifiedDigest = liveAuthState.context?.peer
+            ?.takeIf { liveAuthState.authorized && currentVehicle?.matchesPeer(it) == true }
+            ?.let(::niuBleDeviceDigest)
+        val liveAvailability = runCatching { NiuAuthorizedIntegration.projectionAvailability() }.getOrNull()
+        val liveSetupSession = liveAvailability?.takeIf { it.available }?.session
+        val liveNetworkSetup = liveSetupSession?.let(::networkSetupFor)
+        val presetCapabilityLabel = niuPresetSetupCapabilityLabel(
+            credentials = currentVehicle,
+            currentVaultCredentials = NiuKqiCredentialVault.current(),
+            mode = capabilityMode,
+            sessionAuthorized = liveSetupSession != null,
+            setup = liveNetworkSetup,
+        )
+        val currentSessionDevice = verifiedDigest != null && verifiedDigest == currentDigest
+        val currentDeviceDiagnostics = niuCurrentDeviceCapabilityDiagnostics(
+            currentVehicle = currentVehicle,
+            vaultVehicle = NiuKqiCredentialVault.current(),
+            currentDeviceDigest = currentDigest,
+            connectedDeviceDigest = connectedDigest,
+            authorizedDeviceDigest = verifiedDigest,
+            sessionAuthorized = liveAuthState.authorized,
+            observedProtocolVersion = when {
+                currentSessionDevice -> liveAuthState.context?.protocolVersion
+                connectedDigest != null && connectedDigest == currentDigest -> candidateMatch?.protocolVersion
+                else -> null
+            },
+            imageState = if (currentSessionDevice) liveAuthState.image else null,
+            imageUnavailableReason = if (currentSessionDevice) liveAuthState.reason else null,
+            setupVerifiedLabel = presetCapabilityLabel,
+        )
         var candidate by remember { mutableStateOf<NiuBlePreset?>(null) }
         var sawScan by remember { mutableStateOf(false) }
         val close = {
@@ -610,12 +655,48 @@ internal fun NiuBleSection(
             Column(Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (selectingPreset) {
+                    currentVehicle?.let { vehicle ->
+                        Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(niuVehicleDashboardBleLabel(vehicle.projectionFeatures),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("配网能力：$presetCapabilityLabel" +
+                            if (presetCapabilityLabel == "支持配网") "（当前会话已核实）"
+                            else "（需当前设备授权并按连接方式确认）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (presetCapabilityLabel == "支持配网") MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("当前设备诊断（账户声明与会话验证分开显示）：",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        currentDeviceDiagnostics.lines.forEach { line ->
+                            Text(line, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("会话验证结果只属于当前绑定设备，不会标记给其他候选预设。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (vehicle.projectionFeatures["dashboard_ble"] == true) {
+                            Text("仪表蓝牙仅为车辆级声明，不能指认附近某个广播设备就是仪表。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text("选择自己的仪表，投屏时会自动连接。", style = MaterialTheme.typography.bodyMedium)
                     Text("已保存", style = MaterialTheme.typography.titleSmall)
                     if (presets.isEmpty()) Text("尚未保存仪表", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    presets.forEach { item ->
-                        val active = selected == item
-                        Text(item.name + " · " + niuBleMaskedDigest(item.digest),
+                    niuOrderPresetsForCurrentVehicle(presets, currentVehicle).forEach { item ->
+                        val active = selected?.digest == item.digest
+                        val current = niuPresetIsCurrentVehicle(item, currentVehicle)
+                        val verified = verifiedDigest != null && verifiedDigest == item.digest
+                        val tags = buildList {
+                            if (current) add("当前车辆")
+                            if (active) add("已选中 · 自动连接")
+                            if (verified) add("已验证")
+                        }
+                        Text(item.name + " · " + niuBleMaskedDigest(item.digest) +
+                            if (tags.isEmpty()) "" else " · " + tags.joinToString(" · "),
                             fontWeight = FontWeight.SemiBold)
                         Row {
                             TextButton(onClick = {
@@ -646,8 +727,16 @@ internal fun NiuBleSection(
                     }
                     Text(if (state.scanning) "正在查找附近的 NIU Link 和其他设备…" else state.status,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val groups = state.devices.partition { niuIsLinkName(it.name) }
-                    listOf("NIU Link" to groups.first, "其他设备" to groups.second).forEach { (title, devices) ->
+                    val currentDevice = niuFindCurrentVehicleDevice(state.devices, currentVehicle)
+                    val groups = state.devices
+                        .filter { currentDevice == null || it.address != currentDevice.address }
+                        .partition { niuIsLinkName(it.name) }
+                    val scanSections = buildList {
+                        if (currentDevice != null) add("当前车辆" to listOf(currentDevice))
+                        add("NIU Link" to groups.first)
+                        add("其他设备" to groups.second)
+                    }
+                    scanSections.forEach { (title, devices) ->
                         if (devices.isNotEmpty()) {
                             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             androidx.compose.material3.Surface(shape = MaterialTheme.shapes.large,
@@ -655,12 +744,17 @@ internal fun NiuBleSection(
                                 Column {
                                     devices.forEachIndexed { index, device ->
                                         val digest = niuBleDeviceDigest(device.address)
+                                        val current = currentDigest != null && digest == currentDigest
+                                        val selectedItem = selected?.digest == digest
+                                        val verified = verifiedDigest != null && digest == verifiedDigest
                                         if (index > 0) HorizontalDivider()
                                         Column(Modifier.fillMaxWidth().clickable {
                                             candidate = NiuBlePreset(digest, device.displayName)
                                         }.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                             Text(device.displayName, style = MaterialTheme.typography.bodyLarge)
-                                            Text((if (selected?.digest == digest) "自动连接 · " else "") +
+                                            Text((if (current) "当前车辆 · " else "") +
+                                                (if (selectedItem) "已选中 · 自动连接 · " else "") +
+                                                (if (verified) "已验证 · " else "") +
                                                 device.shortId + (if (device.rssi == 127) "" else " · " + device.rssi + " dBm"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1083,6 +1177,13 @@ internal fun NiuBleSection(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        if (liveAuthState.context?.protocolVersion == 21) {
+                            Text(
+                                "协议 v2.1 图片：仅使用无旧版 AES 的图片帧与严格回执，不发送旧版进入/状态指令；请先确认仪表已进入图片导航，停止沿用现有安全退出。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     } else {
                         Text(
                             "业务会话：不可用（无车辆授权，也没有已验证的发送命令）。即使通知已开启，也只代表 GATT 链路可收包，不代表授权、业务就绪或投屏可用。",

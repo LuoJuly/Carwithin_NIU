@@ -104,6 +104,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var niuDashboardJoinRequest: UUID?
     private var niuDashboardJoinTask: Task<Void, Never>?
     private var niuSetup: NiuNetworkSetupAttempt?
+    private var niuSetupDiagnostic: NiuWiFiSetupDiagnostic?
+    private var niuOutputSessionID: UUID?
+    private var niuOutputDiagnosticToken: UUID?
     private var niuProvisioningStartToken: UUID?
     private struct ProvisioningStartTarget {
         let address: String
@@ -120,6 +123,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let autoJoinPreset: Bool
         let joinSSID: String?
         let startAfterProvisioning: Bool
+        let targetName: String
+        let targetDigest: String
+        let targetIsAutomatic: Bool
     }
     private struct NiuProvisioningEnvironmentSnapshot {
         let mode: NiuWifiLinkMode
@@ -135,6 +141,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let token: UUID
     }
     private var pendingNiuProvisioning: PendingNiuProvisioning?
+    private var niuProvisioningDispatchSnapshot: NiuProvisioningDispatchSnapshot?
     private var continuingNiuJoin = false
     private var networkRestartCount = 0
     private var localStartupID: UUID?
@@ -1981,6 +1988,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(airPlayAudioRouteChanged),
             name: AVAudioSession.routeChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(niuOutputDiagnosticEvent(_:)),
+            name: NiuOutput.diagnosticNotification, object: nil)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.logInstrumentFootprint()
             self?.checkForUpdates(manual: false)
@@ -3106,6 +3115,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil, !continuingNiuJoin,
            beginNiuNetworkJoinIfNeeded() { return }
+        if outputMode == .niu, modeControl.selectedSegmentIndex == 1,
+           let token = activeNiuSetupDiagnosticToken() {
+            updateNiuSetupDiagnostic(token: token) { diagnostic in
+                diagnostic.pending(.networkJoin, detail: "等待本机地址", at: ProcessInfo.processInfo.systemUptime)
+            }
+        }
         let requiresWiFiCredentials = needsNetworkDetails && !omitWiFi
         guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
             stopVehicleProjection()
@@ -3231,6 +3246,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 } : nil
             let area = config.viewArea.rect(width: config.width, height: config.height)
             log("本机 CarPlay 启动参数：本机 \(address) · 输出 \(outputMode.title) · 画面 \(config.width)×\(config.height) · CarPlay 区域 \(area.width)×\(area.height) @ (\(area.x),\(area.y))")
+            if outputMode == .niu {
+                niuOutputSessionID = nil
+                niuOutputDiagnosticToken = nil
+            }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            requestNinebotNavigation: requestNinebotNavigation)
             beginVehicleProjection()
@@ -3496,6 +3515,142 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NiuBluetoothViewController.recordDiagnosticEvent(.photoStage(text))
     }
 
+    /// Starts a fresh diagnostic session. Any previous unfinished report stays
+    /// untouched in the log and can never be extended by the new callbacks.
+    private func startNiuSetupDiagnostic(mode: NiuWifiLinkMode,
+                                         at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UUID {
+        let diagnostic = NiuWiFiSetupDiagnostic(mode: mode, startedAt: now)
+        niuSetupDiagnostic = diagnostic
+        return diagnostic.token
+    }
+
+    private func activeNiuSetupDiagnosticToken(for mode: NiuWifiLinkMode? = nil) -> UUID? {
+        guard let diagnostic = niuSetupDiagnostic, !diagnostic.isFinished else { return nil }
+        if let mode, diagnostic.mode != mode { return nil }
+        return diagnostic.token
+    }
+
+    private func beginOrReuseNiuSubmissionDiagnostic(mode: NiuWifiLinkMode,
+                                                     at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UUID {
+        if let current = niuSetupDiagnostic, !current.isFinished, current.mode == mode {
+            let token = current.token
+            updateNiuSetupDiagnostic(token: token, at: now) { diagnostic in
+                diagnostic.begin(.configurationSubmission, at: now)
+            }
+            return token
+        }
+        let token = startNiuSetupDiagnostic(mode: mode, at: now)
+        updateNiuSetupDiagnostic(token: token, at: now) { diagnostic in
+            // Already-authorized submission skips Bluetooth prep and authorization.
+            diagnostic.skip(.bluetoothPreparation)
+            diagnostic.skip(.authorization)
+            diagnostic.begin(.configurationSubmission, at: now)
+        }
+        return token
+    }
+
+    @discardableResult
+    private func updateNiuSetupDiagnostic(token: UUID,
+                                          at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                                          _ body: (inout NiuWiFiSetupDiagnostic) -> Void) -> Bool {
+        guard var diagnostic = niuSetupDiagnostic, diagnostic.token == token else { return false }
+        let before = diagnostic
+        body(&diagnostic)
+        guard diagnostic != before else { return false }
+        niuSetupDiagnostic = diagnostic
+        let line = diagnostic.summary(at: now)
+        ReceiverViewController.logNiuNetworkSetup(line)
+        log(line)
+        return true
+    }
+
+    private func failActiveNiuSetupDiagnostic(token: UUID?,
+                                              stage: NiuWiFiSetupDiagnosticStage? = nil,
+                                              detail: String,
+                                              at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard var diagnostic = niuSetupDiagnostic, !diagnostic.isFinished else { return }
+        if let token, diagnostic.token != token { return }
+        let target = stage ?? diagnostic.entries.last(where: { $0.endedAt == nil })?.stage ?? .bluetoothPreparation
+        diagnostic.fail(target, detail: detail, at: now)
+        niuSetupDiagnostic = diagnostic
+        let line = diagnostic.summary(at: now)
+        ReceiverViewController.logNiuNetworkSetup(line)
+        log(line)
+    }
+
+    private func cancelActiveNiuSetupDiagnostic(token: UUID? = nil,
+                                                stage: NiuWiFiSetupDiagnosticStage? = nil,
+                                                detail: String,
+                                                at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard var diagnostic = niuSetupDiagnostic, !diagnostic.isFinished else { return }
+        if let token, diagnostic.token != token { return }
+        diagnostic.cancel(at: now, stage: stage, detail: detail)
+        niuSetupDiagnostic = diagnostic
+        let line = diagnostic.summary(at: now)
+        ReceiverViewController.logNiuNetworkSetup(line)
+        log(line)
+    }
+
+    /// Responds only to dedicated redacted events from the actual NIU TCP
+    /// output session. The Wi-Fi diagnostic token is captured when that session
+    /// starts, and every later event must match that same local session UUID.
+    @objc private func niuOutputDiagnosticEvent(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let rawKind = info[NiuOutput.diagnosticKindKey] as? String,
+              let kind = NiuOutputDiagnosticKind(rawValue: rawKind),
+              let rawSession = info[NiuOutput.diagnosticSessionKey] as? String,
+              let sessionID = UUID(uuidString: rawSession) else { return }
+        switch kind {
+        case .sessionStarted:
+            guard running, outputMode == .niu else { return }
+            niuOutputSessionID = sessionID
+            let mode = NiuWifiLinkSettings.load().mode
+            niuOutputDiagnosticToken = activeNiuSetupDiagnosticToken(for: mode)
+        case .tcpConnected:
+            guard sessionID == niuOutputSessionID,
+                  let token = niuOutputDiagnosticToken else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            updateNiuSetupDiagnostic(token: token, at: now) { diagnostic in
+                diagnostic.complete(.networkJoin, at: now)
+                diagnostic.complete(.tcp, at: now)
+                diagnostic.begin(.firstFrame, at: now)
+                diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
+            }
+        case .firstFrameWritten:
+            guard sessionID == niuOutputSessionID,
+                  let token = niuOutputDiagnosticToken else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            updateNiuSetupDiagnostic(token: token, at: now) { diagnostic in
+                diagnostic.complete(.networkJoin, at: now)
+                diagnostic.complete(.tcp, at: now)
+                diagnostic.noteFirstFrameWritten(at: now)
+            }
+            if running, outputMode == .niu {
+                updateNiuStatus(CWL("小牛 TCP 首帧已写入，实车画面待确认"))
+            }
+        case .firstFrameFailed:
+            guard sessionID == niuOutputSessionID,
+                  let token = niuOutputDiagnosticToken else { return }
+            failActiveNiuSetupDiagnostic(token: token,
+                                         stage: .firstFrame,
+                                         detail: "启动或首帧未确认")
+        case .stoppedWithoutRecovery:
+            guard sessionID == niuOutputSessionID,
+                  let token = niuOutputDiagnosticToken else { return }
+            let tcpDone: Bool
+            if let diagnostic = niuSetupDiagnostic {
+                tcpDone = diagnostic.entries.contains {
+                    $0.stage == .tcp && $0.status == .confirmed
+                }
+            } else {
+                tcpDone = false
+            }
+            failActiveNiuSetupDiagnostic(token: token,
+                                         stage: tcpDone ? .firstFrame : .tcp,
+                                         detail: "网络或仪表未恢复")
+        }
+    }
+
     private func startNiuDashboardAutoJoin(
         ssid: String,
         password: String,
@@ -3504,6 +3659,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         completion: @escaping @MainActor (Bool, String) -> Void
     ) {
         cancelNiuDashboardAutoJoin()
+        let diagnosticToken = activeNiuSetupDiagnosticToken()
+        if let diagnosticToken {
+            updateNiuSetupDiagnostic(token: diagnosticToken,
+                                     at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                let now = ProcessInfo.processInfo.systemUptime
+                diagnostic.begin(.networkJoin, at: now)
+                diagnostic.pending(.networkJoin, detail: "正在加入绑定热点", at: now)
+            }
+        }
         let request = UUID()
         niuDashboardJoinRequest = request
         let config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
@@ -3512,6 +3676,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.niuDashboardJoinRequest == request else { return }
             self.cancelNiuDashboardAutoJoin()
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（自动加入）")
+            if let diagnosticToken {
+                self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                  stage: .networkJoin,
+                                                  detail: "自动加入热点超时")
+            }
             completion(false, CWL("自动加入超时，未确认已加入目标 Wi-Fi。"))
         }
         niuDashboardJoinTask = Task { @MainActor [weak self] in
@@ -3522,6 +3691,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if self.niuDashboardJoinRequest == request {
                         self.cancelNiuDashboardAutoJoin()
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（会话或预设已变化）")
+                        if let diagnosticToken {
+                            self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                stage: .networkJoin,
+                                                                detail: "会话或绑定变化")
+                        }
                         completion(false, CWL("车辆会话、连接方式或预设绑定已变化，已取消自动入网。"))
                     }
                     return
@@ -3534,6 +3708,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if (error as NSError).code != NEHotspotConfigurationError.alreadyAssociated.rawValue {
                     self.cancelNiuDashboardAutoJoin()
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（系统未加入热点）")
+                    if let diagnosticToken {
+                        self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                          stage: .networkJoin,
+                                                          detail: "系统未加入目标热点")
+                    }
                     completion(false, CWL("系统未加入绑定的仪表热点，请核对预设、系统确认和热点权限。"))
                     return
                 }
@@ -3542,6 +3721,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if self.niuDashboardJoinRequest == request {
                     self.cancelNiuDashboardAutoJoin()
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（会话或预设已变化）")
+                    if let diagnosticToken {
+                        self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                            stage: .networkJoin,
+                                                            detail: "会话或绑定变化")
+                    }
                     completion(false, CWL("车辆会话、连接方式或预设绑定已变化，已取消自动入网。"))
                 }
                 return
@@ -3554,6 +3738,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard live() else {
                     self.cancelNiuDashboardAutoJoin()
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（会话或预设已变化）")
+                    if let diagnosticToken {
+                        self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                            stage: .address,
+                                                            detail: "会话或绑定变化")
+                    }
                     completion(false, CWL("车辆会话、连接方式或预设绑定已变化，已取消自动入网。"))
                     return
                 }
@@ -3562,6 +3751,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard live() else {
                     self.cancelNiuDashboardAutoJoin()
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（会话或预设已变化）")
+                    if let diagnosticToken {
+                        self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                            stage: .address,
+                                                            detail: "会话或绑定变化")
+                    }
                     completion(false, CWL("车辆会话、连接方式或预设绑定已变化，已取消自动入网。"))
                     return
                 }
@@ -3571,12 +3765,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.niuDashboardJoinRequest = nil
                 self.niuDashboardJoinTask = nil
                 ReceiverViewController.logNiuNetworkSetup("蓝牙配网：成功（已确认加入仪表热点预设）")
+                if let diagnosticToken {
+                    self.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                  at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                        let now = ProcessInfo.processInfo.systemUptime
+                        diagnostic.complete(.networkJoin, at: now)
+                        diagnostic.complete(.address, at: now)
+                    }
+                }
                 completion(true, CWL("已确认加入仪表热点「{1}」，未自动启动 CarPlay。", [ssid]))
                 return
             }
             guard !Task.isCancelled, self.niuDashboardJoinRequest == request else { return }
             self.cancelNiuDashboardAutoJoin()
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（未确认热点或本机 IPv4）")
+            if let diagnosticToken {
+                self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                  stage: .address,
+                                                  detail: "未确认热点或本机 IPv4")
+            }
             completion(false, CWL("未能确认目标 Wi-Fi 或有效本机 IPv4，未自动启动 CarPlay。"))
         }
     }
@@ -3584,9 +3791,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func configureNiuNetwork(scanned: NiuNetworkProfile? = nil,
                                      confirmedAction: NiuProvisioningConfirmedAction? = nil) {
         guard !running, !waitingForNetwork else { return }
+        niuProvisioningDispatchSnapshot = nil
         let mode = selectedNiuLinkMode
         guard mode != .wifiDirectP2P else {
             niuSetupNote(CWL("直连模式不向车辆发送密码。请先连接仪表开放的兼容网络。"))
+            return
+        }
+        let targetResolution = niuResolveProvisioningTarget()
+        if case .conflict(let selectedName, _, let currentName, _) = targetResolution {
+            niuSetupNote(CWL("当前车辆「{1}」已精确绑定其他蓝牙预设，与已选「{2}」不一致。请先在「蓝牙预设」切换到当前车辆；未发起配网或发送密码。", [currentName, selectedName]))
             return
         }
         niuProvisioningStartToken = nil
@@ -3646,13 +3859,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let helpNote: String
         if hasAuthorizedSession {
-            helpNote = CWL("当前车辆已授权，确认后直接沿用现有配网路径。")
+            if case .target(let name, let digest, _, let matched) = targetResolution,
+               let summary = niuPresetVehicleIdentity()?.summary {
+                let evidence = networkBluetooth?.networkProvisioningEvidence(matches: setup)
+                let capability = evidence.map {
+                    NiuProvisioningCapabilityPolicy.modeSupported(
+                        mode: mode, flags: summary.flags,
+                        sessionProtocolVersion: $0.protocolVersion,
+                        credentialProtocolVersion: summary.protocolVersion)
+                } ?? false
+                let sameDevice = evidence?.peerDigest == digest
+                let display = NiuProvisioningCapabilityPolicy.display(
+                    flags: summary.flags, mode: mode,
+                    verifiedAuthorized: evidence != nil,
+                    sameDeviceBound: matched && summary.boundPeerDigest == digest && sameDevice,
+                    modeSupported: capability)
+                helpNote = CWL("当前车辆已授权（{1}）。确认后仍会核验当前设备、账户车辆、模式能力与会话；沿用现有配网路径或改用「查找已联网仪表 IP」。", [display.tags]) +
+                    " " + name
+            } else {
+                helpNote = NiuProvisioningHelpState.noBluetoothSelected.message
+            }
         } else if source != nil && source?.projectionConnectionGeneration ?? 0 > 0 {
             helpNote = NiuProvisioningHelpState.unsupportedVehicle.message
         } else if (NiuKqiCredentialVault.shared.selectedVehicle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             helpNote = NiuProvisioningHelpState.notSignedIn.message
-        } else if let preset = NiuBLEPreset.selected {
-            helpNote = CWL("确认后只连接已选择的蓝牙仪表「{1}」，完成服务匹配、开启通知和车辆授权后继续本次配网；不会连接附近其他设备。", [preset.name])
+        } else if case .target(let name, let digest, let targetSource, _) = targetResolution {
+            if targetSource == .boundCurrentVehicle {
+                helpNote = CWL("未选择蓝牙预设，本次将仅自动使用当前车辆精确绑定的蓝牙「{1}」（…\(digest.suffix(6))）；不会更改图片投屏默认预设，也不会连接其他设备。", [name])
+            } else {
+                helpNote = CWL("确认后只连接已选择的蓝牙仪表「{1}」，完成服务匹配、开启通知和车辆授权后继续本次配网；不会连接附近其他设备。", [name])
+            }
         } else {
             helpNote = NiuProvisioningHelpState.noBluetoothSelected.message
         }
@@ -3717,6 +3953,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let profile = dashboard ? nil : (profileOverride ?? NiuNetworkProfile(ssid: dialog.textFields?.first?.text ?? "",
                                                                                   password: dialog.textFields?.last?.text ?? ""))
             dialog.textFields?.last?.text = ""
+            let submitResolution = niuResolveProvisioningTarget()
+            if case .conflict(let selectedName, _, let currentName, _) = submitResolution {
+                niuSetupNote(CWL("当前车辆「{1}」已精确绑定其他蓝牙预设，与已选「{2}」不一致。请先在「蓝牙预设」切换到当前车辆；未发起配网或发送密码。", [currentName, selectedName]))
+                return
+            }
+            let submitTarget: (name: String, digest: String, automatic: Bool)?
+            switch submitResolution {
+            case .target(let name, let digest, let targetSource, _):
+                submitTarget = (name, digest, targetSource == .boundCurrentVehicle)
+            default:
+                submitTarget = nil
+            }
             let presenter = settingsNavigation?.topViewController ?? self
             let bindingSnapshot = NiuWiFiJoin.name(mode)
             let modelSnapshot = headUnitOutput.selectedTitle
@@ -3750,7 +3998,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let action = NiuProvisioningConfirmedAction(profile: profile,
                                                            autoJoinPreset: autoJoinPreset,
                                                            joinSSID: joinSsid,
-                                                           startAfterProvisioning: startAfterProvisioning)
+                                                           startAfterProvisioning: startAfterProvisioning,
+                                                           targetName: submitTarget?.name ?? "",
+                                                           targetDigest: submitTarget?.digest ?? "",
+                                                           targetIsAutomatic: submitTarget?.automatic ?? false)
                 self.runAfterNiuAlertDismiss(attempts: 24) { [weak self] in
                     self?.beginNiuProvisioningAutoAuth(action: action, mode: mode,
                                                        bindingSnapshot: bindingSnapshot,
@@ -3775,6 +4026,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard live(self), setup.supportsSetup(mode) else {
                 ReceiverViewController.logNiuNetworkSetup("蓝牙配网：未发起（会话或模式已变化）")
                 self.niuSetupNote(CWL("车辆或连接方式已变化，请重新选择。"))
+                return
+            }
+            guard let target = submitTarget, let summary = niuPresetVehicleIdentity()?.summary,
+                  summary.label == vehicle, setup.setupVehicleName == summary.label else {
+                self.niuSetupNote(submitTarget == nil
+                    ? NiuProvisioningHelpState.noBluetoothSelected.message
+                    : NiuProvisioningSendBlock.accountChanged.message)
+                return
+            }
+            let snapshot = NiuProvisioningDispatchSnapshot(
+                mode: mode, accountVehicle: summary.label,
+                targetName: target.name, targetDigest: target.digest,
+                targetIsAutomatic: target.automatic,
+                sessionGeneration: attempt.generation, userConfirmed: true)
+            self.niuProvisioningDispatchSnapshot = snapshot
+            if let block = self.niuProvisioningSendBlock(mode: mode,
+                                                         expectedGeneration: attempt.generation,
+                                                         gate: nil) {
+                self.niuProvisioningDispatchSnapshot = nil
+                ReceiverViewController.logNiuNetworkSetup("蓝牙配网：未发起（发送前核验未通过）")
+                self.niuSetupNote(block.message)
                 return
             }
             guard let request = attempt.request(profile, active: source.projectionConnectionGeneration) else {
@@ -3803,6 +4075,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let joinLabel = (dashboard ? (autoJoinPreset ? "请求并加入" : "仅请求") : "提交")
                 + (startAfterProvisioning ? "并配网后启动投屏" : "")
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：发起（\(joinLabel)）")
+            let diagnosticToken = beginOrReuseNiuSubmissionDiagnostic(mode: mode)
             let progress = UIAlertController(title: CWL("车辆 Wi-Fi 配网"),
                 message: startAfterProvisioning ? CWL("等待车辆确认…配网成功且就绪后将仅本次启动投屏") : CWL("等待车辆确认…"),
                 preferredStyle: .alert)
@@ -3811,15 +4084,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self else { return }
                 if self.niuSetup === attempt || self.niuProvisioningStartToken != nil {
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（用户停止等待）")
+                    self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "用户停止等待")
                     self.niuProvisioningStartToken = nil
                     self.niuProvisioningStartTarget = nil
-                    if self.niuSetup === attempt { self.niuSetup = nil }
+                    if self.niuSetup === attempt {
+                        self.niuSetup = nil
+                        self.niuProvisioningDispatchSnapshot = nil
+                    }
                     self.cancelNiuDashboardAutoJoin()
                 }
             })
             presenter.present(progress, animated: true)
             @MainActor func finish(_ owner: ReceiverViewController, _ message: String) {
                 owner.niuSetup = nil
+                owner.niuProvisioningDispatchSnapshot = nil
                 owner.niuProvisioningStartToken = nil
                 owner.niuProvisioningStartTarget = nil
                 if progress.presentingViewController != nil {
@@ -3833,6 +4111,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard owner.niuSetup === attempt, owner.isNiuProvisioningUIActive(presenter),
                       !owner.running, !owner.waitingForNetwork, owner.identity != nil,
                       live(owner), let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource else {
+                    owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                       stage: .firstFrame,
+                                                       detail: "配网完成但界面或会话不满足启动条件")
                     finish(owner, NiuProvisioningStartBlock.inactiveUI.message)
                     return
                 }
@@ -3847,6 +4128,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let token = UUID()
                 owner.niuProvisioningStartToken = token
                 owner.niuSetup = nil
+                owner.niuProvisioningDispatchSnapshot = nil
                 owner.niuProvisioningStartTarget = nil
                 @MainActor func begin() {
                     guard owner.niuProvisioningStartToken == token else { return }
@@ -3871,11 +4153,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     owner.modeControl.isEnabled = true
                     owner.setEditing(true)
                     owner.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                        let now = ProcessInfo.processInfo.systemUptime
+                        diagnostic.complete(.networkJoin, at: now)
+                        diagnostic.complete(.address, at: now)
+                        diagnostic.complete(.tcp, at: now)
+                        diagnostic.begin(.firstFrame, at: now)
+                        diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
+                    }
                     owner.continuingNiuJoin = true
                     owner.toggleReceiver()
                     owner.continuingNiuJoin = false
                     owner.niuProvisioningStartTarget = nil
                     if !owner.running {
+                        owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                          stage: .firstFrame,
+                                                          detail: "未能启动投屏",
+                                                          at: ProcessInfo.processInfo.systemUptime)
                         owner.niuSetupNote(CWL("未能自动启动投屏，请检查车辆会话、仪表地址和本机网络后手动启动。"))
                     }
                 }
@@ -3891,6 +4186,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             DispatchQueue.main.asyncAfter(deadline: .now() + acknowledgementTimeout) { [weak self] in
                 guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
                 ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（等待车辆确认）")
+                if let diagnostic = self.niuSetupDiagnostic, !diagnostic.isFinished {
+                    let stage = diagnostic.entries.last(where: { $0.endedAt == nil })?.stage ?? .configurationSubmission
+                    self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                     stage: stage == .firstFrame ? .configurationSubmission : stage,
+                                                     detail: "等待车辆确认超时")
+                }
                 finish(self, startAfterProvisioning ? NiuProvisioningStartBlock.timeout.message
                     : CWL("车辆未在时限内确认配网，未自动重发。"))
             }
@@ -3899,8 +4200,45 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网回执：" + ReceiverViewController.niuNetworkReplyLogLabel(reply))
                     let decision = reply.decision(for: mode)
+                    let replyNow = ProcessInfo.processInfo.systemUptime
+                    self.updateNiuSetupDiagnostic(token: diagnosticToken, at: replyNow) { diagnostic in
+                        switch reply {
+                        case .reusing:
+                            diagnostic.skip(.configurationSubmission)
+                            diagnostic.begin(.configurationReuse, at: replyNow)
+                            diagnostic.complete(.configurationReuse, at: replyNow)
+                            diagnostic.begin(.networkJoin, at: replyNow)
+                            diagnostic.pending(.networkJoin, detail: "已复用配置，待入网确认", at: replyNow)
+                        case .observing:
+                            diagnostic.complete(.configurationSubmission, at: replyNow)
+                            diagnostic.begin(.networkJoin, at: replyNow)
+                            diagnostic.pending(.networkJoin, detail: "仅复查入网状态", at: replyNow)
+                        case .dashboardReady:
+                            diagnostic.complete(.configurationSubmission, at: replyNow)
+                            diagnostic.begin(.networkJoin, at: replyNow)
+                            diagnostic.pending(.networkJoin, detail: "等待入网与 TCP", at: replyNow)
+                        case .dashboardRequested, .accepted:
+                            diagnostic.complete(.configurationSubmission, at: replyNow)
+                            diagnostic.begin(.networkJoin, at: replyNow)
+                            diagnostic.pending(.networkJoin, detail: "等待车辆入网", at: replyNow)
+                        default:
+                            diagnostic.complete(.configurationSubmission, at: replyNow)
+                        }
+                    }
                     guard live(self), attempt.accept(reply, active: source.projectionConnectionGeneration) else {
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（回执未确认或会话已变化）")
+                        let failureDetail: String
+                        switch decision {
+                        case .busy(_): failureDetail = "车辆忙碌或通道占用"
+                        case .rejected: failureDetail = "车辆拒绝"
+                        case .abnormal(_): failureDetail = "仪表异常回执"
+                        case .incompatible: failureDetail = "能力或会话不匹配"
+                        case .unknownStatus(_): failureDetail = "状态码未知"
+                        default: failureDetail = "回执未确认或会话变化"
+                        }
+                        self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                         detail: failureDetail,
+                                                         at: ProcessInfo.processInfo.systemUptime)
                         guard live(self) else {
                             finish(self, CWL("车辆会话、连接方式或授权代次已变化，未获配网确认，未自动重发。"))
                             return
@@ -3936,7 +4274,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     var autoJoinStarted = false
                     if case .dashboardReady(let ap) = reply, !startAfterProvisioning {
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：成功（仪表热点已返回）")
+                        self.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                      at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                            let now = ProcessInfo.processInfo.systemUptime
+                            diagnostic.complete(.networkJoin, at: now)
+                            diagnostic.begin(.tcp, at: now)
+                            diagnostic.pending(.tcp, detail: "等待新的 TCP 状态", at: now)
+                            diagnostic.begin(.firstFrame, at: now)
+                            diagnostic.pending(.firstFrame, detail: "等待手动启动", at: now)
+                        }
                         self.niuSetup = nil
+                        self.niuProvisioningDispatchSnapshot = nil
                         self.niuProvisioningStartTarget = nil
                         progress.dismiss(animated: true) { [weak self] in
                             guard let self, live(self) else { return }
@@ -3996,6 +4344,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                         guard let self, self.niuSetup === attempt, !autoJoinStarted else { return }
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（等待 TCP 状态）")
+                        self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                         detail: "等待网络或 TCP 状态超时",
+                                                         at: ProcessInfo.processInfo.systemUptime)
                         finish(self, startAfterProvisioning ? NiuProvisioningStartBlock.timeout.message
                             : CWL("车辆未在时限内确认网络和 TCP 状态，未自动重发。请检查仪表或手填地址。"))
                     }
@@ -4007,6 +4358,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             guard let owner, owner.niuSetup === attempt, DispatchTime.now() < deadline else { return }
                             guard live(owner) else {
                                 ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（会话已变化）")
+                                owner.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                    detail: "会话、界面或模式变化")
                                 finish(owner, CWL("车辆会话已变化，停止等待。"))
                                 return
                             }
@@ -4014,6 +4367,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 let adapter = setup as? NiuHotspotAdapter
                                 let freshStatus = setup.networkStatusRevision != previousRevision
                                 if freshStatus, adapter?.dashboardTCPReady == true {
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.complete(.networkJoin, at: now)
+                                        diagnostic.complete(.tcp, at: now)
+                                        diagnostic.begin(.address, at: now)
+                                        diagnostic.pending(.address, detail: "等待本机加入绑定热点", at: now)
+                                    }
                                     if let joinSSID = confirmedJoinSSID, let passwordSnapshot = joinPasswordSnapshot {
                                         let current = owner.niuDashboardPresetSnapshot(for: mode)
                                         var allowed = false
@@ -4029,6 +4390,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                         }
                                         guard allowed else {
                                             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（自动入网条件已变化）")
+                                            owner.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                                stage: .address,
+                                                                                detail: "绑定预设或会话变化")
                                             finish(owner, CWL("绑定的仪表热点预设或车辆会话已变化，已取消自动入网。"))
                                             return
                                         }
@@ -4056,6 +4420,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             onStatus: { [weak progress] message in progress?.message = message },
                                             completion: { [weak owner] joined, message in
                                                 guard let owner, owner.niuSetup === attempt else { return }
+                                                if joined {
+                                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                                        let now = ProcessInfo.processInfo.systemUptime
+                                                        diagnostic.complete(.networkJoin, at: now)
+                                                        diagnostic.complete(.address, at: now)
+                                                        diagnostic.complete(.tcp, at: now)
+                                                        diagnostic.begin(.firstFrame, at: now)
+                                                        diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
+                                                    }
+                                                } else {
+                                                    owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                                      stage: .address,
+                                                                                      detail: "本机未加入绑定热点",
+                                                                                      at: ProcessInfo.processInfo.systemUptime)
+                                                }
                                                 guard joined else { finish(owner, message); return }
                                                 guard startAfterProvisioning else { finish(owner, message); return }
                                                 guard decision.mayAutoStartAfterReady else {
@@ -4112,15 +4492,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     if startAfterProvisioning {
                                         let block: NiuProvisioningStartBlock
                                         if case .unknownStatus(_) = decision { block = .unknownStatus } else { block = .notJoined }
+                                        owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                          stage: .networkJoin,
+                                                                          detail: "入网或业务回执未确认",
+                                                                          at: ProcessInfo.processInfo.systemUptime)
                                         finish(owner, block.message)
                                         return
                                     }
                                     if case .unknownStatus(_) = decision {
                                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：状态已复查（业务状态码未知）")
+                                        owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                          stage: .tcp,
+                                                                          detail: "状态码未知",
+                                                                          at: ProcessInfo.processInfo.systemUptime)
                                         finish(owner, CWL("已复查到新的 TCP 状态，但业务回执未明确接受，未显示为配网成功，也未自动启动投屏。请手动启动。"))
                                         return
                                     }
                                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：成功（TCP 已就绪）")
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.complete(.networkJoin, at: now)
+                                        diagnostic.complete(.tcp, at: now)
+                                        diagnostic.begin(.firstFrame, at: now)
+                                        diagnostic.pending(.firstFrame, detail: "等待手动启动", at: now)
+                                    }
                                     finish(owner, CWL("仪表报告 TCP 已就绪。请用「启动时加入 Wi-Fi」扫码或选择仪表热点，再启动投屏。"))
                                     return
                                 }
@@ -4138,18 +4534,45 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 switch coordinator.state {
                                 case .networkFailed:
                                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（车辆网络失败）")
+                                    owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                      stage: .networkJoin,
+                                                                      detail: "车辆网络失败",
+                                                                      at: ProcessInfo.processInfo.systemUptime)
                                     finish(owner, CWL("仪表入网失败，请检查热点名称与密码。"))
                                     return
                                 case .busy:
                                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（车辆忙碌）")
+                                    owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                      stage: .networkJoin,
+                                                                      detail: "车辆忙碌",
+                                                                      at: ProcessInfo.processInfo.systemUptime)
                                     finish(owner, CWL("车辆导航或投屏忙，已停止等待。"))
                                     return
                                 case .waitingForNetwork:
                                     progress.message = CWL("等待仪表加入网络（仅复查状态，未重发配置）…")
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.pending(.networkJoin, detail: "仪表正在入网，仅复查", at: now)
+                                    }
                                 case .waitingForTCP:
                                     progress.message = CWL("仪表已入网，等待 TCP 服务就绪…")
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.complete(.networkJoin, at: now)
+                                        diagnostic.begin(.tcp, at: now)
+                                        diagnostic.pending(.tcp, detail: "等待 TCP 就绪", at: now)
+                                    }
                                 case .usable:
                                     progress.message = CWL("正在核对本次仪表 IP、本机网段和路由…")
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.complete(.networkJoin, at: now)
+                                        diagnostic.begin(.address, at: now)
+                                        diagnostic.pending(.address, detail: "正在核对地址与路由", at: now)
+                                    }
                                 default:
                                     progress.message = waiting
                                 }
@@ -4167,6 +4590,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             case .abnormal(_): block = .abnormal
                                             default: block = .notAccepted
                                             }
+                                            owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                              stage: .tcp,
+                                                                              detail: "业务回执不足以自动启动",
+                                                                              at: ProcessInfo.processInfo.systemUptime)
                                             finish(owner, block.message)
                                             return
                                         }
@@ -4191,6 +4618,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             guard let selected = NiuLocalLinkPolicy.select(
                                                 eligible, for: mode, target: address).address,
                                                 ReceiverConfiguration.isBindable(selected) else {
+                                                owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                                  stage: .address,
+                                                                                  detail: "本机路由不匹配",
+                                                                                  at: ProcessInfo.processInfo.systemUptime)
                                                 finish(owner, NiuProvisioningStartBlock.routeMismatch.message)
                                                 return
                                             }
@@ -4198,16 +4629,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                       revision: setup.networkStatusRevision,
                                                       binding: NiuWiFiJoin.name(mode))
                                         case .failure(let block):
+                                            owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                              stage: .tcp,
+                                                                              detail: "目标就绪校验未通过",
+                                                                              at: ProcessInfo.processInfo.systemUptime)
                                             finish(owner, block.message)
                                         }
                                         return
                                     }
                                     if case .unknownStatus(_) = decision {
                                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：状态已复查（业务状态码未知）")
+                                        owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                          stage: .tcp,
+                                                                          detail: "状态码未知",
+                                                                          at: ProcessInfo.processInfo.systemUptime)
                                         finish(owner, CWL("已复查到网络状态，但业务回执未明确接受，未显示为配网成功，也未自动启动投屏。请手动启动。"))
                                         return
                                     }
                                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：成功（TCP 已确认）")
+                                    owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                   at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        diagnostic.complete(.networkJoin, at: now)
+                                        diagnostic.complete(.address, at: now)
+                                        diagnostic.complete(.tcp, at: now)
+                                        diagnostic.begin(.firstFrame, at: now)
+                                        diagnostic.pending(.firstFrame, detail: "等待手动启动", at: now)
+                                    }
                                     finish(owner, CWL("仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"))
                                     return
                                 } else {
@@ -4315,6 +4763,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    private func niuPresetVehicleIdentity() -> (summary: NiuKqiCredentialVault.ProjectionSummary,
+                                                identity: NiuPresetVehicleIdentity)? {
+        guard let summary = NiuKqiCredentialVault.shared.projectionSummary() else { return nil }
+        return (summary, NiuPresetVehicleIdentity(label: summary.label,
+                                                   bleName: summary.bleName,
+                                                   flags: summary.flags,
+                                                   boundPeerDigest: summary.boundPeerDigest,
+                                                   protocolVersion: summary.protocolVersion))
+    }
+
+    private func niuResolveProvisioningTarget() -> NiuPresetTargetResolution {
+        let selected = NiuBLEPreset.selected.map {
+            NiuPresetSummary(name: $0.name, digest: $0.digest)
+        }
+        let saved = NiuBLEPreset.all.map { NiuPresetSummary(name: $0.name, digest: $0.digest) }
+        guard let vehicle = niuPresetVehicleIdentity() else {
+            if let selected {
+                return .target(name: selected.name, digest: selected.digest,
+                               source: .explicitSelection, matchedCurrentVehicle: false)
+            }
+            return .noSelection
+        }
+        return NiuPresetTargetPolicy.resolve(selected: selected, saved: saved, vehicle: vehicle.identity)
+    }
+
     private func niuProvisioningEnvironmentMatches(gate: NiuProvisioningAssistGate,
                                                    environment: NiuProvisioningEnvironmentSnapshot,
                                                    token: UUID) -> Bool {
@@ -4336,7 +4809,55 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 selectedPresetDigest: NiuBLEPreset.selected?.digest,
                 vehicleTitle: currentModel,
                 importedVehicleID: currentImported,
-                wifiBinding: currentBinding)
+                wifiBinding: currentBinding,
+                boundPeerDigest: NiuKqiCredentialVault.shared.boundPeerDigest())
+    }
+
+    private func niuProvisioningSendBlock(mode: NiuWifiLinkMode,
+                                          expectedGeneration: UInt32,
+                                          gate: NiuProvisioningAssistGate?) -> NiuProvisioningSendBlock? {
+        guard let snapshot = niuProvisioningDispatchSnapshot else { return .notConfirmed }
+        guard outputMode == .niu, !running, !waitingForNetwork,
+              settingsNavigation != nil, selectedNiuLinkMode == mode else { return .busy }
+        guard let summary = niuPresetVehicleIdentity()?.summary else { return .accountChanged }
+        let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource
+        let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
+        let generation = source?.projectionConnectionGeneration ?? 0
+        let authorized = source != nil && setup != nil && generation > 0 &&
+            generation == expectedGeneration && setup?.setupVehicleName == summary.label
+        let gateUnavailable = gate.map {
+            !$0.isActive || !$0.canSubmit || $0.mode != snapshot.mode ||
+                $0.accountVehicle != snapshot.accountVehicle ||
+                $0.presetDigest != snapshot.targetDigest
+        } ?? false
+        guard let evidence = networkBluetooth?.networkProvisioningEvidence(matches: setup) else {
+            return .authorizationLost
+        }
+        let adapter = setup as? NiuHotspotAdapter
+        let context = NiuProvisioningDispatchContext(
+            mode: mode,
+            expectedAccountVehicle: snapshot.accountVehicle,
+            currentAccountVehicle: summary.label,
+            expectedTargetDigest: snapshot.targetDigest,
+            currentSelectedPresetDigest: NiuBLEPreset.selected?.digest,
+            boundPeerDigest: summary.boundPeerDigest,
+            connectedPeerDigest: evidence.peerDigest,
+            authorizedSessionReady: authorized && !gateUnavailable,
+            credentialMatchesCurrentDevice: authorized &&
+                setup?.setupVehicleName == summary.label &&
+                NiuKqiCredentialVault.shared.selectedVehicle() == summary.label,
+            setupVehicleName: setup?.setupVehicleName ?? "",
+            setupSupportsMode: setup?.supportsSetup(mode) ?? false,
+            flags: summary.flags,
+            sessionProtocolVersion: evidence.protocolVersion,
+            credentialProtocolVersion: summary.protocolVersion,
+            sessionGeneration: generation,
+            expectedGeneration: expectedGeneration,
+            cancelled: gateUnavailable,
+            userConfirmed: snapshot.userConfirmed,
+            busy: false,
+            navigationIdle: adapter?.isNavigationBusy != true)
+        return NiuProvisioningDispatchPolicy.apply(snapshot, context: context)
     }
 
     private func beginNiuProvisioningAutoAuth(action: NiuProvisioningConfirmedAction,
@@ -4364,18 +4885,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             existingConnection = false
         }
-        let preset = NiuBLEPreset.selected
-        let account = NiuKqiCredentialVault.shared.selectedVehicle() ?? ""
+        let summary = NiuKqiCredentialVault.shared.projectionSummary()
+        let account = summary?.label ?? ""
         let gate = NiuProvisioningAssistGate(
             mode: mode, vehicleTitle: modelSnapshot,
             importedVehicleID: importedVehicleSnapshot,
             accountVehicle: account,
-            presetDigest: preset?.digest ?? "",
-            presetName: preset?.name ?? "",
-            wifiBinding: bindingSnapshot)
+            presetDigest: action.targetDigest,
+            presetName: action.targetName,
+            wifiBinding: bindingSnapshot,
+            boundPeerDigest: summary?.boundPeerDigest,
+            targetIsAutomatic: action.targetIsAutomatic)
         let decision = gate.start(hasExistingAuthorizedSession: false, busy: false,
                                   hasExistingConnection: existingConnection,
-                                  selectedPresetDigest: preset?.digest)
+                                  selectedPresetDigest: NiuBLEPreset.selected?.digest)
         switch decision {
         case .connectSelectedDevice(_, _):
             break
@@ -4391,6 +4914,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             bindingSnapshot: bindingSnapshot,
             startAfterProvisioning: action.startAfterProvisioning)
         let pendingToken = UUID()
+        let diagnosticToken = startNiuSetupDiagnostic(mode: mode)
+        updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+            diagnostic.skip(.configurationSubmission)
+            diagnostic.skip(.configurationReuse)
+            diagnostic.begin(.bluetoothPreparation,
+                             at: ProcessInfo.processInfo.systemUptime)
+        }
         let pending = PendingNiuProvisioning(
             gate: gate, action: action, environment: environment, token: pendingToken)
         self.pendingNiuProvisioning = pending
@@ -4404,11 +4934,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let gateID = gate.id
         controller.onProvisioningState = { [weak self, weak controller] state in
             guard let self, let controller else { return }
+            if state.isTerminalFailure {
+                if case .cancelled = state {
+                    self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                         detail: "配网准备已取消")
+                } else {
+                    self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                       detail: "蓝牙连接、授权或能力未确认")
+                }
+            }
             self.handleNiuProvisioningState(state, controller: controller, gateID: gateID)
         }
         controller.onProvisioningAuthorized = { [weak self, weak gate] in
             DispatchQueue.main.async { [weak self] in
-                self?.completeNiuProvisioningAutoAuth(gateID: gate?.id)
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.updateNiuSetupDiagnostic(token: diagnosticToken, at: now) { diagnostic in
+                    diagnostic.complete(.bluetoothPreparation, at: now)
+                    diagnostic.begin(.authorization, at: now)
+                    diagnostic.complete(.authorization, at: now)
+                }
+                self.completeNiuProvisioningAutoAuth(gateID: gate?.id)
             }
         }
         self.networkBluetooth = controller
@@ -4423,6 +4969,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if self.pendingNiuProvisioning?.token == pending.token {
             self.pendingNiuProvisioning = nil
         }
+        self.niuProvisioningDispatchSnapshot = nil
         controller.provisioningEnvironmentCurrent = nil
         controller.onProvisioningAuthorized = nil
         controller.onProvisioningState = nil
@@ -4434,6 +4981,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func abortPendingNiuProvisioning(gateID: UUID, message: String?, releaseSession: Bool) {
         guard let pending = pendingNiuProvisioning, pending.gate.id == gateID else { return }
+        cancelActiveNiuSetupDiagnostic(detail: "会话、权限或界面已变化")
         let controller = networkBluetooth
         let ownedController: NiuBluetoothViewController?
         if let controller, controller.presentationMode == .networkProvisioning,
@@ -4444,6 +4992,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         pending.gate.cancel()
         self.pendingNiuProvisioning = nil
+        self.niuProvisioningDispatchSnapshot = nil
         if let ownedController {
             ownedController.provisioningEnvironmentCurrent = nil
             ownedController.onProvisioningAuthorized = nil
@@ -4788,6 +5337,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
         }
         config.joinOnce = true
+        let diagnosticToken = startNiuSetupDiagnostic(mode: mode)
+        updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+            let now = ProcessInfo.processInfo.systemUptime
+            diagnostic.skip(.bluetoothPreparation)
+            diagnostic.skip(.authorization)
+            diagnostic.skip(.configurationSubmission)
+            diagnostic.skip(.configurationReuse)
+            diagnostic.begin(.networkJoin, at: now)
+            diagnostic.pending(.networkJoin, detail: "等待系统加入绑定网络", at: now)
+        }
         let request = UUID()
         niuJoinRequest = request
         waitingForNetwork = true
@@ -4798,6 +5357,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask?.cancel()
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
             guard let self, self.niuJoinRequest == request else { return }
+            self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                              stage: .networkJoin,
+                                              detail: "系统入网超时")
             self.failNiuJoin(CWL("入网超时，请确认仪表网络已开启，或切换到「仅使用当前网络」。"))
         }
         networkStartupTask = Task { [weak self] in
@@ -4807,15 +5369,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 do {
                     try await NEHotspotConfigurationManager.shared.apply(config)
                 } catch {
-                    guard self?.niuJoinRequest == request, !Task.isCancelled else { return }
+                    guard let self, self.niuJoinRequest == request, !Task.isCancelled else { return }
                     if (error as NSError).code != NEHotspotConfigurationError.alreadyAssociated.rawValue {
-                        self?.failNiuJoin(CWL("系统未加入网络。请核对预设、系统确认和热点配置签名权限，或改为手动连接。"))
+                        self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                          stage: .networkJoin,
+                                                          detail: "系统未加入网络")
+                        self.failNiuJoin(CWL("系统未加入网络。请核对预设、系统确认和热点配置签名权限，或改为手动连接。"))
                         return
                     }
                 }
             }
             guard self?.niuJoinRequest == request, !Task.isCancelled else { return }
             self?.statusLabel.text = CWL("正在核对 Wi-Fi 名称和本机地址…")
+            self?.updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+                diagnostic.pending(.address, detail: "正在核对网络名称与本机地址",
+                                   at: ProcessInfo.processInfo.systemUptime)
+            }
             var confirmation = NiuWiFiJoin.Confirmation(ssid: ssid)
             for _ in 0..<24 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -4824,6 +5393,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self, !Task.isCancelled, self.niuJoinRequest == request else { return }
                 guard self.outputMode == .niu, NiuWifiLinkSettings.load().mode == mode,
                       NiuWiFiJoin.name(mode) == ssid, self.modeControl.selectedSegmentIndex == 1 else {
+                    self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                        stage: .networkJoin,
+                                                        detail: "连接方式或绑定变化")
                     self.failNiuJoin(CWL("连接方式已更改，已取消入网。"))
                     return
                 }
@@ -4836,6 +5408,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.setEditing(true)
                 self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
                 self.applyWiFiPreset(preset)
+                self.updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    diagnostic.complete(.networkJoin, at: now)
+                    diagnostic.complete(.address, at: now)
+                    diagnostic.begin(.firstFrame, at: now)
+                    diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
+                }
                 self.log(CWL("小牛投屏：已核对目标 Wi-Fi 和本机地址，继续检查仪表路由。"))
                 self.continuingNiuJoin = true
                 self.toggleReceiver()
@@ -4843,6 +5422,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             guard !Task.isCancelled, self?.niuJoinRequest == request else { return }
+            self?.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                               stage: .address,
+                                               detail: "未确认目标网络或本机 IPv4")
             self?.failNiuJoin(CWL("未能确认目标 Wi-Fi 或 IPv4。请检查 Wi-Fi 信息权限，或改为「仅使用当前网络」。"))
         }
         return true
@@ -4866,6 +5448,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : (outputMode == .niu ? niuLocalNetworkMessage(timedOut: false)
                                   : CWL("正在等待 Wi-Fi 分配 IP 地址…"))
         networkStartupTask?.cancel()
+        if outputMode == .niu, let token = activeNiuSetupDiagnosticToken() {
+            updateNiuSetupDiagnostic(token: token) { diagnostic in
+                let now = ProcessInfo.processInfo.systemUptime
+                diagnostic.begin(.address, at: now)
+                diagnostic.pending(.address, detail: "等待本机地址", at: now)
+            }
+        }
         networkStartupTask = Task { [weak self] in
             var candidate: String?
             for _ in 0..<(waitingForVehicle ? 120 : 20) {
@@ -4876,6 +5465,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.waitingForNetwork = false
                     self.modeControl.isEnabled = true
                     self.setEditing(true)
+                    if self.outputMode == .niu, let token = self.activeNiuSetupDiagnosticToken() {
+                        self.updateNiuSetupDiagnostic(token: token) { diagnostic in
+                            let now = ProcessInfo.processInfo.systemUptime
+                            diagnostic.complete(.address, at: now)
+                            diagnostic.begin(.firstFrame, at: now)
+                            diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
+                        }
+                    }
                     self.restartingAutomatically = self.networkRestartCount > 0
                     self.toggleReceiver()
                     self.restartingAutomatically = false
@@ -4885,6 +5482,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 candidate = address
             }
             guard let self else { return }
+            if self.outputMode == .niu {
+                self.failActiveNiuSetupDiagnostic(token: self.activeNiuSetupDiagnosticToken(),
+                                                  stage: .address,
+                                                  detail: "未获得本机网络地址")
+            }
             self.stop()
             self.statusLabel.text = self.outputMode == .niu
                 ? self.niuLocalNetworkMessage(timedOut: true)
@@ -4921,6 +5523,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+        if outputMode == .niu {
+            niuOutputSessionID = nil
+            niuOutputDiagnosticToken = nil
+        }
+        cancelActiveNiuSetupDiagnostic(detail: "已停止或重连")
         removeBLEConnection()
         if !preservingProjectionActivity && !allowInstrumentAutoRestart {
             networkBluetooth?.releaseNetworkSession()
@@ -5790,6 +6397,16 @@ extension ReceiverViewController {
         }
         refresh(source)
         guard !source.projectionInfoReady else { return false }
+        let diagnosticToken = startNiuSetupDiagnostic(mode: link.mode)
+        updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+            let now = ProcessInfo.processInfo.systemUptime
+            diagnostic.skip(.bluetoothPreparation)
+            diagnostic.skip(.authorization)
+            diagnostic.skip(.configurationSubmission)
+            diagnostic.skip(.configurationReuse)
+            diagnostic.begin(.networkJoin, at: now)
+            diagnostic.pending(.networkJoin, detail: "等待车辆入网与地址", at: now)
+        }
         let generation = source.projectionConnectionGeneration
         let request = UUID()
         niuJoinRequest = request
@@ -5806,6 +6423,8 @@ extension ReceiverViewController {
                 guard let source, NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
                       source.projectionConnectionGeneration == generation, self.outputMode == .niu,
                       NiuWifiLinkSettings.load() == link else {
+                    self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                        detail: "车辆会话、网络设置或连接方式变化")
                     self.failNiuJoin(CWL("车辆或网络设置已变化，已取消读取。"))
                     return
                 }
@@ -5817,6 +6436,9 @@ extension ReceiverViewController {
                 refresh(source)
                 if let coordinator = source as? NiuProjectionSessionCoordinator,
                    coordinator.state == .networkFailed {
+                    self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                      stage: .networkJoin,
+                                                      detail: "车辆网络失败")
                     self.failNiuJoin(CWL("仪表入网失败，请检查热点名称与密码。"))
                     return
                 }
@@ -5828,12 +6450,22 @@ extension ReceiverViewController {
                 self.modeControl.isEnabled = true
                 self.setEditing(true)
                 self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                self.updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    diagnostic.complete(.networkJoin, at: now)
+                    diagnostic.complete(.address, at: now)
+                    diagnostic.begin(.firstFrame, at: now)
+                    diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
+                }
                 self.continuingNiuJoin = true
                 self.toggleReceiver()
                 self.continuingNiuJoin = false
                 return
             }
             guard !Task.isCancelled, self?.niuJoinRequest == request else { return }
+            self?.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                               stage: .networkJoin,
+                                               detail: "未收到车辆地址或入网状态")
             self?.failNiuJoin(CWL("未收到可用的仪表地址，请检查网络或手动填写 IPv4。"))
         }
         return true
@@ -5879,6 +6511,13 @@ extension ReceiverViewController {
                                                     mode: mode,
                                                     generation: generation,
                                                     sourceIdentity: ObjectIdentifier(source as AnyObject))
+            if let token = activeNiuSetupDiagnosticToken(for: mode) {
+                updateNiuSetupDiagnostic(token: token) { diagnostic in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    diagnostic.complete(.networkJoin, at: now)
+                    diagnostic.complete(.address, at: now)
+                }
+            }
             updateNiuLinkGuidance()
             refreshNiuIdleStatus()
             log(CWL("小牛投屏：已读取车辆地址 ") + server + CWL("（仅本次，未写入手动 IP，不会保存）"))
@@ -5886,6 +6525,11 @@ extension ReceiverViewController {
         case .rejected(let rejection):
             transientNiuTarget = nil
             transientNiuSource = nil
+            if let token = activeNiuSetupDiagnosticToken(for: mode) {
+                failActiveNiuSetupDiagnostic(token: token,
+                                             stage: .address,
+                                             detail: "车辆地址或网络校验未通过")
+            }
             log(CWL("小牛投屏：车辆地址未采用 · ") + rejection.message)
             updateNiuStatus(rejection.message)
         }
@@ -8099,16 +8743,39 @@ extension ReceiverViewController {
         }
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.currentLinkModeProvider = { [weak self] in
+            guard let self, self.outputMode == .niu else { return nil }
+            return self.selectedNiuLinkMode
+        }
         if (mode == .diagnostics || mode == .networkProvisioning) && outputMode == .niu {
+            let sendBlock: (NiuBluetoothViewController) -> NiuProvisioningSendBlock? = { [weak self, weak controller] owner in
+                guard let self, let controller, self.networkBluetooth === controller else { return .sessionChanged }
+                if owner.presentationMode == .networkProvisioning {
+                    guard let gate = owner.provisioningGate, gate.canSubmit else { return .cancelled }
+                }
+                guard let attempt = self.niuSetup, !attempt.acknowledged else { return .notConfirmed }
+                guard attempt.mode == .phoneHotspot || attempt.mode == .joinedNetwork || attempt.mode == .instrumentWiFi else {
+                    return .capabilityUnsupported
+                }
+                let gate = owner.presentationMode == .networkProvisioning ? owner.provisioningGate : nil
+                return self.niuProvisioningSendBlock(mode: attempt.mode,
+                                                     expectedGeneration: attempt.generation,
+                                                     gate: gate)
+            }
             controller.allowNetworkSubmission = { [weak self, weak controller] in
                 guard let self, let controller, self.networkBluetooth === controller else { return false }
-                if controller.presentationMode == .networkProvisioning {
-                    guard let gate = controller.provisioningGate, gate.canSubmit else { return false }
-                }
-                guard let attempt = self.niuSetup, !attempt.acknowledged else { return false }
-                return self.outputMode == .niu && !self.running && !self.waitingForNetwork &&
-                    self.settingsNavigation != nil && self.selectedNiuLinkMode == attempt.mode &&
-                    (attempt.mode == .phoneHotspot || attempt.mode == .joinedNetwork || attempt.mode == .instrumentWiFi)
+                guard UIApplication.shared.applicationState == .active else { return false }
+                guard self.outputMode == .niu && !self.running && !self.waitingForNetwork &&
+                    self.settingsNavigation != nil, let attempt = self.niuSetup, !attempt.acknowledged,
+                    self.selectedNiuLinkMode == attempt.mode else { return false }
+                return sendBlock(controller) == nil
+            }
+            controller.networkSubmissionBlockReason = { [weak controller] in
+                guard let controller else { return NiuProvisioningSendBlock.notConfirmed.message }
+                return sendBlock(controller)?.message
+            }
+            controller.onNetworkSubmissionBlocked = { [weak self] message in
+                self?.niuSetupNote(message)
             }
             controller.retainNetworkOwner = { [weak self] owner in
                 guard let self else { owner.releaseNetworkSession(); return }

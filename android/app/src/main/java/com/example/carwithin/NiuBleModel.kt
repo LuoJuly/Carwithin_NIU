@@ -208,14 +208,26 @@ internal const val NiuBleLegacyMaxPayload = 501
 internal const val NiuBleLegacyMtuOverhead = 11
 
 /**
+ * Observed v2.1 JPEG payload ceiling on 08: each `sendNewGenJpeg` slice carries at most 494
+ * JPEG bytes; the 15-byte v21 envelope makes a 509-byte frame, still within the generic
+ * 512-byte encoder capability. Only the v21 send path applies this cap; 10/20 stay unchanged.
+ */
+internal const val NiuBleV21MaxPayload = 494
+internal const val NiuBleV21FrameOverhead = 15
+internal const val NiuBleV21CompatibleMaxFrameBytes = NiuBleV21MaxPayload + NiuBleV21FrameOverhead
+
+/**
  * Example payload budget formula, kept independent of any real negotiated MTU.
  * Versions 10/20 keep the existing 8-byte protocol deduction, apply the native 3-byte ATT
  * header deduction for every negotiated MTU and never exceed 501 JPEG bytes. Version 21
- * keeps its original formula unchanged.
+ * keeps its 15-byte envelope deduction and never exceeds the 494-byte JPEG payload cap.
  */
 internal fun niuBlePayloadBudget(mtu: Int, protocolVersion: Int): Int =
     if (protocolVersion >= 21) {
-        mtu - 15 - (if (mtu > 23) 3 else 0)
+        minOf(
+            NiuBleV21MaxPayload,
+            mtu - NiuBleV21FrameOverhead - (if (mtu > 23) 3 else 0),
+        )
     } else {
         minOf(NiuBleLegacyMaxPayload, mtu - NiuBleLegacyMtuOverhead)
     }

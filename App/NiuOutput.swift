@@ -230,7 +230,21 @@ private final class NiuOutboundLink: @unchecked Sendable {
     }
 }
 
+/// Dedicated redacted stage events from the real NIU TCP output session.
+/// They carry only a local session UUID and a fixed kind; no address, SSID,
+/// error description or frame data is included.
+enum NiuOutputDiagnosticKind: String, Sendable {
+    case sessionStarted
+    case tcpConnected
+    case firstFrameWritten
+    case firstFrameFailed
+    case stoppedWithoutRecovery
+}
+
 final class NiuOutput: @unchecked Sendable {
+    static let diagnosticNotification = Notification.Name("CarWithin.NiuOutputDiagnostic")
+    static let diagnosticKindKey = "kind"
+    static let diagnosticSessionKey = "session"
     /// 解码队列上限；超过后丢弃到下一个关键帧并重连解码器，保证不破坏参考链。
     static let maximumQueuedFrames = 10
     private let queue = DispatchQueue(label: "CarWithin.niu", qos: .userInitiated)
@@ -317,6 +331,19 @@ final class NiuOutput: @unchecked Sendable {
         private var startGate = NiuStartAcknowledgementGate()
         private var heartbeat = NiuHeartbeatState()
         private var connectionStartedAt = 0.0
+        private let diagnosticSessionID = UUID().uuidString
+
+        private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind) {
+            let session = diagnosticSessionID
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: NiuOutput.diagnosticNotification,
+                    object: nil,
+                    userInfo: [NiuOutput.diagnosticKindKey: kind.rawValue,
+                               NiuOutput.diagnosticSessionKey: session]
+                )
+            }
+        }
 
         private var blackScreenRecovery = NiuBlackScreenRecoveryState()
         /// FX Pro 每条 TCP 连接只发送一次相同解码配置；新连接与刷新时在锁内清空。
@@ -360,10 +387,12 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         func start() {
+            emitDiagnostic(.sessionStarted)
             // 缺少或非法仪表地址时直接给出可执行提示，不启动连接、不猜测设备。
             if let problem = NiuWifiLinkStartup.targetProblem(mode: linkMode, target: targetAddress) {
                 report(problem)
                 onLog("小牛投屏：\(problem)")
+                emitDiagnostic(.firstFrameFailed)
                 return
             }
             if settings.frameRate == .map {
@@ -390,6 +419,7 @@ final class NiuOutput: @unchecked Sendable {
                             let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
                             report(reason)
                             onLog("小牛投屏：已停止自动重连")
+                            emitDiagnostic(.stoppedWithoutRecovery)
                             return
                         }
                         onLog("小牛投屏：本机地址暂不可用，\(delay) 秒后重试")
@@ -404,6 +434,7 @@ final class NiuOutput: @unchecked Sendable {
                             let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
                             report(reason)
                             onLog("小牛投屏：已停止自动重连")
+                            emitDiagnostic(.stoppedWithoutRecovery)
                             return
                         }
                         onLog("小牛投屏：当前网络与仪表不在同一网段，\(delay) 秒后重试")
@@ -431,6 +462,7 @@ final class NiuOutput: @unchecked Sendable {
                             ])
                         }
                         report("TCP 已连接，等待导航启动与首帧写入…")
+                        emitDiagnostic(.tcpConnected)
                         if settings.strictStart {
                             // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
                             try socket.write(NiuProtocol.start)
@@ -467,6 +499,7 @@ final class NiuOutput: @unchecked Sendable {
                             let reason = "导航启动或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
                             report(reason)
                             onLog(reason)
+                            emitDiagnostic(.firstFrameFailed)
                             return
                         }
                         // A manual deep refresh only ignores the close it caused itself.
@@ -488,6 +521,7 @@ final class NiuOutput: @unchecked Sendable {
                         guard retry < 5 else {
                             report("小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。")
                             onLog("小牛投屏：已停止自动重连")
+                            emitDiagnostic(.stoppedWithoutRecovery)
                             return
                         }
                         let delay = NiuMapCadence.retryDelay(attempt: retry)
@@ -856,6 +890,7 @@ final class NiuOutput: @unchecked Sendable {
                                 onLog("小牛首帧 · 分片 \(packets.count) · 独立参数组 \(units.count == 2 ? units[0].count : 0) B")
                             }
                             onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
+                            emitDiagnostic(.firstFrameWritten)
                         }
                         framesSent += 1
                         maxFrameBytes = max(maxFrameBytes, frame.data.count)

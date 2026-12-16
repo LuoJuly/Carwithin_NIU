@@ -2352,6 +2352,606 @@ struct NiuProvisioningDraft: Equatable, CustomStringConvertible, CustomDebugStri
     }
 }
 
+/// Current-account vehicle identity used only for local preset matching and
+/// honest capability labels. `boundPeerDigest` is non-nil only after an existing
+/// authorization bound the Keychain record to that exact peer UUID digest.
+struct NiuPresetVehicleIdentity: Equatable, Sendable {
+    let label: String
+    let bleName: String?
+    let flags: [String: Bool]
+    let boundPeerDigest: String?
+    let protocolVersion: Int
+}
+
+struct NiuPresetSummary: Equatable, Sendable {
+    let name: String
+    let digest: String
+}
+
+enum NiuPresetMatchKind: Equatable, Sendable {
+    case currentVehicleBound
+    case sameNameUnverified
+    case saved
+
+    var label: String {
+        switch self {
+        case .currentVehicleBound: return CWL("当前车辆")
+        case .sameNameUnverified: return CWL("同名待验证")
+        case .saved: return CWL("已保存")
+        }
+    }
+}
+
+enum NiuPresetTargetSource: Equatable, Sendable {
+    case explicitSelection
+    case boundCurrentVehicle
+}
+
+enum NiuPresetTargetResolution: Equatable, Sendable {
+    case target(name: String, digest: String, source: NiuPresetTargetSource, matchedCurrentVehicle: Bool)
+    case conflict(selectedName: String, selectedDigest: String, currentVehicleName: String, boundDigest: String)
+    case noSelection
+}
+
+/// Exact-digest-only matching. Names, RSSI, tail digits or a `permits(nil)`
+/// credential never identify the current vehicle; a full bleName match is only
+/// an explicitly unverified same-name hint.
+enum NiuPresetTargetPolicy {
+    static func match(presetName: String,
+                      digest: String,
+                      vehicle: NiuPresetVehicleIdentity?) -> NiuPresetMatchKind {
+        guard let vehicle else { return .saved }
+        if let bound = vehicle.boundPeerDigest, !bound.isEmpty, bound == digest {
+            return .currentVehicleBound
+        }
+        if let bleName = vehicle.bleName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bleName.isEmpty,
+           bleName.lowercased() == presetName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            return .sameNameUnverified
+        }
+        return .saved
+    }
+
+    static func resolve(selected: NiuPresetSummary?,
+                        saved: [NiuPresetSummary],
+                        vehicle: NiuPresetVehicleIdentity?) -> NiuPresetTargetResolution {
+        let bound = vehicle?.boundPeerDigest.flatMap { $0.isEmpty ? nil : $0 }
+        if let selected, let bound, bound != selected.digest {
+            return .conflict(selectedName: selected.name,
+                             selectedDigest: selected.digest,
+                             currentVehicleName: vehicle?.label ?? "",
+                             boundDigest: bound)
+        }
+        if let selected {
+            return .target(name: selected.name, digest: selected.digest,
+                           source: .explicitSelection,
+                           matchedCurrentVehicle: bound == selected.digest)
+        }
+        if let bound, let vehicle {
+            let savedName = saved.first { $0.digest == bound }?.name
+            return .target(name: savedName ?? vehicle.label, digest: bound,
+                           source: .boundCurrentVehicle, matchedCurrentVehicle: true)
+        }
+        return .noSelection
+    }
+
+    static func sortedSaved(_ saved: [NiuPresetSummary], vehicle: NiuPresetVehicleIdentity?) -> [NiuPresetSummary] {
+        let current = saved.filter {
+            match(presetName: $0.name, digest: $0.digest, vehicle: vehicle) == .currentVehicleBound
+        }
+        let rest = saved.filter {
+            match(presetName: $0.name, digest: $0.digest, vehicle: vehicle) != .currentVehicleBound
+        }
+        return current + rest
+    }
+}
+
+/// Declared vehicle capabilities stay separate from verified session capability.
+enum NiuProvisioningCapabilityPolicy {
+    static func modeSupported(mode: NiuWifiLinkMode,
+                              flags: [String: Bool],
+                              sessionProtocolVersion: Int,
+                              credentialProtocolVersion: Int) -> Bool {
+        guard [20, 21].contains(sessionProtocolVersion),
+              credentialProtocolVersion == sessionProtocolVersion else { return false }
+        let configured = flags["sup_conf_network"]
+        switch mode {
+        case .wifiDirectP2P:
+            return false
+        case .phoneHotspot:
+            // false still allows the manual phone-hotspot route; nil/unknown stays
+            // unverified because it selects an unconfirmed protocol branch.
+            return flags["wifi_navigation"] == true && configured != nil
+        case .joinedNetwork:
+            return flags["wifi_navigation"] == true && configured == true
+        case .instrumentWiFi:
+            return flags["wifi_navigation"] == true && configured != nil
+        }
+    }
+
+    static func display(flags: [String: Bool],
+                        mode: NiuWifiLinkMode? = nil,
+                        verifiedAuthorized: Bool,
+                        sameDeviceBound: Bool,
+                        modeSupported: Bool = false) -> NiuProvisioningDisplay {
+        let dashboard: String
+        switch flags["dashboard_ble"] {
+        case .some(true): dashboard = CWL("仪表蓝牙：车辆声明支持")
+        case .some(false): dashboard = CWL("仪表蓝牙：车辆未声明")
+        default: dashboard = CWL("仪表蓝牙：未知")
+        }
+        let configured: String
+        switch flags["sup_conf_network"] {
+        case .some(true): configured = CWL("已配置网络参考")
+        case .some(false): configured = CWL("已配置网络未声明")
+        default: configured = CWL("已配置网络未知")
+        }
+        let provisioning = verifiedAuthorized && sameDeviceBound && mode != nil && modeSupported
+            ? CWL("支持配网") : CWL("配网待验证")
+        return NiuProvisioningDisplay(dashboardBluetooth: dashboard,
+                                      provisioning: provisioning,
+                                      configuredNetwork: configured)
+    }
+}
+
+struct NiuProvisioningDisplay: Equatable, Sendable {
+    let dashboardBluetooth: String
+    let provisioning: String
+    let configuredNetwork: String
+
+    var tags: String {
+        [dashboardBluetooth, provisioning, configuredNetwork].joined(separator: " · ")
+    }
+}
+
+/// Current-device capability diagnosis. Account declarations, verified live
+/// session facts and unknown values stay separate; a session fact is only shown
+/// as verified when the authorized session is bound to the currently connected
+/// device digest. Other candidate rows never receive this session's facts.
+struct NiuCurrentDeviceCapabilityDiagnostic: Equatable, Sendable {
+    let authorization: String
+    let protocolVersion: String
+    let provisioning: String
+    let image: String
+
+    var tags: String {
+        [authorization, protocolVersion, provisioning, image].joined(separator: " · ")
+    }
+}
+
+enum NiuCurrentDeviceCapabilityPolicy {
+    static func diagnose(flags: [String: Bool],
+                         credentialProtocolVersion: Int?,
+                         hasCredential: Bool,
+                         mode: NiuWifiLinkMode?,
+                         sessionProtocolVersion: Int?,
+                         sessionAuthorized: Bool,
+                         sessionBoundToSameDevice: Bool,
+                         sessionProvidesBluetoothNavigation: Bool?,
+                         projectionSessionActive: Bool,
+                         imageChannelReady: Bool?) -> NiuCurrentDeviceCapabilityDiagnostic {
+        let verified = sessionAuthorized && sessionBoundToSameDevice
+        let authorization: String
+        if verified {
+            authorization = CWL("授权：会话已验证")
+        } else if sessionAuthorized {
+            authorization = CWL("授权：当前设备未验证")
+        } else if hasCredential {
+            authorization = CWL("授权：账户已选车辆，会话未验证")
+        } else {
+            authorization = CWL("授权：未知")
+        }
+
+        let protocolVersion: String
+        if verified, let session = sessionProtocolVersion, session > 0 {
+            if let credential = credentialProtocolVersion, credential > 0, credential != session {
+                protocolVersion = CWL("协议：会话 v\(session)（与账户声明 v\(credential) 不一致）")
+            } else {
+                protocolVersion = CWL("协议：会话已验证 v\(session)")
+            }
+        } else if let credential = credentialProtocolVersion, credential > 0 {
+            protocolVersion = CWL("协议：账户声明 v\(credential)（会话未验证）")
+        } else {
+            protocolVersion = CWL("协议：未知")
+        }
+
+        let provisioning: String
+        let declaredProvisioning = flags["wifi_navigation"] != nil || flags["sup_conf_network"] != nil
+            || flags["dashboard_ble"] != nil
+        if verified, let mode {
+            if !projectionSessionActive {
+                provisioning = declaredProvisioning
+                    ? CWL("配网：账户声明（待会话验证）")
+                    : CWL("配网：未知")
+            } else {
+                let supported = mode != .wifiDirectP2P &&
+                    NiuProvisioningCapabilityPolicy.modeSupported(
+                        mode: mode, flags: flags,
+                        sessionProtocolVersion: sessionProtocolVersion ?? 0,
+                        credentialProtocolVersion: credentialProtocolVersion ?? 0)
+                provisioning = supported
+                    ? CWL("配网：会话已验证支持此方式")
+                    : CWL("配网：会话验证不支持此方式")
+            }
+        } else if declaredProvisioning {
+            provisioning = CWL("配网：账户声明（待会话验证）")
+        } else {
+            provisioning = CWL("配网：未知")
+        }
+
+        let image: String
+        if verified {
+            if let provides = sessionProvidesBluetoothNavigation {
+                if !provides {
+                    image = CWL("蓝牙图片：会话未声明此能力")
+                } else if imageChannelReady == true {
+                    image = CWL("蓝牙图片：会话已验证通道就绪")
+                } else {
+                    image = CWL("蓝牙图片：会话已声明，通道未就绪")
+                }
+            } else {
+                image = CWL("蓝牙图片：未知（会话未报告）")
+            }
+        } else {
+            switch flags["bluetooth_pic_navigation"] {
+            case .some(true): image = CWL("蓝牙图片：账户声明支持（待会话验证）")
+            case .some(false): image = CWL("蓝牙图片：账户未声明（待会话验证）")
+            default: image = CWL("蓝牙图片：未知")
+            }
+        }
+
+        return NiuCurrentDeviceCapabilityDiagnostic(
+            authorization: authorization,
+            protocolVersion: protocolVersion,
+            provisioning: provisioning,
+            image: image)
+    }
+}
+
+/// Redacted phased Wi-Fi setup diagnostics. Only fixed Chinese stage labels,
+/// fixed status text and elapsed milliseconds are recorded; no SSID, password,
+/// IP address, device identifier, raw packet or account string enters a line.
+/// A stale async callback can only update a recorder carrying the same token.
+enum NiuWiFiSetupDiagnosticStage: String, CaseIterable, Equatable, Sendable {
+    case bluetoothPreparation
+    case authorization
+    case configurationSubmission
+    case configurationReuse
+    case networkJoin
+    case address
+    case tcp
+    case firstFrame
+
+    var title: String {
+        switch self {
+        case .bluetoothPreparation: return CWL("蓝牙准备")
+        case .authorization: return CWL("授权")
+        case .configurationSubmission: return CWL("配置提交")
+        case .configurationReuse: return CWL("配置复用")
+        case .networkJoin: return CWL("入网")
+        case .address: return CWL("IP")
+        case .tcp: return CWL("TCP")
+        case .firstFrame: return CWL("首帧")
+        }
+    }
+}
+
+enum NiuWiFiSetupDiagnosticStatus: Equatable, Sendable {
+    case inProgress
+    case confirmed
+    case pending(String)
+    case failed(String)
+    case cancelled(String)
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var isCancelled: Bool {
+        if case .cancelled = self { return true }
+        return false
+    }
+
+    var label: String {
+        switch self {
+        case .inProgress: return CWL("进行中")
+        case .confirmed: return CWL("完成")
+        case .pending(let detail): return CWL("待确认") + (detail.isEmpty ? "" : "（\(detail)）")
+        case .failed(let detail): return CWL("失败") + (detail.isEmpty ? "" : "（\(detail)）")
+        case .cancelled(let detail): return CWL("取消") + (detail.isEmpty ? "" : "（\(detail)）")
+        }
+    }
+}
+
+struct NiuWiFiSetupDiagnosticEntry: Equatable, Sendable {
+    let stage: NiuWiFiSetupDiagnosticStage
+    var startedAt: TimeInterval
+    var endedAt: TimeInterval?
+    var status: NiuWiFiSetupDiagnosticStatus
+}
+
+struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
+    let token: UUID
+    let mode: NiuWifiLinkMode
+    let startedAt: TimeInterval
+    private(set) var entries: [NiuWiFiSetupDiagnosticEntry] = []
+    private(set) var endedAt: TimeInterval?
+    private(set) var failureStage: NiuWiFiSetupDiagnosticStage?
+    private(set) var wasCancelled = false
+
+    init(mode: NiuWifiLinkMode, startedAt: TimeInterval, token: UUID = UUID()) {
+        self.token = token
+        self.mode = mode
+        self.startedAt = startedAt
+    }
+
+    var isFinished: Bool { endedAt != nil }
+
+    private func indexOf(_ stage: NiuWiFiSetupDiagnosticStage) -> Int? {
+        entries.firstIndex { $0.stage == stage }
+    }
+
+    /// Records only stages that actually occurred. Re-beginning a completed stage
+    /// replaces its old timing instead of silently merging sessions.
+    mutating func begin(_ stage: NiuWiFiSetupDiagnosticStage, at now: TimeInterval) {
+        guard !isFinished else { return }
+        if let index = indexOf(stage) {
+            if entries[index].endedAt == nil { return }
+            entries.remove(at: index)
+        }
+        entries.append(NiuWiFiSetupDiagnosticEntry(stage: stage,
+                                                   startedAt: now,
+                                                   endedAt: nil,
+                                                   status: .inProgress))
+    }
+
+    /// Stage does not apply to this flow and is omitted from the summary.
+    mutating func skip(_ stage: NiuWiFiSetupDiagnosticStage) {
+        guard !isFinished, let index = indexOf(stage) else { return }
+        entries.remove(at: index)
+    }
+
+    mutating func pending(_ stage: NiuWiFiSetupDiagnosticStage,
+                          detail: String = "",
+                          at now: TimeInterval) {
+        guard !isFinished else { return }
+        if let index = indexOf(stage) {
+            entries[index].status = .pending(detail)
+            entries[index].endedAt = nil
+        } else {
+            entries.append(NiuWiFiSetupDiagnosticEntry(stage: stage,
+                                                       startedAt: now,
+                                                       endedAt: nil,
+                                                       status: .pending(detail)))
+        }
+    }
+
+    mutating func complete(_ stage: NiuWiFiSetupDiagnosticStage, at now: TimeInterval) {
+        guard !isFinished else { return }
+        if let index = indexOf(stage) {
+            guard entries[index].status != .confirmed else { return }
+            entries[index].status = .confirmed
+            entries[index].endedAt = now
+        } else {
+            entries.append(NiuWiFiSetupDiagnosticEntry(stage: stage,
+                                                       startedAt: now,
+                                                       endedAt: now,
+                                                       status: .confirmed))
+        }
+    }
+
+    mutating func fail(_ stage: NiuWiFiSetupDiagnosticStage,
+                       detail: String,
+                       at now: TimeInterval) {
+        guard !isFinished else { return }
+        if let index = indexOf(stage) {
+            entries[index].status = .failed(detail)
+            entries[index].endedAt = now
+        } else {
+            entries.append(NiuWiFiSetupDiagnosticEntry(stage: stage,
+                                                       startedAt: now,
+                                                       endedAt: now,
+                                                       status: .failed(detail)))
+        }
+        failureStage = stage
+        endedAt = now
+    }
+
+    /// Cancellation marks the currently open stage (or the requested stage) and
+    /// freezes the report so later callbacks cannot extend it.
+    mutating func cancel(at now: TimeInterval,
+                         stage: NiuWiFiSetupDiagnosticStage? = nil,
+                         detail: String = "已取消") {
+        guard !isFinished else { return }
+        let target = stage ?? entries.last(where: { $0.endedAt == nil })?.stage
+        if let target {
+            if let index = indexOf(target) {
+                entries[index].status = .cancelled(detail)
+                entries[index].endedAt = now
+            } else {
+                entries.append(NiuWiFiSetupDiagnosticEntry(stage: target,
+                                                           startedAt: now,
+                                                           endedAt: now,
+                                                           status: .cancelled(detail)))
+            }
+            failureStage = target
+        }
+        wasCancelled = true
+        endedAt = now
+    }
+
+    /// First JPEG/frame was written to the transport; the vehicle display still
+    /// requires real-device confirmation, so this is never reported as success.
+    mutating func noteFirstFrameWritten(at now: TimeInterval,
+                                        detail: String = "手机已写入首帧，实车画面待确认") {
+        guard !isFinished else { return }
+        noteFirstFrameWrittenWithoutFinish(at: now, detail: detail)
+        endedAt = now
+    }
+
+    private mutating func noteFirstFrameWrittenWithoutFinish(at now: TimeInterval,
+                                                             detail: String) {
+        if let index = indexOf(.firstFrame) {
+            entries[index].status = .pending(detail)
+            entries[index].endedAt = now
+        } else {
+            entries.append(NiuWiFiSetupDiagnosticEntry(stage: .firstFrame,
+                                                       startedAt: now,
+                                                       endedAt: now,
+                                                       status: .pending(detail)))
+        }
+    }
+
+    /// Single redacted one-line report suitable for the existing diagnostic log
+    /// export. Stages that were never touched are skipped.
+    func summary(at now: TimeInterval) -> String {
+        let end = endedAt ?? now
+        let total = max(0, Int(((end - startedAt) * 1000).rounded()))
+        let parts: [String] = entries.map { entry in
+            let elapsed = max(0, Int(((entry.endedAt ?? now) - entry.startedAt) * 1000).rounded())
+            switch entry.status {
+            case .confirmed:
+                return "\(entry.stage.title) 完成 \(elapsed)ms"
+            case .inProgress:
+                return "\(entry.stage.title) 进行中 \(elapsed)ms"
+            case .pending(let detail):
+                return "\(entry.stage.title) 待确认" + (detail.isEmpty ? "" : " \(detail)") + " \(elapsed)ms"
+            case .failed(let detail):
+                return "\(entry.stage.title) 失败" + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
+            case .cancelled(let detail):
+                return "\(entry.stage.title) 取消" + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
+            }
+        }
+        var line = CWL("Wi-Fi诊断（\(mode.title)）· 总耗时 \(total)ms")
+        if !parts.isEmpty { line += " · " + parts.joined(separator: " → ") }
+        if wasCancelled {
+            line += " · 已取消"
+        }
+        if let failureStage {
+            line += " · " + (wasCancelled ? CWL("取消位置：") : CWL("失败位置：")) + failureStage.title
+        } else if entries.contains(where: { $0.stage == .firstFrame }) {
+            line += " · 实车画面待确认"
+        } else if endedAt == nil {
+            line += " · 进行中"
+        }
+        return line
+    }
+}
+
+enum NiuProvisioningSendBlock: Equatable, Sendable {
+    case cancelled
+    case notConfirmed
+    case busy
+    case sessionChanged
+    case accountChanged
+    case presetConflict
+    case deviceUnverified
+    case authorizationLost
+    case capabilityUnsupported
+
+    var message: String {
+        switch self {
+        case .cancelled:
+            return CWL("本次配网已取消，未发送密码，也不会自动重试。")
+        case .notConfirmed:
+            return CWL("尚未收到明确的确认操作，未发送配网信息。请重新核对车辆、蓝牙预设和网络后确认。")
+        case .busy:
+            return CWL("车辆导航、投屏或已有连接正忙或界面已离开，未发送配网信息。")
+        case .sessionChanged:
+            return CWL("车辆授权会话或连接代次已变化，未发送配网信息。请重新连接并授权后再确认。")
+        case .accountChanged:
+            return CWL("小牛账户车辆或当前车辆凭据已变化，未发送配网信息。请重新选择当前车辆。")
+        case .presetConflict:
+            return CWL("已选蓝牙预设与当前车辆精确绑定的设备不一致，未发送配网信息。请先在蓝牙预设中切换到当前车辆。")
+        case .deviceUnverified:
+            return CWL("当前蓝牙设备尚未通过当前车辆凭据的精确绑定验证，未发送配网信息。请重新完成车辆授权。")
+        case .authorizationLost:
+            return CWL("当前车辆授权已失效或凭据与设备不匹配，未发送配网信息。请重新授权后手动重试。")
+        case .capabilityUnsupported:
+            return CWL("当前车辆未声明此配网方式或协议能力不匹配，未发送配网信息。可改用「查找已联网仪表 IP」。")
+        }
+    }
+}
+
+/// Snapshot captured only after the user explicitly confirms one provisioning
+/// request. It is checked again immediately before any password frame is written.
+struct NiuProvisioningDispatchSnapshot: Equatable, Sendable {
+    let mode: NiuWifiLinkMode
+    let accountVehicle: String
+    let targetName: String
+    let targetDigest: String
+    let targetIsAutomatic: Bool
+    let sessionGeneration: UInt32
+    let userConfirmed: Bool
+}
+
+struct NiuProvisioningDispatchContext: Equatable, Sendable {
+    let mode: NiuWifiLinkMode
+    let expectedAccountVehicle: String
+    let currentAccountVehicle: String
+    let expectedTargetDigest: String
+    let currentSelectedPresetDigest: String?
+    let boundPeerDigest: String?
+    let connectedPeerDigest: String?
+    let authorizedSessionReady: Bool
+    let credentialMatchesCurrentDevice: Bool
+    let setupVehicleName: String
+    let setupSupportsMode: Bool
+    let flags: [String: Bool]
+    let sessionProtocolVersion: Int
+    let credentialProtocolVersion: Int
+    let sessionGeneration: UInt32
+    let expectedGeneration: UInt32
+    let cancelled: Bool
+    let userConfirmed: Bool
+    let busy: Bool
+    let navigationIdle: Bool
+}
+
+enum NiuProvisioningDispatchPolicy {
+    static func apply(_ snapshot: NiuProvisioningDispatchSnapshot,
+                      context: NiuProvisioningDispatchContext) -> NiuProvisioningSendBlock? {
+        if context.cancelled { return .cancelled }
+        guard snapshot.userConfirmed, context.userConfirmed else { return .notConfirmed }
+        if context.busy || !context.navigationIdle { return .busy }
+        guard snapshot.sessionGeneration > 0,
+              context.expectedGeneration == snapshot.sessionGeneration,
+              context.sessionGeneration == snapshot.sessionGeneration else { return .sessionChanged }
+        guard context.mode == snapshot.mode else { return .capabilityUnsupported }
+        let account = snapshot.accountVehicle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty,
+              context.expectedAccountVehicle == account,
+              context.currentAccountVehicle == account,
+              context.setupVehicleName == account else { return .accountChanged }
+        guard !snapshot.targetDigest.isEmpty, !context.expectedTargetDigest.isEmpty else {
+            return .deviceUnverified
+        }
+        guard context.expectedTargetDigest == snapshot.targetDigest else { return .presetConflict }
+        if let selected = context.currentSelectedPresetDigest, selected != snapshot.targetDigest {
+            return .presetConflict
+        }
+        if !snapshot.targetIsAutomatic && context.currentSelectedPresetDigest != snapshot.targetDigest {
+            return .presetConflict
+        }
+        guard let bound = context.boundPeerDigest, !bound.isEmpty,
+              bound == snapshot.targetDigest,
+              context.connectedPeerDigest == snapshot.targetDigest else { return .deviceUnverified }
+        guard context.authorizedSessionReady, context.credentialMatchesCurrentDevice else {
+            return .authorizationLost
+        }
+        guard context.setupSupportsMode,
+              NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: snapshot.mode,
+                flags: context.flags,
+                sessionProtocolVersion: context.sessionProtocolVersion,
+                credentialProtocolVersion: context.credentialProtocolVersion) else {
+            return .capabilityUnsupported
+        }
+        return nil
+    }
+}
+
 enum NiuProvisioningAssistAction: Equatable, Sendable {
     case useExistingAuthorization
     case connectSelectedDevice(peerDigest: String, presetName: String)
@@ -2371,6 +2971,8 @@ final class NiuProvisioningAssistGate {
     let presetDigest: String
     let presetName: String
     let wifiBinding: String?
+    let boundPeerDigest: String?
+    let targetIsAutomatic: Bool
     private(set) var state: NiuProvisioningHelpState = .connecting
     private(set) var connectedPeerDigest: String?
     private(set) var continuationConsumed = false
@@ -2380,7 +2982,8 @@ final class NiuProvisioningAssistGate {
 
     init(mode: NiuWifiLinkMode, vehicleTitle: String, importedVehicleID: String?,
          accountVehicle: String, presetDigest: String, presetName: String,
-         wifiBinding: String?) {
+         wifiBinding: String?, boundPeerDigest: String? = nil,
+         targetIsAutomatic: Bool = false) {
         self.mode = mode
         self.vehicleTitle = vehicleTitle
         self.importedVehicleID = importedVehicleID
@@ -2388,6 +2991,19 @@ final class NiuProvisioningAssistGate {
         self.presetDigest = presetDigest
         self.presetName = presetName
         self.wifiBinding = wifiBinding
+        self.boundPeerDigest = boundPeerDigest
+        self.targetIsAutomatic = targetIsAutomatic
+    }
+
+    private func selectionAllowed(_ selectedPresetDigest: String?) -> Bool {
+        if selectedPresetDigest == presetDigest { return true }
+        guard selectedPresetDigest == nil else { return false }
+        // Only an explicit one-time automatic target whose non-empty exact
+        // Keychain binding matches this preset may omit the saved selection.
+        guard targetIsAutomatic,
+              let bound = boundPeerDigest, !bound.isEmpty,
+              bound == presetDigest, !presetDigest.isEmpty else { return false }
+        return true
     }
 
     var isActive: Bool { !cancelled && !expired && state.isActive }
@@ -2419,12 +3035,25 @@ final class NiuProvisioningAssistGate {
             state = .notSignedIn
             return .stop(state)
         }
+        if let bound = boundPeerDigest, !bound.isEmpty, bound != presetDigest {
+            state = .failed(CWL("当前车辆已精确绑定其他蓝牙预设，与本次目标不一致，未连接或发送密码。请先在蓝牙预设中切换到当前车辆。"))
+            return .stop(state)
+        }
         if hasExistingAuthorizedSession {
+            guard !presetDigest.isEmpty, !presetName.isEmpty,
+                  selectionAllowed(selectedPresetDigest) else {
+                state = .noBluetoothSelected
+                return .stop(state)
+            }
+            guard let bound = boundPeerDigest, !bound.isEmpty, bound == presetDigest else {
+                state = .failed(CWL("当前已授权会话尚未通过当前车辆凭据精确绑定到所选设备，未复用会话或发送密码。请重新选择当前车辆蓝牙预设。"))
+                return .stop(state)
+            }
             state = .ready
             return .useExistingAuthorization
         }
         guard !presetDigest.isEmpty, !presetName.isEmpty,
-              selectedPresetDigest == nil || selectedPresetDigest == presetDigest else {
+              selectionAllowed(selectedPresetDigest) else {
             state = .noBluetoothSelected
             return .stop(state)
         }
@@ -2437,11 +3066,14 @@ final class NiuProvisioningAssistGate {
                             selectedPresetDigest: String?,
                             vehicleTitle currentVehicleTitle: String,
                             importedVehicleID currentImportedID: String?,
-                            wifiBinding currentBinding: String?) -> Bool {
+                            wifiBinding currentBinding: String?,
+                            boundPeerDigest currentBoundPeerDigest: String? = nil) -> Bool {
         guard !cancelled, !expired, state.isActive else { return false }
+        if let currentBound = currentBoundPeerDigest, !currentBound.isEmpty,
+           currentBound != presetDigest { return false }
         return currentMode == mode &&
             currentAccount == accountVehicle &&
-            selectedPresetDigest == presetDigest &&
+            selectionAllowed(selectedPresetDigest) &&
             currentVehicleTitle == vehicleTitle &&
             currentImportedID == importedVehicleID &&
             currentBinding == wifiBinding
@@ -2452,7 +3084,7 @@ final class NiuProvisioningAssistGate {
                                  accountVehicle currentAccount: String,
                                  environmentCurrent: Bool) -> Bool {
         environmentCurrent && connectedPeerDigest == presetDigest &&
-            selectedPresetDigest == presetDigest &&
+            selectionAllowed(selectedPresetDigest) &&
             currentAccount == accountVehicle &&
             credentialLabel == accountVehicle
     }
@@ -2466,7 +3098,8 @@ final class NiuProvisioningAssistGate {
 
     func targetDiscovered(peerDigest: String, selectedPresetDigest: String?) -> Bool {
         guard isActive, state == .connecting, peerDigest == presetDigest,
-              selectedPresetDigest == presetDigest else { return false }
+              selectionAllowed(selectedPresetDigest) else { return false }
+        if let bound = boundPeerDigest, !bound.isEmpty, bound != presetDigest { return false }
         return true
     }
 
@@ -2474,7 +3107,7 @@ final class NiuProvisioningAssistGate {
                    selectedPresetDigest: String?, environmentCurrent: Bool) -> Bool {
         guard isActive, state == .connecting, peerDigest == presetDigest,
               !credentialLabel.isEmpty, credentialLabel == accountVehicle,
-              selectedPresetDigest == presetDigest, environmentCurrent else {
+              selectionAllowed(selectedPresetDigest), environmentCurrent else {
             if isActive { state = .failed(CWL("选中的蓝牙设备、账户车辆或配网模式已变化，未继续连接或发送密码。")) }
             return false
         }
@@ -2496,8 +3129,14 @@ final class NiuProvisioningAssistGate {
     func notificationsEnabled(credentialLabel: String,
                               selectedPresetDigest: String?,
                               accountVehicle currentAccount: String,
-                              environmentCurrent: Bool) -> Bool {
+                              environmentCurrent: Bool,
+                              currentBoundPeerDigest: String? = nil) -> Bool {
         guard isActive, state == .enablingNotifications else { return false }
+        if let currentBound = currentBoundPeerDigest, !currentBound.isEmpty,
+           currentBound != presetDigest {
+            state = .failed(CWL("当前设备与本机车辆凭据的精确绑定不一致，未开始授权或发送密码。"))
+            return false
+        }
         guard identityMatches(credentialLabel: credentialLabel,
                               selectedPresetDigest: selectedPresetDigest,
                               accountVehicle: currentAccount,
@@ -2512,13 +3151,30 @@ final class NiuProvisioningAssistGate {
     func authorizationSucceeded(credentialLabel: String,
                                 selectedPresetDigest: String?,
                                 accountVehicle currentAccount: String,
-                                environmentCurrent: Bool) -> Bool {
+                                environmentCurrent: Bool,
+                                currentBoundPeerDigest: String? = nil,
+                                requireVerifiedBinding: Bool = false,
+                                capabilitySupported: Bool = true) -> Bool {
         guard isActive, state == .authorizing else { return false }
         guard identityMatches(credentialLabel: credentialLabel,
                               selectedPresetDigest: selectedPresetDigest,
                               accountVehicle: currentAccount,
                               environmentCurrent: environmentCurrent) else {
             state = .failed(CWL("授权后的账户、车辆或蓝牙预设核对失败，未发送密码。"))
+            return false
+        }
+        if requireVerifiedBinding {
+            guard let bound = currentBoundPeerDigest, !bound.isEmpty, bound == presetDigest else {
+                state = .failed(CWL("授权后仍未确认当前设备与本机车辆凭据的精确绑定，未发送密码。请重新授权后手动重试。"))
+                return false
+            }
+        } else if let bound = currentBoundPeerDigest, !bound.isEmpty, bound != presetDigest {
+            state = .failed(CWL("授权设备与本机车辆凭据的精确绑定不一致，未发送密码。"))
+            return false
+        }
+        guard capabilitySupported else {
+            state = .unsupportedVehicle
+            submissionArmed = false
             return false
         }
         submissionArmed = true

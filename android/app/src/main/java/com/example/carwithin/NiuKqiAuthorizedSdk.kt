@@ -95,6 +95,23 @@ internal class NiuKqiAuthorizedSdkFactory(
     }
 }
 
+/**
+ * Phone/external setup needs matching protocol, Wi-Fi navigation, and an explicit
+ * sup_conf_network branch: false selects manual phone hotspot, true selects vehicle network,
+ * missing/unknown must block instead of guessing false.
+ */
+internal fun niuPhoneHotspotCapable(
+    windEnabled: Boolean,
+    contextProtocolVersion: Int,
+    credentials: NiuKqiCredentials,
+    hasNetworkController: Boolean,
+): Boolean = !windEnabled &&
+    contextProtocolVersion in setOf(20, 21) &&
+    credentials.protocolVersion == contextProtocolVersion &&
+    hasNetworkController &&
+    credentials.projectionFeatures["wifi_navigation"] == true &&
+    credentials.projectionFeatures["sup_conf_network"] != null
+
 internal class NiuKqiAuthorizedSdkSession(
     override val context: NiuLiveConnectionContext,
     private val credentials: NiuKqiCredentials,
@@ -124,10 +141,12 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
-    private val phoneSupported = !windEnabled && context.protocolVersion in setOf(20, 21) &&
-        credentials.protocolVersion == context.protocolVersion && host.networkController != null &&
-        credentials.projectionFeatures["wifi_navigation"] == true &&
-        credentials.projectionFeatures["sup_conf_network"] != null
+    private val phoneSupported = niuPhoneHotspotCapable(
+        windEnabled = windEnabled,
+        contextProtocolVersion = context.protocolVersion,
+        credentials = credentials,
+        hasNetworkController = host.networkController != null,
+    )
     private var photoKey: String? = null
 
     override fun capabilities(): NiuAuthorizedSdkCapabilities {
@@ -144,19 +163,27 @@ internal class NiuKqiAuthorizedSdkSession(
                 ::key, { controller.hotspotIdle(context) },
                 protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
                 supportsVehicleNetwork = credentials.projectionFeatures["sup_conf_network"] == true,
+                deviceDigest = niuCurrentVehicleDigest(credentials),
             ) { operation, timeout ->
                 controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }
             if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
         }
         return runCatching {
+            val v21PhotoAllowed = context.protocolVersion != 21 ||
+                credentials.projectionFeatures["bluetooth_pic_navigation"] != false
             if (windEnabled && capabilityProvider is NiuKqiImageHandoff &&
                 context.protocolVersion == credentials.protocolVersion &&
-                context.protocolVersion in setOf(10, 20)
+                credentials.matchesPeer(context.peer) &&
+                context.protocolVersion in setOf(10, 20, 21) &&
+                v21PhotoAllowed
             ) {
                 capabilityProvider.capabilitiesFor(context) { binding, mtu ->
                     NiuWindPhotoChannel(binding, mtu) {
-                        synchronized(lock) { if (authorized && !closed) photoKey else null }
+                        if (NiuKqiCredentialVault.current() !== credentials) null
+                        else synchronized(lock) {
+                            if (authorized && !closed && binding.sameAs(context)) photoKey else null
+                        }
                     }
                 }
             } else capabilityProvider.capabilitiesFor(context)

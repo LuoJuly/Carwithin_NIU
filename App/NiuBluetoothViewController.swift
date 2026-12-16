@@ -692,11 +692,11 @@ struct NiuBLEPreset: Codable {
     static func select(_ item: Self?) {
         UserDefaults.standard.set(item?.digest, forKey: activeKey)
     }
-    func save() {
+    func save(select: Bool = true) {
         let items = [self] + Self.all.filter { $0.digest != digest }
         guard let data = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(data, forKey: Self.listKey)
-        Self.select(self)
+        if select { Self.select(self) }
     }
     func forget() {
         if Self.selected?.digest == digest { Self.select(nil) }
@@ -752,16 +752,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         scanTarget = NiuBLEPreset.selected
         if presentationMode == .networkProvisioning {
             guard let gate = provisioningGate, gate.isActive,
-                  NiuBLEPreset.selected?.digest == gate.presetDigest,
-                  let preset = NiuBLEPreset.all.first(where: { $0.digest == gate.presetDigest }),
-                  NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle else {
+                  !gate.presetDigest.isEmpty,
+                  NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle,
+                  provisioningEnvironmentIsCurrent() else {
                 if let gate = provisioningGate, gate.isActive {
-                    gate.fail(CWL("小牛账户车辆或蓝牙预设已变化，未自动连接或发送密码。"))
+                    gate.fail(CWL("小牛账户车辆、蓝牙预设或精确绑定目标已变化，未自动连接或发送密码。"))
                     reportProvisioningState(gate.state)
                 }
                 return
             }
-            scanTarget = preset
+            scanTarget = NiuBLEPreset(name: gate.presetName, digest: gate.presetDigest)
             provisioningAuthorizedNotified = false
             startScanRequested()
             DispatchQueue.main.asyncAfter(deadline: .now() + 35) { [weak self] in
@@ -807,6 +807,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         onProjectionChange?()
     }
     var onPresetChange: (() -> Void)?
+    var currentLinkModeProvider: (() -> NiuWifiLinkMode?)?
     private let presetList = UIStackView()
     private var scanTarget: NiuBLEPreset?
     private var startedHomeScan = false
@@ -854,15 +855,111 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return button
     }
 
+    private func presetVehicleIdentity() -> (summary: NiuKqiCredentialVault.ProjectionSummary,
+                                             identity: NiuPresetVehicleIdentity)? {
+        guard let summary = NiuKqiCredentialVault.shared.projectionSummary() else { return nil }
+        let identity = NiuPresetVehicleIdentity(label: summary.label,
+                                                bleName: summary.bleName,
+                                                flags: summary.flags,
+                                                boundPeerDigest: summary.boundPeerDigest,
+                                                protocolVersion: summary.protocolVersion)
+        return (summary, identity)
+    }
+
+    private func presetCapabilityTags(_ identity: NiuPresetVehicleIdentity,
+                                      summary: NiuKqiCredentialVault.ProjectionSummary) -> String {
+        let flags = identity.flags
+        let mode = currentLinkModeProvider?()
+        let peerDigest = connectedPeripheral.flatMap { peripheral -> String? in
+            guard peripheral.state == .connected else { return nil }
+            return NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
+        }
+        let sameDeviceBound = peerDigest != nil &&
+            summary.boundPeerDigest == peerDigest &&
+            NiuKqiCredentialVault.shared.boundPeerDigest() == peerDigest
+        let sessionVerified = liveSessionController.state.isAuthorized &&
+            liveSessionBindingMatches() && sameDeviceBound
+        let sessionProtocol = sessionVerified ? niuMatch?.protocolVersion : nil
+        let providesImage = sessionVerified
+            ? liveSessionController.capabilities.contains(.bluetoothNavigation)
+            : nil
+        let projectionSessionActive = liveHotspot?.projectionSessionIsActive == true
+        let imageChannelReady: Bool? = {
+            guard sessionVerified, providesImage == true,
+                  let bound = liveSessionController.bluetoothNavigationSource,
+                  let provider = navigationProvider,
+                  (provider as AnyObject) === bound,
+                  isNavigationProviderLive(provider),
+                  provider is NiuBLEAuthorizedNavigationAckSource,
+                  (provider.protocolVersion != 10 && provider.protocolVersion != 20)
+                    || provider is NiuBLEAuthorizedNavigationRetransmitAckSource else {
+                return false
+            }
+            return authorizedFileChecksumPolicy != nil
+        }()
+        return NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: flags,
+            credentialProtocolVersion: summary.protocolVersion,
+            hasCredential: true,
+            mode: mode,
+            sessionProtocolVersion: sessionProtocol,
+            sessionAuthorized: liveSessionController.state.isAuthorized,
+            sessionBoundToSameDevice: sameDeviceBound,
+            sessionProvidesBluetoothNavigation: providesImage,
+            projectionSessionActive: projectionSessionActive,
+            imageChannelReady: imageChannelReady).tags
+    }
+
     private func refreshPresets() {
         clear(presetList)
         let selected = NiuBLEPreset.selected
         let group = presetGroup()
         let items = NiuBLEPreset.all
-        for item in items {
+        let vehicle = presetVehicleIdentity()
+        let summaries = NiuPresetTargetPolicy.sortedSaved(
+            items.map { NiuPresetSummary(name: $0.name, digest: $0.digest) },
+            vehicle: vehicle?.identity)
+        let bound = vehicle?.identity.boundPeerDigest
+        if let vehicle, let bound, !bound.isEmpty,
+           !items.contains(where: { $0.digest == bound }) {
+            let tags = presetCapabilityTags(vehicle.identity, summary: vehicle.summary)
+            let row = presetRow(vehicle.summary.label,
+                                detail: CWL("当前车辆 · 已验证 · 未保存") + "\n" + tags,
+                                active: selected?.digest == bound, in: group)
+            row.addAction(UIAction { [weak self] _ in
+                let alert = UIAlertController(title: vehicle.summary.label,
+                    message: CWL("当前车辆凭据已精确绑定此设备。可保存为蓝牙预设，不会自动连接或改变图片投屏默认预设。"),
+                    preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: CWL("保存为预设"), style: .default) { [weak self] _ in
+                    NiuBLEPreset(name: vehicle.summary.label, digest: bound).save(select: false)
+                    self?.presetsChanged()
+                })
+                alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+                self?.present(alert, animated: true)
+            }, for: .touchUpInside)
+        }
+        for summary in summaries {
+            guard let item = items.first(where: { $0.digest == summary.digest }) else { continue }
             let active = selected?.digest == item.digest
-            let row = presetRow(item.name, detail: (active ? CWL("自动连接") : CWL("已保存")) +
-                " · …\(item.digest.suffix(6))", active: active, in: group)
+            let kind = NiuPresetTargetPolicy.match(presetName: item.name, digest: item.digest,
+                                                   vehicle: vehicle?.identity)
+            var detailParts: [String] = []
+            switch kind {
+            case .currentVehicleBound:
+                detailParts.append(CWL("当前车辆 · 已验证"))
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("未选"))
+            case .sameNameUnverified:
+                detailParts.append(CWL("同名待验证"))
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("未选"))
+            case .saved:
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("已保存"))
+            }
+            detailParts.append("…\(item.digest.suffix(6))")
+            if kind == .currentVehicleBound, let vehicle {
+                detailParts.append("\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary))
+            }
+            let row = presetRow(item.name, detail: detailParts.joined(separator: " · "),
+                                active: active, in: group)
             row.addAction(UIAction { [weak self] _ in
                 let alert = UIAlertController(title: item.name, message: nil, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: active ? CWL("关闭自动连接") : CWL("设为自动连接"), style: .default) { _ in
@@ -877,8 +974,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self?.present(alert, animated: true)
             }, for: .touchUpInside)
         }
-        if items.isEmpty { presetList.addArrangedSubview(makePlaceholder(CWL("尚未保存仪表"))) }
-        else { presetList.addArrangedSubview(group) }
+        if items.isEmpty && vehicle?.identity.boundPeerDigest == nil {
+            presetList.addArrangedSubview(makePlaceholder(CWL("尚未保存仪表")))
+        } else if !group.arrangedSubviews.isEmpty {
+            presetList.addArrangedSubview(group)
+        }
     }
 
     private func presetsChanged() {
@@ -1163,6 +1263,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var liveHotspot: NiuHotspotAdapter?
     var retainNetworkOwner: ((NiuBluetoothViewController) -> Void)?
     var allowNetworkSubmission: (() -> Bool)?
+    var networkSubmissionBlockReason: (() -> String?)?
+    var onNetworkSubmissionBlocked: ((String) -> Void)?
     /// Wi-Fi provisioning-only automatic authorization session. It reuses the
     /// selected-device, notification and authorization path without starting
     /// Bluetooth image transfer.
@@ -1172,6 +1274,27 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var onProvisioningAuthorized: (() -> Void)?
     private var provisioningAuthorizedNotified = false
     var ownsNetworkSession: Bool { liveHotspot?.projectionSessionIsActive == true && liveSessionBindingMatches() }
+    /// Internal read-only evidence from the actual connected controller. Missing
+    /// connected identity, protocol or current authorization never looks verified.
+    var networkProvisioningPeerDigest: String? {
+        guard let peripheral = connectedPeripheral, peripheral.state == .connected else { return nil }
+        return NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
+    }
+    var networkProvisioningProtocolVersion: Int? { niuMatch?.protocolVersion }
+    var networkProvisioningSessionCurrent: Bool {
+        liveSessionController.state.isAuthorized && liveSessionBindingMatches()
+    }
+    func networkProvisioningEvidence(matches setup: NiuAuthorizedNetworkSetup?)
+        -> (peerDigest: String, protocolVersion: Int)? {
+        guard let setup, let hotspot = liveHotspot,
+              (hotspot as AnyObject) === (setup as AnyObject),
+              hotspot.projectionSessionIsActive,
+              networkProvisioningSessionCurrent,
+              let peerDigest = networkProvisioningPeerDigest,
+              let protocolVersion = networkProvisioningProtocolVersion,
+              protocolVersion > 0 else { return nil }
+        return (peerDigest, protocolVersion)
+    }
     func releaseNetworkSession() { disposeBluetooth() }
 
     private final class NetworkRequest {
@@ -1198,6 +1321,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     fileprivate func sendNetwork(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
                                  completion: @escaping (Data?) -> Void) {
         precondition(Thread.isMainThread)
+        if !op.isQuery, let reason = networkSubmissionBlockReason?() {
+            op.clearFrame()
+            onNetworkSubmissionBlocked?(reason)
+            completion(nil)
+            return
+        }
         guard pendingNetwork == nil, owner.authorized, networkIdle(owner),
               op.protocolVersion == owner.protocolVersion, niuMatch?.protocolVersion == owner.protocolVersion,
               (op.isQuery || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
@@ -2513,11 +2642,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             independentlySuppliedResolver: nil,
             moduleFactory: kqiNavigationControlModuleFactory ?? { [weak self] binding in
                 guard let self, self.windPhotoEnabled,
-                      let peripheral = self.connectedPeripheral, peripheral.identifier == binding.peerIdentifier,
+                      let peripheral = self.connectedPeripheral,
+                      peripheral.identifier == binding.peerIdentifier,
+                      peripheral.state == .connected,
                       let auth = self.liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider else { return nil }
-                let writeLimit = min(peripheral.maximumWriteValueLength(for: .withResponse),
-                                     peripheral.maximumWriteValueLength(for: .withoutResponse))
-                return auth.photoChannel(binding, mtu: min(517, writeLimit + 3))
+                let withResponse = peripheral.maximumWriteValueLength(for: .withResponse)
+                let withoutResponse = peripheral.maximumWriteValueLength(for: .withoutResponse)
+                let observed = [withResponse, withoutResponse].filter { $0 > 0 }.min() ?? 0
+                guard observed > 0 else { return nil }
+                return auth.photoChannel(binding, mtu: min(517, max(23, observed + 3)))
             },
             hostBindingIsCurrent: { [weak self] in
                 guard let self else { return false }
@@ -2754,6 +2887,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if (provider.protocolVersion == 10 || provider.protocolVersion == 20),
            !(provider is NiuBLEAuthorizedNavigationRetransmitAckSource) {
             return CWL("蓝牙图片：通道已就绪，但适配器未提供独立重传确认解析；不会发送。")
+        }
+        if provider.protocolVersion == 21 {
+            return CWL("蓝牙图片：v2.1 通道与严格 ACK 已就绪；请确认仪表已进入图片导航，仍需手动发送。")
         }
         return CWL("蓝牙图片：通道与 ACK 已就绪；仍需手动发送。")
     }
@@ -3191,14 +3327,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard isScanning, !isDisposed else { return }
         let id = peripheral.identifier
         if presentationMode == .networkProvisioning {
+            let summary = NiuKqiCredentialVault.shared.projectionSummary()
             guard let target = scanTarget,
                   target.digest == NiuLocalDashboardProfile.hashIdentifier(id.uuidString),
                   let gate = provisioningGate,
                   gate.targetDiscovered(peerDigest: target.digest,
                                         selectedPresetDigest: NiuBLEPreset.selected?.digest) else { return }
-            guard NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle,
+            let boundMatches = summary?.boundPeerDigest == nil || summary?.boundPeerDigest == target.digest
+            guard summary?.label == gate.accountVehicle, boundMatches,
                   NiuKqiCredentialVault.shared.current(for: id) != nil else {
-                gate.fail(CWL("小牛账户车辆或车辆凭据与所选蓝牙仪表不匹配，未连接或发送密码。"))
+                gate.fail(CWL("小牛账户车辆、车辆凭据或精确绑定目标与所选蓝牙仪表不匹配，未连接或发送密码。"))
                 reportProvisioningState(gate.state)
                 return
             }
@@ -3229,13 +3367,28 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var shouldRebuild = false
         if discoveredPeripherals[id] == nil {
             if discoveredOrder.count >= maximumDevices {
-                guard presentationMode == .presets, linkName != nil else { return }
-                let selected = NiuBLEPreset.selected?.digest
-                guard let index = discoveredOrder.lastIndex(where: {
-                    !NiuBLEPreset.isLink(discoveredNames[$0]) &&
-                    NiuLocalDashboardProfile.hashIdentifier($0.uuidString) != selected
-                }) else { return }
-                let old = discoveredOrder.remove(at: index)
+                let selectedDigest = NiuBLEPreset.selected?.digest
+                let boundDigest: String? =
+                    (NiuKqiCredentialVault.shared.projectionSummary()?.boundPeerDigest)
+                        .flatMap { $0.isEmpty ? nil : $0 }
+                let incomingDigest = NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
+                let incomingProtected = incomingDigest == selectedDigest || incomingDigest == boundDigest
+                // Exact current-vehicle or explicit-selection identity reserves a
+                // slot regardless of advertised name; never evict either protected
+                // target. Ordinary NIU Link candidates keep the old presets rule.
+                guard incomingProtected || (presentationMode == .presets && linkName != nil) else { return }
+                let candidates = discoveredOrder.filter { candidate in
+                    let digest = NiuLocalDashboardProfile.hashIdentifier(candidate.uuidString)
+                    return digest != selectedDigest && digest != boundDigest
+                }
+                let victim: UUID?
+                if incomingProtected {
+                    victim = candidates.last { !NiuBLEPreset.isLink(discoveredNames[$0]) } ?? candidates.last
+                } else {
+                    victim = candidates.last { !NiuBLEPreset.isLink(discoveredNames[$0]) }
+                }
+                guard let old = victim, let index = discoveredOrder.firstIndex(of: old) else { return }
+                discoveredOrder.remove(at: index)
                 discoveredPeripherals[old] = nil
                 discoveredNames[old] = nil
                 discoveredRSSI[old] = nil
@@ -3266,11 +3419,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
+        let priority = presetGroup()
         let links = presetGroup()
         let others = presetGroup()
         let selected = presentationMode == .presets ? NiuBLEPreset.selected?.digest : nil
+        let vehicle = presetVehicleIdentity()
         let sorted = discoveredOrder.sorted { lhs, rhs in
-            if presentationMode == .presets { return (order[lhs] ?? 0) < (order[rhs] ?? 0) }
+            if presentationMode == .presets {
+                let leftDigest = NiuLocalDashboardProfile.hashIdentifier(lhs.uuidString)
+                let rightDigest = NiuLocalDashboardProfile.hashIdentifier(rhs.uuidString)
+                let leftKind = NiuPresetTargetPolicy.match(presetName: discoveredNames[lhs] ?? "",
+                                                           digest: leftDigest, vehicle: vehicle?.identity)
+                let rightKind = NiuPresetTargetPolicy.match(presetName: discoveredNames[rhs] ?? "",
+                                                            digest: rightDigest, vehicle: vehicle?.identity)
+                if leftKind == .currentVehicleBound && rightKind != .currentVehicleBound { return true }
+                if rightKind == .currentVehicleBound && leftKind != .currentVehicleBound { return false }
+                return (order[lhs] ?? 0) < (order[rhs] ?? 0)
+            }
             let leftRemembered = localProfile?.matches(identifier: lhs.uuidString) ?? false
             let rightRemembered = localProfile?.matches(identifier: rhs.uuidString) ?? false
             if leftRemembered != rightRemembered { return leftRemembered }
@@ -3280,26 +3445,50 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let peripheral = discoveredPeripherals[id] else { continue }
             let name = discoveredNames[id] ?? CWL("未命名设备")
             let shortID = String(id.uuidString.prefix(8))
+            let digest = NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
+            let kind = NiuPresetTargetPolicy.match(presetName: name, digest: digest, vehicle: vehicle?.identity)
             let rssi = discoveredRSSI[id]
             let rssiText = (rssi == nil || rssi == 127) ? CWL("RSSI 未知") : "RSSI \(rssi!) dBm"
             var title = "\(name)\n\(shortID) · \(rssiText)"
+            if kind == .currentVehicleBound {
+                title += "\n" + CWL("当前车辆 · 已验证")
+            } else if kind == .sameNameUnverified {
+                title += "\n" + CWL("同名待验证")
+            }
             if localProfile?.matches(identifier: id.uuidString) == true {
                 title += CWL("\n已记住 · 点按重连")
             }
             let button: UIButton
             if presentationMode == .presets {
-                let active = selected == NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
+                let active = selected == digest
                 let signal = rssi.flatMap { $0 == 127 ? nil : " · \($0) dBm" } ?? ""
-                button = presetRow(name, detail: "…\(shortID.suffix(4))" + signal, active: active,
-                                   in: NiuBLEPreset.isLink(name) ? links : others)
+                var detailParts: [String] = ["…\(shortID.suffix(4))" + signal]
+                if kind == .currentVehicleBound {
+                    detailParts.append(CWL("当前车辆 · 已验证"))
+                    detailParts.append(active ? CWL("已选") : CWL("未选"))
+                    if let vehicle {
+                        detailParts.append("\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary))
+                    }
+                } else if kind == .sameNameUnverified {
+                    detailParts.append(CWL("同名待验证"))
+                } else if active {
+                    detailParts.append(CWL("已选"))
+                }
+                let targetGroup = (kind == .currentVehicleBound || active)
+                    ? priority : (NiuBLEPreset.isLink(name) ? links : others)
+                button = presetRow(name, detail: detailParts.joined(separator: " · "), active: active,
+                                   in: targetGroup)
             } else {
                 button = makeRowButton(title)
             }
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 if self.presentationMode == .presets {
-                    let preset = NiuBLEPreset(name: name, digest: NiuLocalDashboardProfile.hashIdentifier(id.uuidString))
-                    let alert = UIAlertController(title: name, message: CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。"), preferredStyle: .alert)
+                    let preset = NiuBLEPreset(name: name, digest: digest)
+                    let message = kind == .sameNameUnverified
+                        ? CWL("此设备仅与当前车辆蓝牙同名，尚未验证。仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
+                        : CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
+                    let alert = UIAlertController(title: name, message: message, preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: CWL("保存并自动连接"), style: .default) { [weak self] _ in
                         self?.stopScan()
                         preset.save()
@@ -3314,6 +3503,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 }
             }, for: .touchUpInside)
             if presentationMode != .presets { devicesStack.addArrangedSubview(button) }
+        }
+        if !priority.arrangedSubviews.isEmpty {
+            devicesStack.addArrangedSubview(makeSection(title: CWL("当前车辆 / 已选"), views: [priority]))
         }
         if !links.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: "NIU Link", views: [links]))
@@ -4426,6 +4618,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if authorizedIntegration.isTransferActive {
             text += "\n" + CWL("图片传输进行中…")
         }
+        if previewProtocolResolution().version == 21 {
+            text += "\n" + CWL("v2.1 图片导航：请先在仪表进入图片导航；手机不发送旧版 v20 模式切换指令，仍按开始与图片信息两次确认。")
+        }
         imageStatusLabel.text = text
     }
 
@@ -4512,7 +4707,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
-            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.inspection.width ?? image.width)×\(image.inspection.height ?? image.height)，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。"),
+            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.inspection.width ?? image.width)×\(image.inspection.height ?? image.height)，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。") +
+                ((navigationProvider?.protocolVersion == 21)
+                    ? "\n" + CWL("v2.1 图片导航：请确认仪表已进入图片导航；手机不发送旧版模式切换指令，并按开始与图片信息两次确认。")
+                    : ""),
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         let epoch = connectionEpoch
@@ -4551,6 +4749,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func endLivePhotos(_ message: String? = nil) {
         cancelLiveReconnect(cleanupConnection: true)
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        imageTransferGeneration += 1
         livePhotoID = nil
         singleFrame = false
         forceNextFrame = false
@@ -5012,8 +5213,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                          epoch: Int, deadline: TimeInterval, previous: String?) {
         guard imagePreparationID == id else { return }
         func stop(_ reason: String) {
-            provider.cancelPhotoPreparation()
             imagePreparationID = nil
+            provider.cancelPhotoPreparation()
             appendDiagnosticLog(.photoStage(reason))
             endLivePhotos(CWL(reason))
         }
@@ -5078,7 +5279,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func scheduleImageTransferTick(generation: Int) {
         imageTransferTimer?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.imageTransferGeneration == generation else { return }
+            guard let self, !self.isDisposed, self.imageTransferGeneration == generation else { return }
             guard self.authorizedIntegration.isTransferActive else {
                 self.finishImageTransfer()
                 return
@@ -5101,6 +5302,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func finishImageTransfer() {
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
+        imageTransferGeneration += 1
         let sent = pendingOutputJPEG
         pendingOutputJPEG = nil
         guard let result = authorizedIntegration.lastResult else {
@@ -5108,10 +5310,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             updateImageTransferControls()
             return
         }
+        let traceSummary = NiuBLEProjectionTransferDiagnostics.summary(
+            trace: authorizedIntegration.trace,
+            byteCount: result.byteCount,
+            chunkCount: result.chunkCount)
         if result.cancelled {
             imageStatusLabel.text = CWL("图片传输已取消：\(result.byteCount) 字节已停止，未继续写入。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .cancelled,
                                       packets: result.chunkCount, bytes: result.byteCount))
+            appendDiagnosticLog(.photoStage(traceSummary))
         } else if result.completed {
             let completedAt = ProcessInfo.processInfo.systemUptime
             let elapsedMs = Int(max(0, (completedAt - lastCapture) * 1000))
@@ -5148,6 +5355,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     appendDiagnosticLog(.photoStage("连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · \(elapsedMs) ms\(adaptiveNote)"))
                 }
             }
+            appendDiagnosticLog(.photoStage(traceSummary))
             imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节（传输确认不代表仪表已显示）。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .succeeded,
                                       packets: result.chunkCount, bytes: result.byteCount))
@@ -5155,6 +5363,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             liveTransferStartedAt = 0
             let reason = result.error.map { String(describing: $0) } ?? CWL("未获得全部确认")
             imageStatusLabel.text = CWL("图片传输失败：\(reason) · \(result.chunkCount) 分片 / \(result.byteCount) 字节。已停止。")
+            appendDiagnosticLog(.photoStage(traceSummary))
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
                                       packets: result.chunkCount, bytes: result.byteCount))
             let linkLost = connectedPeripheral == nil ||
@@ -5178,12 +5387,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func stopImageTransfer() {
+        imageTransferGeneration += 1
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
         if imagePreparationID != nil {
             imagePreparationID = nil
+            (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelPhotoPreparation()
             endLivePhotos(CWL("图片准备已取消。"))
         }
         if livePhotoID != nil { endLivePhotos(CWL("连续发送已停止。")) }
-        guard authorizedIntegration.isTransferActive else { return }
+        guard authorizedIntegration.isTransferActive else {
+            updateImageTransferControls(preserveStatus: true)
+            return
+        }
         authorizedIntegration.stop()
         finishImageTransfer()
     }
@@ -5194,6 +5410,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let ackSource = provider as? NiuBLEAuthorizedNavigationAckSource,
               let transport = navigationTransport else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        authorizedIntegration.recordControlStage(at: now)
         if let retransmitSource = provider as? NiuBLEAuthorizedNavigationRetransmitAckSource,
            let chunkAcknowledgement = retransmitSource.parseNavigationRetransmitAcknowledgement(
                 data, sessionToken: transport.sessionToken) {
@@ -6035,9 +6252,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         finishConnectionState(reason: detail == nil ? 0 : 2)
-        if wasLiveContinuous && NiuPhotoField.autoReconnect {
-            endLivePhotos(CWL("蓝牙意外断开，自动重连不可用，请手动重试。"))
-        } else if let detail {
+        if livePhotoID != nil || imagePreparationID != nil {
+            endLivePhotos(CWL("蓝牙意外断开，已停止图片发送，请重新连接后重试。"))
+        }
+        if let detail {
             setStatus(CWL("连接已断开：\(detail)"))
         } else {
             setStatus(CWL("连接已断开，可重新扫描。"))
@@ -6077,12 +6295,37 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             central?.cancelPeripheralConnection(peripheral)
         }
         finishConnectionState(reason: 4)
+        if livePhotoID != nil || imagePreparationID != nil {
+            endLivePhotos(CWL("蓝牙不可用，已停止图片发送。"))
+        }
     }
 
     private func finishConnectionState(reason: Int = 0) {
         pendingOutputJPEG = nil
         onConfirmedJPEG?(nil)
         appendDiagnosticLog(.disconnected(code: reason))
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        imageTransferGeneration += 1
+        if imagePreparationID != nil {
+            imagePreparationID = nil
+            (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelPhotoPreparation()
+        }
+        if authorizedIntegration.isTransferActive {
+            authorizedIntegration.stop()
+            if let result = authorizedIntegration.lastResult {
+                appendDiagnosticLog(.photoStage(NiuBLEProjectionTransferDiagnostics.summary(
+                    trace: authorizedIntegration.trace,
+                    byteCount: result.byteCount,
+                    chunkCount: result.chunkCount)))
+            }
+        }
+        if sampleWriteSender != nil {
+            cancelSampleWriteTest(detail: CWL("蓝牙连接已断开，已停止后续写入。"))
+        }
+        sampleWriteTimer?.cancel()
+        sampleWriteTimer = nil
+        invalidateNavigationTransport()
         connectionEpoch += 1
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
@@ -6119,7 +6362,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             reportProvisioningState(.cancelled)
         }
         let wasReconnecting = liveReconnectActive || liveAutoReconnect.isRecovering
-        if wasReconnecting || livePhotoID != nil { stopImageTransfer() }
+        if wasReconnecting || livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
         guard let peripheral = connectedPeripheral ?? connectingPeripheral else {
             if wasReconnecting {
                 imageStatusLabel.text = CWL("已取消自动重连并断开连接，请手动重试。")
@@ -6387,7 +6630,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         credentialLabel: label,
                         selectedPresetDigest: NiuBLEPreset.selected?.digest,
                         accountVehicle: NiuKqiCredentialVault.shared.selectedVehicle() ?? "",
-                        environmentCurrent: provisioningEnvironmentIsCurrent()
+                        environmentCurrent: provisioningEnvironmentIsCurrent(),
+                        currentBoundPeerDigest: NiuKqiCredentialVault.shared.boundPeerDigest()
                       ) else {
                     let state = provisioningGate?.state ?? .failed(CWL("没有有效的配网授权会话。"))
                     central?.cancelPeripheralConnection(peripheral)
@@ -6681,11 +6925,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             let label = provisioningCredentialLabel(for: peer)
             let env = provisioningEnvironmentIsCurrent()
+            let summary = NiuKqiCredentialVault.shared.projectionSummary()
+            let flags = summary?.flags ?? [:]
+            let sessionProtocol = niuMatch?.protocolVersion ?? inferredProtocolVersion ?? 0
+            let credentialProtocol = summary?.protocolVersion ?? 0
+            let capabilitySupported = NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: gate.mode, flags: flags,
+                sessionProtocolVersion: sessionProtocol,
+                credentialProtocolVersion: credentialProtocol)
             guard gate.authorizationSucceeded(
                 credentialLabel: label,
                 selectedPresetDigest: NiuBLEPreset.selected?.digest,
                 accountVehicle: NiuKqiCredentialVault.shared.selectedVehicle() ?? "",
-                environmentCurrent: env
+                environmentCurrent: env,
+                currentBoundPeerDigest: NiuKqiCredentialVault.shared.boundPeerDigest(),
+                requireVerifiedBinding: true,
+                capabilitySupported: capabilitySupported
             ) else {
                 reportProvisioningState(gate.state)
                 return
@@ -6739,12 +6994,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveOwnedProjectionSource = nil
         liveValidatedAddress = nil
         lastAppliedLiveSessionState = .cancelled
+        invalidateNavigationTransport()
         navigationProvider = nil
         authorizedIntegration.setBusinessSessionBound(false)
         clearPageProjectionSourceIfOwned()
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
+        imageTransferGeneration += 1
         if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
+        if sampleWriteSender != nil {
+            cancelSampleWriteTest(detail: CWL("页面已关闭，已停止后续写入。"))
+        }
+        sampleWriteTimer?.cancel()
+        sampleWriteTimer = nil
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             peripheral.delegate = nil
             central?.cancelPeripheralConnection(peripheral)
@@ -7755,7 +8017,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     var navigationIdle: Bool { host?.networkIdle(self) == true }
 
     init(host: NiuBluetoothViewController, generation: UInt32, name: String,
-         protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool, key: @escaping () -> String?) {
+         protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool?, key: @escaping () -> String?) {
         self.supportsVehicleNetwork = vehicleNetwork
         self.host = host
         self.protocolVersion = protocolVersion
@@ -7869,23 +8131,38 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard [20, 21].contains(binding.protocolVersion), credentials.protocolVersion == binding.protocolVersion,
               binding.peerIdentifier == peer,
               credentials.projectionFeatures?["wifi_navigation"] == true,
-              let vehicleNetwork = credentials.projectionFeatures?["sup_conf_network"],
               let token = UInt32(exactly: generation), token > 0, generation == binding.connectionGeneration,
               authorizedConnectionGeneration == generation, photoKey != nil else { return nil }
+        // Keep unknown distinct from false: false uses the manual hotspot route,
+        // true uses the vehicle-network route, and nil stays unverified.
+        let vehicleNetwork = credentials.projectionFeatures?["sup_conf_network"]
         return NiuPhoneHotspot20(host: host, generation: token,
             name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac,
             protocolVersion: binding.protocolVersion,
             canBus: credentials.projectionFeatures?["can_bus"] == true,
             vehicleNetwork: vehicleNetwork) { [weak self] in
             guard let self, self.authorizedConnectionGeneration == binding.connectionGeneration,
+                  NiuKqiCredentialVault.shared.boundPeerDigest()
+                    == NiuLocalDashboardProfile.hashIdentifier(self.peer.uuidString),
                   NiuKqiCredentialVault.shared.current(for: self.peer) == self.credentials else { return nil }
             return self.photoKey
         }
     }
     func photoChannel(_ binding: NiuLiveVehicleConnectionContext, mtu: Int) -> NiuWindPhotoChannel? {
-        guard binding.peerIdentifier == peer, binding.protocolVersion == credentials.protocolVersion,
+        guard controller?.windPhotoEnabled == true,
+              binding.peerIdentifier == peer,
+              credentials.protocolVersion == binding.protocolVersion,
+              [10, 20, 21].contains(binding.protocolVersion),
               binding.connectionGeneration == authorizedConnectionGeneration,
-              let photoKey else { return nil }
+              credentials.projectionFeatures?["bluetooth_pic_navigation"] != false,
+              NiuKqiCredentialVault.shared.current(for: peer) == credentials,
+              NiuKqiCredentialVault.shared.boundPeerDigest()
+                == NiuLocalDashboardProfile.hashIdentifier(peer.uuidString) else { return nil }
+        if binding.protocolVersion == 21 {
+            // v2.1 uses plain frames and strict ACKs; no legacy v20 AES key.
+            return NiuWindPhotoChannel(context: binding, mtu: mtu, key: "")
+        }
+        guard let photoKey else { return nil }
         return NiuWindPhotoChannel(context: binding, mtu: mtu, key: photoKey)
     }
 

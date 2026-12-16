@@ -111,6 +111,8 @@ class NiuNavigationSessionTest {
         assertEquals(501, budget(517,20,514))
         assertEquals(185, budget(512,21,200))
         assertEquals(227, budget(247,21,509))
+        assertEquals(494, budget(517,21,514))
+        assertEquals(492, budget(512,21,514))
         assertNull(budget(22,21,509))
         assertNull(budget(512,20,8))
     }

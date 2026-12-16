@@ -1,6 +1,8 @@
 package com.example.carwithin
 
 // Only the authorized session owns the control key. Never log or save it.
+// v2.1 reuses the same authorized image channel but sends plain v21 start/info/chunk frames
+// (no legacy AES transform and no v20-only preparation/write commands).
 internal class NiuWindPhotoChannel(
     override val boundContext: NiuLiveConnectionContext,
     override val mtu: Int,
@@ -11,16 +13,26 @@ internal class NiuWindPhotoChannel(
     override val checksum = NiuNavigationChecksumCapability(v3 = true, v4 = false)
     override val target = requireNotNull(checksum.target)
     override val navigationModule get() = this
+    override val supportsV21: Boolean get() = protocolVersion == 21
     @Volatile private var stopped = false
 
-    private fun key(): String? {
-        if (stopped || (protocolVersion != 10 && protocolVersion != 20) ||
+    private fun authorizedSession(): String? {
+        if (stopped || protocolVersion !in setOf(10, 20, 21) ||
+            protocolVersion != boundContext.protocolVersion ||
             connectionId <= 0 || mtu !in 23..517) return null
-        val key = currentKey() ?: return null
-        return key.takeIf { runCatching { NiuKqiCrypto.keyBytes(it).size == 16 }.getOrDefault(false) }
+        return currentKey()
+    }
+
+    private fun key(): String? {
+        val session = authorizedSession() ?: return null
+        // v2.1 frames are not legacy-AES protected; a live authorized session reference is
+        // still required for readiness. 10/20 keep the exact 16-byte key check.
+        if (protocolVersion == 21) return session
+        return session.takeIf { runCatching { NiuKqiCrypto.keyBytes(it).size == 16 }.getOrDefault(false) }
     }
     override fun isReady() = key() != null
     private fun transform(block: ByteArray, decrypt: Boolean): ByteArray? {
+        if (protocolVersion != 10 && protocolVersion != 20) return null
         if (block.size != 16) return null
         val secret = key() ?: return null
         val hex = NiuKqiCrypto.bytesToHex(block)

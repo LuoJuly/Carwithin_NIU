@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -881,6 +882,10 @@ internal enum class NiuNetworkWaitRoute(val budgetMs: Long) {
 internal interface NiuAuthorizedNetworkSetup {
     val networkWaitRoute: NiuNetworkWaitRoute get() = NiuNetworkWaitRoute.HOTSPOT
     val setupVehicleName: String
+    /** Canonical digest of the authorized BLE peer bound to this setup capability. */
+    val setupDeviceDigest: String? get() = null
+    /** Negotiated BLE protocol version for this setup capability, checked separately from mode. */
+    val setupProtocolVersion: Int? get() = null
     fun supportsSetup(mode: NiuConnectionMode): Boolean
     fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long): NiuNetworkReply
 }
@@ -896,10 +901,27 @@ internal interface NiuHotspotBusiness {
     val vehicleName: String
     val generation: Long
     val supportsVehicleNetwork: Boolean?
+    val deviceDigest: String? get() = null
+    val protocolVersion: Int? get() = null
     fun authorized(): Boolean
     fun navigationIdle(): Boolean
     fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long): NiuNetworkReply
     fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): NiuNetworkReply
+    fun startHotConfigGuarded(
+        profile: NiuJoinProfile,
+        type: Int,
+        generation: Long,
+        timeoutMs: Long,
+        stillValid: () -> Boolean,
+    ): NiuNetworkReply = if (stillValid()) startHotConfig(profile, type, generation, timeoutMs)
+        else NiuNetworkReply.Rejected
+    fun startVehicleNetworkGuarded(
+        profile: NiuJoinProfile,
+        generation: Long,
+        timeoutMs: Long,
+        stillValid: () -> Boolean,
+    ): NiuNetworkReply = if (stillValid()) startVehicleNetwork(profile, generation, timeoutMs)
+        else NiuNetworkReply.Rejected
     fun readHotspotStatus(generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
     fun readTcpStatus(type: Int, generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply?
 }
@@ -913,12 +935,15 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     private val bound = link.generation
     private val vehicleNetwork = link.supportsVehicleNetwork
     override val setupVehicleName = link.vehicleName
+    override val setupDeviceDigest: String? = link.deviceDigest
+    override val setupProtocolVersion: Int? = link.protocolVersion
     override val networkWaitRoute = if (vehicleNetwork == false) NiuNetworkWaitRoute.TCP else NiuNetworkWaitRoute.HOTSPOT
 
     override fun activeGeneration() = bound
     override fun isAuthorized() = !stopped && bound > 0 && link.authorized() && link.generation == bound &&
         setupVehicleName.isNotBlank() && setupVehicleName == link.vehicleName &&
-        vehicleNetwork != null && vehicleNetwork == link.supportsVehicleNetwork
+        vehicleNetwork != null && vehicleNetwork == link.supportsVehicleNetwork &&
+        setupDeviceDigest == link.deviceDigest
     override fun isTcpReady(rawStatus: Int) = rawStatus == 2
     override fun supportsSetup(mode: NiuConnectionMode) = isAuthorized() && link.navigationIdle() &&
         (mode == NiuConnectionMode.PHONE_HOTSPOT ||
@@ -939,9 +964,15 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         }
         if (generation != bound || timeoutMillis <= 0 || !profile.valid() || profile.password.isEmpty() ||
             !supportsSetup(mode)) return NiuNetworkReply.Rejected
+        val stillValid: () -> Boolean = when (request) {
+            is NiuNetworkRequest.JoinPhoneHotspot -> request.stillValid
+            is NiuNetworkRequest.JoinConfiguredNetwork -> request.stillValid
+            else -> return NiuNetworkReply.Rejected
+        }
+        if (!stillValid()) return NiuNetworkReply.Rejected
         val reply = if (vehicleNetwork == true) {
-            link.startVehicleNetwork(profile, bound, timeoutMillis)
-        } else link.startHotConfig(profile, 1, bound, timeoutMillis)
+            link.startVehicleNetworkGuarded(profile, bound, timeoutMillis, stillValid)
+        } else link.startHotConfigGuarded(profile, 1, bound, timeoutMillis, stillValid)
         return if (supportsSetup(mode)) reply else NiuNetworkReply.Rejected
     }
 
@@ -968,8 +999,14 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
 
 internal sealed interface NiuNetworkRequest {
     data object PrepareDashboard : NiuNetworkRequest
-    class JoinPhoneHotspot(val profile: NiuJoinProfile) : NiuNetworkRequest
-    class JoinConfiguredNetwork(val profile: NiuJoinProfile) : NiuNetworkRequest
+    class JoinPhoneHotspot(
+        val profile: NiuJoinProfile,
+        val stillValid: () -> Boolean = { true },
+    ) : NiuNetworkRequest
+    class JoinConfiguredNetwork(
+        val profile: NiuJoinProfile,
+        val stillValid: () -> Boolean = { true },
+    ) : NiuNetworkRequest
 }
 
 internal sealed interface NiuNetworkReply {
@@ -998,6 +1035,112 @@ internal fun niuNetworkReplyLogLabel(reply: NiuNetworkReply): String = when (rep
     is NiuNetworkReply.Abnormal -> "Abnormal=${reply.code}"
     NiuNetworkReply.Accepted -> "Accepted"
     NiuNetworkReply.Rejected -> "Rejected"
+}
+
+/** Fixed, session-scoped, redacted Chinese stage diagnostics for the three Wi-Fi setup flows. */
+internal enum class NiuWifiDiagnosticStage(val title: String) {
+    BLUETOOTH("蓝牙准备"),
+    AUTHORIZATION("车辆授权"),
+    CONFIG_SUBMIT("配置提交"),
+    INBOUND("仪表入网"),
+    IP("仪表 IP"),
+    TCP("TCP 服务"),
+    FIRST_FRAME("首帧启动请求"),
+}
+
+/**
+ * One setup session's diagnostics. Every line is redacted by construction (fixed labels and
+ * caller notes only) and carries a local session number. Once failed/cancelled/finished, late
+ * callbacks from that session are ignored so an old flow can never write into the new one.
+ */
+internal class NiuWifiSessionDiagnostics(
+    private val log: NiuBleDiagnosticLog,
+    val mode: NiuConnectionMode,
+    val sessionId: Long,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val startedAt = clock()
+    private var stageStartedAt = startedAt
+    private var current: NiuWifiDiagnosticStage? = null
+    private var finished = false
+    private val visitedStages = mutableSetOf<NiuWifiDiagnosticStage>()
+
+    private fun prefix() = "配网诊断[${mode.name} · 会话#$sessionId]"
+    private fun safeNote(note: String) = NiuBleDiagnosticLog.sanitize(note)
+    private fun totalMs(now: Long) = (now - startedAt).coerceAtLeast(0L)
+    private fun stageMs(now: Long) = (now - stageStartedAt).coerceAtLeast(0L)
+
+    @Synchronized fun active(): Boolean = !finished
+
+    @Synchronized fun visited(stage: NiuWifiDiagnosticStage): Boolean = stage in visitedStages
+
+    @Synchronized fun stage(stage: NiuWifiDiagnosticStage, note: String = "") {
+        if (finished) return
+        val now = clock()
+        val clean = safeNote(note)
+        val extra = if (clean.isBlank()) "" else " · $clean"
+        if (current === stage) {
+            log.record(
+                "${prefix()} · ${stage.title}$extra · 当前阶段已耗时 ${stageMs(now)} ms · 总耗时 ${totalMs(now)} ms",
+            )
+            return
+        }
+        current?.let { previous ->
+            // Attribute elapsed time to the completed stage, never to the stage just entered.
+            log.record(
+                "${prefix()} · ${previous.title} · 阶段完成 · 阶段耗时 ${stageMs(now)} ms · 总耗时 ${totalMs(now)} ms",
+            )
+        }
+        current = stage
+        stageStartedAt = now
+        visitedStages += stage
+        log.record("${prefix()} · ${stage.title}$extra · 阶段开始 · 总耗时 ${totalMs(now)} ms")
+    }
+
+    /** Emits a stage only the first time it is observed in this session. */
+    @Synchronized fun once(stage: NiuWifiDiagnosticStage, note: String = "") {
+        if (finished || stage in visitedStages) return
+        stage(stage, note)
+    }
+
+    @Synchronized fun detail(note: String) {
+        if (finished) return
+        val now = clock()
+        val name = current?.title ?: "准备"
+        log.record(
+            "${prefix()} · $name · ${safeNote(note)} · 当前阶段已耗时 ${stageMs(now)} ms · 总耗时 ${totalMs(now)} ms",
+        )
+    }
+
+    @Synchronized fun finish(note: String) {
+        if (finished) return
+        val now = clock()
+        finished = true
+        val name = current?.title ?: "准备"
+        log.record(
+            "${prefix()} · 流程结束 · 最后阶段 $name · 阶段耗时 ${stageMs(now)} ms · ${safeNote(note)} · 总耗时 ${totalMs(now)} ms",
+        )
+    }
+
+    @Synchronized fun fail(note: String) {
+        if (finished) return
+        val now = clock()
+        finished = true
+        val name = current?.title ?: "准备"
+        log.record(
+            "${prefix()} · 失败位置：$name · ${safeNote(note)} · 阶段耗时 ${stageMs(now)} ms · 总耗时 ${totalMs(now)} ms",
+        )
+    }
+
+    @Synchronized fun cancel(note: String) {
+        if (finished) return
+        val now = clock()
+        finished = true
+        val name = current?.title ?: "准备"
+        log.record(
+            "${prefix()} · 取消位置：$name · ${safeNote(note)} · 阶段耗时 ${stageMs(now)} ms · 总耗时 ${totalMs(now)} ms",
+        )
+    }
 }
 
 /** Reply meaning for one mode. Unknown status is read-only: it is never an explicit acceptance. */
@@ -1134,6 +1277,7 @@ internal class NiuNetworkSetupAttempt(
     val mode: NiuConnectionMode,
     val model: InstrumentModel,
     val setup: NiuAuthorizedNetworkSetup,
+    private val identityCheck: () -> Boolean = { true },
 ) {
     val generation = session.generation()
     val vehicle = setup.setupVehicleName
@@ -1171,7 +1315,8 @@ internal class NiuNetworkSetupAttempt(
     }
 
     fun live(current: NiuAuthorizedVehicleProjectionSession?) = runCatching {
-        generation > 0 && session === current && session.isReady() && session.generation() == generation &&
+        identityCheck() &&
+            generation > 0 && session === current && session.isReady() && session.generation() == generation &&
             vehicle.isNotBlank() && vehicle == setup.setupVehicleName && setup.supportsSetup(mode) &&
             networkSetupFor(session) === setup
     }.getOrDefault(false)
@@ -1180,6 +1325,7 @@ internal class NiuNetworkSetupAttempt(
         current: NiuAuthorizedVehicleProjectionSession?,
         profile: NiuJoinProfile?,
         tempHotspotIdentity: Long? = null,
+        stillValid: () -> Boolean = { true },
     ): NiuNetworkRequest? {
         if (submitted || !live(current)) return null
         val request = when (mode) {
@@ -1190,8 +1336,8 @@ internal class NiuNetworkSetupAttempt(
                 if (profile == null || !profile.valid() || profile.password.isEmpty()) return null
                 if (mode == NiuConnectionMode.PHONE_HOTSPOT) {
                     requestedTempHotspotId = tempHotspotIdentity?.takeIf { it > 0L }
-                    NiuNetworkRequest.JoinPhoneHotspot(profile)
-                } else NiuNetworkRequest.JoinConfiguredNetwork(profile)
+                    NiuNetworkRequest.JoinPhoneHotspot(profile, stillValid)
+                } else NiuNetworkRequest.JoinConfiguredNetwork(profile, stillValid)
             }
         }
         submitted = true
@@ -1221,7 +1367,15 @@ internal fun NiuNetworkSetupDialog(
     onStartProjection: (() -> Boolean)? = null,
     onOpenBle: (() -> Unit)? = null,
 ) {
-    var attempt by remember(model, mode) { mutableStateOf(service.newNiuNetworkSetup(model, mode)) }
+    val appContext = LocalContext.current.applicationContext
+    var credentialRefresh by remember(model, mode) { mutableStateOf(0) }
+    LaunchedEffect(appContext) {
+        withContext(Dispatchers.IO) { NiuKqiCredentialVault.install(appContext) }
+        credentialRefresh++
+    }
+    var attempt by remember(model, mode, credentialRefresh) {
+        mutableStateOf(service.newNiuNetworkSetup(model, mode))
+    }
     if (mode == NiuConnectionMode.WIFI_DIRECT_P2P) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
             text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。已配置网络可查找或手填仪表 IP。未发送网络信息。") },
@@ -1231,7 +1385,6 @@ internal fun NiuNetworkSetupDialog(
     val dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI
     val joinId = niuJoinKey(model, mode)
     val scope = rememberCoroutineScope()
-    val appContext = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycle = lifecycleOwner.lifecycle
     var lifecycleResumed by remember(model, mode) {
@@ -1263,6 +1416,16 @@ internal fun NiuNetworkSetupDialog(
     var credentialDialog by remember(model, mode) { mutableStateOf(false) }
     var vehicleStatusBusy by remember(model, mode) { mutableStateOf(false) }
     var vehicleStatusText by remember(model, mode) { mutableStateOf("") }
+    val wifiDiagSeq = remember(model, mode) { longArrayOf(0L) }
+    var wifiDiag by remember(model, mode) { mutableStateOf<NiuWifiSessionDiagnostics?>(null) }
+    fun beginWifiDiag(): NiuWifiSessionDiagnostics {
+        wifiDiag?.takeIf { it.active() }?.cancel("重新发起或页面状态变化")
+        val next = NiuWifiSessionDiagnostics(service.niuBleLog, mode, ++wifiDiagSeq[0])
+        wifiDiag = next
+        return next
+    }
+    fun currentWifiDiag(): NiuWifiSessionDiagnostics =
+        wifiDiag?.takeIf { it.active() } ?: beginWifiDiag()
     val startGate = remember(model, mode) { NiuAutoStartGate() }
     DisposableEffect(lifecycleOwner, model, mode) {
         val observer = LifecycleEventObserver { _, _ ->
@@ -1272,6 +1435,7 @@ internal fun NiuNetworkSetupDialog(
         onDispose {
             lifecycle.removeObserver(observer)
             pageActive = false
+            wifiDiag?.takeIf { it.active() }?.cancel("离开配网页")
             bleLink?.cancel("已退出配网页，未发送网络信息。")
             bleLink = null
         }
@@ -1292,6 +1456,7 @@ internal fun NiuNetworkSetupDialog(
     val boundInfo = remember(boundProfile) { niuDashboardJoinInfo(boundProfile) }
     val close = {
         pageActive = false
+        wifiDiag?.takeIf { it.active() }?.cancel("关闭配网页")
         if (mode == NiuConnectionMode.PHONE_HOTSPOT) service.releaseNiuTempHotspotIfUnused()
         dismiss()
     }
@@ -1431,22 +1596,36 @@ internal fun NiuNetworkSetupDialog(
         NiuKqiCredentialDialog(onDismiss = { credentialDialog = false }, onLoaded = {
             credentialDialog = false
             presetRefresh++
+            credentialRefresh++
             status = "已载入车辆凭据，请核对车辆与网络后点击确认发送。"
         })
         return
     }
     fun startSetup(setup: NiuNetworkSetupAttempt, joinPreset: Boolean) {
+        val diag = currentWifiDiag()
+        if (!diag.visited(NiuWifiDiagnosticStage.BLUETOOTH) &&
+            !diag.visited(NiuWifiDiagnosticStage.AUTHORIZATION)) {
+            diag.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "沿用当前已授权车辆会话（跳过蓝牙准备）")
+        }
+        if (!pageActive || !lifecycleResumed || !setup.live(service.setupSession(setup))) {
+            service.niuBleLog.record("蓝牙配网：未发起（账户、设备、预设或会话已变化）")
+            diag.fail("账户、设备、预设或会话已变化，未发起")
+            status = "当前账户车辆、蓝牙预设或授权会话已变化，未发送网络信息；请重新打开配网页确认。"
+            return
+        }
         val tempProfile = if (mode == NiuConnectionMode.PHONE_HOTSPOT) service.niuTempHotspotProfile() else null
         val usingTemp = mode == NiuConnectionMode.PHONE_HOTSPOT && tempProfile != null && tempProfile.name == name
         val tempHotspotIdentity = if (usingTemp) service.niuTempHotspotIdentity(tempProfile) else null
         if (usingTemp && tempHotspotIdentity == null) {
             service.niuBleLog.record("蓝牙配网：未发起（临时热点已失效）")
+            diag.fail("临时热点已失效或被替换，未发起")
             status = "临时热点已失效或被替换，未发送网络信息；请重新创建或手动填写。"
             return
         }
         val profile = if (dashboard) null else if (usingTemp) tempProfile else NiuJoinProfile(name, password)
         if (profile != null && (!profile.valid() || profile.password.isEmpty())) {
             service.niuBleLog.record("蓝牙配网：未发起（参数无效）")
+            diag.fail("本次网络参数无效，未发起")
             status = "名称限 1–32 字节，WPA2 密码限 8–63 个可打印 ASCII 字符"
             return
         }
@@ -1455,6 +1634,7 @@ internal fun NiuNetworkSetupDialog(
         } else null
         if (dashboard && joinPreset && joinSnapshot == null) {
             service.niuBleLog.record("蓝牙配网：未发起（预设不可用）")
+            diag.fail("绑定预设已变更或缺少可用密码，未请求加入")
             status = "绑定的仪表热点预设已变更或缺少可用密码，未请求加入。"
             return
         }
@@ -1485,6 +1665,7 @@ internal fun NiuNetworkSetupDialog(
             )
             if (!sourceAllowed) {
                 service.niuBleLog.record("蓝牙配网：未发起（本机预设来源已变化）")
+                diag.fail("本机预设来源已变化，未发起")
                 status = when (originKind) {
                     NiuSetupProfileOrigin.PRESET ->
                         "所选本机预设已在提交前变化或删除，未发送网络信息，也不会降级为手填；请重新选择或手动填写。"
@@ -1503,6 +1684,7 @@ internal fun NiuNetworkSetupDialog(
         } else "提交"
         service.niuBleLog.record("蓝牙配网：发起（" + mode.name + " · " + joinLabel +
             (if (startRequested) " · 本次成功后启动投屏" else "") + "）")
+        diag.detail("流程发起：" + joinLabel + (if (startRequested) " · 本次成功后启动投屏" else ""))
         scope.launch {
             var pendingJoin: NiuDashboardJoinSnapshot? = null
             var autoStartedLocal = false
@@ -1520,12 +1702,14 @@ internal fun NiuNetworkSetupDialog(
                             "仪表返回未知状态码，仅查询状态，未自动启动投屏。"
                         else -> status.ifEmpty { "未获明确接受，未自动启动投屏。" }
                     }
+                    diag.fail("未获明确接受，未自动启动投屏")
                     return
                 }
                 var activeNow = pageActive && lifecycleResumed &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                 if (!activeNow) {
                     status = "应用不在前台或已离开配网页，未启动投屏。"
+                    diag.cancel("应用不在前台或已离开配网页，未启动投屏")
                     return
                 }
                 var freshReadyNow = freshReady
@@ -1538,18 +1722,22 @@ internal fun NiuNetworkSetupDialog(
                         liveInfo.hotspotState != NiuVehicleHotspotState.CONNECTED ||
                         !liveInfo.tcpReady || liveInfo.serverAddress == null) {
                         service.clearNiuSetupProjection(setup)
+                        diag.fail("最新投影状态未就绪或会话已变化，未启动投屏")
                         status = "最新投影状态未就绪或会话已变化，未启动投屏。"
                         return
                     }
                     if (!service.applyNiuSetupStatus(setup, liveInfo)) {
                         service.clearNiuSetupProjection(setup)
+                        diag.fail("最新仪表 IP、本机网段或路由校验未通过，未启动投屏")
                         status = "最新仪表 IP、本机网段或路由校验未通过，未启动投屏。"
                         return
                     }
+                    diag.once(NiuWifiDiagnosticStage.IP, "启动前复核仪表 IP、本机网段与路由通过（地址已隐藏）")
                     activeNow = pageActive && lifecycleResumed &&
                         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                     if (!activeNow) {
                         service.clearNiuSetupProjection(setup)
+                        diag.cancel("应用不在前台或已离开配网页，未启动投屏")
                         status = "应用不在前台或已离开配网页，未启动投屏。"
                         return
                     }
@@ -1591,12 +1779,14 @@ internal fun NiuNetworkSetupDialog(
                 )
                 if (!plan.ready) {
                     service.clearNiuSetupProjection(setup)
-                    status = plan.message.ifEmpty { "未满足启动条件，未启动投屏。" }
+                    val message = plan.message.ifEmpty { "未满足启动条件，未启动投屏。" }
+                    diag.fail(message)
+                    status = message
                     return
                 }
                 if (!startGate.consume(check)) {
                     service.clearNiuSetupProjection(setup)
-                    status = when {
+                    val message = when {
                         !activeNow -> "应用不在前台或已离开配网页，未启动投屏。"
                         !presetSameNow -> when (originKind) {
                             NiuSetupProfileOrigin.PRESET -> "所选本机预设或车辆会话已变化，未启动投屏。"
@@ -1608,6 +1798,8 @@ internal fun NiuNetworkSetupDialog(
                         !check.noConflict -> "已有投屏或连接正在进行，未自动接管。"
                         else -> "未满足启动条件，未启动投屏。"
                     }
+                    diag.fail(message)
+                    status = message
                     return
                 }
                 autoStartedLocal = true
@@ -1622,49 +1814,89 @@ internal fun NiuNetworkSetupDialog(
                 if (!launched) {
                     if (autoLink != null) service.releaseNiuSetupBleLink(autoLink)
                     service.clearNiuSetupProjection(setup)
+                    diag.fail("CarLife 或投屏入口未就绪，未启动投屏")
                     status = "未启动投屏：CarLife 或投屏入口未就绪，请手动启动。"
                 } else {
                     service.niuBleLog.record("蓝牙配网：已按本次确认发起启动投屏")
+                    diag.stage(
+                        NiuWifiDiagnosticStage.FIRST_FRAME,
+                        "已请求启动投屏，尚未确认首帧写入；实际首帧以投屏服务日志为准",
+                    )
+                    diag.finish("仅确认启动请求已发出，未确认首帧写入；实车画面待确认")
                     status = "已按本次确认发起启动投屏，请以仪表实际画面为准。"
                 }
             }
             try {
                 withTimeout(27_000L) setup@{
+                    if (!pageActive || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        service.niuBleLog.record("蓝牙配网：未发起（页面已离开）")
+                        diag.cancel("页面已离开，未发送网络信息")
+                        status = "应用不在前台或已离开配网页，已取消，未发送网络信息。"
+                        return@setup
+                    }
                     if (usingTemp && !service.niuTempHotspotIdentityCurrent(tempHotspotIdentity)) {
                         service.niuBleLog.record("蓝牙配网：未发起（临时热点已失效）")
+                        diag.fail("临时热点已失效或被替换，未发送网络信息")
                         status = "临时热点已失效或被替换，未发送网络信息；请重新创建或手动填写。"
                         return@setup
                     }
                     status = "等待车辆确认…"
-                    val request = setup.request(service.setupSession(setup), profile, tempHotspotIdentity)
+                    val request = setup.request(service.setupSession(setup), profile, tempHotspotIdentity) {
+                        niuSetupRequestStillValid(
+                            pageActive = pageActive,
+                            lifecycleResumed = lifecycleResumed &&
+                                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                            usingTempHotspot = usingTemp,
+                            tempHotspotCurrent = !usingTemp ||
+                                service.niuTempHotspotIdentityCurrent(tempHotspotIdentity),
+                            sessionLive = setup.live(service.setupSession(setup)),
+                        )
+                    }
                     if (request == null) {
-                        service.niuBleLog.record("蓝牙配网：未发起（会话或参数不可用）")
-                        status = "车辆或连接方式已变化，请重新选择；未发送网络信息。"
+                        service.niuBleLog.record("蓝牙配网：未发起（账户、设备、预设、会话或参数已变化）")
+                        diag.fail("账户、设备、预设、会话或参数已变化，未发送网络信息")
+                        status = "当前账户车辆、蓝牙预设、授权会话或连接方式已变化，未发送网络信息；请重新确认。"
                         return@setup
                     }
                     service.resetNiuSetupAddress()
-                    if (usingTemp && !service.niuTempHotspotIdentityCurrent(tempHotspotIdentity)) {
-                        service.niuBleLog.record("蓝牙配网：未发起（临时热点已失效）")
-                        status = "临时热点已失效或被替换，未发送网络信息；请重新创建或手动填写。"
+                    if (!pageActive || !lifecycleResumed ||
+                        (usingTemp && !service.niuTempHotspotIdentityCurrent(tempHotspotIdentity))) {
+                        service.niuBleLog.record("蓝牙配网：未发起（发送前状态已变化）")
+                        diag.fail("发送前页面、临时热点或蓝牙目标已变化，未发送网络信息")
+                        status = "发送前页面、临时热点或蓝牙目标已变化，未发送网络信息。"
                         return@setup
                     }
+                    diag.stage(
+                        NiuWifiDiagnosticStage.CONFIG_SUBMIT,
+                        when (mode) {
+                            NiuConnectionMode.DASHBOARD_WIFI ->
+                                if (joinPreset) "请求仪表热点（成功后加入绑定预设）" else "请求仪表热点（仅请求）"
+                            NiuConnectionMode.PHONE_HOTSPOT -> "提交手机热点配置（内容已隐藏）"
+                            NiuConnectionMode.CONFIGURED_NETWORK -> "提交已配置网络（内容已隐藏）"
+                            else -> "提交本次请求（内容已隐藏）"
+                        },
+                    )
                     val reply = runInterruptible(Dispatchers.IO) {
-                        if (!setup.live(service.setupSession(setup))) NiuNetworkReply.Rejected
-                        else setup.setup.submitNetwork(request, setup.generation, 5_000L)
+                        if (!pageActive || !lifecycleResumed || !setup.live(service.setupSession(setup))) {
+                            NiuNetworkReply.Rejected
+                        } else setup.setup.submitNetwork(request, setup.generation, 5_000L)
                     }
                     service.niuBleLog.record("蓝牙配网回执：" + niuNetworkReplyLogLabel(reply))
                     if (!setup.live(service.setupSession(setup))) {
                         service.niuBleLog.record("蓝牙配网：取消（会话或模式已变化）")
+                        diag.cancel("回执后车辆会话或连接方式已变化")
                         status = "车辆会话或连接方式已变化，已取消等待，未启动投屏。"
                         return@setup
                     }
                     val replyClass = niuReplyClass(mode, reply)
+                    diag.detail("回执 ${niuNetworkReplyLogLabel(reply)} · 分类 ${replyClass.name}")
                     val accepted = setup.accept(service.setupSession(setup), reply)
                     if (!accepted) {
                         when (replyClass) {
                             NiuReplyClass.UNKNOWN -> {
                                 val code = (reply as? NiuNetworkReply.StatusCode)?.code
                                 service.niuBleLog.record("蓝牙配网：未知状态（仅查状态）")
+                                diag.detail("回执为未知状态，仅进入只读状态复查；不视为成功")
                                 status = "仪表返回未知状态码 ${code ?: "未知"}，仅复查状态；不会自动视为成功或启动投屏。"
                                 if (dashboard) {
                                     val adapter = setup.setup as? NiuHotspotAdapter
@@ -1678,6 +1910,7 @@ internal fun NiuNetworkSetupDialog(
                                         }
                                         false
                                     } == true
+                                    if (ready) diag.once(NiuWifiDiagnosticStage.TCP, "未知回执后只读读到 TCP 就绪，未视为成功")
                                     if (status.startsWith("仪表返回未知状态码")) {
                                         status = if (ready) {
                                             "未知状态码后仅读到 TCP 就绪；未自动加入热点或启动投屏，请手动确认。"
@@ -1701,28 +1934,45 @@ internal fun NiuNetworkSetupDialog(
                                             if (!setup.live(service.setupSession(setup)) || !pageActive ||
                                                 !lifecycleResumed) break
                                             val phase = (setup.session as? NiuProjectionSessionCoordinator)?.state
+                                            if (info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
+                                                diag.once(NiuWifiDiagnosticStage.INBOUND, "只读观测到仪表已入网")
+                                            }
                                             when {
                                                 phase == NiuProjectionSessionState.BUSY -> {
+                                                    diag.fail("车辆导航忙，仅只读查询，未获明确接受")
                                                     status = "车辆导航忙，仅查询状态；未自动成功，也未启动投屏。"
                                                     return@readOnly
                                                 }
                                                 phase == NiuProjectionSessionState.NETWORK_FAILED ||
                                                     info?.hotspotState == NiuVehicleHotspotState.FAILED -> {
+                                                    diag.fail("只读观测到仪表入网失败")
                                                     status = "仪表入网失败，请检查热点名称与密码；未启动投屏。"
                                                     return@readOnly
                                                 }
                                                 info?.tcpReady == true -> {
+                                                    diag.once(NiuWifiDiagnosticStage.TCP, "未知回执后只读读到 TCP 就绪，未视为成功")
                                                     status = "未知状态码后仅读到 TCP 就绪；未自动视为成功，也未启动投屏，请手动核对仪表状态。"
                                                     return@readOnly
                                                 }
                                                 phase == NiuProjectionSessionState.WAITING_TCP ||
-                                                    (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady != true) ->
+                                                    (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady != true) -> {
+                                                    diag.once(NiuWifiDiagnosticStage.TCP, "只读观测到等待 TCP 服务")
                                                     status = "仪表返回未知状态码，仍在等待 TCP 服务；仅查询状态，未启动投屏。"
-                                                else ->
+                                                }
+                                                else -> {
+                                                    diag.once(NiuWifiDiagnosticStage.INBOUND, "只读观测到等待仪表入网")
                                                     status = "仪表返回未知状态码，仍在等待入网；仅查询状态，未启动投屏。"
+                                                }
                                             }
                                         }
                                         status = "车辆会话已变化或已取消，停止只读查询；未启动投屏。"
+                                    }
+                                }
+                                if (diag.active()) {
+                                    if (!setup.live(service.setupSession(setup)) || !pageActive) {
+                                        diag.cancel("只读复查期间会话或页面已变化")
+                                    } else {
+                                        diag.finish("未知状态码仅做只读复查，未视为成功，未启动投屏")
                                     }
                                 }
                                 return@setup
@@ -1738,9 +1988,11 @@ internal fun NiuNetworkSetupDialog(
                                         "未获配网确认（仪表拒绝或当前会话不允许该操作）。请核对蓝牙连接、车辆状态与能力，勿反复提交；未启动投屏。"
                                 }
                                 service.niuBleLog.record("蓝牙配网：未接受（" + niuNetworkReplyLogLabel(reply) + "）")
+                                diag.fail("配网未获接受（${niuNetworkReplyLogLabel(reply)}）")
                                 return@setup
                             }
                             else -> {
+                                diag.fail("未获配网确认")
                                 status = "未获配网确认，未启动投屏。"
                                 return@setup
                             }
@@ -1749,9 +2001,11 @@ internal fun NiuNetworkSetupDialog(
                     if (dashboard) {
                         if (reply === NiuNetworkReply.DashboardRequested) {
                             status = "仪表已明确接受热点请求，正在检查新 TCP 状态…"
+                            diag.once(NiuWifiDiagnosticStage.TCP, "等待仪表新 TCP 服务状态")
                             val adapter = setup.setup as? NiuHotspotAdapter
                             if (adapter == null) {
                                 service.niuBleLog.record("蓝牙配网：失败（配网适配器不可用）")
+                                diag.fail("配网适配器不可用，未确认 TCP 就绪")
                                 status = "配网适配器不可用，未确认 TCP 就绪，未启动投屏。"
                                 return@setup
                             }
@@ -1765,6 +2019,9 @@ internal fun NiuNetworkSetupDialog(
                                 }
                                 false
                             }
+                            if (ready == true) {
+                                diag.stage(NiuWifiDiagnosticStage.TCP, "仪表报告新 TCP 服务已就绪")
+                            }
                             if (ready == true && dashboard && joinSnapshot != null) {
                                 pendingJoin = joinSnapshot
                                 status = "仪表报告新 TCP 已就绪，正在加入绑定的仪表热点预设…"
@@ -1774,19 +2031,26 @@ internal fun NiuNetworkSetupDialog(
                                     ready == true -> "蓝牙配网：成功（TCP 已就绪）"
                                     else -> "蓝牙配网：失败（未确认 TCP 就绪）"
                                 })
-                                status = when {
+                                when {
                                     !setup.live(service.setupSession(setup)) ->
-                                        "车辆会话已变化，停止等待，未启动投屏。"
-                                    ready == true && startRequested ->
-                                        "仪表报告新 TCP 已就绪，但未绑定可用预设，未自动加入或启动投屏。请按需手动启动。"
-                                    ready == true ->
-                                        "仪表报告 TCP 已就绪。请用「启动时加入 Wi-Fi」扫码或选择仪表热点，再启动投屏。"
-                                    else ->
-                                        "未确认 TCP 就绪。请检查仪表热点是否可见，未自动重发，未启动投屏。"
+                                        diag.cancel("车辆会话已变化，停止等待 TCP")
+                                    ready == true && startRequested -> {
+                                        diag.finish("TCP 已就绪，但未绑定可用预设，未自动加入或启动投屏")
+                                        status = "仪表报告新 TCP 已就绪，但未绑定可用预设，未自动加入或启动投屏。请按需手动启动。"
+                                    }
+                                    ready == true -> {
+                                        diag.finish("TCP 已就绪，未请求自动加入热点")
+                                        status = "仪表报告 TCP 已就绪。请用「启动时加入 Wi-Fi」扫码或选择仪表热点，再启动投屏。"
+                                    }
+                                    else -> {
+                                        diag.fail("未确认 TCP 就绪，未自动重发")
+                                        status = "未确认 TCP 就绪。请检查仪表热点是否可见，未自动重发，未启动投屏。"
+                                    }
                                 }
                             }
                         } else if (reply is NiuNetworkReply.DashboardReady) {
                             service.niuBleLog.record("蓝牙配网：成功（仪表热点已返回）")
+                            diag.finish("仪表热点信息已返回，需保存并绑定预设；本次未自动启动投屏")
                             status = if (startRequested)
                                 "仪表返回热点信息，请先保存并绑定预设；本次未自动启动投屏。" else ""
                             ap = reply.profile
@@ -1800,6 +2064,11 @@ internal fun NiuNetworkSetupDialog(
                                 "仪表正在入网或等待 TCP，仅读取状态；未发送新配置，不会自动启动投屏。"
                             else -> "车辆已明确接受本次配置，等待入网、TCP 服务与仪表地址…"
                         }
+                        diag.detail(when (replyClass) {
+                            NiuReplyClass.REUSED -> "仪表复用已有连接，未重复提交配置（跳过重复入网）"
+                            NiuReplyClass.PREFLIGHT_ONLY -> "只读预检：仪表自报正在入网或等待 TCP，未提交新配置"
+                            else -> "仪表已明确接受本次配置，开始等待入网、IP 与 TCP"
+                        })
                         status = waiting
                         val route = setup.setup.networkWaitRoute
                         if (submitted) delay(1_000L)
@@ -1817,12 +2086,32 @@ internal fun NiuNetworkSetupDialog(
                                 if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
                                     info?.hotspotState == NiuVehicleHotspotState.FAILED) {
                                     service.niuBleLog.record("蓝牙配网：失败（车辆忙或网络失败）")
+                                    diag.fail(if (phase == NiuProjectionSessionState.BUSY) {
+                                        "车辆导航忙，未确认网络与 TCP"
+                                    } else {
+                                        "仪表入网失败，未确认网络与 TCP"
+                                    })
                                     status = when {
                                         phase == NiuProjectionSessionState.BUSY ->
                                             "车辆导航忙，未确认网络与 TCP；未启动投屏，请稍后手动重试。"
                                         else -> "仪表入网失败，请检查热点名称与密码；未启动投屏。"
                                     }
                                     return@waitStatus
+                                }
+                                if (replyClass != NiuReplyClass.REUSED &&
+                                    info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
+                                    diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
+                                }
+                                when {
+                                    phase == NiuProjectionSessionState.WAITING_NETWORK ->
+                                        diag.once(
+                                            NiuWifiDiagnosticStage.INBOUND,
+                                            if (replyClass == NiuReplyClass.ACCEPTED) "等待仪表入网结果"
+                                            else "只读观测到仪表等待入网",
+                                        )
+                                    phase == NiuProjectionSessionState.WAITING_TCP ||
+                                        (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
+                                        diag.once(NiuWifiDiagnosticStage.TCP, "等待仪表 TCP 服务就绪")
                                 }
                                 status = when {
                                     phase == NiuProjectionSessionState.WAITING_NETWORK ->
@@ -1836,6 +2125,13 @@ internal fun NiuNetworkSetupDialog(
                                 }
                                 if (service.applyNiuSetupStatus(setup, info)) {
                                     service.niuBleLog.record("蓝牙配网：成功（TCP 已确认）")
+                                    if (replyClass != NiuReplyClass.REUSED) {
+                                        diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
+                                    }
+                                    diag.stage(NiuWifiDiagnosticStage.IP, "仪表 IPv4、本机网段与路由校验通过（地址已隐藏）")
+                                    if (info?.tcpReady == true) {
+                                        diag.stage(NiuWifiDiagnosticStage.TCP, "TCP 服务已就绪（本次会话确认）")
+                                    }
                                     val freshReady = info?.tcpReady == true &&
                                         info.hotspotState == NiuVehicleHotspotState.CONNECTED
                                     if (startRequested) {
@@ -1845,12 +2141,14 @@ internal fun NiuNetworkSetupDialog(
                                             freshReady = freshReady,
                                         )
                                     } else {
+                                        diag.finish("本次流程已确认到 IP 与 TCP；未请求自动启动投屏")
                                         status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
                                     }
                                     return@waitStatus
                                 }
                             }
                             service.niuBleLog.record("蓝牙配网：取消（会话已变化或离开页面）")
+                            diag.cancel("等待网络或 TCP 期间会话变化或离开页面")
                             status = if (!pageActive || !lifecycleResumed)
                                 "应用不在前台或已离开配网页，停止等待，未启动投屏。"
                             else "车辆会话已变化，停止等待，未启动投屏。"
@@ -1859,6 +2157,7 @@ internal fun NiuNetworkSetupDialog(
                 }
                 val snapshot = pendingJoin
                 if (snapshot != null && (!pageActive || !lifecycleResumed)) {
+                    diag.cancel("离开配网页，已取消自动加入仪表热点")
                     status = "应用不在前台或已离开配网页，已取消自动加入，未启动投屏。"
                 } else if (snapshot != null) {
                     val autoOutcome = withTimeoutOrNull(45_000L) {
@@ -1873,6 +2172,10 @@ internal fun NiuNetworkSetupDialog(
                     })
                     when (outcome) {
                         is NiuDashboardJoinOutcome.Joined -> {
+                            diag.stage(
+                                NiuWifiDiagnosticStage.IP,
+                                "已加入绑定仪表热点并确认有效 IPv4（名称与地址已隐藏）",
+                            )
                             val currentPreset = runCatching { service.niuJoinStore.read(snapshot.id) }.getOrNull()
                             val joinedCurrent = snapshot.sameAs(currentPreset) &&
                                 setup.confirmDashboardJoined(service.setupSession(setup))
@@ -1884,36 +2187,51 @@ internal fun NiuNetworkSetupDialog(
                                         runInterruptible(Dispatchers.IO) { adapter.dashboardTcpReady(1_500L) }
                                     } == true
                                 } else false
+                                if (tcpFresh) {
+                                    diag.stage(NiuWifiDiagnosticStage.TCP, "加入热点后再次确认 TCP 服务就绪")
+                                }
                                 tryAutoStartAfterSetup(
                                     replyClass = NiuReplyClass.ACCEPTED,
                                     presetSame = joinedCurrent,
                                     freshReady = tcpFresh,
                                 )
                                 if (!autoStartedLocal && status.isEmpty()) {
+                                    diag.fail("加入热点后新 TCP 未再次确认就绪，未启动投屏")
                                     status = "已确认加入仪表热点「${outcome.ssid}」，但新 TCP 未再次确认就绪，未启动投屏。"
                                 }
                             } else if (joinedCurrent) {
+                                diag.finish("已确认加入仪表热点与有效 IPv4；未请求自动启动投屏")
                                 status = "已确认加入仪表热点「${outcome.ssid}」，未自动启动投屏。请按需手动启动。"
                             } else {
+                                diag.fail("已加入仪表热点，但车辆会话或预设绑定已变化，未启动投屏")
                                 status = "已加入仪表热点「${outcome.ssid}」，但车辆会话或预设绑定已变化，未启动投屏。"
                             }
                         }
-                        is NiuDashboardJoinOutcome.Failed -> status = outcome.message
-                        NiuDashboardJoinOutcome.Stale ->
+                        is NiuDashboardJoinOutcome.Failed -> {
+                            diag.fail("自动加入仪表热点未完成：${outcome.message}")
+                            status = outcome.message
+                        }
+                        NiuDashboardJoinOutcome.Stale -> {
+                            diag.cancel("车辆会话、连接方式或预设绑定已变化，取消自动入网")
                             status = "车辆会话、连接方式或预设绑定已变化，已取消自动入网；未启动投屏。"
+                        }
                     }
                 }
             } catch (_: TimeoutCancellationException) {
                 service.niuBleLog.record("蓝牙配网：超时（等待回执或网络/TCP 状态）")
+                diag.fail("等待回执或网络/TCP 状态超时，未自动重发")
                 status = "车辆未在时限内确认网络和 TCP 状态，未自动重发，未启动投屏。"
             } catch (e: CancellationException) {
                 service.niuBleLog.record("蓝牙配网：取消（等待被中断）")
+                diag.cancel("等待被中断")
                 throw e
             } catch (_: Exception) {
                 service.clearNiuSetupProjection(setup)
                 service.niuBleLog.record("蓝牙配网：失败（异常）")
+                diag.fail("配网流程异常")
                 status = "配网未完成，请检查车辆连接；未启动投屏。"
             } finally {
+                if (diag.active()) diag.cancel("本次配网流程结束")
                 busy = false
                 val heldLink = bleLink
                 if (heldLink != null) {
@@ -1925,17 +2243,20 @@ internal fun NiuNetworkSetupDialog(
         }
     }
     fun confirmSend(joinPreset: Boolean) {
+        if (busy || sent) return
         val setup = attempt
         if (setup != null) {
             startSetup(setup, joinPreset)
             return
         }
-        if (busy || sent) return
         if (!niuSetupAutoLinkModeSupported(mode)) return
         val readiness = niuSetupBleReadiness(appContext)
         if (readiness is NiuSetupBleReadiness.NeedPermission) {
+            val targetAddress = niuSetupBleTargetAddress(appContext)
+            val targetDigest = targetAddress?.let(::niuBleDeviceDigest)
             permissionPendingJoin = joinPreset
-            pendingDraft = NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset)
+            pendingDraft = NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset,
+                targetAddress, targetDigest)
             bleAwaitingPermission = true
             blePermissionResult = null
             blePhase = NiuSetupBlePhase.FAILED
@@ -1970,7 +2291,13 @@ internal fun NiuNetworkSetupDialog(
         }
         busy = true
         pendingJoinPreset = joinPreset
-        pendingDraft = NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset)
+        pendingDraft = NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset,
+            readiness.address, readiness.digest)
+        val diag = beginWifiDiag()
+        diag.stage(
+            NiuWifiDiagnosticStage.BLUETOOTH,
+            "开始连接当前账户精确绑定的蓝牙设备（名称不参与身份判断）",
+        )
         blePhase = NiuSetupBlePhase.CONNECTING
         bleMessage = readiness.message
         status = "正在连接已选蓝牙设备并完成车辆授权，尚未发送网络信息…"
@@ -1984,6 +2311,21 @@ internal fun NiuNetworkSetupDialog(
         ) { phase, message ->
             blePhase = phase
             bleMessage = message
+            when (phase) {
+                NiuSetupBlePhase.CONNECTING ->
+                    if (!diag.visited(NiuWifiDiagnosticStage.BLUETOOTH)) {
+                        diag.stage(NiuWifiDiagnosticStage.BLUETOOTH, "正在连接当前绑定蓝牙设备")
+                    }
+                NiuSetupBlePhase.DISCOVERING -> diag.detail("已连接，正在发现并匹配主协议服务")
+                NiuSetupBlePhase.NOTIFYING -> diag.detail("服务匹配完成，正在开启通知")
+                NiuSetupBlePhase.AUTHORIZING ->
+                    diag.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "通知已开启，等待车辆授权")
+                NiuSetupBlePhase.READY ->
+                    diag.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "车辆授权与当前设备会话已验证")
+                NiuSetupBlePhase.FAILED -> diag.fail(message.ifBlank { "蓝牙连接或授权失败" })
+                NiuSetupBlePhase.CANCELLED -> diag.cancel(message.ifBlank { "蓝牙连接或授权已取消" })
+                else -> Unit
+            }
             if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED) {
                 if (!sent) busy = false
             }
@@ -1998,19 +2340,22 @@ internal fun NiuNetworkSetupDialog(
                 otherSessionActive = false,
             )
             val resumedNow = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            val confirmedNow = niuSetupDraftStillConfirmed(
-                pending = pendingDraft,
-                name = name,
-                password = password,
-                presetOrigin = presetOrigin,
-                startAfterSetup = startAfterSetup,
-                joinPreset = pendingJoinPreset,
-                pageActive = pageActive,
-                lifecycleResumed = resumedNow,
-                readiness = readinessNow,
-                expectedAddress = readiness.address,
-                expectedDigest = readiness.digest,
-            )
+            val expectedAddress = pendingDraft?.targetAddress
+            val expectedDigest = pendingDraft?.targetDigest
+            val confirmedNow = expectedAddress != null && expectedDigest != null &&
+                niuSetupDraftStillConfirmed(
+                    pending = pendingDraft,
+                    name = name,
+                    password = password,
+                    presetOrigin = presetOrigin,
+                    startAfterSetup = startAfterSetup,
+                    joinPreset = pendingJoinPreset,
+                    pageActive = pageActive,
+                    lifecycleResumed = resumedNow,
+                    readiness = readinessNow,
+                    expectedAddress = expectedAddress,
+                    expectedDigest = expectedDigest,
+                )
             if (!confirmedNow) {
                 val msg = when {
                     !pageActive || !resumedNow ->
@@ -2018,10 +2363,11 @@ internal fun NiuNetworkSetupDialog(
                     readinessNow is NiuSetupBleReadiness.NeedPermission ||
                         readinessNow is NiuSetupBleReadiness.BluetoothOff ->
                         readinessNow.message + " 未发送网络信息。"
-                    else -> "等待期间的网络信息、蓝牙目标、车辆或启动选项已变化，已取消，未发送网络信息。"
+                    else -> "等待期间当前账户车辆、网络信息、蓝牙目标或启动选项已变化，已取消，未发送网络信息。"
                 }
                 pendingDraft = null
                 link.cancel(msg)
+                if (!pageActive || !resumedNow) diag.cancel(msg) else diag.fail(msg)
                 blePhase = NiuSetupBlePhase.FAILED
                 bleMessage = msg
                 status = msg
@@ -2032,6 +2378,7 @@ internal fun NiuNetworkSetupDialog(
                     val msg = "车辆已授权，但当前车辆/车型未提供该配网方式能力（或已有其他投屏/连接占用），未发送网络信息。"
                     pendingDraft = null
                     link.cancel(msg)
+                    diag.fail(msg)
                     blePhase = NiuSetupBlePhase.FAILED
                     bleMessage = msg
                     status = msg
@@ -2045,6 +2392,7 @@ internal fun NiuNetworkSetupDialog(
                         // startSetup 早退（参数/预设/会话已变化）时不能永久占用忙碌状态或蓝牙会话。
                         link.cancel("配网未发起（会话、预设或参数已变化），已释放本次自动连接，未发送网络信息。")
                         if (bleLink === link) bleLink = null
+                        if (diag.active()) diag.fail("配网未发起（会话、预设或参数已变化），已释放本次自动连接")
                         blePhase = NiuSetupBlePhase.FAILED
                         bleMessage = status.ifBlank { "配网未发起，未发送网络信息。" }
                         busy = false
@@ -2054,6 +2402,7 @@ internal fun NiuNetworkSetupDialog(
         }
         if (link.begin(readiness.address, readiness.digest)) bleLink = link
         else {
+            if (diag.active()) diag.fail("蓝牙连接未启动")
             busy = false
             bleLink = null
         }
@@ -2074,8 +2423,10 @@ internal fun NiuNetworkSetupDialog(
         if (awaiting) {
             val draft = pendingDraft
             val resumedNow = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            val targetAddress = niuSetupBleTargetAddress(appContext)
             val sameDraft = draft != null && pageActive && resumedNow &&
-                draft == NiuSetupDraft(name, password, presetOrigin, startAfterSetup, permissionPendingJoin)
+                draft == NiuSetupDraft(name, password, presetOrigin, startAfterSetup, permissionPendingJoin,
+                    targetAddress, targetAddress?.let(::niuBleDeviceDigest))
             pendingDraft = null
             if (!sameDraft) {
                 val msg = "权限回调期间页面不在前台或输入、目标已变化，已取消，未发送网络信息。"
@@ -2088,9 +2439,46 @@ internal fun NiuNetworkSetupDialog(
             confirmSend(permissionPendingJoin)
         }
     }
+    val currentCredentials = NiuKqiCredentialVault.current()
+    val currentSelectedDigest = NiuBlePresets.selected(appContext)?.digest
+    val liveSetupAttempt = attempt?.takeIf { it.live(service.setupSession(it)) }
+    val protocolSupported = currentCredentials != null && liveSetupAttempt != null && run {
+        val protocol = liveSetupAttempt.setup.setupProtocolVersion
+        protocol != null &&
+            protocol == currentCredentials.protocolVersion &&
+            protocol in setOf(20, 21) &&
+            currentCredentials.projectionFeatures["wifi_navigation"] == true &&
+            currentCredentials.projectionFeatures["sup_conf_network"] != null
+    }
+    val modeSupported = liveSetupAttempt != null && runCatching {
+        liveSetupAttempt.setup.supportsSetup(mode)
+    }.getOrDefault(false)
+    val setupCapabilityText = currentCredentials?.let { credentials ->
+        val identity = niuSetupSendIdentity(credentials, currentSelectedDigest)
+        niuSetupCapabilityLabel(mode, credentials.projectionFeatures, NiuSetupCapabilityEvidence(
+            authorized = liveSetupAttempt != null,
+            currentDevice = liveSetupAttempt != null && identity != null &&
+                liveSetupAttempt.setup.setupDeviceDigest == identity.deviceDigest,
+            currentAccount = liveSetupAttempt != null && identity != null,
+            sameMode = liveSetupAttempt != null && liveSetupAttempt.mode == mode,
+            protocolSupported = protocolSupported,
+            modeSupported = modeSupported,
+        ))
+    } ?: "配网待验证"
     AlertDialog(onDismissRequest = { close() }, title = { Text(mode.title + " · " + (attempt?.vehicle ?: "未连接车辆蓝牙")) },
         text = {
             Column {
+                currentCredentials?.let { vehicle ->
+                    Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
+                        style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text(niuVehicleDashboardBleLabel(vehicle.projectionFeatures),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("配网能力：$setupCapabilityText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (setupCapabilityText == "支持配网") MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (!sent) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -2141,7 +2529,7 @@ internal fun NiuNetworkSetupDialog(
                     Text("确认后仅提交一次，不保存密码。配网数据未做应用层加密，建议使用临时密码。")
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
-                        Text("当前没有已授权的蓝牙会话：可先填写并核对网络信息（仅本次界面内存，不保存、不写入日志）；点击下方确认按钮后才会连接已选蓝牙设备并完成车辆授权。",
+                        Text("当前没有已授权的蓝牙会话：可先填写并核对网络信息（仅本次界面内存，不保存、不写入日志）；点击下方确认按钮后才会连接精确匹配账户车辆的蓝牙设备并完成车辆授权。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
@@ -2324,7 +2712,7 @@ internal fun NiuNetworkSetupDialog(
                     Text("停车后请求仪表开启热点（实验）。不发送密码。")
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
-                        Text("当前没有已授权的蓝牙会话：仍可先绑定仪表热点预设并选择仅请求/请求并加入；点击下方按钮后会连接已选蓝牙设备并授权，按原有回执、新 TCP 与预设门槛执行，不向仪表发送密码。",
+                        Text("当前没有已授权的蓝牙会话：仍可先绑定仪表热点预设并选择仅请求/请求并加入；点击下方按钮后会连接精确匹配账户车辆的蓝牙设备并授权，按原有回执、新 TCP 与预设门槛执行，不向仪表发送密码。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,

@@ -642,4 +642,95 @@ class NiuBleMixedWriteTest {
         assertEquals(0, provider.begins)
         assertEquals(0, provider.aborts)
     }
+
+    @Test fun version21BridgeRejectsPayloadBudgetsAbove494BytePayloadCap() {
+        val provider = object : NiuBleMixedWriteProvider {
+            override val connectionId = 7L
+            override val mtu = 517
+            override val protocolVersion = 21
+            override val target = 0x12
+            override val navigationModule: NiuBleNavigationModule = object : NiuBleNavigationModule {
+                override val checksum = NiuNavigationChecksumCapability(v3 = true, v4 = false)
+                override val supportsV21 = true
+            }
+            override fun isReady() = true
+            override fun beginTransfer(start: NiuBleFileEvent.TransferStart) = true
+            override fun abortTransfer(reason: String) = Unit
+            override fun wake() = Unit
+        }
+        val session = NiuBleMixedWriteSession(provider)
+        val metadata = niuBleMetadata(345, 255, 100)
+        fun start(budget: Int) = NiuBleFileEvent.TransferStart(
+            metadata = metadata,
+            totalBytes = 100,
+            chunkCount = niuBleChunkCount(100, budget),
+            payloadBudget = budget,
+            groupSize = 30,
+            fileChecksum = NiuNavigationFileChecksum(
+                protocolVersion = 21,
+                target = 0x12,
+                kind = NiuNavigationChecksumKind.SUM16,
+                value = 1,
+            ),
+        )
+        assertFalse(session.send(start(NiuBleV21MaxPayload + 1)))
+        assertNull(session.nextWrite())
+        assertTrue(session.ready)
+    }
+
+    @Test fun cancelClearsStartingControlAndIgnoresLateCallbacks() {
+        val module = object : NiuBleNavigationModule {
+            override val checksum = NiuNavigationChecksumCapability(v3 = true, v4 = false)
+            override fun protect(block: ByteArray) = block.copyOf()
+            override fun unprotect(block: ByteArray) = block.copyOf()
+        }
+        val provider = object : NiuBleMixedWriteProvider {
+            override val connectionId = 7L
+            override val mtu = 517
+            override val protocolVersion = 20
+            override val target = 0x12
+            override val navigationModule: NiuBleNavigationModule = module
+            var aborts = 0
+            override fun isReady() = true
+            override fun beginTransfer(start: NiuBleFileEvent.TransferStart) = true
+            override fun abortTransfer(reason: String) { aborts++ }
+            override fun wake() = Unit
+        }
+        val session = NiuBleMixedWriteSession(provider, writeCompletionTimeoutMillis = 5_000L)
+        val metadata = niuBleMetadata(345, 255, 100)
+        val result = AtomicReference<Boolean?>()
+        val worker = Thread {
+            result.set(session.send(NiuBleFileEvent.TransferStart(
+                metadata = metadata,
+                totalBytes = 100,
+                chunkCount = 1,
+                payloadBudget = 100,
+                groupSize = 30,
+                fileChecksum = NiuNavigationFileChecksum(
+                    protocolVersion = 20,
+                    target = 0x12,
+                    kind = NiuNavigationChecksumKind.SUM16,
+                    value = 1,
+                ),
+            )))
+        }
+        worker.start()
+        val deadline = System.currentTimeMillis() + 2_000L
+        var write: NiuBleNavigationWrite? = null
+        while (write == null && System.currentTimeMillis() < deadline) {
+            write = session.nextWrite()
+            if (write == null) Thread.sleep(1L)
+        }
+        assertNotNull(write)
+        assertTrue(session.ready)
+        session.cancel("用户停止")
+        assertFalse(session.ready)
+        assertFalse(session.onNotificationForGeneration(byteArrayOf(1, 2, 3), provider.connectionId))
+        session.onWriteCompleted(write!!.mode, true)
+        worker.join(1_000L)
+        assertFalse(worker.isAlive)
+        assertEquals(false, result.get())
+        assertTrue(provider.aborts >= 1)
+        assertNull(session.nextWrite())
+    }
 }

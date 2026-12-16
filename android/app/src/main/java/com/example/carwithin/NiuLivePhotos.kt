@@ -38,22 +38,28 @@ internal fun NiuLivePhotos(
     var status by remember { mutableStateOf("请先确认单图出图。共享屏幕会发送可见内容，建议只共享地图应用。") }
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
+    var transferringSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
 
     var refreshPending by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf(false) }
     var transmitting by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
-    fun stop(reason: String, finishCurrent: Boolean = false) {
+    fun cancelTransferSession(reason: String) {
+        val active = transferringSession
+        transferringSession = null
+        if (active == null) return
+        // Cancel this exact transfer session only: never perform a global registry lookup then
+        // stop another (possibly replacement-generation) session. Mixed sessions clear queued
+        // frames, timers, in-flight callbacks and run the existing provider abort path.
+        (active as? NiuBleMixedWriteSession)?.cancel(reason)
+    }
+
+    fun stop(reason: String) {
         pending = null
         reconnect?.cancel(reason)
+        cancelTransferSession(reason)
         if (sending == null) return
-        if (finishCurrent && transmitting && capture.value == null) {
-            diagnostics.record("用户停止 · 等待当前图片回执")
-            stopping = true
-            status = "正在等待本张图片确认…"
-            return
-        }
-        diagnostics.record("停止图片发送 · $reason")
+        diagnostics.record("停止图片发送 · $reason · 已取消当前在途发送与计时器")
         capture.value?.stop(context)
         capture.value = null
         sending?.cancel()
@@ -258,13 +264,17 @@ internal fun NiuLivePhotos(
                     }
                     status = if (count == 0) "等待首图启动、图片信息和分组确认…" else "已确认 $count 张，发送下一张…"
                     transmitting = true
+                    transferringSession = activeSession
                     val result = try {
                         withContext(Dispatchers.IO) {
                             val transfer = coroutineContext.job
                             NiuBleFileTransfer.transfer(jpeg, settings, activeSession, diagnostics = diagnostics,
                                 isCancelled = { !transfer.isActive || screen?.active == false })
                         }
-                    } finally { transmitting = false }
+                    } finally {
+                        if (transferringSession === activeSession) transferringSession = null
+                        transmitting = false
+                    }
                     if (activeSession !== NiuAuthorizedIntegration.imageAvailability().session) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
                         if (!liveNow.available || liveNow.session !== activeSession) {
@@ -286,6 +296,9 @@ internal fun NiuLivePhotos(
                     if (!result.success || result.skipped || result.ackGroups < 1) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
                         val sessionLost = !liveNow.available || liveNow.session !== activeSession
+                        // Non-skipped failures already fail/abort this exact mixed session in
+                        // finishPhoto; do not globally stop a replacement session. Skipped small
+                        // images keep the session usable for the next frame.
                         reconnectAttempted = false
                         if (sessionLost && recoverAfterUnexpectedDisconnect()) continue
                         if (reconnectAttempted) break
@@ -419,7 +432,7 @@ internal fun NiuLivePhotos(
     }
     Text(status)
     if (sending != null) {
-        OutlinedButton(enabled = !stopping, onClick = { stop("用户停止", finishCurrent = true) },
+        OutlinedButton(enabled = !stopping, onClick = { stop("用户停止") },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
         OutlinedButton(enabled = ready && pending == null && currentFrame != null && (preview == null || pictureReady),

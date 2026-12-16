@@ -181,6 +181,8 @@ internal object NiuBleImageFrame {
         if (index !in 0..MAX_INDEX) return null
         if (payload.isEmpty() || payload.size > 0xFFFF) return null
         if (version == 21) {
+            // Generic encoder keeps its original 512-byte frame capability; the v21 send
+            // layer enforces the tighter 494-byte JPEG payload cap.
             if (15 + payload.size > MAX_FRAME_BYTES) return null
             val body = ByteArray(6 + payload.size)
             putUInt32(body, 0, index.toLong())

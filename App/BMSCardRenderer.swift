@@ -75,16 +75,24 @@ enum BMSCardRenderer {
 
     static func render(_ reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration, status: String = "") -> CGImage? {
         if reading == nil, configuration.lossDisplay == .hidden { return nil }
-        if configuration.style == .vertical {
+        switch configuration.style {
+        case .vertical:
             return verticalCard(reading, configuration: configuration, status: status)
+        case .classic, .prominent, .instrumentStrip:
+            break
         }
         let fields = configuration.fields
         let secondaryCount = max(0, fields.count - 1)
         let rows = secondaryCount <= 2 ? secondaryCount : (secondaryCount + 1) / 2
         let height: Int
         if reading == nil { height = configuration.lossDisplay == .legacy ? 122 : 64 }
-        else if configuration.style == .classic { height = fields.count <= 3 ? 72 : 122 }
-        else { height = max(190, 64 + rows * 66) }
+        else {
+            switch configuration.style {
+            case .classic: height = fields.count <= 3 ? 72 : 122
+            case .instrumentStrip: height = 64
+            case .prominent, .vertical: height = max(190, 64 + rows * 66)
+            }
+        }
         guard let context = CGContext(data: nil, width: 640, height: height, bitsPerComponent: 8, bytesPerRow: 2560,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.setFillColor(CGColor(gray: 0, alpha: configuration.background.opacity))
@@ -122,11 +130,31 @@ enum BMSCardRenderer {
             }
             return context.makeImage()
         }
-        if configuration.style == .classic {
+        switch configuration.style {
+        case .classic:
             for (index, line) in configuration.lines(for: reading).enumerated() {
                 text(line, CGRect(x: 18, y: 12 + index * 50, width: 604, height: 48), size: 36, color: reading.hasAlarm ? orange : white)
             }
-        } else {
+        case .instrumentStrip:
+            let layout = configuration.instrumentStripLayout(for: reading, availableWidth: 604) { string, size in
+                let font = CTFontCreateWithName("Menlo-Bold" as CFString, size, nil)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font]))
+                return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            }
+            let font = CTFontCreateWithName("Menlo-Bold" as CFString, layout.fontSize, nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: layout.text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): reading.hasAlarm ? orange : white]))
+            let lineHeight = CTFontGetAscent(font) + CTFontGetDescent(font)
+            let top = max(0, (CGFloat(height) - lineHeight) / 2)
+            context.saveGState()
+            context.clip(to: CGRect(x: 18, y: 0, width: 604, height: CGFloat(height)))
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: 18, y: CGFloat(height) - top - CTFontGetAscent(font))
+            CTLineDraw(line, context)
+            context.restoreGState()
+        case .prominent, .vertical:
             let state: String
             if reading.hasAlarm { state = "设备告警" }
             else if reading.available.contains("state") {

@@ -240,7 +240,9 @@ internal class NiuBleMixedWriteSession(
             start.fileChecksum.protocolVersion != protocolVersion ||
             start.fileChecksum.kind != checksumCapability?.kind ||
             start.totalBytes > 9 * 1024 || start.groupSize > NiuBleImageFrame.MAX_CHUNKS_PER_GROUP ||
-            start.payloadBudget > mtu - 3 - (if (protocolVersion == 21) 15 else 8))) return false
+            start.payloadBudget > mtu - 3 - (if (protocolVersion == 21) 15 else 8) ||
+            // Actual v21 send path applies the measured 494-byte JPEG payload ceiling.
+            (protocolVersion == 21 && start.payloadBudget > NiuBleV21MaxPayload))) return false
         if (provider.target !in 0..0xFF) return false
         if (provider.mtu !in 23..517) return false
         if (start.chunkCount <= 0 || start.payloadBudget <= 0 || start.groupSize <= 0) return false
@@ -313,6 +315,7 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun exchangeFrame(frame: ByteArray, child: Int, stage: NiuWindPhotoChannel.Preparation?): Boolean {
+        val exchangeStarted = clockMillis()
         synchronized(lock) {
             if (!ready || state != State.ACTIVE || frame.size > mtu - 3) return false
             preparation = stage
@@ -330,7 +333,10 @@ internal class NiuBleMixedWriteSession(
                 val remaining = deadline - clockMillis()
                 if (remaining <= 0) return false
                 if (controlWritten && controlAccepted) {
-                    photoLog?.record(controlLabel(child) + " · 业务回执匹配")
+                    photoLog?.record(
+                        controlLabel(child) + " · 业务回执匹配 · 耗时 " +
+                            (clockMillis() - exchangeStarted).coerceAtLeast(0L) + " ms",
+                    )
                     control = 0
                     preparation = null
                     return true
@@ -837,8 +843,14 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             if (state == State.CANCELLED || state == State.FAILED) return
             state = State.CANCELLED
+            starting = false
             queue.clear()
             inFlight = null
+            control = 0
+            controlWritten = false
+            controlAccepted = false
+            unmatchedReply = false
+            preparation = null
             expectedTailIndex = -1
             tailInFlight = false
             tailCompleted = false
@@ -847,6 +859,7 @@ internal class NiuBleMixedWriteSession(
             deliveredAck = null
             clearRetryLocked()
             lastError = reason
+            photoLog?.record("图片任务取消 · $reason")
             lock.notifyAll()
         }
         abortOnce(reason)
@@ -872,8 +885,14 @@ internal class NiuBleMixedWriteSession(
     private fun failLocked(reason: String) {
         if (state == State.ACTIVE) state = State.FAILED
         lastError = reason
+        starting = false
         queue.clear()
         inFlight = null
+        control = 0
+        controlWritten = false
+        controlAccepted = false
+        unmatchedReply = false
+        preparation = null
         expectedTailIndex = -1
         tailInFlight = false
         tailCompleted = false

@@ -2,6 +2,7 @@ package com.example.carwithin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,6 +116,28 @@ class NiuKqiAuthorizedSdkTest {
     }
 
     @Test
+    fun phoneHotspotRequiresExplicitSupConfNetworkBranch() {
+        val base = credentials.copy(
+            protocolVersion = 20,
+            projectionFeatures = mapOf("wifi_navigation" to true),
+        )
+        // Missing/unknown sup_conf_network must block instead of guessing false.
+        assertFalse(niuPhoneHotspotCapable(false, 20, base, true))
+        var active = base.copy(projectionFeatures = base.projectionFeatures + ("sup_conf_network" to false))
+        assertTrue(niuPhoneHotspotCapable(false, 20, active, true))
+        active = base.copy(projectionFeatures = base.projectionFeatures + ("sup_conf_network" to true))
+        assertTrue(niuPhoneHotspotCapable(false, 20, active, true))
+        // Protocol branch and capability prerequisites remain enforced.
+        assertFalse(niuPhoneHotspotCapable(true, 20, active, true))
+        assertFalse(niuPhoneHotspotCapable(false, 21, active, true))
+        assertFalse(niuPhoneHotspotCapable(false, 20, active.copy(protocolVersion = 21), true))
+        assertFalse(niuPhoneHotspotCapable(false, 20, active, false))
+        assertFalse(niuPhoneHotspotCapable(false, 10, active, true))
+        assertFalse(niuPhoneHotspotCapable(false, 20,
+            base.copy(projectionFeatures = mapOf("wifi_navigation" to false, "sup_conf_network" to true)), true))
+    }
+
+    @Test
     fun rejectionAndTransientFailureStayInertAfterCancellation() {
         val host = FakeHost()
         val session = session(host)
@@ -133,5 +156,30 @@ class NiuKqiAuthorizedSdkTest {
         host.fail(1)
         assertFalse(session.isAuthorized())
         assertTrue(responses.isEmpty())
+    }
+
+    @Test
+    fun v21WindPhotoChannelIsRealAndRequiresLiveSessionWithoutLegacyAes() {
+        val ctx21 = NiuLiveConnectionContext("AA:BB:CC:DD:EE:FF", 7L, 21)
+        var authorized = true
+        val channel = NiuWindPhotoChannel(ctx21, 512) { if (authorized) "session-key-ref" else null }
+        assertTrue(channel.isReady())
+        assertTrue(channel.supportsV21)
+        assertEquals(NiuNavigationChecksumCapability(v3 = true, v4 = false), channel.checksum)
+        assertEquals(0x12, channel.target)
+        assertEquals(NiuNavigationChecksumKind.SUM16, channel.checksum.kind)
+        // v21 never uses the legacy v20 preparation commands or legacy AES transform.
+        assertNull(channel.prepareFrame(NiuWindPhotoChannel.Preparation.ENTER))
+        assertNull(channel.prepareFrame(NiuWindPhotoChannel.Preparation.STATUS))
+        assertNull(channel.protect(ByteArray(16)))
+        assertNull(channel.unprotect(ByteArray(16)))
+        authorized = false
+        assertFalse(channel.isReady())
+
+        // Legacy 10/20 readiness still requires the exact 16-byte AES key.
+        val legacy = NiuWindPhotoChannel(ctx21.copy(protocolVersion = 20), 247) { "00" }
+        assertFalse(legacy.isReady())
+        assertFalse(legacy.supportsV21)
+        assertTrue(NiuWindPhotoChannel(ctx21.copy(protocolVersion = 20), 247) { "01".repeat(16) }.isReady())
     }
 }

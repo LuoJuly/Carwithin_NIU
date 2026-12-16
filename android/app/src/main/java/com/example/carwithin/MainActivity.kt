@@ -490,6 +490,9 @@ class MainActivity : ComponentActivity() {
         var attemptedBle by rememberSaveable { mutableStateOf(false) }
         val bleModel = state.model == InstrumentModel.NIU_BLE
         val selectedPreset = remember(service, presetPicker) { service?.let { NiuBlePresets.selected(it) } }
+        val presetCapabilityMode = if (state.model.usesNiu) {
+            service?.let { runCatching { it.niuSettings(state.model).connectionMode }.getOrNull() }
+        } else null
         LaunchedEffect(bleModel, state.carLifeRunning, state.pictureReady, resumed, page, presetPicker) {
             if (!bleModel || !state.carLifeRunning) attemptedBle = false
             if (!bleModel) bleConnection = false
@@ -507,6 +510,7 @@ class MainActivity : ComponentActivity() {
         if (service != null && presetPicker) {
             NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                 currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
+                capabilityMode = presetCapabilityMode,
                 homeDismiss = {
                     bleConnection = false
                     presetPicker = false

@@ -206,9 +206,10 @@ internal class NiuPhoneHotspot20(
     override val generation: Long,
     private val sessionKey: () -> String?,
     private val idle: () -> Boolean,
-    private val protocolVersion: Int = 20,
+    override val protocolVersion: Int = 20,
     private val canBus: Boolean = false,
     override val supportsVehicleNetwork: Boolean = false,
+    override val deviceDigest: String? = null,
     private val exchange: (NiuHotspot20, Long) -> ByteArray?,
 ) : NiuHotspotBusiness {
     override fun authorized() = sessionKey() != null
@@ -216,16 +217,38 @@ internal class NiuPhoneHotspot20(
     private fun current(id: Long) = generation == id && authorized() && navigationIdle()
 
     override fun startHotConfig(profile: NiuJoinProfile, type: Int, generation: Long, timeoutMs: Long) =
-        if (type == 1 && !supportsVehicleNetwork) submit(profile, generation, timeoutMs) else NiuNetworkReply.Rejected
+        startHotConfigGuarded(profile, type, generation, timeoutMs) { true }
+
+    override fun startHotConfigGuarded(
+        profile: NiuJoinProfile,
+        type: Int,
+        generation: Long,
+        timeoutMs: Long,
+        stillValid: () -> Boolean,
+    ) = if (type == 1 && !supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
+    else NiuNetworkReply.Rejected
 
     override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long) =
-        if (supportsVehicleNetwork) submit(profile, generation, timeoutMs) else NiuNetworkReply.Rejected
+        startVehicleNetworkGuarded(profile, generation, timeoutMs) { true }
+
+    override fun startVehicleNetworkGuarded(
+        profile: NiuJoinProfile,
+        generation: Long,
+        timeoutMs: Long,
+        stillValid: () -> Boolean,
+    ) = if (supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
+    else NiuNetworkReply.Rejected
 
     override val canPrepareDashboard = true
 
     override fun prepareDashboard(generation: Long, timeoutMs: Long) = submit(null, generation, timeoutMs)
 
-    private fun submit(profile: NiuJoinProfile?, generation: Long, timeoutMs: Long): NiuNetworkReply {
+    private fun submit(
+        profile: NiuJoinProfile?,
+        generation: Long,
+        timeoutMs: Long,
+        stillValid: () -> Boolean = { true },
+    ): NiuNetworkReply {
         val rejected = NiuNetworkReply.Rejected
         if (timeoutMs <= 0 || !current(generation)) return rejected
         if (profile != null && (!profile.valid() || profile.password.isEmpty())) return rejected
@@ -248,6 +271,9 @@ internal class NiuPhoneHotspot20(
         val operation = if (profile == null) NiuHotspot20.prepareDashboard(protocolVersion)
             else NiuHotspot20.configure(profile, protocolVersion, supportsVehicleNetwork)
         return try {
+            // Recheck authorization, selection and cancellation after the non-sensitive pre-read
+            // and immediately before the only write that may carry Wi-Fi credentials.
+            if (!stillValid() || !current(generation)) return rejected
             val reply = exchange(operation, left)
             val outcome = operation.result
             when {

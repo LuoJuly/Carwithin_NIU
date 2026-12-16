@@ -75,8 +75,15 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         public var title: String { self == .automatic ? "自动推荐" : "自定义" }
     }
     public enum Style: Int, CaseIterable, Sendable {
-        case classic, prominent, vertical
-        public var title: String { ["经典两行", "大字卡片", CWL("竖版卡片")][rawValue] }
+        case classic, prominent, vertical, instrumentStrip
+        public var title: String {
+            switch self {
+            case .classic: "经典两行"
+            case .prominent: "大字卡片"
+            case .vertical: CWL("竖版卡片")
+            case .instrumentStrip: CWL("仪表简条")
+            }
+        }
     }
     public enum LossDisplay: Int, CaseIterable, Sendable {
         case compact, hidden, legacy
@@ -194,12 +201,65 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         fields.insert(field, at: destination)
     }
 
+    public static let instrumentStripFieldLimit = 3
+
+    public struct StripLayout: Equatable, Sendable {
+        public let text: String
+        public let fontSize: CGFloat
+        public let itemCount: Int
+    }
+
+    public func instrumentStripTokens(for reading: ANTBMSReading) -> [String] {
+        Array(fields.prefix(Self.instrumentStripFieldLimit)).map { $0.text(reading) }
+    }
+
+    public func instrumentStripText(for reading: ANTBMSReading, tokens: [String]) -> String {
+        let metrics = tokens.joined(separator: "  ")
+        if !reading.hasAlarm { return metrics }
+        return metrics.isEmpty ? "告警" : metrics + " · 告警"
+    }
+
+    /// Fit at most three fields on one line, shrinking the font and then
+    /// dropping trailing fields only when the available width cannot fit them.
+    public func instrumentStripLayout(for reading: ANTBMSReading, availableWidth: CGFloat,
+                                      fontSize: CGFloat = 36, minimumFontSize: CGFloat = 22,
+                                      measure: (String, CGFloat) -> CGFloat) -> StripLayout {
+        let width = availableWidth.isFinite ? max(1, availableWidth) : 1
+        let base = fontSize.isFinite ? max(1, fontSize) : 36
+        let minimum = minimumFontSize.isFinite ? min(base, max(1, minimumFontSize)) : min(base, 22)
+        let selected = instrumentStripTokens(for: reading)
+        let tokens = selected.isEmpty ? [""] : selected
+        for count in stride(from: tokens.count, through: 1, by: -1) {
+            let text = instrumentStripText(for: reading, tokens: Array(tokens.prefix(count)))
+            let baseWidth = measure(text, base)
+            if !baseWidth.isFinite || baseWidth <= width {
+                return StripLayout(text: text, fontSize: base, itemCount: count)
+            }
+            let minimumWidth = measure(text, minimum)
+            if !minimumWidth.isFinite || minimumWidth <= width {
+                let fitted = max(minimum, min(base, base * width / baseWidth))
+                return StripLayout(text: text, fontSize: fitted, itemCount: count)
+            }
+            if count == 1 {
+                let fitted = max(1, min(base, base * width / baseWidth))
+                return StripLayout(text: text, fontSize: fitted, itemCount: 1)
+            }
+        }
+        let fallback = instrumentStripText(for: reading, tokens: Array(tokens.prefix(1)))
+        return StripLayout(text: fallback, fontSize: 1, itemCount: 1)
+    }
+
     public func lines(for reading: ANTBMSReading) -> [String] {
-        let tokens = fields.map { $0.text(reading) }
-        let split = tokens.count <= 3 ? tokens.count : (tokens.count + 1) / 2
-        var lines = [reading.family.shortName + "  " + tokens.prefix(split).joined(separator: "  ")]
-        if reading.hasAlarm { lines[0] += " · 告警" }
-        if split < tokens.count { lines.append(tokens.dropFirst(split).joined(separator: "  ")) }
-        return lines
+        switch style {
+        case .instrumentStrip:
+            return [instrumentStripText(for: reading, tokens: instrumentStripTokens(for: reading))]
+        case .classic, .prominent, .vertical:
+            let tokens = fields.map { $0.text(reading) }
+            let split = tokens.count <= 3 ? tokens.count : (tokens.count + 1) / 2
+            var lines = [reading.family.shortName + "  " + tokens.prefix(split).joined(separator: "  ")]
+            if reading.hasAlarm { lines[0] += " · 告警" }
+            if split < tokens.count { lines.append(tokens.dropFirst(split).joined(separator: "  ")) }
+            return lines
+        }
     }
 }

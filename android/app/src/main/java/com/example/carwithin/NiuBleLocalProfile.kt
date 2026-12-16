@@ -54,7 +54,12 @@ internal data class NiuBleLocalProfileCheck(
 }
 
 internal fun niuBleDeviceDigest(identifier: String): String {
-    val normalized = identifier.trim().uppercase(Locale.US).toByteArray(Charsets.UTF_8)
+    // MAC-shaped identifiers compare by the same full normalized address as scanned OS peers.
+    // Canonical upper-case colon form preserves every previously saved preset digest.
+    val mac = niuNormalizedMacCompact(identifier)
+        ?.chunked(2)
+        ?.joinToString(":") { it.uppercase(Locale.US) }
+    val normalized = (mac ?: identifier.trim().uppercase(Locale.US)).toByteArray(Charsets.UTF_8)
     return MessageDigest.getInstance("SHA-256").digest(normalized)
         .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 }

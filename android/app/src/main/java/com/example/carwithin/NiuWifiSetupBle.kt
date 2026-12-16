@@ -32,17 +32,199 @@ internal sealed interface NiuSetupBleReadiness {
     data object Busy : NiuSetupBleReadiness {
         override val message = "已有其他蓝牙连接或授权会话正在进行，未覆盖；请先等待完成或断开后重试。"
     }
-    data class Ready(val address: String, val digest: String) : NiuSetupBleReadiness {
-        override val message = "将使用已选的蓝牙设备自动连接、开启通知并完成车辆授权，仅在授权成功后发送本次配网信息。"
+    data class Ready(
+        val address: String,
+        val digest: String,
+        /** True only when no preset is selected and this exact bound account vehicle is used once. */
+        val boundVehicle: Boolean = false,
+    ) : NiuSetupBleReadiness {
+        override val message: String
+            get() = if (boundVehicle) {
+                "未选择蓝牙预设：将仅在本次确认后使用当前账户车辆精确匹配的蓝牙设备自动连接并授权，不更改图片投屏默认预设，仅在授权成功后发送本次配网信息。"
+            } else {
+                "将使用已选的蓝牙设备自动连接、开启通知并完成车辆授权，仅在授权成功后发送本次配网信息。"
+            }
     }
 }
 
 /** Android addresses are upper-case colon separated; credentials accept either form. */
 internal fun niuSetupBleAddress(credentials: NiuKqiCredentials?): String? {
     if (credentials == null || !credentials.validForStorage()) return null
-    val mac = credentials.normalizedMac
-    if (!mac.matches(Regex("[0-9a-f]{12}"))) return null
+    val mac = niuNormalizedMacCompact(credentials.bleMac) ?: return null
     return mac.chunked(2).joinToString(":") { it.uppercase() }
+}
+
+/** Exact current-vehicle digest from the account's canonical MAC; never from names or suffixes. */
+internal fun niuCurrentVehicleDigest(credentials: NiuKqiCredentials?): String? =
+    niuSetupBleAddress(credentials)?.let(::niuBleDeviceDigest)
+
+internal fun niuSetupBleTargetAddress(context: Context): String? =
+    niuSetupBleAddress(NiuKqiCredentialVault.current())
+
+internal fun niuPresetIsCurrentVehicle(preset: NiuBlePreset, credentials: NiuKqiCredentials?): Boolean =
+    niuCurrentVehicleDigest(credentials)?.let { it == preset.digest } == true
+
+/** Scan retention/order preference only; explicit selection and auto-connect targets stay unchanged. */
+internal fun niuPresetScanPreference(
+    selectingPreset: Boolean,
+    currentVehicleDigest: String?,
+    fallbackDigest: String?,
+): String? = if (selectingPreset) currentVehicleDigest ?: fallbackDigest else fallbackDigest
+
+/** Current vehicle exact hit first; equal names or matching tails never reorder other entries. */
+internal fun niuOrderPresetsForCurrentVehicle(
+    presets: List<NiuBlePreset>,
+    credentials: NiuKqiCredentials?,
+): List<NiuBlePreset> {
+    val current = niuCurrentVehicleDigest(credentials)
+    return presets.sortedWith(
+        compareBy<NiuBlePreset> { if (current != null && it.digest == current) 0 else 1 }
+            .thenBy { it.name }
+            .thenBy { it.digest },
+    )
+}
+
+internal fun niuFindCurrentVehicleDevice(
+    devices: List<NiuBleDevice>,
+    credentials: NiuKqiCredentials?,
+): NiuBleDevice? {
+    val current = niuCurrentVehicleDigest(credentials) ?: return null
+    return devices.firstOrNull { niuBleDeviceDigest(it.address) == current }
+}
+
+internal fun niuVehicleDashboardBleLabel(features: Map<String, Boolean>): String =
+    when (features["dashboard_ble"]) {
+        true -> "仪表蓝牙：车辆声明支持"
+        false -> "仪表蓝牙：车辆声明不支持"
+        null -> "仪表蓝牙：未声明（未知）"
+    }
+
+internal data class NiuSetupCapabilityEvidence(
+    val authorized: Boolean = false,
+    val currentDevice: Boolean = false,
+    val currentAccount: Boolean = false,
+    val sameMode: Boolean = false,
+    val protocolSupported: Boolean = false,
+    val modeSupported: Boolean = false,
+)
+
+/** Only fully verified live evidence may claim support; declarations alone never do. */
+internal fun niuSetupCapabilityLabel(
+    mode: NiuConnectionMode?,
+    features: Map<String, Boolean>,
+    evidence: NiuSetupCapabilityEvidence,
+): String {
+    if (mode == null) return "配网待验证"
+    // sup_conf_network is only a configured-network reference; phone hotspot never depends on it.
+    val configuredReference = mode != NiuConnectionMode.CONFIGURED_NETWORK ||
+        features["sup_conf_network"] == true
+    val verified = evidence.authorized && evidence.currentDevice && evidence.currentAccount &&
+        evidence.sameMode && evidence.protocolSupported && evidence.modeSupported &&
+        configuredReference && mode != NiuConnectionMode.WIFI_DIRECT_P2P
+    return if (verified) "支持配网" else "配网待验证"
+}
+
+/** Preset page label from the actual authorized network setup only; never starts a connection. */
+internal fun niuPresetSetupCapabilityLabel(
+    credentials: NiuKqiCredentials?,
+    currentVaultCredentials: NiuKqiCredentials?,
+    mode: NiuConnectionMode?,
+    sessionAuthorized: Boolean,
+    setup: NiuAuthorizedNetworkSetup?,
+): String {
+    if (credentials == null || currentVaultCredentials !== credentials || mode == null ||
+        !sessionAuthorized || setup == null || setup.setupVehicleName.isBlank()) return "配网待验证"
+    val currentDigest = niuCurrentVehicleDigest(credentials) ?: return "配网待验证"
+    val setupDigest = setup.setupDeviceDigest ?: return "配网待验证"
+    if (setupDigest != currentDigest) return "配网待验证"
+    val protocol = setup.setupProtocolVersion ?: return "配网待验证"
+    val protocolSupported = protocol == credentials.protocolVersion &&
+        protocol in setOf(20, 21) &&
+        credentials.projectionFeatures["wifi_navigation"] == true &&
+        credentials.projectionFeatures["sup_conf_network"] != null
+    val modeSupported = runCatching { setup.supportsSetup(mode) }.getOrDefault(false)
+    return niuSetupCapabilityLabel(mode, credentials.projectionFeatures, NiuSetupCapabilityEvidence(
+        authorized = sessionAuthorized,
+        currentDevice = true,
+        currentAccount = true,
+        sameMode = true,
+        protocolSupported = protocolSupported,
+        modeSupported = modeSupported,
+    ))
+}
+
+private fun niuFeatureDeclaration(features: Map<String, Boolean>, key: String): String =
+    when (features[key]) {
+        true -> "支持"
+        false -> "不支持"
+        null -> "未知"
+    }
+
+internal data class NiuCurrentDeviceCapabilityDiagnostics(
+    val authorization: String,
+    val protocol: String,
+    val setup: String,
+    val image: String,
+) {
+    val lines: List<String> get() = listOf(authorization, protocol, setup, image)
+}
+
+/**
+ * Honest current-device diagnostics only. Account declarations never become session proof;
+ * a live session result is shown only when its exact device digest matches the current
+ * account vehicle, so another preset/candidate can never inherit the active session.
+ */
+internal fun niuCurrentDeviceCapabilityDiagnostics(
+    currentVehicle: NiuKqiCredentials?,
+    vaultVehicle: NiuKqiCredentials?,
+    currentDeviceDigest: String?,
+    connectedDeviceDigest: String?,
+    authorizedDeviceDigest: String?,
+    sessionAuthorized: Boolean,
+    observedProtocolVersion: Int?,
+    imageState: NiuLiveCapabilityState?,
+    imageUnavailableReason: String?,
+    setupVerifiedLabel: String,
+): NiuCurrentDeviceCapabilityDiagnostics {
+    val currentDigest = niuCurrentVehicleDigest(currentVehicle)
+    val accountMatches = currentVehicle != null && vaultVehicle === currentVehicle && currentDigest != null
+    val sameDevice = accountMatches && currentDeviceDigest != null && currentDeviceDigest == currentDigest
+    val sameConnected = sameDevice && connectedDeviceDigest != null &&
+        connectedDeviceDigest == currentDigest
+    val sameAuthorized = sameConnected && sessionAuthorized &&
+        authorizedDeviceDigest != null && authorizedDeviceDigest == currentDigest
+    val features = currentVehicle?.projectionFeatures.orEmpty()
+    val authorization = if (sameAuthorized) {
+        "授权：会话已验证（当前设备）"
+    } else {
+        "授权：未知（尚未验证当前设备会话）"
+    }
+    val protocol = when {
+        sameAuthorized && observedProtocolVersion in setOf(10, 20, 21) ->
+            "协议：会话已验证 v$observedProtocolVersion"
+        sameConnected && observedProtocolVersion in setOf(10, 20, 21) ->
+            "协议：当前设备服务已推断 v$observedProtocolVersion（未验证授权）"
+        else -> "协议：未知"
+    }
+    val setup = if (accountMatches && sameAuthorized && setupVerifiedLabel == "支持配网") {
+        "配网：会话已验证（支持配网）"
+    } else {
+        "配网：会话待验证 · 账户声明 Wi-Fi 导航=${niuFeatureDeclaration(features, "wifi_navigation")}" +
+            " · 车辆网络配置=${niuFeatureDeclaration(features, "sup_conf_network")}"
+    }
+    val image = when {
+        !accountMatches -> "图片：未知（未载入当前账户车辆）"
+        sameAuthorized -> when (imageState) {
+            NiuLiveCapabilityState.BOUND -> "图片：会话已验证（图片通道已绑定）"
+            NiuLiveCapabilityState.FAILED, NiuLiveCapabilityState.MISSING,
+            NiuLiveCapabilityState.BLOCKED -> "图片：会话验证未绑定（${imageState.text}" +
+                (imageUnavailableReason?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: "") + "）"
+            else -> "图片：会话已验证，图片能力状态未知"
+        }
+        else -> "图片：会话未验证 · 账户声明 蓝牙图片导航=" +
+            niuFeatureDeclaration(features, "bluetooth_pic_navigation")
+    }
+    return NiuCurrentDeviceCapabilityDiagnostics(authorization, protocol, setup, image)
 }
 
 internal fun niuSetupBleReadiness(
@@ -53,13 +235,60 @@ internal fun niuSetupBleReadiness(
     otherSessionActive: Boolean,
 ): NiuSetupBleReadiness {
     val address = niuSetupBleAddress(credentials) ?: return NiuSetupBleReadiness.NeedLogin
-    if (selectedDigest == null) return NiuSetupBleReadiness.NeedDevice
-    if (niuBleDeviceDigest(address) != selectedDigest) return NiuSetupBleReadiness.Mismatch
+    val targetDigest = niuBleDeviceDigest(address)
+    // A conflicting saved selection is never overridden; no selection may use the exact bound
+    // target once for this confirmed setup without changing the saved picture-projection preset.
+    if (selectedDigest != null && selectedDigest != targetDigest) return NiuSetupBleReadiness.Mismatch
     if (otherSessionActive) return NiuSetupBleReadiness.Busy
     if (!permissionGranted) return NiuSetupBleReadiness.NeedPermission
     if (!bluetoothEnabled) return NiuSetupBleReadiness.BluetoothOff
-    return NiuSetupBleReadiness.Ready(address, selectedDigest)
+    return NiuSetupBleReadiness.Ready(address, targetDigest, boundVehicle = selectedDigest == null)
 }
+
+internal data class NiuSetupSendIdentity(
+    val deviceDigest: String,
+    val credentials: NiuKqiCredentials,
+    val selectedDigest: String?,
+)
+
+internal fun niuSetupSendIdentity(
+    credentials: NiuKqiCredentials?,
+    selectedDigest: String?,
+): NiuSetupSendIdentity? {
+    val address = niuSetupBleAddress(credentials) ?: return null
+    val digest = niuBleDeviceDigest(address)
+    if (selectedDigest != null && selectedDigest != digest) return null
+    return NiuSetupSendIdentity(digest, credentials!!, selectedDigest)
+}
+
+/** Final pre-write request guard: foreground page, live setup session, and original temp hotspot. */
+internal fun niuSetupRequestStillValid(
+    pageActive: Boolean,
+    lifecycleResumed: Boolean,
+    usingTempHotspot: Boolean,
+    tempHotspotCurrent: Boolean,
+    sessionLive: Boolean,
+): Boolean = pageActive && lifecycleResumed &&
+    (!usingTempHotspot || tempHotspotCurrent) && sessionLive
+
+/** Password/profile may be written only while account, device, selection and capabilities are unchanged. */
+internal fun niuSetupSendStillValid(
+    expected: NiuSetupSendIdentity?,
+    currentCredentials: NiuKqiCredentials?,
+    currentSelectedDigest: String?,
+    sessionAuthorized: Boolean,
+    sessionDeviceDigest: String?,
+    sameVehicle: Boolean,
+    protocolSupported: Boolean,
+    modeSupported: Boolean,
+): Boolean = expected != null &&
+    currentCredentials === expected.credentials &&
+    currentSelectedDigest == expected.selectedDigest &&
+    sessionAuthorized &&
+    sessionDeviceDigest == expected.deviceDigest &&
+    sameVehicle &&
+    protocolSupported &&
+    modeSupported
 
 internal data class NiuSetupDraft(
     val name: String,
@@ -67,6 +296,8 @@ internal data class NiuSetupDraft(
     val presetOrigin: String?,
     val startAfterSetup: Boolean,
     val joinPreset: Boolean,
+    val targetAddress: String? = null,
+    val targetDigest: String? = null,
 ) {
     override fun toString() =
         "NiuSetupDraft(name=$name, origin=$presetOrigin, start=$startAfterSetup, join=$joinPreset)"
@@ -93,7 +324,8 @@ internal fun niuSetupDraftStillConfirmed(
     expectedAddress: String,
     expectedDigest: String,
 ): Boolean = pending != null && pageActive && lifecycleResumed &&
-    pending == NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset) &&
+    pending == NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset,
+        expectedAddress, expectedDigest) &&
     readiness is NiuSetupBleReadiness.Ready &&
     readiness.address == expectedAddress && readiness.digest == expectedDigest
 
@@ -308,6 +540,7 @@ internal class NiuSetupBleLink(
     private var session: NiuSetupBleSession? = null
     private var startedAt = 0L
     private var boundCredentials: NiuKqiCredentials? = null
+    private var boundPresetDigest: String? = null
     private var authStartIssue: String? = null
     private var sawConnecting = false
     private var released = false
@@ -352,12 +585,15 @@ internal class NiuSetupBleLink(
     fun begin(address: String, digest: String): Boolean {
         if (session != null || released) return false
         val currentCredentials = NiuKqiCredentialVault.current()
+        val selectedDigest = NiuBlePresets.selected(appContext)?.digest
         if (currentCredentials == null || niuSetupBleAddress(currentCredentials) != address ||
-            niuBleDeviceDigest(address) != digest) {
+            niuBleDeviceDigest(address) != digest ||
+            (selectedDigest != null && selectedDigest != digest)) {
             report(NiuSetupBlePhase.FAILED, NiuSetupBleReadiness.Mismatch.message)
             return false
         }
         boundCredentials = currentCredentials
+        boundPresetDigest = selectedDigest
         if (!NiuAuthorizedSdkRegistry.install(factory)) {
             report(NiuSetupBlePhase.FAILED, "已有其他蓝牙连接或授权会话正在进行，未覆盖；请先等待完成或断开后重试。")
             return false
@@ -421,6 +657,7 @@ internal class NiuSetupBleLink(
         serviceGuard = null
         readyContext = null
         boundCredentials = null
+        boundPresetDigest = null
     }
 
     private fun tick() {
@@ -436,9 +673,9 @@ internal class NiuSetupBleLink(
             })
             return
         }
-        val presets = NiuBlePresets.selected(appContext)?.digest
+        val selectedDigestNow = NiuBlePresets.selected(appContext)?.digest
         val credentials = NiuKqiCredentialVault.current()
-        val stillSelected = presets == active.digest && credentials != null &&
+        val stillSelected = selectedDigestNow == boundPresetDigest && credentials != null &&
             credentials === boundCredentials &&
             credentials.matchesPeer(active.address) &&
             niuSetupBleAddress(credentials) == active.address

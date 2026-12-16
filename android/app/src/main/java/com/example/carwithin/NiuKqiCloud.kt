@@ -101,6 +101,8 @@ internal object NiuKqiCloud {
         "bluetooth_navigation" to "蓝牙导航提示",
         "p2p_navigation" to "Wi-Fi 直连",
         "sup_conf_network" to "车辆网络配置",
+        // Official vehicle-level declaration only; it never identifies a nearby BLE device.
+        "dashboard_ble" to "仪表蓝牙",
     )
 
     internal fun projectionFeatures(data: JSONObject): Map<String, Boolean> {
@@ -126,6 +128,12 @@ internal object NiuKqiCloud {
         }
         data.optJSONObject("featureDic")?.let { dict ->
             for (id in featureTypes.keys) dict.optJSONObject(id)?.let { ingest(it, id) }
+            // Unknown numeric ids are unknown only for the named declaration we explicitly accept.
+            val unknownKeys = dict.keys().asSequence().filter { it !in featureTypes }
+            for (id in unknownKeys) {
+                val row = dict.optJSONObject(id) ?: continue
+                if (firstString(row, "featureName", "feature_name") == "dashboard_ble") ingest(row)
+            }
         }
         busFeatures(data).forEach { (name, value) -> flags[name] = value }
         return flags - conflicts

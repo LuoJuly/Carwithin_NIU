@@ -394,6 +394,17 @@ internal object NiuBleFileTransfer {
     ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsedMillis(): Long = (System.nanoTime() - startedAt) / 1_000_000L
+        var ackGroups = 0
+        var retransmits = 0
+        var diagnosticStage = "参数校验"
+        fun failure(reason: String, skipped: Boolean = false): NiuBleTransferResult {
+            if (!skipped) {
+                diagnostics?.record(
+                    "发送停止 · 位置：$diagnosticStage · 原因：$reason · 已耗时 ${elapsedMillis()} ms · 已补发 $retransmits 次",
+                )
+            }
+            return this@NiuBleFileTransfer.failure(reason, skipped)
+        }
         if (file.isEmpty()) return failure("图片为空")
         if (isCancelled()) return failure("传输已取消")
         settings.validationMessage()?.let { return failure("设置无效：$it") }
@@ -433,6 +444,11 @@ internal object NiuBleFileTransfer {
         if (checksumCapability != null && fileChecksum == null) {
             return failure("缺少明确的 V3/V4 整图校验能力，已拒绝发送")
         }
+        var prepNanos = 0L
+        var controlNanos = 0L
+        var chunksNanos = 0L
+        var ackNanos = 0L
+        var retryNanos = 0L
 
         fun valid() = session.ready &&
             session.connectionId == connectionId &&
@@ -497,8 +513,11 @@ internal object NiuBleFileTransfer {
             height = settings.imageHeight,
             length = file.size,
         )
+        diagnosticStage = "图片准备"
         if (session is NiuBleMixedWriteSession && session.hasControlModule) {
+            val prepStarted = System.nanoTime()
             val reason = session.awaitPhotoPreparation(isCancelled) { diagnostics?.record(it) }
+            prepNanos = System.nanoTime() - prepStarted
             if (reason != null) {
                 diagnostics?.record(reason)
                 return failure(reason)
@@ -506,28 +525,38 @@ internal object NiuBleFileTransfer {
             if (isCancelled() || !valid()) return failure("图片准备已取消或会话失效")
         }
         diagnostics?.record("首图控制 · 协议 $version · MTU $mtu · JPEG ${file.size} 字节 · $chunks 片 · 载荷上限 $budget 字节 · 每组 ${settings.ackGroupSize} 片")
-        if (!session.send(
-                NiuBleFileEvent.TransferStart(
-                    metadata = metadata,
-                    totalBytes = file.size,
-                    chunkCount = chunks,
-                    payloadBudget = budget,
-                    groupSize = settings.ackGroupSize,
-                    fileChecksum = fileChecksum,
-                    writeMode = NiuBleWriteMode.ACKNOWLEDGED,
-                ),
+        if (version == 21) {
+            diagnostics?.record(
+                "v2.1 图片说明 · 仅发送无旧版 AES 的图片帧与严格回执，不发送旧版进入/状态指令；请先确认仪表已进入图片导航",
             )
-        ) return failure((session as? NiuBleMixedWriteSession)?.lastAckError ?: "发送传输开始失败")
+        }
+        diagnosticStage = "开始传输与图片信息"
+        val controlStarted = System.nanoTime()
+        val started = session.send(
+            NiuBleFileEvent.TransferStart(
+                metadata = metadata,
+                totalBytes = file.size,
+                chunkCount = chunks,
+                payloadBudget = budget,
+                groupSize = settings.ackGroupSize,
+                fileChecksum = fileChecksum,
+                writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+            ),
+        )
+        controlNanos = System.nanoTime() - controlStarted
+        if (!started) {
+            return failure((session as? NiuBleMixedWriteSession)?.lastAckError ?: "发送传输开始失败")
+        }
 
         diagnostics?.record("开始发送图片分片")
-        var ackGroups = 0
-        var retransmits = 0
         var index = 0
         while (index < chunks) {
             if (isCancelled()) return failure("传输已取消")
             if (!valid()) return failure("文件会话已断开或身份变化")
             val groupStart = index
             val groupEnd = minOf(index + settings.ackGroupSize - 1, chunks - 1)
+            diagnosticStage = "分片发送"
+            val chunksStarted = System.nanoTime()
             for (part in groupStart..groupEnd) {
                 if (isCancelled()) return failure("传输已取消")
                 if (!valid()) return failure("文件会话已断开或身份变化")
@@ -542,14 +571,19 @@ internal object NiuBleFileTransfer {
                     return failure("发送分片失败")
                 }
             }
+            chunksNanos += System.nanoTime() - chunksStarted
 
             if (isCancelled()) return failure("传输已取消")
             if (!valid()) return failure("文件会话已断开或身份变化")
-            var ack = if (mixedLegacy || v21Tails) {
+            diagnosticStage = "业务确认"
+            val ackStarted = System.nanoTime()
+            val ackResult = if (mixedLegacy || v21Tails) {
                 awaitBusinessAck(groupEnd)
             } else {
                 requestAck(groupEnd)
-            } ?: return failure("等待确认超时")
+            }
+            ackNanos += System.nanoTime() - ackStarted
+            var ack = ackResult ?: return failure("等待确认超时")
             if (!valid()) return failure("文件会话已断开或身份变化")
             ackGroups++
             ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
@@ -561,7 +595,9 @@ internal object NiuBleFileTransfer {
                 // listed order, waiting for its own write completion and matching reply
                 // before sending the next. The original group completes once all are
                 // confirmed; no synthetic tail or final 04 is sent.
+                diagnosticStage = "缺片补发"
                 for (part in missing) {
+                    val retryStarted = System.nanoTime()
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     if (!session.send(
@@ -575,7 +611,7 @@ internal object NiuBleFileTransfer {
                         return failure("重传分片失败")
                     }
                     retransmits++
-                    diagnostics?.record("已提交补发 · 片号 $part")
+                    diagnostics?.record("已提交补发 · 片号 $part · 定向确认")
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     val retryAck = awaitBusinessAck(part) ?: return failure("重传确认超时")
@@ -583,12 +619,17 @@ internal object NiuBleFileTransfer {
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     ackError(retryAck, connectionId, part, part, part)
                         ?.let { return failure(it) }
+                    val retryMillis = (System.nanoTime() - retryStarted) / 1_000_000L
+                    retryNanos += System.nanoTime() - retryStarted
+                    diagnostics?.record("补发确认 · 片号 $part · 耗时 $retryMillis ms")
                     diagnostics?.acknowledged(part, retryAck.missing.size, retry = true)
                 }
                 missing = emptyList()
             }
             while (missing.isNotEmpty()) {
                 if (rounds++ >= MAX_RETRANSMIT_ROUNDS) return failure("重传后仍有缺片")
+                diagnosticStage = "缺片补发"
+                val roundStarted = System.nanoTime()
                 for (part in missing) {
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
@@ -603,7 +644,7 @@ internal object NiuBleFileTransfer {
                         return failure("重传分片失败")
                     }
                     retransmits++
-                    diagnostics?.record("已提交补发 · 片号 $part")
+                    diagnostics?.record("已提交补发 · 片号 $part · 第 $rounds 轮")
                 }
                 if (isCancelled()) return failure("传输已取消")
                 if (!valid()) return failure("文件会话已断开或身份变化")
@@ -629,6 +670,10 @@ internal object NiuBleFileTransfer {
                 ack = nextAck ?: return failure("重传确认超时")
                 if (!valid()) return failure("文件会话已断开或身份变化")
                 ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
+                retryNanos += System.nanoTime() - roundStarted
+                diagnostics?.record(
+                    "补发轮次 · 第 $rounds 轮完成 · 耗时 ${(System.nanoTime() - roundStarted) / 1_000_000L} ms",
+                )
                 diagnostics?.acknowledged(groupEnd, ack.missing.size, retry = true)
                 missing = ack.missing
             }
@@ -638,10 +683,18 @@ internal object NiuBleFileTransfer {
 
         if (isCancelled()) return failure("传输已取消")
         if (!valid()) return failure("文件会话已断开或身份变化")
+        diagnosticStage = "独立重组校验"
         val checkedIntegrity = verifyReassembled?.invoke()
         if (checkedIntegrity == false) return failure("独立重组与原始 JPEG 不一致")
         if (!valid()) return failure("文件会话已断开或身份变化")
         val integrity = checkedIntegrity == true
+        val durationMs = elapsedMillis()
+        diagnostics?.record(
+            "发送完成 · 阶段耗时：图片准备 ${prepNanos / 1_000_000L} ms · " +
+                "启动与图片信息 ${controlNanos / 1_000_000L} ms · " +
+                "分片 ${chunksNanos / 1_000_000L} ms · 业务确认 ${ackNanos / 1_000_000L} ms · " +
+                "补发 $retransmits 次 ${retryNanos / 1_000_000L} ms · 总计 $durationMs ms",
+        )
         return NiuBleTransferResult(
             success = true,
             bytes = file.size,

@@ -141,6 +141,7 @@ class NiuKqiImageHandoffTest {
         context: NiuLiveConnectionContext,
         mtu: Int,
         wind: Boolean = false,
+        features: Map<String, Boolean> = emptyMap(),
         hookLookup: () -> NiuKqiMixedWriteProviderHook?,
     ): Fixture {
         val fakeHost = FakeHost(context, mtu)
@@ -156,6 +157,7 @@ class NiuKqiImageHandoffTest {
                 bleMac = context.peer,
                 blePassword = "synthetic-secret",
                 protocolVersion = context.protocolVersion,
+                projectionFeatures = features,
             ),
         )
         assertTrue(NiuAuthorizedSdkRegistry.install(factory))
@@ -618,6 +620,171 @@ class NiuKqiImageHandoffTest {
             NiuKqiImageProviderHook.uninstall(first)
             NiuKqiImageProviderHook.uninstall(second)
         }
+    }
+
+    private fun v21ControlReply(target: Int, child: Int): ByteArray {
+        val frame = ByteArray(10)
+        frame[0] = 0x5A
+        frame[1] = 0xA5.toByte()
+        frame[2] = 0
+        frame[3] = 6
+        frame[4] = 0x8D.toByte()
+        frame[5] = target.toByte()
+        frame[6] = child.toByte()
+        frame[7] = 0
+        frame[8] = frame.take(8).sumOf { it.toInt() and 0xFF }.toByte()
+        frame[9] = 0x96.toByte()
+        return frame
+    }
+
+    private fun v21ChunkAckReply(target: Int, index: Int): ByteArray {
+        val body = ByteArray(18)
+        body[0] = (index ushr 24).toByte()
+        body[1] = (index ushr 16).toByte()
+        body[2] = (index ushr 8).toByte()
+        body[3] = index.toByte()
+        niuBleEncodeInnerAck(index.toLong(), emptyList()).copyInto(body, 4)
+        val frame = ByteArray(27)
+        frame[0] = 0x5A
+        frame[1] = 0xA5.toByte()
+        frame[2] = 0
+        frame[3] = 23
+        frame[4] = 0x8D.toByte()
+        frame[5] = target.toByte()
+        frame[6] = 3
+        body.copyInto(frame, 7)
+        frame[25] = frame.take(25).sumOf { it.toInt() and 0xFF }.toByte()
+        frame[26] = 0x96.toByte()
+        return frame
+    }
+
+    @Test fun v21RealWindChannelTwoControls494PayloadSmallerMtuAndStop() {
+        val connection = context(protocolVersion = 21)
+        val data = jpeg(entropy = ByteArray(1000) { 1 })
+        val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
+        for (mtu in listOf(512, 247)) {
+            val expectedPayload = if (mtu == 512) 494 else 229
+            val fixture = createFixture(connection, mtu, wind = true) { null }
+            try {
+                assertTrue(fixture.liveHost.start(connection))
+                assertNull(fixture.fakeHost.attached)
+                fixture.kqiHost.authorize()
+                val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
+                assertTrue(session.usesWindChannel)
+                assertTrue(session.supportsGroupTailBusinessAcks)
+                assertTrue(session.ready)
+
+                val result = AtomicReference<NiuBleTransferResult?>()
+                val worker = Thread { result.set(NiuBleFileTransfer.transfer(data, settings, session)) }
+                worker.start()
+                val subtypes = mutableListOf<Int>()
+                val payloadSizes = mutableListOf<Int>()
+                val frameSizes = mutableListOf<Int>()
+                var chunkCount = 0
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (worker.isAlive && System.currentTimeMillis() < deadline) {
+                    val write = session.nextWrite()
+                    if (write == null) { Thread.sleep(1L); continue }
+                    val frame = write.frame
+                    assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                    assertEquals(0x5A, frame[0].toInt() and 0xFF)
+                    assertEquals(0xA5, frame[1].toInt() and 0xFF)
+                    assertEquals(0x0D, frame[4].toInt() and 0xFF)
+                    assertEquals(0x12, frame[5].toInt() and 0xFF)
+                    val subtype = frame[6].toInt() and 0xFF
+                    subtypes += subtype
+                    frameSizes += frame.size
+                    when (subtype) {
+                        1 -> {
+                            chunkCount = ((frame[9].toInt() and 0xFF) shl 8) or
+                                (frame[10].toInt() and 0xFF)
+                            assertTrue(
+                                session.onNotificationForGeneration(
+                                    v21ControlReply(0x12, 1), connection.generation,
+                                ),
+                            )
+                            session.onWriteCompleted(write.mode, true)
+                        }
+                        2 -> {
+                            assertTrue(
+                                session.onNotificationForGeneration(
+                                    v21ControlReply(0x12, 2), connection.generation,
+                                ),
+                            )
+                            session.onWriteCompleted(write.mode, true)
+                        }
+                        3 -> {
+                            val index = niuBleBeU32(frame, 7).toInt()
+                            val length = ((frame[11].toInt() and 0xFF) shl 8) or
+                                (frame[12].toInt() and 0xFF)
+                            payloadSizes += length
+                            assertTrue(length in 1..NiuBleV21MaxPayload)
+                            assertTrue(frame.size <= minOf(NiuBleV21CompatibleMaxFrameBytes, mtu - 3))
+                            session.onWriteCompleted(write.mode, true)
+                            if (index == chunkCount - 1) {
+                                val ack = v21ChunkAckReply(0x12, index)
+                                assertFalse(
+                                    session.onNotificationForGeneration(ack, connection.generation + 1),
+                                )
+                                assertTrue(
+                                    session.onNotificationForGeneration(ack, connection.generation),
+                                )
+                            }
+                        }
+                        else -> error("unexpected v21 subtype $subtype")
+                    }
+                }
+                if (worker.isAlive) session.cancel("v21 test timeout")
+                worker.join(2_000L)
+                assertFalse(worker.isAlive)
+                val transfer = result.get()
+                assertNotNull(transfer)
+                assertTrue(transfer!!.reason ?: "success", transfer.success)
+                assertEquals(listOf(1, 2) + List(chunkCount) { 3 }, subtypes)
+                assertEquals(chunkCount, payloadSizes.size)
+                assertEquals(expectedPayload, payloadSizes.maxOrNull())
+                assertTrue(payloadSizes.all { it <= expectedPayload })
+                assertTrue(frameSizes.all { it <= minOf(NiuBleV21CompatibleMaxFrameBytes, mtu - 3) })
+                assertTrue(frameSizes.all { it <= NiuBleV21CompatibleMaxFrameBytes })
+                assertEquals(0, transfer.retransmits)
+
+                // The v21 session stays reusable after a confirmed frame until stopped.
+                assertTrue(session.ready)
+                assertNull(session.nextWrite())
+                fixture.handoff.stop()
+                assertFalse(session.ready)
+                assertNull(fixture.fakeHost.attached)
+                assertFalse(NiuBleFileTransfer.transfer(data, settings, session).success)
+                assertNull(session.nextWrite())
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun v21WindChannelRequiresSameGenerationAndNotExplicitlyDenied() {
+        val connection = context(protocolVersion = 21)
+        val wrong = createFixture(connection, 512, wind = true) { null }
+        try {
+            assertTrue(wrong.liveHost.start(connection))
+            wrong.fakeHost.context = connection.copy(generation = connection.generation + 1L)
+            wrong.kqiHost.authorize()
+            assertTrue(wrong.liveHost.state.authorized)
+            assertEquals(NiuLiveCapabilityState.MISSING, wrong.liveHost.state.image)
+            assertNull(wrong.fakeHost.attached)
+            assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+        } finally { wrong.close() }
+
+        val denied = createFixture(
+            connection, 512, wind = true,
+            features = mapOf("bluetooth_pic_navigation" to false),
+        ) { null }
+        try {
+            assertTrue(denied.liveHost.start(connection))
+            denied.kqiHost.authorize()
+            assertTrue(denied.liveHost.state.authorized)
+            assertEquals(NiuLiveCapabilityState.MISSING, denied.liveHost.state.image)
+            assertNull(denied.fakeHost.attached)
+            assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+        } finally { denied.close() }
     }
 
     @Test fun windRequiresGrantBothControlRepliesAndFreshHeadersForEveryPhoto() {

@@ -40,7 +40,11 @@ internal fun BatteryOverlay(frame: BatteryCardFrame, modifier: Modifier = Modifi
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     Canvas(modifier.semantics {
         contentDescription = frame.reading?.let { reading ->
-            frame.name + " " + frame.config.fieldsFor(reading).joinToString("，") { "${it.title} ${it.value(reading)}" }
+            if (frame.config.instrumentStrip) {
+                batteryStripText(batteryStripTokens(frame.config.fieldsFor(reading), reading), reading.hasAlarm)
+            } else {
+                frame.name + " " + frame.config.fieldsFor(reading).joinToString("，") { "${it.title} ${it.value(reading)}" }
+            }
         } ?: frame.statusLabel
     }) {
         drawIntoCanvas { drawBatteryCard(it.nativeCanvas, paint, frame, 0f, 0f, size.width, size.height) }
@@ -56,8 +60,8 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
             Switch(config.enabled, { update(config.copy(enabled = it)) })
         }
         BatteryDivider()
-        CardOption("卡片样式", listOf("经典两行", "大字卡片"), if (config.prominent) 1 else 0) {
-            update(config.copy(prominent = it == 1))
+        CardOption("卡片样式", listOf("经典两行", "大字卡片", "仪表简条"), config.styleIndex) {
+            update(config.withStyle(it))
         }
         BatteryDivider()
         CardOption("卡片大小", listOf("小", "中", "大"), config.size) { update(config.copy(size = it)) }
@@ -72,6 +76,7 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
         BatteryDivider()
         Setting(Icons.AutoMirrored.Outlined.List, MaterialTheme.colorScheme.primary, "字段顺序", onClick = onFields)
     }
+    if (config.instrumentStrip) BatteryNote("仪表简条按字段顺序取前三项，单行显示，不显示设备名。")
 
     Group("布局预览") {
         BatteryNote(if (live == null) "示例数据 · 当前没有实时读数" else "实时读数")
@@ -86,7 +91,7 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
         }
         BatteryDivider()
         CardOption("应用场景", BatteryScene.entries.map { it.title }, -1) {
-            update(config.copy(automatic = false, fields = BatteryScene.entries[it].fields, prominent = true))
+            update(config.copy(automatic = false, fields = BatteryScene.entries[it].fields, prominent = true, instrumentStrip = false))
         }
     }
 }

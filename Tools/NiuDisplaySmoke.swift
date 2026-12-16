@@ -55,6 +55,8 @@ struct NiuDisplaySmoke {
         projectionSessionCoordinator()
         provisioningStartGate()
         provisioningAssist()
+        doubleBluetoothProvisioning()
+        niuCapabilityAndSetupDiagnostics()
         outputRetryPolicy()
         localDashboardProfile()
         spsEditing()
@@ -962,8 +964,8 @@ struct NiuDisplaySmoke {
         manual.protocolVersion = .v21
         manual.mtu = 517
         manual.payloadLimit = 506
-        precondition(manual.protocolMTUBudget(protocolVersion: 21) == 499)
-        precondition(manual.effectivePayloadLimit(detectedVersion: nil) == 499)
+        precondition(manual.protocolMTUBudget(protocolVersion: 21) == 494)
+        precondition(manual.effectivePayloadLimit(detectedVersion: nil) == 494)
         manual.payloadLimit = 20
         precondition(manual.effectivePayloadLimit(detectedVersion: nil) == 20)
 
@@ -1749,8 +1751,12 @@ struct NiuDisplaySmoke {
         let changedPreset = makeGate()
         precondition(changedPreset.start(hasExistingAuthorizedSession: false, busy: false,
                                          selectedPresetDigest: "digest-2") == .stop(.noBluetoothSelected))
-        let existing = makeGate()
-        precondition(existing.start(hasExistingAuthorizedSession: true, busy: false) == .useExistingAuthorization)
+        let existing = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,
+            accountVehicle: "vehicle-A", presetDigest: "digest-1", presetName: "NIU Link+ TEST",
+            wifiBinding: nil, boundPeerDigest: "digest-1")
+        precondition(existing.start(hasExistingAuthorizedSession: true, busy: false,
+                                    selectedPresetDigest: "digest-1") == .useExistingAuthorization)
         let busyAfterAuth = makeGate()
         precondition(busyAfterAuth.start(hasExistingAuthorizedSession: false, busy: false,
                                          hasExistingConnection: true) == .stop(.busy))
@@ -1771,7 +1777,8 @@ struct NiuDisplaySmoke {
                                                 environmentCurrent: true))
 
         let wrongAccount = makeGate()
-        precondition(wrongAccount.start(hasExistingAuthorizedSession: false, busy: false) ==
+        precondition(wrongAccount.start(hasExistingAuthorizedSession: false, busy: false,
+                                        selectedPresetDigest: "digest-1") ==
                      .connectSelectedDevice(peerDigest: "digest-1", presetName: "NIU Link+ TEST"))
         precondition(!wrongAccount.connected(peerDigest: "digest-1", credentialLabel: "vehicle-B",
                                              selectedPresetDigest: "digest-1", environmentCurrent: true),
@@ -1779,7 +1786,8 @@ struct NiuDisplaySmoke {
         precondition(wrongAccount.state.isTerminalFailure)
 
         let happy = makeGate()
-        _ = happy.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = happy.start(hasExistingAuthorizedSession: false, busy: false,
+                        selectedPresetDigest: "digest-1")
         precondition(happy.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                      selectedPresetDigest: "digest-1", environmentCurrent: true))
         precondition(happy.serviceMatched(true))
@@ -1792,14 +1800,16 @@ struct NiuDisplaySmoke {
         precondition(happy.state.isTerminalFailure)
 
         let mismatch = makeGate()
-        _ = mismatch.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = mismatch.start(hasExistingAuthorizedSession: false, busy: false,
+                           selectedPresetDigest: "digest-1")
         precondition(mismatch.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                         selectedPresetDigest: "digest-1", environmentCurrent: true))
         precondition(!mismatch.serviceMatched(false))
         precondition(mismatch.state == .unsupportedVehicle)
 
         let auth = makeGate()
-        _ = auth.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = auth.start(hasExistingAuthorizedSession: false, busy: false,
+                       selectedPresetDigest: "digest-1")
         precondition(auth.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                     selectedPresetDigest: "digest-1", environmentCurrent: true))
         precondition(auth.serviceMatched(true))
@@ -1811,7 +1821,8 @@ struct NiuDisplaySmoke {
         precondition(auth.state.isTerminalFailure)
 
         let notify = makeGate()
-        _ = notify.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = notify.start(hasExistingAuthorizedSession: false, busy: false,
+                         selectedPresetDigest: "digest-1")
         precondition(notify.isAwaitingConnection)
         precondition(notify.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                       selectedPresetDigest: "digest-1", environmentCurrent: true))
@@ -1831,7 +1842,8 @@ struct NiuDisplaySmoke {
         precondition(!notify.canSubmit && !notify.consumeContinuation(environmentCurrent: true))
 
         let ready = makeGate()
-        _ = ready.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = ready.start(hasExistingAuthorizedSession: false, busy: false,
+                        selectedPresetDigest: "digest-1")
         precondition(ready.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                      selectedPresetDigest: "digest-1", environmentCurrent: true))
         precondition(ready.serviceMatched(true))
@@ -1873,7 +1885,8 @@ struct NiuDisplaySmoke {
                      "account/vehicle change after authorization blocks continuation")
 
         let cancelled = makeGate()
-        _ = cancelled.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = cancelled.start(hasExistingAuthorizedSession: false, busy: false,
+                            selectedPresetDigest: "digest-1")
         precondition(cancelled.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                          selectedPresetDigest: "digest-1", environmentCurrent: true))
         cancelled.cancel()
@@ -1890,14 +1903,16 @@ struct NiuDisplaySmoke {
         precondition(!cancelled.consumeContinuation(environmentCurrent: true))
 
         let expired = makeGate()
-        _ = expired.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = expired.start(hasExistingAuthorizedSession: false, busy: false,
+                          selectedPresetDigest: "digest-1")
         expired.expire()
         precondition(expired.state == .timedOut && !expired.isActive && !expired.canSubmit)
         precondition(!expired.targetDiscovered(peerDigest: "digest-1", selectedPresetDigest: "digest-1"))
         precondition(!expired.consumeContinuation(environmentCurrent: true))
         do {
             let late = makeGate()
-            _ = late.start(hasExistingAuthorizedSession: false, busy: false)
+            _ = late.start(hasExistingAuthorizedSession: false, busy: false,
+                           selectedPresetDigest: "digest-1")
             precondition(late.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                         selectedPresetDigest: "digest-1", environmentCurrent: true))
             precondition(late.serviceMatched(true))
@@ -1917,12 +1932,14 @@ struct NiuDisplaySmoke {
 
         // A new provisioning request after a completed authorization gets a fresh gate.
         let next = makeGate()
-        precondition(next.start(hasExistingAuthorizedSession: false, busy: false) ==
+        precondition(next.start(hasExistingAuthorizedSession: false, busy: false,
+                                selectedPresetDigest: "digest-1") ==
                      .connectSelectedDevice(peerDigest: "digest-1", presetName: "NIU Link+ TEST"),
                      "a completed authorization must not block a later provisioning request")
 
         let env = makeGate()
-        _ = env.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = env.start(hasExistingAuthorizedSession: false, busy: false,
+                      selectedPresetDigest: "digest-1")
         precondition(env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
                                             importedVehicleID: nil, wifiBinding: nil))
@@ -1945,11 +1962,313 @@ struct NiuDisplaySmoke {
                                              selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
                                              importedVehicleID: nil, wifiBinding: "other"))
         let unavailable = makeGate()
-        _ = unavailable.start(hasExistingAuthorizedSession: false, busy: false)
+        _ = unavailable.start(hasExistingAuthorizedSession: false, busy: false,
+                              selectedPresetDigest: "digest-1")
         precondition(unavailable.bluetoothUnavailable() == .bluetoothUnavailable)
         precondition(unavailable.state.isTerminalFailure)
         precondition(!unavailable.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
                                             selectedPresetDigest: "digest-1", environmentCurrent: true))
+    }
+
+    /// Dual-device exact binding, honest labels and pre-send provisioning guards.
+    private static func doubleBluetoothProvisioning() {
+        let digestA = String(repeating: "a", count: 64)
+        let digestB = String(repeating: "b", count: 64)
+        let declaredManual = ["dashboard_ble": true, "wifi_navigation": true, "sup_conf_network": false]
+        let declaredConfigured = ["dashboard_ble": true, "wifi_navigation": true, "sup_conf_network": true]
+        let vehicleA = NiuPresetVehicleIdentity(label: "车A", bleName: "NIU Link+ SAME",
+                                                 flags: declaredManual, boundPeerDigest: digestA,
+                                                 protocolVersion: 20)
+        let vehicleUnbound = NiuPresetVehicleIdentity(label: "车A", bleName: "NIU Link+ SAME",
+                                                       flags: declaredManual, boundPeerDigest: nil,
+                                                       protocolVersion: 20)
+        let vehicleLegacy = NiuPresetVehicleIdentity(label: "旧车", bleName: "NIU Link+ SAME",
+                                                      flags: [:], boundPeerDigest: nil,
+                                                      protocolVersion: 20)
+
+        // Two different devices with the same advertised name and tail: only the
+        // exact Keychain-bound UUID digest is the current vehicle.
+        precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestA,
+                                                  vehicle: vehicleA) == .currentVehicleBound)
+        precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestB,
+                                                  vehicle: vehicleA) == .sameNameUnverified)
+        let tailConflict = NiuPresetVehicleIdentity(label: "车A", bleName: "NIU Link+ 111ABC",
+                                                     flags: declaredManual, boundPeerDigest: nil,
+                                                     protocolVersion: 20)
+        precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ 222ABC", digest: digestB,
+                                                  vehicle: tailConflict) == .saved)
+        let saved = [NiuPresetSummary(name: "NIU Link+ SAME", digest: digestB),
+                     NiuPresetSummary(name: "NIU Link+ SAME", digest: digestA)]
+        let sorted = NiuPresetTargetPolicy.sortedSaved(saved, vehicle: vehicleA)
+        precondition(sorted.first?.digest == digestA && sorted.last?.digest == digestB)
+        precondition(NiuPresetTargetPolicy.resolve(selected: nil, saved: saved, vehicle: vehicleA) ==
+            .target(name: "NIU Link+ SAME", digest: digestA,
+                    source: .boundCurrentVehicle, matchedCurrentVehicle: true))
+        precondition(NiuPresetTargetPolicy.resolve(
+            selected: NiuPresetSummary(name: "另一台", digest: digestB), saved: saved, vehicle: vehicleA) ==
+            .conflict(selectedName: "另一台", selectedDigest: digestB,
+                      currentVehicleName: "车A", boundDigest: digestA))
+        precondition(NiuPresetTargetPolicy.resolve(
+            selected: NiuPresetSummary(name: "NIU Link+ SAME", digest: digestA), saved: saved, vehicle: vehicleA) ==
+            .target(name: "NIU Link+ SAME", digest: digestA,
+                    source: .explicitSelection, matchedCurrentVehicle: true))
+        let unsavedAuto = NiuPresetTargetPolicy.resolve(
+            selected: nil, saved: [NiuPresetSummary(name: "其他", digest: digestB)], vehicle: vehicleA)
+        precondition(unsavedAuto == .target(name: "车A", digest: digestA,
+                                            source: .boundCurrentVehicle, matchedCurrentVehicle: true))
+        // Unbound `permits(nil)` style credentials never auto-locate by name.
+        precondition(NiuPresetTargetPolicy.resolve(selected: nil, saved: saved, vehicle: vehicleUnbound) == .noSelection)
+        precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestB,
+                                                  vehicle: vehicleUnbound) == .sameNameUnverified)
+        precondition(NiuPresetTargetPolicy.resolve(
+            selected: NiuPresetSummary(name: "NIU Link+ SAME", digest: digestB), saved: saved, vehicle: vehicleUnbound) ==
+            .target(name: "NIU Link+ SAME", digest: digestB,
+                    source: .explicitSelection, matchedCurrentVehicle: false))
+        precondition(NiuPresetTargetPolicy.resolve(selected: nil, saved: saved, vehicle: vehicleLegacy) == .noSelection)
+
+        // Labels keep vehicle declaration, configured-network reference and verified session separate.
+        let pendingDisplay = NiuProvisioningCapabilityPolicy.display(
+            flags: declaredManual, verifiedAuthorized: false, sameDeviceBound: false)
+        precondition(pendingDisplay.dashboardBluetooth == CWL("仪表蓝牙：车辆声明支持"))
+        precondition(pendingDisplay.provisioning == CWL("配网待验证"))
+        precondition(pendingDisplay.configuredNetwork == CWL("已配置网络未声明"))
+        let legacyDisplay = NiuProvisioningCapabilityPolicy.display(
+            flags: [:], verifiedAuthorized: false, sameDeviceBound: false)
+        precondition(legacyDisplay.dashboardBluetooth == CWL("仪表蓝牙：未知"))
+        precondition(legacyDisplay.configuredNetwork == CWL("已配置网络未知"))
+        precondition(NiuProvisioningCapabilityPolicy.display(flags: ["dashboard_ble": false],
+                                                             verifiedAuthorized: false, sameDeviceBound: false)
+                        .dashboardBluetooth == CWL("仪表蓝牙：车辆未声明"))
+        let supportedDisplay = NiuProvisioningCapabilityPolicy.display(
+            flags: declaredConfigured, mode: .phoneHotspot,
+            verifiedAuthorized: true, sameDeviceBound: true, modeSupported: true)
+        precondition(supportedDisplay.provisioning == CWL("支持配网"))
+        precondition(supportedDisplay.configuredNetwork == CWL("已配置网络参考"))
+        precondition(NiuProvisioningCapabilityPolicy.display(
+            flags: declaredConfigured, mode: .phoneHotspot,
+            verifiedAuthorized: false, sameDeviceBound: true, modeSupported: true).provisioning == CWL("配网待验证"))
+        precondition(NiuProvisioningCapabilityPolicy.display(
+            flags: declaredConfigured, mode: .phoneHotspot,
+            verifiedAuthorized: true, sameDeviceBound: false, modeSupported: true).provisioning == CWL("配网待验证"))
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: declaredManual, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .joinedNetwork, flags: declaredManual, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: ["wifi_navigation": true],
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20),
+            "unknown sup_conf_network stays pending, not false")
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: declaredConfigured, sessionProtocolVersion: 21, credentialProtocolVersion: 21))
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .instrumentWiFi, flags: declaredConfigured, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: declaredManual, sessionProtocolVersion: 21, credentialProtocolVersion: 20))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .wifiDirectP2P, flags: declaredConfigured, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
+
+        let snapshot = NiuProvisioningDispatchSnapshot(
+            mode: .phoneHotspot, accountVehicle: "车A", targetName: "NIU Link+ SAME",
+            targetDigest: digestA, targetIsAutomatic: false, sessionGeneration: 7, userConfirmed: true)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext()) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot,
+                                                         context: dispatchContext(mode: .joinedNetwork)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot,
+                                                         context: dispatchContext(targetDigest: digestB)) == .presetConflict)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(bound: nil)) == .deviceUnverified)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(connected: digestB)) == .deviceUnverified)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(bound: digestB, connected: digestB)) == .deviceUnverified)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(selected: digestB)) == .presetConflict)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(selected: nil)) == .presetConflict)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(account: "车B")) == .accountChanged)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(expectedAccount: "车B")) == .accountChanged)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(setupName: "车B")) == .accountChanged)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(authorized: false)) == .authorizationLost)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(credential: false)) == .authorizationLost)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionGeneration: 8)) == .sessionChanged)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(expectedGeneration: 8)) == .sessionChanged)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(cancelled: true)) == .cancelled)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(confirmed: false)) == .notConfirmed)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(busy: true)) == .busy)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(idle: false)) == .busy)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(supportsMode: false)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: ["wifi_navigation": true])) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionProtocol: 21)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: declaredConfigured)) == nil)
+
+        let automaticSnapshot = NiuProvisioningDispatchSnapshot(
+            mode: .phoneHotspot, accountVehicle: "车A", targetName: "NIU Link+ SAME",
+            targetDigest: digestA, targetIsAutomatic: true, sessionGeneration: 7, userConfirmed: true)
+        precondition(NiuProvisioningDispatchPolicy.apply(automaticSnapshot, context: dispatchContext(selected: nil)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(automaticSnapshot, context: dispatchContext(selected: digestB)) == .presetConflict)
+
+        let reuse = makeTestGate()
+        precondition(reuse.start(hasExistingAuthorizedSession: true, busy: false,
+                                 selectedPresetDigest: digestA) == .useExistingAuthorization)
+        let reuseUnbound = makeTestGate(bound: nil)
+        precondition(reuseUnbound.start(hasExistingAuthorizedSession: true, busy: false,
+                                        selectedPresetDigest: digestA) != .useExistingAuthorization)
+        precondition(reuseUnbound.state.isTerminalFailure)
+        let reuseOtherBound = makeTestGate(bound: digestB)
+        precondition(reuseOtherBound.start(hasExistingAuthorizedSession: true, busy: false,
+                                           selectedPresetDigest: digestA) != .useExistingAuthorization)
+        let autoGate = makeTestGate(automatic: true)
+        precondition(autoGate.start(hasExistingAuthorizedSession: false, busy: false,
+                                    selectedPresetDigest: nil) ==
+            .connectSelectedDevice(peerDigest: digestA, presetName: "NIU Link+ SAME"))
+        precondition(autoGate.targetDiscovered(peerDigest: digestA, selectedPresetDigest: nil))
+        precondition(!autoGate.targetDiscovered(peerDigest: digestB, selectedPresetDigest: nil))
+        precondition(autoGate.connected(peerDigest: digestA, credentialLabel: "车A",
+                                        selectedPresetDigest: nil, environmentCurrent: true))
+        let autoConflict = makeTestGate(automatic: true)
+        precondition(autoConflict.start(hasExistingAuthorizedSession: false, busy: false,
+                                        selectedPresetDigest: digestB) == .stop(.noBluetoothSelected))
+        let autoUnbound = makeTestGate(bound: nil, automatic: true)
+        precondition(autoUnbound.start(hasExistingAuthorizedSession: false, busy: false,
+                                       selectedPresetDigest: nil) == .stop(.noBluetoothSelected),
+                     "automatic flag alone without exact Keychain binding must not connect")
+        let selectionCleared = makeTestGate(automatic: false)
+        precondition(selectionCleared.start(hasExistingAuthorizedSession: false, busy: false,
+                                            selectedPresetDigest: nil) == .stop(.noBluetoothSelected),
+                     "clearing an explicit selection must block even when a binding exists")
+        let explicitUnbound = makeTestGate(digest: digestB, bound: nil)
+        precondition(explicitUnbound.start(hasExistingAuthorizedSession: false, busy: false,
+                                           selectedPresetDigest: digestB) ==
+            .connectSelectedDevice(peerDigest: digestB, presetName: "NIU Link+ SAME"))
+        precondition(explicitUnbound.connected(peerDigest: digestB, credentialLabel: "车A",
+                                               selectedPresetDigest: digestB, environmentCurrent: true))
+        precondition(explicitUnbound.serviceMatched(true))
+        precondition(explicitUnbound.notificationsEnabled(credentialLabel: "车A",
+                                                          selectedPresetDigest: digestB,
+                                                          accountVehicle: "车A",
+                                                          environmentCurrent: true,
+                                                          currentBoundPeerDigest: nil))
+        precondition(!explicitUnbound.authorizationSucceeded(credentialLabel: "车A",
+                                                             selectedPresetDigest: digestB,
+                                                             accountVehicle: "车A",
+                                                             environmentCurrent: true,
+                                                             currentBoundPeerDigest: nil,
+                                                             requireVerifiedBinding: true))
+        precondition(explicitUnbound.state.isTerminalFailure)
+        let firstAuth = makeTestGate(digest: digestB, bound: nil)
+        precondition(firstAuth.start(hasExistingAuthorizedSession: false, busy: false,
+                                     selectedPresetDigest: digestB) ==
+            .connectSelectedDevice(peerDigest: digestB, presetName: "NIU Link+ SAME"))
+        precondition(firstAuth.connected(peerDigest: digestB, credentialLabel: "车A",
+                                         selectedPresetDigest: digestB, environmentCurrent: true))
+        precondition(firstAuth.serviceMatched(true))
+        precondition(firstAuth.notificationsEnabled(credentialLabel: "车A",
+                                                    selectedPresetDigest: digestB,
+                                                    accountVehicle: "车A",
+                                                    environmentCurrent: true,
+                                                    currentBoundPeerDigest: nil))
+        precondition(firstAuth.authorizationSucceeded(credentialLabel: "车A",
+                                                     selectedPresetDigest: digestB,
+                                                     accountVehicle: "车A",
+                                                     environmentCurrent: true,
+                                                     currentBoundPeerDigest: digestB,
+                                                     requireVerifiedBinding: true))
+        precondition(firstAuth.canSubmit && firstAuth.consumeContinuation(environmentCurrent: true))
+        let autoAuth = makeTestGate(automatic: true)
+        precondition(autoAuth.start(hasExistingAuthorizedSession: false, busy: false,
+                                    selectedPresetDigest: nil) ==
+            .connectSelectedDevice(peerDigest: digestA, presetName: "NIU Link+ SAME"))
+        precondition(autoAuth.connected(peerDigest: digestA, credentialLabel: "车A",
+                                        selectedPresetDigest: nil, environmentCurrent: true))
+        precondition(autoAuth.serviceMatched(true))
+        precondition(!autoAuth.notificationsEnabled(credentialLabel: "车A",
+                                                    selectedPresetDigest: nil,
+                                                    accountVehicle: "车A",
+                                                    environmentCurrent: true,
+                                                    currentBoundPeerDigest: digestB))
+        precondition(autoAuth.state.isTerminalFailure)
+        let unsupported = makeTestGate(automatic: true)
+        _ = unsupported.start(hasExistingAuthorizedSession: false, busy: false, selectedPresetDigest: nil)
+        precondition(unsupported.connected(peerDigest: digestA, credentialLabel: "车A",
+                                           selectedPresetDigest: nil, environmentCurrent: true))
+        precondition(unsupported.serviceMatched(true))
+        precondition(unsupported.notificationsEnabled(credentialLabel: "车A",
+                                                      selectedPresetDigest: nil,
+                                                      accountVehicle: "车A",
+                                                      environmentCurrent: true,
+                                                      currentBoundPeerDigest: digestA))
+        precondition(!unsupported.authorizationSucceeded(credentialLabel: "车A",
+                                                         selectedPresetDigest: nil,
+                                                         accountVehicle: "车A",
+                                                         environmentCurrent: true,
+                                                         currentBoundPeerDigest: digestA,
+                                                         requireVerifiedBinding: true,
+                                                         capabilitySupported: false))
+        precondition(unsupported.state == .unsupportedVehicle)
+        let readyAuto = makeTestGate(automatic: true)
+        _ = readyAuto.start(hasExistingAuthorizedSession: false, busy: false, selectedPresetDigest: nil)
+        precondition(readyAuto.connected(peerDigest: digestA, credentialLabel: "车A",
+                                         selectedPresetDigest: nil, environmentCurrent: true))
+        precondition(readyAuto.serviceMatched(true))
+        precondition(readyAuto.notificationsEnabled(credentialLabel: "车A",
+                                                    selectedPresetDigest: nil,
+                                                    accountVehicle: "车A",
+                                                    environmentCurrent: true,
+                                                    currentBoundPeerDigest: digestA))
+        precondition(readyAuto.authorizationSucceeded(credentialLabel: "车A",
+                                                      selectedPresetDigest: nil,
+                                                      accountVehicle: "车A",
+                                                      environmentCurrent: true,
+                                                      currentBoundPeerDigest: digestA,
+                                                      requireVerifiedBinding: true))
+        precondition(readyAuto.canSubmit && readyAuto.consumeContinuation(environmentCurrent: true))
+        let envGate = makeTestGate(automatic: true)
+        _ = envGate.start(hasExistingAuthorizedSession: false, busy: false, selectedPresetDigest: nil)
+        precondition(envGate.environmentMatches(mode: .phoneHotspot, accountVehicle: "车A",
+                                                selectedPresetDigest: nil, vehicleTitle: "model-A",
+                                                importedVehicleID: nil, wifiBinding: nil,
+                                                boundPeerDigest: digestA))
+        precondition(!envGate.environmentMatches(mode: .phoneHotspot, accountVehicle: "车A",
+                                                 selectedPresetDigest: digestB, vehicleTitle: "model-A",
+                                                 importedVehicleID: nil, wifiBinding: nil,
+                                                 boundPeerDigest: digestA))
+        precondition(!envGate.environmentMatches(mode: .phoneHotspot, accountVehicle: "车A",
+                                                 selectedPresetDigest: nil, vehicleTitle: "model-A",
+                                                 importedVehicleID: nil, wifiBinding: nil,
+                                                 boundPeerDigest: digestB))
+    }
+
+    private static func dispatchContext(
+        mode: NiuWifiLinkMode = .phoneHotspot,
+        targetDigest: String = String(repeating: "a", count: 64),
+        selected: String? = String(repeating: "a", count: 64),
+        bound: String? = String(repeating: "a", count: 64),
+        connected: String? = String(repeating: "a", count: 64),
+        authorized: Bool = true, credential: Bool = true, setupName: String = "车A",
+        supportsMode: Bool = true,
+        flags: [String: Bool] = ["dashboard_ble": true, "wifi_navigation": true, "sup_conf_network": false],
+        sessionProtocol: Int = 20, credentialProtocol: Int = 20,
+        sessionGeneration: UInt32 = 7, expectedGeneration: UInt32 = 7,
+        cancelled: Bool = false, confirmed: Bool = true, busy: Bool = false,
+        idle: Bool = true, account: String = "车A",
+        expectedAccount: String = "车A") -> NiuProvisioningDispatchContext {
+        NiuProvisioningDispatchContext(
+            mode: mode, expectedAccountVehicle: expectedAccount,
+            currentAccountVehicle: account,
+            expectedTargetDigest: targetDigest,
+            currentSelectedPresetDigest: selected,
+            boundPeerDigest: bound, connectedPeerDigest: connected,
+            authorizedSessionReady: authorized, credentialMatchesCurrentDevice: credential,
+            setupVehicleName: setupName, setupSupportsMode: supportsMode, flags: flags,
+            sessionProtocolVersion: sessionProtocol,
+            credentialProtocolVersion: credentialProtocol,
+            sessionGeneration: sessionGeneration, expectedGeneration: expectedGeneration,
+            cancelled: cancelled, userConfirmed: confirmed, busy: busy, navigationIdle: idle)
+    }
+
+    private static func makeTestGate(
+        digest: String = String(repeating: "a", count: 64),
+        bound: String? = String(repeating: "a", count: 64),
+        automatic: Bool = false) -> NiuProvisioningAssistGate {
+        NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,
+            accountVehicle: "车A", presetDigest: digest, presetName: "NIU Link+ SAME",
+            wifiBinding: nil, boundPeerDigest: bound, targetIsAutomatic: automatic)
     }
 
     private static func outputRetryPolicy() {
@@ -2754,5 +3073,158 @@ struct NiuDisplaySmoke {
         precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == ble)
         NiuSnapshotCodec.clearBle(model: "wind", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == nil)
+    }
+
+    /// Current-device evidence labels and redacted session-scoped Wi-Fi diagnostics.
+    private static func niuCapabilityAndSetupDiagnostics() {
+        let declared = ["dashboard_ble": true, "wifi_navigation": true,
+                        "sup_conf_network": true, "bluetooth_pic_navigation": true]
+        let accountOnly = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 20, hasCredential: true,
+            mode: .instrumentWiFi, sessionProtocolVersion: 21, sessionAuthorized: false,
+            sessionBoundToSameDevice: false, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: false, imageChannelReady: true)
+        precondition(accountOnly.authorization == CWL("授权：账户已选车辆，会话未验证"))
+        precondition(accountOnly.protocolVersion == CWL("协议：账户声明 v20（会话未验证）"))
+        precondition(accountOnly.provisioning == CWL("配网：账户声明（待会话验证）"))
+        precondition(accountOnly.image == CWL("蓝牙图片：账户声明支持（待会话验证）"))
+
+        // An authorized session that belongs to another candidate never leaks its
+        // verified protocol, provisioning or image capability onto this row.
+        let otherCandidate = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 20, hasCredential: true,
+            mode: .instrumentWiFi, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: false, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: false, imageChannelReady: true)
+        precondition(otherCandidate.authorization == CWL("授权：当前设备未验证"))
+        precondition(otherCandidate.protocolVersion == CWL("协议：账户声明 v20（会话未验证）"))
+        precondition(otherCandidate.image == CWL("蓝牙图片：账户声明支持（待会话验证）"))
+        precondition(!otherCandidate.tags.contains("会话已验证"))
+
+        let verified = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true)
+        precondition(verified.authorization == CWL("授权：会话已验证"))
+        precondition(verified.protocolVersion == CWL("协议：会话已验证 v21"))
+        precondition(verified.provisioning == CWL("配网：会话已验证支持此方式"))
+        precondition(verified.image == CWL("蓝牙图片：会话已验证通道就绪"))
+
+        // Hotspot projection status alone is required for verified provisioning;
+        // without the live hotspot session only the account declaration is shown.
+        let noHotspot = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: false, imageChannelReady: true)
+        precondition(noHotspot.authorization == CWL("授权：会话已验证"))
+        precondition(noHotspot.provisioning == CWL("配网：账户声明（待会话验证）"))
+        precondition(noHotspot.image == CWL("蓝牙图片：会话已验证通道就绪"))
+
+        // Missing selected mode must not erase already verified authorization,
+        // protocol or image facts.
+        let noMode = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 21, hasCredential: true,
+            mode: nil, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true)
+        precondition(noMode.authorization == CWL("授权：会话已验证"))
+        precondition(noMode.protocolVersion == CWL("协议：会话已验证 v21"))
+        precondition(noMode.provisioning == CWL("配网：账户声明（待会话验证）"))
+        precondition(noMode.image == CWL("蓝牙图片：会话已验证通道就绪"))
+
+        let mismatch = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 20, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: false)
+        precondition(mismatch.protocolVersion.contains("不一致"))
+        precondition(mismatch.provisioning == CWL("配网：会话验证不支持此方式"))
+        precondition(mismatch.image == CWL("蓝牙图片：会话已声明，通道未就绪"))
+
+        let noImage = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 20, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 20, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: false,
+            projectionSessionActive: true, imageChannelReady: false)
+        precondition(noImage.image == CWL("蓝牙图片：会话未声明此能力"))
+        let unknown = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: [:], credentialProtocolVersion: nil, hasCredential: false,
+            mode: nil, sessionProtocolVersion: nil, sessionAuthorized: false,
+            sessionBoundToSameDevice: false, sessionProvidesBluetoothNavigation: nil,
+            projectionSessionActive: false, imageChannelReady: nil)
+        precondition(unknown.authorization == CWL("授权：未知"))
+        precondition(unknown.protocolVersion == CWL("协议：未知"))
+        precondition(unknown.provisioning == CWL("配网：未知"))
+        precondition(unknown.image == CWL("蓝牙图片：未知"))
+
+        var setup = NiuWiFiSetupDiagnostic(mode: .phoneHotspot, startedAt: 1.0)
+        setup.begin(.bluetoothPreparation, at: 1.1)
+        setup.complete(.bluetoothPreparation, at: 1.2)
+        setup.begin(.authorization, at: 1.2)
+        setup.complete(.authorization, at: 1.3)
+        setup.begin(.configurationSubmission, at: 1.3)
+        setup.complete(.configurationSubmission, at: 1.4)
+        setup.begin(.networkJoin, at: 1.4)
+        setup.complete(.networkJoin, at: 1.5)
+        setup.begin(.address, at: 1.5)
+        setup.complete(.address, at: 1.6)
+        setup.begin(.tcp, at: 1.6)
+        setup.complete(.tcp, at: 1.7)
+        setup.begin(.firstFrame, at: 1.7)
+        setup.noteFirstFrameWritten(at: 1.9)
+        let line = setup.summary(at: 2.0)
+        precondition(line.contains("Wi-Fi诊断（手机热点）"))
+        precondition(line.contains("蓝牙准备 完成 100ms"))
+        precondition(line.contains("授权 完成 100ms"))
+        precondition(line.contains("配置提交 完成 100ms"))
+        precondition(line.contains("TCP 完成 100ms"))
+        precondition(line.contains("首帧 待确认（手机已写入首帧，实车画面待确认） 200ms"))
+        precondition(line.contains("总耗时 900ms"))
+        precondition(line.contains("实车画面待确认"))
+        precondition(!line.contains("失败位置"))
+
+        var skipped = NiuWiFiSetupDiagnostic(mode: .joinedNetwork, startedAt: 10)
+        skipped.skip(.bluetoothPreparation)
+        skipped.skip(.authorization)
+        skipped.skip(.configurationSubmission)
+        skipped.begin(.configurationReuse, at: 10.1)
+        skipped.complete(.configurationReuse, at: 10.3)
+        skipped.begin(.networkJoin, at: 10.3)
+        skipped.complete(.networkJoin, at: 10.5)
+        let reused = skipped.summary(at: 11)
+        precondition(!reused.contains("蓝牙准备") && !reused.contains("配置提交"))
+        precondition(reused.contains("配置复用 完成 200ms"))
+        precondition(reused.contains("入网 完成 200ms"))
+
+        var failed = NiuWiFiSetupDiagnostic(mode: .instrumentWiFi, startedAt: 20)
+        failed.begin(.authorization, at: 20.1)
+        failed.fail(.authorization, detail: "回执未确认", at: 20.3)
+        let failedLine = failed.summary(at: 21)
+        precondition(failedLine.contains("失败位置：授权"))
+        precondition(failedLine.contains("授权 失败（回执未确认） 200ms"))
+        failed.complete(.tcp, at: 22)
+        precondition(failed.summary(at: 23) == failedLine,
+                     "finished diagnostic ignores later stale callbacks")
+
+        var cancelled = NiuWiFiSetupDiagnostic(mode: .joinedNetwork, startedAt: 30)
+        cancelled.begin(.networkJoin, at: 30.1)
+        cancelled.cancel(at: 30.4, stage: .networkJoin, detail: "会话变化")
+        let cancelledLine = cancelled.summary(at: 31)
+        precondition(cancelledLine.contains("已取消"))
+        precondition(cancelledLine.contains("取消位置：入网"))
+        precondition(cancelledLine.contains("入网 取消（会话变化） 300ms"))
+        cancelled.complete(.tcp, at: 32)
+        precondition(cancelled.summary(at: 33) == cancelledLine)
+
+        var first = NiuWiFiSetupDiagnostic(mode: .phoneHotspot, startedAt: 40)
+        first.begin(.bluetoothPreparation, at: 40.1)
+        first.fail(.bluetoothPreparation, detail: "蓝牙准备未完成", at: 40.2)
+        var second = NiuWiFiSetupDiagnostic(mode: .phoneHotspot, startedAt: 41)
+        second.begin(.networkJoin, at: 41.1)
+        precondition(first.token != second.token && !second.isFinished)
+        precondition(!second.summary(at: 42).contains("蓝牙准备"),
+                     "a new diagnostic session never inherits the old session stages")
     }
 }
