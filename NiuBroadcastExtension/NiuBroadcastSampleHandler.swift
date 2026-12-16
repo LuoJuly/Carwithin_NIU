@@ -846,7 +846,7 @@ private final class NiuBroadcastWifiSender {
             throw NSError(domain: "NiuBroadcastWifi", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "未连接"])
         }
-        let sent = data.withUnsafeBytes { raw -> Int32 in
+        let sent = data.withUnsafeBytes { raw -> Int in
             guard let base = raw.baseAddress else { return -1 }
             var total = 0
             while total < data.count {
@@ -854,9 +854,9 @@ private final class NiuBroadcastWifiSender {
                 if result <= 0 { return result }
                 total += result
             }
-            return Int32(total)
+            return total
         }
-        guard sent == Int32(data.count) else {
+        guard sent == data.count else {
             throw NSError(domain: "NiuBroadcastWifi", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "TCP 写入不完整或连接已断开"])
         }
