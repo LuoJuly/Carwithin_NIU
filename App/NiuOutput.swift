@@ -103,6 +103,133 @@ enum NiuWifiLinkStartup {
     }
 }
 
+/// 每条 TCP 连接独立的写通道：整帧视频、心跳与结束通知共用同一把写锁。
+/// 停止时先禁止新写，再有限等待已开始的整帧收尾；超时只强制关闭这一条旧连接。
+/// 这样 STOP 不会夹在视频分片中间，也不会在结束包之后继续写视频或重复写 STOP。
+private final class NiuOutboundLink: @unchecked Sendable {
+    private static let stopWait: TimeInterval = 0.5
+
+    let socket: TailingSocket
+    let generation: Int
+
+    private let stateLock = NSLock()
+    private let writeLock = NSLock()
+    private var acceptingWrites = true
+    private var writeFailed = false
+    private var hardClosed = false
+    private var finishing = false
+    private var stopAttempted = false
+
+    init(socket: TailingSocket, generation: Int) {
+        self.socket = socket
+        self.generation = generation
+    }
+
+    /// 从会话摘除连接时调用：只切换状态，不执行 IO；不打断已经开始的整帧。
+    func beginClosing() {
+        stateLock.withLock { acceptingWrites = false }
+    }
+
+    private func ensureAccepting() throws {
+        let allowed = stateLock.withLock { acceptingWrites && !hardClosed }
+        guard allowed else { throw TailingError.closed }
+    }
+
+    private func markWriteFailed() {
+        stateLock.withLock { writeFailed = true }
+    }
+
+    /// 一次完整视频帧（所有分片）在同一把写锁内写完；停止只禁止下一帧，不截断当前帧。
+    func writeFrame(_ packets: [Data], fragmented: Bool, delayMs: Int, timeout: TimeInterval) throws {
+        guard !packets.isEmpty else { return }
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try ensureAccepting()
+        do {
+            if fragmented {
+                // 逐片 write 并留间隔：部分仪表固件对整帧大突发会丢尾部，
+                // 表现为彩色噪点/半帧花屏。整帧都在同一把写锁内，STOP 不会插进中间。
+                for packet in packets {
+                    try socket.write(packet, timeout: timeout)
+                    if delayMs > 0 {
+                        Thread.sleep(forTimeInterval: Double(delayMs) / 1000)
+                    }
+                }
+            } else {
+                var buffer = Data()
+                for packet in packets { buffer.append(packet) }
+                try socket.write(buffer, timeout: timeout)
+            }
+        } catch {
+            markWriteFailed()
+            throw error
+        }
+    }
+
+    /// 心跳同样串行在整帧之间，不会插进一帧视频中间。
+    func writeHeartbeat(timeout: TimeInterval) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try ensureAccepting()
+        do {
+            try socket.write(NiuProtocol.handshake, timeout: timeout)
+        } catch {
+            markWriteFailed()
+            throw error
+        }
+    }
+
+    /// 停止原连接：先禁止新写，有限等待已开始的整帧；成功则只写一次 STOP，超时强制关闭原 socket。
+    /// 断连、START 未完成或写过失败时不向可能损坏的流补发 STOP，也不声称仪表画面已恢复。
+    func finish(canSend: Bool, onLog: (String) -> Void) {
+        let owner = stateLock.withLock { () -> Bool in
+            guard !finishing else { return false }
+            finishing = true
+            acceptingWrites = false
+            return true
+        }
+        guard owner else { return }
+
+        guard writeLock.lock(before: Date(timeIntervalSinceNow: Self.stopWait)) else {
+            stateLock.withLock {
+                hardClosed = true
+                acceptingWrites = false
+            }
+            socket.close()
+            onLog("小牛投屏：结束通知等待旧写入超时，已强制关闭原连接，未发送结束通知，仪表画面恢复未知")
+            return
+        }
+        defer {
+            writeLock.unlock()
+            socket.close()
+        }
+        let state = stateLock.withLock { () -> (writeFailed: Bool, hardClosed: Bool, stopAttempted: Bool) in
+            (writeFailed, hardClosed, stopAttempted)
+        }
+        if state.stopAttempted || state.hardClosed { return }
+        guard canSend else {
+            onLog("小牛投屏：连接已断开，未发送结束通知，仪表恢复状态未知")
+            return
+        }
+        if state.writeFailed {
+            onLog("小牛投屏：视频写入已失败，未再发送结束通知，仪表恢复状态未知")
+            return
+        }
+        stateLock.withLock { stopAttempted = true }
+        do {
+            try socket.write(NiuProtocol.end, timeout: 0.5)
+            onLog("小牛投屏：结束通知已写出，未确认仪表画面")
+        } catch {
+            markWriteFailed()
+            if let failure = error as? TailingError, case .timeout = failure {
+                onLog("小牛投屏：结束通知写入超时，仪表恢复状态未知")
+            } else {
+                onLog("小牛投屏：结束通知写入失败，仪表恢复状态未知")
+            }
+        }
+    }
+}
+
 final class NiuOutput: @unchecked Sendable {
     /// 解码队列上限；超过后丢弃到下一个关键帧并重连解码器，保证不破坏参考链。
     static let maximumQueuedFrames = 10
@@ -175,7 +302,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 动态帧率调度状态；只在编码队列（`queue`）上访问，避免锁竞争和额外同步。
         private var autoSchedule = NiuAutoFrameRateSchedule()
 
-        private var socket: TailingSocket?
+        private var link: NiuOutboundLink?
         private var socketGeneration = 0
         private var closedGeneration = -1
         private var readerFailure: String?
@@ -291,7 +418,7 @@ final class NiuOutput: @unchecked Sendable {
                             try socket.write(NiuProtocol.start)
                         }
                         navigationRequested = true
-                        let generation = install(socket)
+                        let activeLink = install(socket)
                         guard active else {
                             finishNavigation()
                             break
@@ -299,9 +426,9 @@ final class NiuOutput: @unchecked Sendable {
                         lastProblem = nil
                         lock.withLock { refreshing = false }
                         onLog("小牛投屏：已连接 \(local) → \(targetAddress):\(NiuProtocol.port)")
-                        startReader(socket, generation: generation)
+                        startReader(socket, generation: activeLink.generation)
                         report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "仪表已连接，正在发送首帧…")
-                        try pump(socket, generation: generation, first: first)
+                        try pump(activeLink, first: first)
                         break
                     } catch {
                         let isRefreshing = lock.withLock { refreshing }
@@ -399,11 +526,12 @@ final class NiuOutput: @unchecked Sendable {
         private let mapSpeed = NiuMapSpeed()
         private var active: Bool { lock.withLock { !cancelled } }
 
-        private func install(_ socket: TailingSocket) -> Int {
+        private func install(_ socket: TailingSocket) -> NiuOutboundLink {
             let now = ProcessInfo.processInfo.systemUptime
             return lock.withLock {
-                self.socket = socket
                 socketGeneration &+= 1
+                let installed = NiuOutboundLink(socket: socket, generation: socketGeneration)
+                link = installed
                 closedGeneration = -1
                 readerFailure = nil
                 connectionStartedAt = now
@@ -412,7 +540,7 @@ final class NiuOutput: @unchecked Sendable {
                                               interval: settings.heartbeatInterval.seconds,
                                               timeout: settings.heartbeatTimeout.seconds)
                 heartbeat.restart(at: now)
-                return socketGeneration
+                return installed
             }
         }
 
@@ -424,11 +552,13 @@ final class NiuOutput: @unchecked Sendable {
             lock.withLock { closedGeneration == generation }
         }
 
-        private func takeSocket() -> (socket: TailingSocket, canSend: Bool)? {
+        /// 摘除当前连接并立即禁止它再开始新的整帧/心跳；返回的旧连接由调用方负责有限等待与结束。
+        private func takeLink() -> (link: NiuOutboundLink, canSend: Bool)? {
             lock.withLock {
-                guard let current = socket else { return nil }
+                guard let current = link else { return nil }
+                current.beginClosing()
                 startGate.cancel()
-                socket = nil
+                link = nil
                 let canSend = closedGeneration != socketGeneration
                 socketGeneration &+= 1
                 return (current, canSend)
@@ -489,7 +619,8 @@ final class NiuOutput: @unchecked Sendable {
         /// 每个 pump 周期最前面调用：严格 ACK 门禁、心跳发送、心跳超时。
         /// 心跳只在两帧之间（含空闲/暂停）发送，不会插进一次整帧写入中间。
         /// 返回 false 表示严格模式还在等 06/07，视频必须继续阻塞。
-        private func serviceTransport(_ socket: TailingSocket, generation: Int, at now: TimeInterval) throws -> Bool {
+        private func serviceTransport(_ link: NiuOutboundLink, at now: TimeInterval) throws -> Bool {
+            let generation = link.generation
             var allowed = true
             var sendBeat = false
             var failure: String?
@@ -534,26 +665,16 @@ final class NiuOutput: @unchecked Sendable {
             if closeConnection { throw TailingError.closed }
             if let failure { throw TailingError.protocolFailure(failure) }
             if sendBeat {
-                try socket.write(NiuProtocol.handshake, timeout: 2)
+                try link.writeHeartbeat(timeout: 2)
                 if settings.responseLogging { onLog("小牛投屏：已发送周期心跳 05/09") }
             }
             return allowed
         }
 
         private func finishNavigation(asynchronously: Bool = false) {
-            guard let current = takeSocket() else { return }
+            guard let current = takeLink() else { return }
             let finish: @Sendable () -> Void = { [self] in
-                defer { current.socket.close() }
-                guard current.canSend else {
-                    onLog("小牛投屏：连接已断开，未发送结束通知，仪表恢复状态未知")
-                    return
-                }
-                do {
-                    try current.socket.write(NiuProtocol.end, timeout: 0.5)
-                    onLog("小牛投屏：结束通知已写出，未确认仪表画面")
-                } catch {
-                    onLog("小牛投屏：结束通知写入失败，仪表恢复状态未知")
-                }
+                current.link.finish(canSend: current.canSend, onLog: onLog)
             }
             if asynchronously { DispatchQueue.global(qos: .userInitiated).async(execute: finish) }
             else { finish() }
@@ -589,7 +710,8 @@ final class NiuOutput: @unchecked Sendable {
             return nil
         }
 
-        private func pump(_ socket: TailingSocket, generation: Int, first: H264EncodedFrame) throws {
+        private func pump(_ link: NiuOutboundLink, first: H264EncodedFrame) throws {
+            let generation = link.generation
             var lastConfiguration: Data?
             var pending: H264EncodedFrame? = first
             var next = ProcessInfo.processInfo.systemUptime
@@ -599,7 +721,7 @@ final class NiuOutput: @unchecked Sendable {
                 let now = ProcessInfo.processInfo.systemUptime
                 // 先服务严格 ACK/心跳，再做暂停和无画面提前返回：
                 // 超时检测即使没有视频帧也必须继续运行。
-                guard try serviceTransport(socket, generation: generation, at: now) else {
+                guard try serviceTransport(link, at: now) else {
                     Thread.sleep(forTimeInterval: 0.02)
                     continue
                 }
@@ -673,22 +795,13 @@ final class NiuOutput: @unchecked Sendable {
                     }
                     if pending != nil && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
                     if !packets.isEmpty {
-                        if settings.fragmentedWrite {
-                            // 逐片 write 并留 1 ms：部分仪表固件对整帧大突发会丢尾部，
-                            // 表现为彩色噪点/半帧花屏。
-                            for packet in packets {
-                                try socket.write(packet, timeout: 2)
-                                bytesSent += packet.count
-                                if settings.fragmentDelayMs > 0 {
-                                    Thread.sleep(forTimeInterval: Double(settings.fragmentDelayMs) / 1000)
-                                }
-                            }
-                        } else {
-                            var buffer = Data()
-                            for packet in packets { buffer.append(packet) }
-                            try socket.write(buffer, timeout: 2)
-                            bytesSent += buffer.count
-                        }
+                        // 整帧（含所有分片）在同一条连接的写锁内一次串行写完；
+                        // 停止只禁止下一帧，已开始的整帧要么写完，要么等待超时后随原 socket 一起关闭。
+                        try link.writeFrame(packets,
+                                            fragmented: settings.fragmentedWrite,
+                                            delayMs: settings.fragmentDelayMs,
+                                            timeout: 2)
+                        bytesSent += packets.reduce(0) { $0 + $1.count }
                         if pending != nil {
                             pending = nil
                             if settings.responseLogging {
@@ -1109,6 +1222,9 @@ final class NiuOutput: @unchecked Sendable {
                 cancelled = true
                 acceptingFrames = false
             }
+            // 立即摘除原连接并禁止新写；有限等待旧整帧、一次 STOP 和超时强制关闭都在后台线程完成，
+            // 调用方（包括主线程）不等待 IO。
+            finishNavigation(asynchronously: true)
         }
 
         func close() {
@@ -1117,7 +1233,8 @@ final class NiuOutput: @unchecked Sendable {
                 acceptingFrames = false
                 startGate.cancel()
             }
-            finishNavigation()
+            // 结束旧连接不占用编码队列：超时关闭与 STOP 只在后台线程等待旧写。
+            finishNavigation(asynchronously: true)
             decoder?.invalidate()
             decoder = nil
             encoder?.invalidate()

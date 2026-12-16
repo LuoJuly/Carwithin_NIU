@@ -7738,14 +7738,26 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     }
 }
 
+enum NiuHotspotResult: Equatable {
+    case pending
+    case success
+    case statusCode(Int)
+    case wifiOccupied
+    case bluetoothOccupied
+    case abnormalCode(Int)
+    case rejected
+}
+
 /// Network setup. Both formats contain recoverable credentials. Never trace the payload.
 final class NiuHotspot20 {
     private(set) var channelOccupied = false
+    private(set) var result: NiuHotspotResult = .pending
     private(set) var frame: Data
     private let key: String?
     let protocolVersion: Int
     let isQuery: Bool
     private var received = Data()
+    private var pending21 = Data()
     private var terminal = false
 
     private init(_ body: [UInt8], key: String?) {
@@ -7801,29 +7813,91 @@ final class NiuHotspot20 {
             return NiuHotspot20(command: 1, payload: canBus ? [5, 0, 0x2f] : [0x10, 0, 0x56])
         }
         guard protocolVersion == 20 else { throw NiuKqiError.message("不支持当前配网协议") }
-        let cipher = try NiuKqiCrypto.aes("100056" + String(repeating: "0", count: 26), key: key, decrypt: false)
+        let table = canBus ? "05002F" : "100056"
+        let cipher = try NiuKqiCrypto.aes(table + String(repeating: "0", count: 32 - table.count),
+                                          key: key, decrypt: false)
         return NiuHotspot20([1, 0x21, 0] + NiuKqiCrypto.hexToBytes(cipher), key: key)
     }
 
     func clearFrame() { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
 
-    private func receive21(_ data: Data) -> Data? {
-        guard data.count >= 5, data.starts(with: [0x5a, 0xa5]) else { return nil }
-        let code = data[data.startIndex + 4]
-        let expected: UInt8 = isQuery ? 0x81 : 0x93
-        guard code == expected || code == (expected | 0x40) else { return nil }
+    private func reject21() -> Data? {
+        pending21 = Data()
         terminal = true
+        result = .rejected
+        return Data()
+    }
+
+    private func reject20() -> Data? {
+        result = .rejected
+        return Data()
+    }
+
+    private func receive21(_ data: Data) -> Data? {
+        let expected: UInt8 = isQuery ? 0x81 : 0x93
+        if pending21.isEmpty {
+            guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
+            if data.count >= 2, data[data.startIndex + 1] != 0xa5 { return nil }
+            if data.count >= 5 {
+                let code = data[data.startIndex + 4]
+                guard code == expected || code == (expected | 0x40) else { return nil }
+            }
+            if data.count > 47 { return reject21() }
+            pending21.append(data)
+        } else {
+            guard !data.isEmpty else { return nil }
+            if pending21.count + data.count > 47 { return reject21() }
+            pending21.append(data)
+        }
+        let count = pending21.count
+        let base = pending21.startIndex
+        guard count < 1 || pending21[base] == 0x5a else { return reject21() }
+        guard count < 2 || pending21[base + 1] == 0xa5 else { return reject21() }
+        guard count < 3 || pending21[base + 2] == 0 else { return reject21() }
+        if count >= 4 {
+            let lengthByte = pending21[base + 3]
+            guard lengthByte == 4 || (isQuery && lengthByte == 43) else { return reject21() }
+        }
+        guard count >= 5 else { return nil }
+        let code = pending21[base + 4]
+        guard code == expected || code == (expected | 0x40) else { return reject21() }
         let size = isQuery && code == expected ? 40 : 1
-        guard data.count == size + 7, data.last == 0x96,
-              data[data.startIndex + 2] == 0, data[data.startIndex + 3] == UInt8(size + 3),
-              data.dropLast(2).reduce(UInt8(0), &+) == data[data.endIndex - 2] else { return Data() }
-        let decoded = Data(data.dropFirst(5).prefix(size).map { $0 &- 0x33 })
+        let total = size + 7
+        guard pending21[base + 3] == UInt8(size + 3) else { return reject21() }
+        guard count <= total else { return reject21() }
+        guard count == total else { return nil }
+        let frame = pending21
+        pending21 = Data()
+        terminal = true
+        guard frame.last == 0x96,
+              frame[frame.startIndex + 2] == 0,
+              frame[frame.startIndex + 3] == UInt8(size + 3),
+              frame.dropLast(2).reduce(UInt8(0), &+) == frame[frame.endIndex - 2] else { return reject20() }
+        let decoded = Data(frame.dropFirst(5).prefix(size).map { $0 &- 0x33 })
+        let value = decoded.first ?? 0
         guard code == expected else {
-            channelOccupied = !isQuery && decoded.first == 9
+            channelOccupied = !isQuery && value == 9
+            switch value {
+            case 9: result = .wifiOccupied
+            case 6: result = .bluetoothOccupied
+            default: result = .abnormalCode(Int(value))
+            }
             return Data()
         }
-        if !isQuery { return decoded.first == 0 ? Data([1]) : Data() }
-        return decoded.starts(with: [0x4e, 0x57]) ? decoded : Data()
+        if !isQuery {
+            if value == 0 {
+                result = .success
+                return Data([1])
+            }
+            result = .statusCode(Int(value))
+            return Data()
+        }
+        if decoded.starts(with: [0x4e, 0x57]) {
+            result = .success
+            return decoded
+        }
+        result = .rejected
+        return Data()
     }
 
     /// nil for unrelated or incomplete notifications. Empty Data rejects this transaction.
@@ -7834,23 +7908,39 @@ final class NiuHotspot20 {
         let expected: [UInt8] = key == nil ? [0xb3, 0xf0] : [0xa1, 0x81, 0xe1, 0xc1]
         guard expected.contains(code) else { return nil }
         terminal = true
-        guard (20...60).contains(data.count), data.count % 20 == 0 else { return Data() }
+        guard (20...60).contains(data.count), data.count % 20 == 0 else { return reject20() }
         for i in stride(from: data.startIndex, to: data.endIndex, by: 20) {
             let part = Array(data[i..<(i+20)])
-            guard part[0] == 1, NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex(part)) else { return Data() }
+            guard part[0] == 1, NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex(part)) else { return reject20() }
             guard let key else {
-                guard data.count == 20, part[2] == 0 else { return Data() }
-                channelOccupied = code == 0xf0 && part[3] == 9
-                return code == 0xb3 && part[3] == 0 ? Data([1]) : Data()
+                guard data.count == 20, part[2] == 0 else { return reject20() }
+                let value = part[3]
+                if code == 0xb3 {
+                    if value == 0 {
+                        result = .success
+                        return Data([1])
+                    }
+                    result = .statusCode(Int(value))
+                    return Data()
+                }
+                channelOccupied = value == 9
+                switch value {
+                case 9: result = .wifiOccupied
+                case 6: result = .bluetoothOccupied
+                default: result = .abnormalCode(Int(value))
+                }
+                return Data()
             }
             let index = received.count / 16
             guard index < 3, part[1] == (index == 0 ? 0xa1 : 0x81), Int(part[2]) == 2 - index,
                   let plain = try? NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(Array(part[3..<19])), key: key, decrypt: true)
-            else { return Data() }
+            else { return reject20() }
             received.append(contentsOf: NiuKqiCrypto.hexToBytes(plain))
         }
         if received.count == 48 {
-            return received.starts(with: [0x4e, 0x57]) ? Data(received.prefix(40)) : Data()
+            let ok = received.starts(with: [0x4e, 0x57])
+            result = ok ? .success : .rejected
+            return ok ? Data(received.prefix(40)) : Data()
         }
         terminal = false
         return nil
@@ -8972,7 +9062,7 @@ enum NiuPhotoModel: String, CaseIterable {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
-    var title: String { self == .play ? "小牛 NXT Play 2024" : "小牛 NX 风速 2025" }
+    var title: String { self == .play ? "小牛 NXT Play 2024 5 寸" : "小牛 NX 风速 2025 4.3 寸" }
     func initial(_ field: NiuPhotoField) -> Int {
         guard self == .play else { return field.spec.initial }
         switch field {

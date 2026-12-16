@@ -1073,7 +1073,7 @@ class MainActivity : ComponentActivity() {
                                         NiuDiagnosticLogActions(
                                             logs = state.logs,
                                             appVersion = BuildConfig.VERSION_NAME,
-                                            bluetooth = service?.niuBleLog,
+                                            bluetooth = NiuBleDiagnosticLog.shared(),
                                             settingsSummary = service?.let { current ->
                                                 if (state.model.usesNiu) niuDiagnosticSettingsSummary(
                                                     current.niuSettings(state.model),
@@ -1086,13 +1086,11 @@ class MainActivity : ComponentActivity() {
                                         else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodySmall) }
                                     }
-                                    service?.let { current ->
-                                        val summary = current.niuBleLog.snapshot().summary
-                                        Group("蓝牙摘要") {
-                                            Text(summary, Modifier.padding(16.dp),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
+                                    val summary = NiuBleDiagnosticLog.shared().summary()
+                                    Group("蓝牙摘要") {
+                                        Text(summary, Modifier.padding(16.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 Page.COFFEE, Page.THANKS -> Unit
@@ -1623,12 +1621,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
+        Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind) {
             NiuPhotoModel.entries.forEachIndexed { index, photo ->
                 if (index > 0) Rule()
                 val options = loadPhotoOptions(photoPrefs, photo)
                 NiuPresetRow(
-                    icon = if (photo == NiuPhotoModel.WIND) R.drawable.niu_nx_wind_pro else R.drawable.niu_nxt_hyper,
+                    icon = if (photo == NiuPhotoModel.WIND) R.drawable.niu_nx_wind else R.drawable.niu_nxt_play,
                     label = photo.title,
                     subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
                         "${options[NiuPhotoField.INTERVAL]} ms" + if (photo == NiuPhotoModel.PLAY) " · 待验证" else "",
@@ -1648,7 +1646,8 @@ class MainActivity : ComponentActivity() {
     private fun niuPresetIcon(model: InstrumentModel): Int = when (model) {
         InstrumentModel.NIU_NXT_HYPER -> R.drawable.niu_nxt_hyper
         InstrumentModel.NIU_OS_FIVE -> R.drawable.niu_nx_wind_pro
-        InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_nx_pro
+        InstrumentModel.NIU_NX_PRO_2025 -> R.drawable.niu_nx_pro
+        InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_fx_pro
         InstrumentModel.NIU_NXT_MASTER_2025 -> R.drawable.niu_nxt_ultra
         InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
         else -> R.drawable.niu_nxt_hyper

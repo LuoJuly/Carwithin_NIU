@@ -1,5 +1,15 @@
 package com.example.carwithin
 
+internal sealed interface NiuHotspotResult {
+    data object Pending : NiuHotspotResult
+    data object Success : NiuHotspotResult
+    data class StatusCode(val code: Int) : NiuHotspotResult
+    data object WifiOccupied : NiuHotspotResult
+    data object BluetoothOccupied : NiuHotspotResult
+    data class AbnormalCode(val code: Int) : NiuHotspotResult
+    data object Rejected : NiuHotspotResult
+}
+
 /** Network setup. Never log the wire bytes, including the reversible v21 payload. */
 internal class NiuHotspot20 private constructor(
     val frame: ByteArray,
@@ -49,35 +59,98 @@ internal class NiuHotspot20 private constructor(
             require(protocolVersion == 20 || protocolVersion == 21)
             if (protocolVersion == 21) return bigFrame(1,
                 if (canBus) byteArrayOf(5, 0, 0x2f) else byteArrayOf(0x10, 0, 0x56))
-            val cipher = NiuKqiCrypto.aesEncryptHex("100056".padEnd(32, '0'), key)
+            val table = if (canBus) "05002f" else "100056"
+            val cipher = NiuKqiCrypto.aesEncryptHex(table.padEnd(32, '0'), key)
             return NiuHotspot20(checked(byteArrayOf(1, 0x21, 0) + NiuKqiCrypto.hexToBytes(cipher)), key)
         }
     }
 
+    private var pending21 = byteArrayOf()
     private var received = byteArrayOf()
     private var terminal = false
+    var result: NiuHotspotResult = NiuHotspotResult.Pending
+        private set
     var channelOccupied = false
         private set
 
-    private fun receive21(bytes: ByteArray): ByteArray? {
-        if (bytes.size < 5 || bytes[0] != 0x5a.toByte() || bytes[1] != 0xa5.toByte()) return null
-        val code = bytes[4].toInt() and 255
-        val expected = if (isQuery) 0x81 else 0x93
-        if (code != expected && code != (expected or 0x40)) return null
+    private fun reject21(): ByteArray? {
+        pending21 = byteArrayOf()
         terminal = true
+        result = NiuHotspotResult.Rejected
+        return byteArrayOf()
+    }
+
+    private fun reject20(): ByteArray? {
+        result = NiuHotspotResult.Rejected
+        return byteArrayOf()
+    }
+
+    private fun receive21(bytes: ByteArray): ByteArray? {
+        val expected = if (isQuery) 0x81 else 0x93
+        if (pending21.isEmpty()) {
+            if (bytes.isEmpty()) return null
+            if ((bytes[0].toInt() and 255) != 0x5a) return null
+            if (bytes.size >= 2 && (bytes[1].toInt() and 255) != 0xa5) return null
+            if (bytes.size >= 5) {
+                val code = bytes[4].toInt() and 255
+                if (code != expected && code != (expected or 0x40)) return null
+            }
+            if (bytes.size > 47) return reject21()
+            pending21 = bytes.copyOf()
+        } else {
+            if (bytes.isEmpty()) return null
+            if (pending21.size + bytes.size > 47) return reject21()
+            pending21 += bytes
+        }
+        val count = pending21.size
+        if (count >= 1 && (pending21[0].toInt() and 255) != 0x5a) return reject21()
+        if (count >= 2 && (pending21[1].toInt() and 255) != 0xa5) return reject21()
+        if (count >= 3 && pending21[2].toInt() != 0) return reject21()
+        if (count >= 4) {
+            val lengthByte = pending21[3].toInt() and 255
+            if (lengthByte != 4 && !(isQuery && lengthByte == 43)) return reject21()
+        }
+        if (count < 5) return null
+        val code = pending21[4].toInt() and 255
+        if (code != expected && code != (expected or 0x40)) return reject21()
         val size = if (isQuery && code == expected) 40 else 1
-        if (bytes.size != size + 7 || bytes[2].toInt() != 0 ||
-            bytes[3].toInt() != size + 3 || bytes.last() != 0x96.toByte()) return byteArrayOf()
+        val total = size + 7
+        if ((pending21[3].toInt() and 255) != size + 3) return reject21()
+        if (count > total) return reject21()
+        if (count < total) return null
+        val frame = pending21
+        pending21 = byteArrayOf()
+        terminal = true
+        if ((frame[total - 1].toInt() and 255) != 0x96) return reject20()
         var sum = 0
-        for (i in 0 until bytes.size - 2) sum += bytes[i]
-        if (sum.toByte() != bytes[bytes.lastIndex - 1]) return byteArrayOf()
-        val data = ByteArray(size) { (bytes[it + 5] - 0x33).toByte() }
+        for (i in 0 until total - 2) sum += frame[i].toInt() and 255
+        if (sum.toByte() != frame[total - 2]) return reject20()
+        val data = ByteArray(size) { (frame[it + 5] - 0x33).toByte() }
+        val value = data[0].toInt() and 255
         if (code != expected) {
-            channelOccupied = !isQuery && data[0].toInt() == 9
+            channelOccupied = !isQuery && value == 9
+            result = when (value) {
+                9 -> NiuHotspotResult.WifiOccupied
+                6 -> NiuHotspotResult.BluetoothOccupied
+                else -> NiuHotspotResult.AbnormalCode(value)
+            }
             return byteArrayOf()
         }
-        if (!isQuery) return if (data[0].toInt() == 0) byteArrayOf(1) else byteArrayOf()
-        return if (data[0].toInt() == 0x4e && data[1].toInt() == 0x57) data else byteArrayOf()
+        if (!isQuery) {
+            if (value == 0) {
+                result = NiuHotspotResult.Success
+                return byteArrayOf(1)
+            }
+            result = NiuHotspotResult.StatusCode(value)
+            return byteArrayOf()
+        }
+        return if (value == 0x4e && (data[1].toInt() and 255) == 0x57) {
+            result = NiuHotspotResult.Success
+            data
+        } else {
+            result = NiuHotspotResult.Rejected
+            byteArrayOf()
+        }
     }
 
     // null means still waiting, empty means rejected. Ignore unrelated publications.
@@ -88,25 +161,41 @@ internal class NiuHotspot20 private constructor(
         if (key == null && code != 0xb3 && code != 0xf0) return null
         if (key != null && code !in setOf(0xa1, 0x81, 0xe1, 0xc1)) return null
         terminal = true
-        if (bytes.size !in 20..60 || bytes.size % 20 != 0) return byteArrayOf()
+        if (bytes.size !in 20..60 || bytes.size % 20 != 0) return reject20()
         for (i in bytes.indices step 20) {
             val part = bytes.copyOfRange(i, i + 20)
-            if (part[0].toInt() != 1 || !NiuKqiCrypto.checksumOk(NiuKqiCrypto.bytesToHex(part))) return byteArrayOf()
+            if (part[0].toInt() != 1 || !NiuKqiCrypto.checksumOk(NiuKqiCrypto.bytesToHex(part))) return reject20()
             val kind = part[1].toInt() and 255
             if (key == null) {
-                if (bytes.size != 20 || part[2].toInt() != 0) return byteArrayOf()
-                channelOccupied = kind == 0xf0 && part[3].toInt() == 9
-                return if (kind == 0xb3 && part[3].toInt() == 0) byteArrayOf(1) else byteArrayOf()
+                if (bytes.size != 20 || part[2].toInt() != 0) return reject20()
+                val value = part[3].toInt() and 255
+                if (kind == 0xb3) {
+                    if (value == 0) {
+                        result = NiuHotspotResult.Success
+                        return byteArrayOf(1)
+                    }
+                    result = NiuHotspotResult.StatusCode(value)
+                    return byteArrayOf()
+                }
+                channelOccupied = value == 9
+                result = when (value) {
+                    9 -> NiuHotspotResult.WifiOccupied
+                    6 -> NiuHotspotResult.BluetoothOccupied
+                    else -> NiuHotspotResult.AbnormalCode(value)
+                }
+                return byteArrayOf()
             }
             val index = received.size / 16
             if (index > 2 || kind != (if (index == 0) 0xa1 else 0x81) ||
-                part[2].toInt() != 2 - index) return byteArrayOf()
+                part[2].toInt() != 2 - index) return reject20()
             val encrypted = NiuKqiCrypto.bytesToHex(part.copyOfRange(3, 19))
             received += NiuKqiCrypto.hexToBytes(NiuKqiCrypto.aesDecryptHex(encrypted, key))
         }
-        if (received.size == 48) return received.copyOf(40).takeIf {
-            it[0].toInt() == 0x4e && it[1].toInt() == 0x57
-        } ?: byteArrayOf()
+        if (received.size == 48) {
+            val ok = received[0].toInt() == 0x4e && received[1].toInt() == 0x57
+            result = if (ok) NiuHotspotResult.Success else NiuHotspotResult.Rejected
+            return if (ok) received.copyOf(40) else byteArrayOf()
+        }
         terminal = false
         return null
     }
@@ -160,11 +249,16 @@ internal class NiuPhoneHotspot20(
             else NiuHotspot20.configure(profile, protocolVersion, supportsVehicleNetwork)
         return try {
             val reply = exchange(operation, left)
+            val outcome = operation.result
             when {
                 reply == null || !current(generation) -> rejected
-                operation.channelOccupied -> NiuNetworkReply.ChannelOccupied
-                profile == null && reply.singleOrNull() == 1.toByte() -> NiuNetworkReply.DashboardRequested
-                reply.singleOrNull() == 1.toByte() -> NiuNetworkReply.Accepted
+                outcome is NiuHotspotResult.Success && profile == null && reply.singleOrNull() == 1.toByte() ->
+                    NiuNetworkReply.DashboardRequested
+                outcome is NiuHotspotResult.Success && reply.singleOrNull() == 1.toByte() -> NiuNetworkReply.Accepted
+                outcome is NiuHotspotResult.StatusCode -> NiuNetworkReply.StatusCode(outcome.code)
+                outcome is NiuHotspotResult.WifiOccupied -> NiuNetworkReply.ChannelOccupied
+                outcome is NiuHotspotResult.BluetoothOccupied -> NiuNetworkReply.BluetoothOccupied
+                outcome is NiuHotspotResult.AbnormalCode -> NiuNetworkReply.Abnormal(outcome.code)
                 else -> rejected
             }
         } finally { operation.frame.fill(0) }

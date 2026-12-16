@@ -22,9 +22,12 @@ import android.os.SystemClock
 import android.view.Surface
 import com.example.carwithin.vendor.carlife.CarLifeLink
 import com.example.carwithin.vendor.media.H264Decoder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 
 internal val carLifeFrameRates = listOf(20, 30, 60)
@@ -172,7 +175,7 @@ class ProjectionService : Service() {
         runCatching { CarLifeWidget.display(this, null) }
     }
 
-    internal val niuBleLog = NiuBleDiagnosticLog(capacity = 16_384)
+    internal val niuBleLog get() = NiuBleDiagnosticLog.shared()
     internal val niuWifiOwner = NiuWifiBleOwner {
         state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
     }
@@ -330,10 +333,25 @@ class ProjectionService : Service() {
     internal val niuJoinStore by lazy { NiuJoinStore(settings) }
     internal fun hasNiuJoinProfile(id: String) = settings.contains(id)
     private val niuJoin by lazy { NiuWifiJoin(getSystemService(ConnectivityManager::class.java), main) }
+    private var niuSetupJoinToken = 0
+    private var niuJoinOwnerKey: String? = null
+    private var niuJoinOwnerProfile: NiuJoinProfile? = null
+
+    private fun clearNiuJoinOwner() {
+        niuJoinOwnerKey = null
+        niuJoinOwnerProfile = null
+    }
+
+    /** Drop the active join callback as well as any token-derived cleanup still queued. */
+    private fun releaseNiuJoin() {
+        niuSetupJoinToken++
+        clearNiuJoinOwner()
+        niuJoin.release()
+    }
 
     private fun endNiuJoin(message: String) {
+        releaseNiuJoin()
         clearLearnedNiuTarget()
-        niuJoin.release()
         stopOutput(message)
         route = null
         apRoute = false
@@ -341,8 +359,6 @@ class ProjectionService : Service() {
     }
 
     private fun requestNiuWifi(model: InstrumentModel, mode: NiuConnectionMode): Boolean {
-        if (niuJoin.network != null) return false
-        if (niuJoin.pending) return true
         val id = niuJoinKey(model, mode) ?: return false
         val profile = try {
             niuJoinStore.read(id) ?: return false
@@ -350,15 +366,31 @@ class ProjectionService : Service() {
             endNiuJoin("无法读取已保存的网络，请重新配置或移除预设")
             return true
         }
+        val owner = niuJoinOwnerProfile
+        val sameOwner = niuJoinOwnerKey == id && owner != null &&
+            owner.name == profile.name && owner.password == profile.password
+        if (niuJoin.network != null) {
+            if (sameOwner) return false
+            releaseNiuJoin()
+        } else if (niuJoin.pending) {
+            if (sameOwner) return true
+            releaseNiuJoin()
+        }
+        val requestToken = ++niuSetupJoinToken
+        niuJoinOwnerKey = id
+        niuJoinOwnerProfile = profile
         mutableState.update { it.copy(connecting = true, connection = "正在请求指定 Wi-Fi，请留意系统确认…") }
         niuJoin.start(profile, ready = {
+            if (requestToken != niuSetupJoinToken) return@start
             if (state.value.model != model || niuSettings(model).connectionMode != mode) {
                 endNiuJoin("车型或连接方式已变化，已取消入网")
             } else {
                 mutableState.update { it.copy(connecting = false, connection = "已加入指定 Wi-Fi，正在核对仪表地址…") }
-                if (!connectNiuAp()) niuJoin.release()
+                if (!connectNiuAp() && requestToken == niuSetupJoinToken) releaseNiuJoin()
             }
-        }, failed = ::endNiuJoin)
+        }, failed = { message, _ ->
+            if (requestToken == niuSetupJoinToken) endNiuJoin(message)
+        })
         return true
     }
     private var niuReconnectToken = 0
@@ -507,7 +539,7 @@ class ProjectionService : Service() {
         if (source != null || state.value.connecting || route != null || output != null) return
         if (state.value.model == model) return
         niuReconnectToken++
-        niuJoin.release()
+        releaseNiuJoin()
         clearLearnedNiuTarget()
         if (state.value.model.usesThinkerRide) thinkerRideScanner.stop()
         if (state.value.model.usesEasyConnBle) easyConnBleScanner.stop()
@@ -781,7 +813,7 @@ class ProjectionService : Service() {
             clearLearnedNiuTarget()
             publishNiuVehicleAddress(message, false)
             if (automatic) {
-                if (bound != null && niuJoin.network == bound) niuJoin.release()
+                if (bound != null && niuJoin.network == bound) releaseNiuJoin()
                 mutableState.update { it.copy(connecting = false, connection = message, output = message) }
             }
         }
@@ -865,7 +897,7 @@ class ProjectionService : Service() {
                 publishNiuVehicleAddress("本次使用仪表 IP " + chosen.ip, false)
                 if (automatic) {
                     mutableState.update { it.copy(connecting = false) }
-                    if (!connectNiuAp(resumeTest) && bound != null) niuJoin.release()
+                    if (!connectNiuAp(resumeTest) && bound != null && niuJoin.network == bound) releaseNiuJoin()
                 }
             }
             if (automatic && initialOwner != null && candidates.size == 1 &&
@@ -938,6 +970,101 @@ class ProjectionService : Service() {
     }
 
     internal fun resetNiuSetupAddress() = clearLearnedNiuTarget()
+
+    internal fun captureNiuDashboardJoinPreset(
+        attempt: NiuNetworkSetupAttempt,
+        expectedSsid: String,
+    ): NiuDashboardJoinSnapshot? {
+        if (attempt.mode != NiuConnectionMode.DASHBOARD_WIFI || !attempt.live(setupSession(attempt))) return null
+        val id = niuJoinKey(attempt.model, attempt.mode) ?: return null
+        val profile = runCatching { niuJoinStore.read(id) }.getOrNull() ?: return null
+        val usable = niuDashboardJoinProfileForAutoJoin(expectedSsid, profile) ?: return null
+        if (!niuDashboardAutoJoinAllowed(
+                requested = true, requestedSsid = expectedSsid,
+                currentBindingSsid = profile.name, boundSsid = usable.name, preset = usable,
+                requestConfirmed = true, tcpReady = true, live = true,
+            )) return null
+        return NiuDashboardJoinSnapshot(id, usable.name, usable)
+    }
+
+    internal suspend fun joinNiuDashboardSetupPreset(
+        attempt: NiuNetworkSetupAttempt,
+        snapshot: NiuDashboardJoinSnapshot,
+    ): NiuDashboardJoinOutcome {
+        val id = niuJoinKey(attempt.model, attempt.mode) ?: return NiuDashboardJoinOutcome.Stale
+        if (attempt.mode != NiuConnectionMode.DASHBOARD_WIFI || snapshot.id != id) {
+            return NiuDashboardJoinOutcome.Stale
+        }
+        val current = runCatching { niuJoinStore.read(id) }.getOrNull()
+        val liveNow = attempt.live(setupSession(attempt)) && snapshot.sameAs(current)
+        val allowed = niuDashboardAutoJoinAllowed(
+            requested = true, requestedSsid = snapshot.ssid,
+            currentBindingSsid = current?.name, boundSsid = snapshot.ssid, preset = current,
+            requestConfirmed = true, tcpReady = true, live = liveNow,
+        )
+        if (!allowed) {
+            return if (!attempt.live(setupSession(attempt)) || liveNow) NiuDashboardJoinOutcome.Stale
+            else NiuDashboardJoinOutcome.Failed("绑定的仪表热点预设已变更或已删除，未自动加入。")
+        }
+        val token = ++niuSetupJoinToken
+        val deferred = CompletableDeferred<NiuDashboardJoinOutcome>()
+        var joined = false
+        var joinGeneration = 0L
+        fun stillCurrent(): Boolean {
+            if (token != niuSetupJoinToken || attempt.mode != NiuConnectionMode.DASHBOARD_WIFI ||
+                niuJoinKey(attempt.model, attempt.mode) != snapshot.id ||
+                !attempt.live(setupSession(attempt))) return false
+            val latest = runCatching { niuJoinStore.read(snapshot.id) }.getOrNull()
+            return snapshot.sameAs(latest)
+        }
+        clearNiuJoinOwner()
+        niuJoinOwnerKey = snapshot.id
+        niuJoinOwnerProfile = snapshot.profile
+        joinGeneration = niuJoin.start(snapshot.profile, ready = {
+            if (stillCurrent() && niuJoin.generation == joinGeneration) {
+                joined = true
+                deferred.complete(NiuDashboardJoinOutcome.Joined(snapshot.ssid))
+            } else {
+                if (token == niuSetupJoinToken) {
+                    niuSetupJoinToken++
+                    clearNiuJoinOwner()
+                    niuJoin.release(joinGeneration)
+                }
+                deferred.complete(NiuDashboardJoinOutcome.Stale)
+            }
+        }, failed = { message, failedGeneration ->
+            if (joined) {
+                val owner = niuJoinOwnerProfile
+                if (failedGeneration == joinGeneration && token == niuSetupJoinToken &&
+                    niuJoinOwnerKey == snapshot.id && owner != null &&
+                    owner.name == snapshot.ssid && owner.password == snapshot.profile.password) {
+                    endNiuJoin(message)
+                }
+            } else {
+                if (token == niuSetupJoinToken) {
+                    clearNiuJoinOwner()
+                }
+                deferred.complete(if (stillCurrent()) NiuDashboardJoinOutcome.Failed(message) else NiuDashboardJoinOutcome.Stale)
+            }
+        })
+        return try {
+            withTimeoutOrNull(43_000L) { deferred.await() } ?: run {
+                if (token == niuSetupJoinToken) {
+                    niuSetupJoinToken++
+                    clearNiuJoinOwner()
+                    niuJoin.release(joinGeneration)
+                }
+                NiuDashboardJoinOutcome.Failed("入网超时，未确认已加入目标 Wi-Fi。")
+            }
+        } catch (cancelled: CancellationException) {
+            if (token == niuSetupJoinToken) {
+                niuSetupJoinToken++
+                clearNiuJoinOwner()
+                niuJoin.release(joinGeneration)
+            }
+            throw cancelled
+        }
+    }
 
     internal fun applyNiuSetupStatus(attempt: NiuNetworkSetupAttempt, info: NiuVehicleProjectionInfo?): Boolean {
         if (!attempt.accepted || !attempt.live(setupSession(attempt))) return false
@@ -1216,7 +1343,7 @@ class ProjectionService : Service() {
         fun unavailable(message: String): Boolean {
             publishNiuVehicleAddress(message, false)
             if (automatic) {
-                niuJoin.release()
+                releaseNiuJoin()
                 mutableState.update { it.copy(connecting = false, connection = message, output = message) }
             }
             return false
@@ -1232,7 +1359,7 @@ class ProjectionService : Service() {
         if (boundNetwork != null) mutableState.update { it.copy(connecting = true) }
         fun finishLookup(connected: Boolean) {
             if (boundNetwork == null || niuJoin.network != boundNetwork || connected) return
-            niuJoin.release()
+            releaseNiuJoin()
             mutableState.update { it.copy(connecting = false, connection = "未取得可用的仪表地址，请检查设置") }
         }
         main.postDelayed({
@@ -1442,7 +1569,7 @@ class ProjectionService : Service() {
         val saved = next.sanitizedFor(model)
         NiuSettingsStore.save(settings, model, saved)
         if (current.connectionRouteChanged(saved)) {
-            niuJoin.release()
+            releaseNiuJoin()
             clearLearnedNiuTarget()
             if (route != null) {
                 route = null
@@ -1533,7 +1660,7 @@ class ProjectionService : Service() {
         token: Int,
     ) {
         if (niuReconnectAttempts >= 5) {
-            niuJoin.release()
+            releaseNiuJoin()
             mutableState.update { it.copy(output = "小牛仪表连接多次失败，请检查 Wi-Fi 后手动重连") }
             return
         }
@@ -1975,7 +2102,7 @@ class ProjectionService : Service() {
         if (niu) {
             clearLearnedNiuTarget()
             if (!retainNiuNetwork && (niuJoin.pending || niuJoin.network != null)) {
-                niuJoin.release()
+                releaseNiuJoin()
                 apRoute = false
                 route = null
                 mutableState.update { it.copy(connected = false, connecting = false, connection = message) }
@@ -2204,7 +2331,7 @@ class ProjectionService : Service() {
         receiver.shutdownNow()
         sender.shutdown()
         clearLearnedNiuTarget()
-        niuJoin.release()
+        releaseNiuJoin()
         niuQuery.shutdownNow()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()

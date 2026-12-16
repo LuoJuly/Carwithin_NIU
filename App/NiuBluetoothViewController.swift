@@ -1184,12 +1184,37 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// written to disk, uploaded or shared without an explicit user action.
     // Retain the full app-session history across connection and diagnostic sheets.
     private static var diagnosticLog = NiuBLEDiagnosticLog(capacity: 16_384)
+    static let diagnosticLogChangedNotification = Notification.Name("NiuBLEDiagnosticLogDidChange")
     static func sessionLogForExport() -> String {
         diagnosticLog.flush(at: Date())
         return diagnosticLog.entryCount == 0 ? "" : diagnosticLogText()
     }
-    static func clearSessionLog() { diagnosticLog.clear(at: Date()) }
+    static func clearSessionLog() {
+        let apply = {
+            NiuBluetoothViewController.diagnosticLog.clear(at: Date())
+            NotificationCenter.default.post(name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+    /// Shared entry point for BLE events outside this controller. Recording and observers
+    /// stay on the main thread; the visible diagnostics page alone schedules UI refresh.
+    static func recordDiagnosticEvent(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
+        let apply = {
+            NiuBluetoothViewController.diagnosticLog.record(event, at: date)
+            NotificationCenter.default.post(name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
     private var logRefreshWorkItem: DispatchWorkItem?
+    private var lastLoggedCentralState: CBManagerState?
     private static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -1223,6 +1248,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         ) { [weak self] _ in
             self?.suspendForBackground()
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(diagnosticLogDidChange),
+                                               name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         setStatus(presentationMode == .presets ? CWL("打开仪表蓝牙，轻点扫描。") :
             CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
         reloadAuthorizedIntegrationSettings()
@@ -1236,6 +1263,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         super.viewWillAppear(animated)
         reloadSettingsAfterSettingsPage()
         reloadAuthorizedIntegrationSettings()
+        if presentationMode == .diagnostics { refreshDiagnosticLogUI() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -1266,6 +1294,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self, name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
         }
@@ -2942,8 +2971,25 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateForCurrentState(statusPrefix: nil)
     }
 
+    private func logCentralStateIfChanged(_ state: CBManagerState) {
+        guard state != lastLoggedCentralState else { return }
+        lastLoggedCentralState = state
+        let message: String
+        switch state {
+        case .poweredOn: message = "蓝牙可用"
+        case .poweredOff: message = "蓝牙已关闭"
+        case .unauthorized: message = "蓝牙权限未授权"
+        case .unsupported: message = "蓝牙不支持"
+        case .resetting: message = "蓝牙正在重置"
+        case .unknown: message = "蓝牙状态未知"
+        @unknown default: message = "蓝牙状态不可用"
+        }
+        appendDiagnosticLog(.photoStage(message))
+    }
+
     private func updateForCurrentState(statusPrefix: String?) {
         guard let central else { return }
+        logCentralStateIfChanged(central.state)
         switch central.state {
         case .poweredOn:
             scanButton.isEnabled = connectedPeripheral == nil && connectingPeripheral == nil
@@ -3038,6 +3084,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if isScanning {
             central?.stopScan()
             isScanning = false
+            appendDiagnosticLog(.photoStage("蓝牙扫描已停止"))
         }
         setScanButtonTitle(CWL("重新扫描附近蓝牙设备"))
         scanButton.isEnabled = central?.state == .poweredOn
@@ -4781,12 +4828,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // MARK: - BLE diagnostic log
 
     private func appendDiagnosticLog(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
-        Self.diagnosticLog.record(event, at: date)
+        Self.recordDiagnosticEvent(event, at: date)
+    }
+
+    @objc private func diagnosticLogDidChange() {
         scheduleDiagnosticLogRefresh()
     }
 
     private func scheduleDiagnosticLogRefresh() {
-        guard isViewLoaded, presentationMode == .diagnostics, logRefreshWorkItem == nil else { return }
+        guard isViewLoaded, viewIfLoaded?.window != nil,
+              presentationMode == .diagnostics, logRefreshWorkItem == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.logRefreshWorkItem = nil
@@ -5393,6 +5444,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed, connectingPeripheral === peripheral else { return }
         connectWorkItem?.cancel()
         connectWorkItem = nil
+        appendDiagnosticLog(.photoStage("蓝牙连接失败"))
         let detail = error?.localizedDescription ?? CWL("未知错误")
         finishConnectionState(reason: 2)
         controllerPhase = .error
@@ -5899,7 +5951,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
-        if isScanning { central?.stopScan() }
+        if isScanning {
+            central?.stopScan()
+            appendDiagnosticLog(.photoStage("蓝牙扫描已停止"))
+        }
         isScanning = false
         resetNotificationState(disable: true)
         liveSessionTickWorkItem?.cancel()
@@ -6958,8 +7013,21 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
                       protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
             else { completion(.rejected); return }
             host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
-                if reply != nil, write.channelOccupied { completion(.channelOccupied); return }
-                completion(reply == Data([1]) ? .dashboardRequested : .rejected)
+                guard reply != nil else { completion(.rejected); return }
+                switch write.result {
+                case .success:
+                    completion(reply == Data([1]) ? .dashboardRequested : .rejected)
+                case .statusCode(let code):
+                    completion(.statusCode(code))
+                case .wifiOccupied:
+                    completion(.channelOccupied)
+                case .bluetoothOccupied:
+                    completion(.bluetoothOccupied)
+                case .abnormalCode(let code):
+                    completion(.abnormal(code))
+                default:
+                    completion(.rejected)
+                }
             }
         }
     }
@@ -6984,8 +7052,21 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
                 vehicleNetwork: self.supportsVehicleNetwork == true)
             else { completion(.rejected); return }
             host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
-                if reply != nil, write.channelOccupied { completion(.channelOccupied); return }
-                completion(reply == Data([1]) ? .accepted : .rejected)
+                guard reply != nil else { completion(.rejected); return }
+                switch write.result {
+                case .success:
+                    completion(reply == Data([1]) ? .accepted : .rejected)
+                case .statusCode(let code):
+                    completion(.statusCode(code))
+                case .wifiOccupied:
+                    completion(.channelOccupied)
+                case .bluetoothOccupied:
+                    completion(.bluetoothOccupied)
+                case .abnormalCode(let code):
+                    completion(.abnormal(code))
+                default:
+                    completion(.rejected)
+                }
             }
         }
     }

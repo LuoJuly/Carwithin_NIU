@@ -209,7 +209,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
-        case .fxPro2025: return CWL("小牛 FX Pro 2025 顶配版")
+        case .fxPro2025: return CWL("小牛 FX Pro 2025 5 寸")
         case .nxPro2025: return CWL("小牛 NX Pro 2025 5 寸")
         case .nxtMaster2025: return CWL("小牛 NXT Ultra 2025 5 寸")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸")
@@ -235,7 +235,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
-        case .fxPro2025: return CWL("800×480 · 小牛 FX Pro 2025 顶配版（试配）")
+        case .fxPro2025: return CWL("800×480 · 小牛 FX Pro 2025 5 寸（试配）")
         case .nxPro2025: return CWL("800×480 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（试配）")
@@ -1248,13 +1248,52 @@ enum NiuWiFiJoin {
         }
     }
 
+    enum DashboardJoinAvailability: Equatable {
+        case unbound
+        case deleted
+        case missingPassword(String)
+        case ready(ssid: String)
+    }
+
+    /// Classify the bound dashboard preset without exposing its password or guessing one.
+    static func dashboardJoinAvailability(ssid: String?, exists: Bool, isOpen: Bool, password: String?) -> DashboardJoinAvailability {
+        guard let ssid, !ssid.isEmpty, ssid != NiuNetworkProfile.exampleSSID else { return .unbound }
+        guard exists else { return .deleted }
+        guard !isOpen, let password, (8...63).contains(password.utf8.count) else { return .missingPassword(ssid) }
+        return .ready(ssid: ssid)
+    }
+
+    /// Auto join only after an explicit request-and-join choice, normal confirmation,
+    /// fresh TCP readiness and unchanged live session/mode/preset binding/password.
+    static func automaticJoinAllowed(
+        requested: Bool,
+        requestedSSID: String,
+        currentBinding: String?,
+        boundSSID: String?,
+        presetExists: Bool,
+        isOpen: Bool,
+        passwordValid: Bool,
+        requestConfirmed: Bool,
+        tcpReady: Bool,
+        live: Bool
+    ) -> Bool {
+        guard requested, requestConfirmed, tcpReady, live,
+              !requestedSSID.isEmpty, requestedSSID != NiuNetworkProfile.exampleSSID,
+              let currentBinding, let boundSSID,
+              currentBinding.utf8.elementsEqual(requestedSSID.utf8),
+              boundSSID.utf8.elementsEqual(requestedSSID.utf8),
+              presetExists, !isOpen, passwordValid else { return false }
+        return true
+    }
+
     struct Confirmation {
         let ssid: String
         private var candidate: String?
         init(ssid: String) { self.ssid = ssid }
 
         mutating func observe(network: String?, local: String?) -> Bool {
-            guard let network, network.utf8.elementsEqual(ssid.utf8), let local, !local.isEmpty else {
+            guard let network, network.utf8.elementsEqual(ssid.utf8),
+                  let local, NiuIPv4.isValid(local) else {
                 candidate = nil
                 return false
             }
@@ -1753,6 +1792,9 @@ enum NiuNetworkReply {
     case dashboardRequested
     case observing, reusing
     case channelOccupied
+    case bluetoothOccupied
+    case statusCode(Int)
+    case abnormal(Int)
     case accepted
     case rejected
 }
@@ -1823,7 +1865,9 @@ final class NiuNetworkSetupAttempt {
         case (.instrumentWiFi, .dashboardRequested),
              (.phoneHotspot, .accepted), (.joinedNetwork, .accepted),
              (.phoneHotspot, .observing), (.phoneHotspot, .reusing),
-             (.joinedNetwork, .observing), (.joinedNetwork, .reusing):
+             (.joinedNetwork, .observing), (.joinedNetwork, .reusing),
+             (.instrumentWiFi, .statusCode(_)),
+             (.phoneHotspot, .statusCode(_)), (.joinedNetwork, .statusCode(_)):
             acknowledged = true
             return true
         default: return false

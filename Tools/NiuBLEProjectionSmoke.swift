@@ -535,6 +535,16 @@ struct NiuBLEProjectionSmoke {
             var broken = receipt
             broken[19] ^= 1
             check(NiuHotspot20.configure(ssid: "test", password: "abcdefgh")?.receive(broken) == Data(), "reject corrupt ACK")
+            let ordinaryQuery = try! NiuHotspot20.query(key: negotiated)
+            let canQuery = try! NiuHotspot20.query(key: negotiated, canBus: true)
+            let ordinaryCipher = try! NiuKqiCrypto.aes("100056" + String(repeating: "0", count: 26),
+                                                        key: negotiated, decrypt: false)
+            let canCipher = try! NiuKqiCrypto.aes("05002F" + String(repeating: "0", count: 26),
+                                                   key: negotiated, decrypt: false)
+            check(ordinaryQuery.frame == networkFrame("012100", block: ordinaryCipher) &&
+                  canQuery.frame == networkFrame("012100", block: canCipher) &&
+                  ordinaryQuery.frame != canQuery.frame,
+                  "20 query uses ordinary or CAN field")
             let read = try NiuHotspot20.query(key: negotiated)
             let nw = "4e5700010a01010702020303" + String(repeating: "00", count: 4)
             let head = networkFrame("01a102", block: try NiuKqiCrypto.aes(nw, key: negotiated, decrypt: false))
@@ -573,9 +583,10 @@ struct NiuBLEProjectionSmoke {
             check(config21(false)?.frame == packet21("5aa50028133c333334343d33333919e8be1be2c83e33333b9495969798999a9b3f3333343340333334345996"), "21 phone unavailable")
             check(setup21?.receive(receipt) == nil && setup21?.receive(state21) == nil &&
                   setup21?.receive(ack21) == Data([1]) && setup21?.receive(ack21) == nil, "21 ACK isolation")
-            for bad in [packet21("5aa50004d3330996"), packet21("5aa500049334ca96"), ack21 + ack21, Data(ack21.prefix(6))] {
+            for bad in [packet21("5aa50004d3330996"), packet21("5aa500049334ca96"), ack21 + ack21, ack21 + Data([0x96])] {
                 check(config21(true)?.receive(bad) == Data(), "reject invalid 21 ACK")
             }
+            check(config21(true)?.receive(Data(ack21.prefix(6))) == nil, "partial 21 ACK waits")
             let read21 = try NiuHotspot20.query(key: negotiated, protocolVersion: 21)
             let can21 = try NiuHotspot20.query(key: negotiated, protocolVersion: 21, canBus: true)
             check(read21.frame == packet21("5aa50006014333890596") && can21.frame == packet21("5aa5000601383362d396"), "21 status requests")
@@ -586,6 +597,113 @@ struct NiuBLEProjectionSmoke {
                 let transaction = try NiuHotspot20.query(key: negotiated, protocolVersion: 21)
                 check(transaction.receive(bad) == Data() && transaction.receive(state21) == nil, "reject invalid 21 status")
             }
+            for cut in 1..<ack21.count {
+                let op = config21(true)!
+                check(op.receive(Data(ack21.prefix(cut))) == nil, "21 ACK partial \(cut)")
+                check(op.receive(Data(ack21.dropFirst(cut))) == Data([1]), "21 ACK completion \(cut)")
+                check(op.receive(ack21) == nil, "21 ACK replay")
+            }
+            func resultFrame21(_ code: UInt8, _ value: UInt8) -> Data {
+                let body: [UInt8] = [0x5a, 0xa5, 0, 4, code, value &+ 0x33]
+                return Data(body + [body.reduce(UInt8(0), &+), 0x96])
+            }
+            for (frame, expected) in [
+                (networkFrame("01b300", block: "05" + String(repeating: "00", count: 15)),
+                 NiuHotspotResult.statusCode(5)),
+                (resultFrame21(0x93, 5), NiuHotspotResult.statusCode(5)),
+                (networkFrame("01f000", block: "09" + String(repeating: "00", count: 15)),
+                 NiuHotspotResult.wifiOccupied),
+                (resultFrame21(0xd3, 9), NiuHotspotResult.wifiOccupied),
+                (networkFrame("01f000", block: "06" + String(repeating: "00", count: 15)),
+                 NiuHotspotResult.bluetoothOccupied),
+                (resultFrame21(0xd3, 6), NiuHotspotResult.bluetoothOccupied),
+                (networkFrame("01f000", block: "07" + String(repeating: "00", count: 15)),
+                 NiuHotspotResult.abnormalCode(7)),
+                (resultFrame21(0xd3, 7), NiuHotspotResult.abnormalCode(7)),
+            ] {
+                let op = frame[4] == 0xd3 || frame[4] == 0x93
+                    ? config21(true)! : NiuHotspot20.configure(ssid: "测试", password: "abcdefgh")!
+                check(op.receive(frame) == Data() && op.result == expected && op.receive(frame) == nil,
+                      "21/20 normal nonzero and abnormal result classification")
+            }
+            let corrupt20 = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh")!
+            var bad20 = networkFrame("01b300", block: "05" + String(repeating: "00", count: 15))
+            bad20[19] ^= 1
+            check(corrupt20.receive(bad20) == Data() && corrupt20.result == .rejected &&
+                  corrupt20.receive(ack21) == nil, "20 checksum error closes transaction")
+            let tinyAck = config21(true)!
+            for (index, byte) in ack21.enumerated() {
+                let reply = tinyAck.receive(Data([byte]))
+                if index == ack21.count - 1 {
+                    check(reply == Data([1]), "tiny 21 ACK completion")
+                } else {
+                    check(reply == nil, "tiny 21 ACK waits")
+                }
+            }
+            check(tinyAck.receive(ack21) == nil, "tiny 21 ACK replay")
+            for cut in 1..<state21.count {
+                let op = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+                check(op.receive(Data(state21.prefix(cut))) == nil, "21 state partial \(cut)")
+                check(op.receive(Data(state21.dropFirst(cut))) == assembled, "21 state completion \(cut)")
+                check(op.receive(state21) == nil, "21 state replay")
+            }
+            let tinyState = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            for (index, byte) in state21.enumerated() {
+                let reply = tinyState.receive(Data([byte]))
+                if index == state21.count - 1 {
+                    check(reply == assembled, "tiny 21 state completion")
+                } else {
+                    check(reply == nil, "tiny 21 state waits")
+                }
+            }
+            check(tinyState.receive(state21) == nil, "tiny 21 state replay")
+            let busy21 = packet21("5aa50004d33c1296")
+            for cut in 1..<busy21.count {
+                let op = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", protocolVersion: 21,
+                                               protectedDataAvailable: true, vehicleNetwork: true)!
+                check(op.receive(Data(busy21.prefix(cut))) == nil, "21 busy partial \(cut)")
+                check(op.receive(Data(busy21.dropFirst(cut))) == Data(), "21 busy completion \(cut)")
+                check(op.channelOccupied && op.receive(busy21) == nil, "21 busy terminal \(cut)")
+            }
+            let error21 = packet21("5aa50004d3330996")
+            let errorOp = config21(true)!
+            check(errorOp.receive(Data(error21.prefix(3))) == nil &&
+                  errorOp.receive(Data(error21.dropFirst(3))) == Data() &&
+                  !errorOp.channelOccupied && errorOp.receive(error21) == nil, "21 fragmented error reply")
+            let queryError21 = packet21("5aa50004c133f796")
+            let ignored = config21(true)!
+            check(ignored.receive(state21) == nil && ignored.receive(queryError21) == nil &&
+                  ignored.receive(ack21) == Data([1]) && ignored.receive(ack21) == nil,
+                  "21 unrelated notifications ignored before reply")
+            let partial = config21(true)!
+            check(partial.receive(Data(ack21.prefix(3))) == nil &&
+                  partial.receive(state21) == Data() && partial.receive(ack21) == nil,
+                  "21 partial then illegal continuation rejects transaction")
+            let overlong21 = config21(true)!
+            check(overlong21.receive(ack21 + Data(repeating: 0, count: 40)) == Data() &&
+                  overlong21.receive(ack21) == nil, "21 overlong rejects")
+            let wrongLength21 = config21(true)!
+            check(wrongLength21.receive(packet21("5aa500059333c996")) == Data() &&
+                  wrongLength21.receive(ack21) == nil, "21 wrong length rejects")
+            let unknownOp = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            var unknownStatus = state21
+            unknownStatus[5] &+= 1
+            unknownStatus[6] &-= 1
+            check(unknownOp.receive(Data(unknownStatus.prefix(12))) == nil &&
+                  unknownOp.receive(Data(unknownStatus.dropFirst(12))) == Data() &&
+                  unknownOp.receive(state21) == nil, "21 unknown status rejects after fragments")
+            var mutatedChecksum = state21
+            mutatedChecksum[9] &+= 1
+            let checksumOp = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            check(checksumOp.receive(Data(mutatedChecksum.prefix(20))) == nil &&
+                  checksumOp.receive(Data(mutatedChecksum.dropFirst(20))) == Data(),
+                  "21 checksum error rejects after fragments")
+            let firstTx = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            check(firstTx.receive(Data(state21.prefix(10))) == nil, "first transaction holds partial")
+            let secondTx = try! NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            check(secondTx.receive(state21) == assembled &&
+                  firstTx.receive(Data(state21.dropFirst(10))) == assembled,
+                  "21 partial buffers stay isolated")
             let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
             check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
                   NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&

@@ -10,10 +10,15 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -256,6 +261,150 @@ public class NiuConnectionTest {
                 connection.start();
             }
         });
+    }
+
+    @Test public void cancelDuringMultiFragmentFrameFinishesFrameThenWritesSingleStop() throws Exception {
+        byte[] picture = new byte[12_000];
+        Arrays.fill(picture, (byte) 0x11);
+        final List<byte[]> packets = NiuProtocol.videoPackets(picture, true);
+        assertTrue("test frame must span multiple fragments", packets.size() >= 3);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            // The already-started frame must arrive as whole fragments, followed by exactly one STOP.
+            for (byte[] packet : packets) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals("no video or duplicate STOP after STOP", -1, in.read());
+        }, (route, port) -> {
+            AtomicReference<NiuConnection> reference = new AtomicReference<>();
+            AtomicBoolean cancelInjected = new AtomicBoolean();
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2_000)) {
+                reference.set(connection);
+                connection.setFragmentedWriteForTest(true);
+                connection.setOutputStreamWrapperForTest(raw -> new OutputStream() {
+                    private int videoWrites;
+                    @Override public void write(int value) throws IOException { raw.write(value); }
+                    @Override public void write(byte[] b, int off, int len) throws IOException {
+                        raw.write(b, off, len);
+                        if (videoPacket(b, off, len)) {
+                            videoWrites++;
+                            if (videoWrites == 1 && cancelInjected.compareAndSet(false, true)) {
+                                // Deterministic race point: the first fragment is fully written,
+                                // cancel arrives before the packet loop starts the next fragment.
+                                reference.get().cancel();
+                            }
+                        }
+                    }
+                    @Override public void flush() throws IOException { raw.flush(); }
+                });
+                connection.start();
+                connection.send(picture);
+                try {
+                    connection.send(picture);
+                    fail("cancelled connection must not start another frame");
+                } catch (IOException expected) {
+                    // Expected: no new frame after cancellation.
+                }
+            }
+        });
+    }
+
+    @Test public void partialStartWriteFailureNeverSendsStop() throws Exception {
+        final byte[] prefix = Arrays.copyOf(NiuProtocol.START, 4);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(2000);
+            byte[] received = new byte[prefix.length];
+            in.readFully(received);
+            assertArrayEquals("START may only be partially on the wire", prefix, received);
+            assertEquals("unfinished START must not be followed by STOP", -1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2_000)) {
+                connection.setOutputStreamWrapperForTest(raw -> new OutputStream() {
+                    private boolean failed;
+                    @Override public void write(int value) throws IOException { raw.write(value); }
+                    @Override public void write(byte[] b, int off, int len) throws IOException {
+                        if (!failed) {
+                            failed = true;
+                            raw.write(b, off, 4);
+                            throw new IOException("simulated partial START write failure");
+                        }
+                        raw.write(b, off, len);
+                    }
+                    @Override public void flush() throws IOException { raw.flush(); }
+                });
+                try {
+                    connection.start();
+                    fail("a failed START write must throw");
+                } catch (IOException expected) {
+                    // Expected: no STOP is eligible before a complete START.
+                }
+                assertFalse(connection.navigationRequested());
+            }
+        });
+    }
+
+    @Test public void videoWriteFailureNeverInsertsStop() throws Exception {
+        byte[] picture = new byte[9_000];
+        Arrays.fill(picture, (byte) 0x22);
+        final List<byte[]> packets = NiuProtocol.videoPackets(picture, true);
+        assertTrue("test frame must span multiple fragments", packets.size() >= 2);
+        final byte[] partialSecond = Arrays.copyOf(packets.get(1), 5);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            assertFrame(in, packets.get(0));
+            byte[] partial = new byte[partialSecond.length];
+            in.readFully(partial);
+            assertArrayEquals(partialSecond, partial);
+            assertEquals("a damaged video stream must not get STOP appended", -1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2_000)) {
+                connection.setFragmentedWriteForTest(true);
+                connection.setOutputStreamWrapperForTest(raw -> new OutputStream() {
+                    private int videoWrites;
+                    @Override public void write(int value) throws IOException { raw.write(value); }
+                    @Override public void write(byte[] b, int off, int len) throws IOException {
+                        if (videoPacket(b, off, len)) {
+                            videoWrites++;
+                            if (videoWrites == 2) {
+                                raw.write(b, off, partialSecond.length);
+                                throw new IOException("simulated partial video write failure");
+                            }
+                        }
+                        raw.write(b, off, len);
+                    }
+                    @Override public void flush() throws IOException { raw.flush(); }
+                });
+                connection.start();
+                try {
+                    connection.send(picture);
+                    fail("a failed video write must throw");
+                } catch (IOException expected) {
+                    // Expected: stream is damaged and STOP must be withheld.
+                }
+            }
+        });
+    }
+
+    @Test public void unstartedConnectionCancelAndCloseWriteNothing() {
+        NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);
+        connection.cancel();
+        connection.close();
+        assertFalse(connection.navigationRequested());
+        assertFalse(connection.startRejected());
+    }
+
+    private static boolean videoPacket(byte[] b, int off, int len) {
+        return len >= 6 && off >= 0 && off + 6 <= b.length
+            && (b[off] & 0xff) == 0x5a && (b[off + 1] & 0xff) == 0xa5
+            && (b[off + 4] & 0xff) == 0x03 && (b[off + 5] & 0xff) == 0x05;
     }
 
     private interface Handler {

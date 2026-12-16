@@ -77,6 +77,37 @@ class NiuBleDiagnosticLogTest {
         }
     }
 
+    @Test fun sharedLogIsProcessWideAndKeepsBoundedHistory() {
+        val first = NiuBleDiagnosticLog.shared()
+        val second = NiuBleDiagnosticLog.shared()
+        assertSame(first, second)
+        first.clear()
+        assertTrue(second.snapshot().empty)
+        first.record("权限被拒绝：蓝牙不可用")
+        val exported = niuCompleteDiagnosticText(emptyList(), "test", 0, null, second.snapshot())
+        assertNotNull(exported)
+        assertTrue(exported!!.contains("权限被拒绝"))
+        assertTrue(second.summary().contains("实车 1 条"))
+        first.clear()
+        assertTrue(second.snapshot().empty)
+        repeat(16_384 + 3) { second.record("事件 $it") }
+        val snapshot = first.snapshot()
+        assertEquals(16_384, snapshot.vehicle.size)
+        assertTrue(snapshot.summary.contains("丢弃 3"))
+        assertTrue(snapshot.vehicle.first().contains("事件 3"))
+        assertTrue(first.summary().contains("丢弃 3"))
+        first.clear()
+    }
+
+    @Test fun networkReplyLogLabelsStayControlled() {
+        assertEquals("StatusCode=42", niuNetworkReplyLogLabel(NiuNetworkReply.StatusCode(42)))
+        assertEquals("Abnormal=9", niuNetworkReplyLogLabel(NiuNetworkReply.Abnormal(9)))
+        assertEquals("DashboardReady", niuNetworkReplyLogLabel(
+            NiuNetworkReply.DashboardReady(NiuJoinProfile("lab-ap", "test-only"))
+        ))
+        assertFalse(niuNetworkReplyLogLabel(NiuNetworkReply.Observing).contains("test-only"))
+    }
+
     @Test fun validGroupReplyAndRetransmissionAreCountedSeparately() {
         val log = NiuBleDiagnosticLog()
         val settings = NiuBleSettings(imageWidth = 345, imageHeight = 255, mtu = 100,

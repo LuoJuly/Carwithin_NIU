@@ -118,14 +118,24 @@ internal class NiuBleDiagnosticLog(
         }
     }
 
+    @Synchronized fun summary(): String {
+        flush()
+        return "累计 RX $rx 包 / $rxBytes 字节 · TX $tx 次 / $txBytes 字节 · 写入失败 $failures 次 · 业务 ACK $ackGroups 组\n" +
+            "实车 ${live.lines.size} 条（丢弃 ${live.dropped}） · 本地 ${local.lines.size} 条（丢弃 ${local.dropped}）"
+    }
+
     @Synchronized fun snapshot(): Snapshot {
         flush()
-        val summary = "累计 RX $rx 包 / $rxBytes 字节 · TX $tx 次 / $txBytes 字节 · 写入失败 $failures 次 · 业务 ACK $ackGroups 组\n" +
-            "实车 ${live.lines.size} 条（丢弃 ${live.dropped}） · 本地 ${local.lines.size} 条（丢弃 ${local.dropped}）"
-        return Snapshot(summary, live.lines.toList(), local.lines.toList())
+        return Snapshot(summary(), live.lines.toList(), local.lines.toList())
     }
 
     companion object {
+        private const val PROCESS_CAPACITY = 16_384
+        private val processLog = NiuBleDiagnosticLog(capacity = PROCESS_CAPACITY)
+
+        /** Process-wide history shared by every service and the diagnostic page. */
+        fun shared(): NiuBleDiagnosticLog = processLog
+
         private val hex = Regex("""(?i)(?:[a-f0-9]{2}[ -]?){12,}""")
         private val sensitive = Regex("""(?i)(?:\b(?:ssid|blepassword|bleaes|blesign|passphrase|mac|peer)\b|NIU Link|密码|密钥|令牌|设备名称)\s*[:=： ]\s*.*""")
         fun sanitize(message: String): String {

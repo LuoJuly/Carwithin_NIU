@@ -14,7 +14,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NIU_NXT_HYPER("小牛 NXT Hyper 2024 5 寸（实验）", StreamProfile.niu(800, 260)),
     NIU_OS_FIVE("小牛 NX 风速 Pro 2026 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_NX_PRO_2025("小牛 NX Pro 2025 5 寸（实验）", StreamProfile.niu(800, 480)),
-    NIU_FX_PRO_2025("小牛 FX Pro 2025 顶配版（实验）", StreamProfile.niu(800, 480)),
+    NIU_FX_PRO_2025("小牛 FX Pro 2025 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_NXT_MASTER_2025("小牛 NXT Ultra 2025 5 寸（实验）", StreamProfile.niu(800, 336)),
     NIU_U3_2026("小牛 U3 Pro 2026 4.3 寸（实验）", StreamProfile.niu(480, 192)),
     NIU_480("小牛 480×272 旧档（实验）", StreamProfile.niu(480, 192)),

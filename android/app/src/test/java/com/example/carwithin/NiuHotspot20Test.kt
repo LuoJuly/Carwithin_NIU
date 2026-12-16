@@ -34,12 +34,13 @@ class NiuHotspot20Test {
         assertNull(setup.receive(hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")))
         assertArrayEquals(byteArrayOf(1), setup.receive(ok))
         assertNull(setup.receive(ok))
-        for (bad in listOf(hex("5aa500049334ca96"), hex("5aa50004d3330996"), ok + ok, ok.copyOf(6),
+        for (bad in listOf(hex("5aa500049334ca96"), hex("5aa50004d3330996"), ok + ok,
             ok.clone().also { it[3]++ }, ok.clone().also { it[6]++ }, ok.clone().also { it[7]++ })) {
             val write = NiuHotspot20.configure(profile, 21)
             assertArrayEquals(byteArrayOf(), write.receive(bad))
             assertNull(write.receive(ok))
         }
+        assertNull(NiuHotspot20.configure(profile, 21).receive(ok.copyOf(6)))
         val read = NiuHotspot20.query(key, 21)
         assertTrue(read.isQuery)
         assertArrayEquals(hex("5aa50006014333890596"), read.frame)
@@ -48,11 +49,151 @@ class NiuHotspot20Test {
         val response = hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
         assertArrayEquals(ready, read.receive(response))
         val wrongHeader = response.clone().also { it[5]++; it[6]-- }
-        for (bad in listOf(hex("5aa50004c133f796"), wrongHeader, response + ok, response.copyOf(10),
+        for (bad in listOf(hex("5aa50004c133f796"), wrongHeader, response + ok,
             response.clone().also { it[7]++ })) {
             assertArrayEquals(byteArrayOf(), NiuHotspot20.query(key, 21).receive(bad))
         }
+        assertNull(NiuHotspot20.query(key, 21).receive(response.copyOf(10)))
         assertNull(NiuHotspot20.query(key).receive(response))
+    }
+
+    @Test fun protocol21FragmentedAckAndStateAtEverySplitPoint() {
+        val ack = hex("5aa500049333c996")
+        val state = hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
+        for (cut in 1 until ack.size) {
+            val op = NiuHotspot20.configure(profile, 21)
+            assertNull(op.receive(ack.copyOfRange(0, cut)))
+            assertArrayEquals(byteArrayOf(1), op.receive(ack.copyOfRange(cut, ack.size)))
+            assertNull(op.receive(ack))
+        }
+        val tinyAck = NiuHotspot20.configure(profile, 21)
+        ack.forEachIndexed { index, byte ->
+            val reply = tinyAck.receive(byteArrayOf(byte))
+            if (index == ack.lastIndex) assertArrayEquals(byteArrayOf(1), reply) else assertNull(reply)
+        }
+        assertNull(tinyAck.receive(ack))
+        for (cut in 1 until state.size) {
+            val op = NiuHotspot20.query(key, 21)
+            assertNull(op.receive(state.copyOfRange(0, cut)))
+            assertArrayEquals(ready, op.receive(state.copyOfRange(cut, state.size)))
+            assertNull(op.receive(state))
+        }
+        val tinyState = NiuHotspot20.query(key, 21)
+        state.forEachIndexed { index, byte ->
+            val reply = tinyState.receive(byteArrayOf(byte))
+            if (index == state.lastIndex) assertArrayEquals(ready, reply) else assertNull(reply)
+        }
+        assertNull(tinyState.receive(state))
+    }
+
+    @Test fun protocol21FragmentedBusyAndErrorReplies() {
+        val busy = hex("5aa50004d33c1296")
+        for (cut in 1 until busy.size) {
+            val op = NiuHotspot20.configure(profile, 21, vehicleNetwork = true)
+            assertNull(op.receive(busy.copyOfRange(0, cut)))
+            assertArrayEquals(byteArrayOf(), op.receive(busy.copyOfRange(cut, busy.size)))
+            assertTrue(op.channelOccupied)
+            assertNull(op.receive(busy))
+        }
+        val tinyBusy = NiuHotspot20.configure(profile, 21, vehicleNetwork = true)
+        busy.forEachIndexed { index, byte ->
+            val reply = tinyBusy.receive(byteArrayOf(byte))
+            if (index == busy.lastIndex) assertArrayEquals(byteArrayOf(), reply) else assertNull(reply)
+        }
+        assertTrue(tinyBusy.channelOccupied)
+        val error = hex("5aa50004d3330996")
+        val op = NiuHotspot20.configure(profile, 21)
+        assertNull(op.receive(error.copyOfRange(0, 3)))
+        assertArrayEquals(byteArrayOf(), op.receive(error.copyOfRange(3, error.size)))
+        assertFalse(op.channelOccupied)
+        assertNull(op.receive(error))
+    }
+
+    @Test fun protocol21FragmentedRejectsCorruptionAndUnrelatedNotifications() {
+        val ack = hex("5aa500049333c996")
+        val state = hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
+        val ignored = NiuHotspot20.configure(profile, 21)
+        assertNull(ignored.receive(state))
+        assertNull(ignored.receive(hex("5aa50004c133f796")))
+        assertArrayEquals(byteArrayOf(1), ignored.receive(ack))
+        assertNull(ignored.receive(ack))
+        val partialThenGarbage = NiuHotspot20.configure(profile, 21)
+        assertNull(partialThenGarbage.receive(ack.copyOfRange(0, 3)))
+        assertArrayEquals(byteArrayOf(), partialThenGarbage.receive(state))
+        assertNull(partialThenGarbage.receive(ack))
+        val overlong = NiuHotspot20.configure(profile, 21)
+        assertArrayEquals(byteArrayOf(), overlong.receive(ack + ByteArray(40)))
+        assertNull(overlong.receive(ack))
+        val wrongLength = NiuHotspot20.configure(profile, 21)
+        assertArrayEquals(byteArrayOf(), wrongLength.receive(hex("5aa500059333c996")))
+        assertNull(wrongLength.receive(ack))
+        val wrongLengthPartial = NiuHotspot20.query(key, 21)
+        assertNull(wrongLengthPartial.receive(state.copyOfRange(0, 4)))
+        assertArrayEquals(byteArrayOf(), wrongLengthPartial.receive(byteArrayOf(0x2a) + state.copyOfRange(5, state.size)))
+        assertNull(wrongLengthPartial.receive(state))
+        val unknownStatus = state.clone().also { it[5]++; it[6]-- }
+        val unknownOp = NiuHotspot20.query(key, 21)
+        assertNull(unknownOp.receive(unknownStatus.copyOfRange(0, 12)))
+        assertArrayEquals(byteArrayOf(), unknownOp.receive(unknownStatus.copyOfRange(12, unknownStatus.size)))
+        assertNull(unknownOp.receive(state))
+        val wrongChecksum = state.clone().also { it[9]++ }
+        val checksumOp = NiuHotspot20.query(key, 21)
+        assertNull(checksumOp.receive(wrongChecksum.copyOfRange(0, 20)))
+        assertArrayEquals(byteArrayOf(), checksumOp.receive(wrongChecksum.copyOfRange(20, wrongChecksum.size)))
+        val first = NiuHotspot20.query(key, 21)
+        assertNull(first.receive(state.copyOfRange(0, 10)))
+        val second = NiuHotspot20.query(key, 21)
+        assertArrayEquals(ready, second.receive(state))
+        assertArrayEquals(ready, first.receive(state.copyOfRange(10, state.size)))
+    }
+
+    @Test fun protocol20QuerySelectsOrdinaryAndCanFields() {
+        val ordinaryTable = byteArrayOf(0x10, 0, 0x56).copyOf(16)
+        val canTable = byteArrayOf(0x05, 0, 0x2f).copyOf(16)
+        val ordinary = NiuHotspot20.query(key)
+        val can = NiuHotspot20.query(key, 20, true)
+        assertArrayEquals(packet(0x21, 0, crypt(ordinaryTable)), ordinary.frame)
+        assertArrayEquals(packet(0x21, 0, crypt(canTable)), can.frame)
+        assertFalse(ordinary.frame.contentEquals(can.frame))
+    }
+
+    @Test fun protocol20And21NormalNonzeroAndAbnormalCodesAreStructured() {
+        fun frame21(code: Int, payload: ByteArray): ByteArray {
+            val head = byteArrayOf(0x5a, 0xa5.toByte(), 0, (payload.size + 3).toByte(), code.toByte())
+            val body = head + ByteArray(payload.size) { (payload[it] + 0x33).toByte() }
+            return body + body.sum().toByte() + byteArrayOf(0x96.toByte())
+        }
+        val cases = listOf(
+            Triple(20, packet(0xb3, 0, byteArrayOf(5).copyOf(16)), NiuNetworkReply.StatusCode(5)),
+            Triple(21, frame21(0x93, byteArrayOf(5)), NiuNetworkReply.StatusCode(5)),
+            Triple(20, packet(0xf0, 0, byteArrayOf(9).copyOf(16)), NiuNetworkReply.ChannelOccupied),
+            Triple(21, frame21(0xd3, byteArrayOf(9)), NiuNetworkReply.ChannelOccupied),
+            Triple(20, packet(0xf0, 0, byteArrayOf(6).copyOf(16)), NiuNetworkReply.BluetoothOccupied),
+            Triple(21, frame21(0xd3, byteArrayOf(6)), NiuNetworkReply.BluetoothOccupied),
+            Triple(20, packet(0xf0, 0, byteArrayOf(7).copyOf(16)), NiuNetworkReply.Abnormal(7)),
+            Triple(21, frame21(0xd3, byteArrayOf(7)), NiuNetworkReply.Abnormal(7)),
+        )
+        for ((version, frame, expected) in cases) {
+            val op = NiuHotspot20.configure(profile, version)
+            assertArrayEquals(byteArrayOf(), op.receive(frame))
+            assertNull(op.receive(frame))
+            var writes = 0
+            val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, version) { operation, _ ->
+                if (operation.isQuery) idle else {
+                    writes++
+                    operation.receive(frame)
+                }
+            }
+            assertEquals(expected, link.startHotConfig(profile, 1, 7, 5000))
+            assertEquals(1, writes)
+            assertEquals(40, link.readTcpStatus(1, 7, 1000)?.data?.size)
+            assertEquals(1, writes)
+        }
+        val corrupt = NiuHotspot20.configure(profile, 20)
+        val bad = packet(0xb3, 0, byteArrayOf(5).copyOf(16)).also { it[19]++ }
+        assertArrayEquals(byteArrayOf(), corrupt.receive(bad))
+        assertEquals(NiuHotspotResult.Rejected, corrupt.result)
+        assertNull(corrupt.receive(packet(0xb3, 0)))
     }
 
     @Test fun protocol21RequiresCurrentIdleSessionAndNeverWritesTwice() {

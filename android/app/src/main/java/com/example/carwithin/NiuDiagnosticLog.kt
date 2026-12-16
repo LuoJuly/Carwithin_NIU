@@ -38,7 +38,7 @@ internal fun NiuDiagnosticLogActions(
     logs: List<String>,
     appVersion: String,
     settingsSummary: String?,
-    bluetooth: NiuBleDiagnosticLog? = null,
+    bluetooth: NiuBleDiagnosticLog = NiuBleDiagnosticLog.shared(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -122,7 +122,7 @@ internal fun NiuDiagnosticLogActions(
             )
         }
         Text(
-            "包含最近 $count 条连接日志和本次服务保留的全部蓝牙记录（实车通信、收发统计、业务回执及本地测试）。已脱敏，分享前请检查。",
+            "包含最近 $count 条连接日志和当前进程保留的全部蓝牙记录（实车通信、收发统计、业务回执、配网及本地测试）。已脱敏，重启 App 后清空，分享前请检查。",
             modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

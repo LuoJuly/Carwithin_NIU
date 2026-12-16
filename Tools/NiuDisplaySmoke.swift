@@ -1638,6 +1638,40 @@ struct NiuDisplaySmoke {
         precondition(!confirmation.observe(network: "test-ap", local: "192.168.1.2"))
         precondition(!confirmation.observe(network: "test-ap", local: "192.168.1.3"))
         precondition(confirmation.observe(network: "test-ap", local: "192.168.1.3"))
+        var invalid = NiuWiFiJoin.Confirmation(ssid: "test-ap")
+        for bad in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "not-ip", ""] {
+            precondition(!invalid.observe(network: "test-ap", local: bad), "reject unusable local IPv4")
+        }
+        precondition(!invalid.observe(network: "test-ap", local: "192.168.1.2"))
+        precondition(invalid.observe(network: "test-ap", local: "192.168.1.2"))
+        let bound = "NIU Link+ 123456"
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: nil, exists: false, isOpen: false, password: nil) == .unbound)
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: NiuNetworkProfile.exampleSSID, exists: false,
+                                                           isOpen: false, password: nil) == .unbound)
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: bound, exists: false, isOpen: false, password: nil) == .deleted)
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: bound, exists: true, isOpen: true,
+                                                           password: "test-only") == .missingPassword(bound))
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: bound, exists: true, isOpen: false,
+                                                           password: nil) == .missingPassword(bound))
+        precondition(NiuWiFiJoin.dashboardJoinAvailability(ssid: bound, exists: true, isOpen: false,
+                                                           password: "test-only") == .ready(ssid: bound))
+        func autoAllowed(requested: Bool = true, current: String? = bound, boundSSID: String? = bound,
+                         exists: Bool = true, isOpen: Bool = false, passwordValid: Bool = true,
+                         confirmed: Bool = true, tcpReady: Bool = true, live: Bool = true) -> Bool {
+            NiuWiFiJoin.automaticJoinAllowed(requested: requested, requestedSSID: bound,
+                currentBinding: current, boundSSID: boundSSID, presetExists: exists, isOpen: isOpen,
+                passwordValid: passwordValid, requestConfirmed: confirmed, tcpReady: tcpReady, live: live)
+        }
+        precondition(autoAllowed())
+        precondition(!autoAllowed(requested: false))
+        precondition(!autoAllowed(current: "other"))
+        precondition(!autoAllowed(boundSSID: "other"))
+        precondition(!autoAllowed(exists: false))
+        precondition(!autoAllowed(isOpen: true))
+        precondition(!autoAllowed(passwordValid: false))
+        precondition(!autoAllowed(confirmed: false))
+        precondition(!autoAllowed(tcpReady: false))
+        precondition(!autoAllowed(live: false))
         let defaultLink = NiuWifiLinkSettings.load(defaults: defaults)
         precondition(defaultLink.mode == .instrumentWiFi, "default mode must stay instrument Wi-Fi")
         precondition(defaultLink.target(for: .instrumentWiFi) == "192.168.1.1")

@@ -583,137 +583,142 @@ internal fun NiuBleSection(
                 onDismiss = close)
         }
         val collapse: () -> Unit = { if (selectingPreset) close() else expanded = false }
-        if (expanded && !singleTest) AlertDialog(
+        if (expanded && !singleTest) NiuPresetDialog(
+            title = if (selectingPreset) "蓝牙预设" else "连接仪表",
             onDismissRequest = collapse,
-            title = { Text(if (selectingPreset) "蓝牙预设" else "连接仪表") },
-            text = {
-                Column(Modifier.fillMaxWidth().heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (selectingPreset) {
-                        Text("选择自己的仪表，投屏时会自动连接。", style = MaterialTheme.typography.bodyMedium)
-                        Text("已保存", style = MaterialTheme.typography.titleSmall)
-                        if (presets.isEmpty()) Text("尚未保存仪表", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        presets.forEach { item ->
-                            val active = selected == item
-                            Text(item.name + " · " + niuBleMaskedDigest(item.digest),
-                                fontWeight = FontWeight.SemiBold)
-                            Row {
-                                TextButton(onClick = {
-                                    selected = if (active) null else item
-                                    NiuBlePresets.select(context, selected)
-                                }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
-                                TextButton(onClick = {
-                                    NiuBlePresets.forget(context, item)
-                                    presets = NiuBlePresets.all(context)
-                                    selected = NiuBlePresets.selected(context)
-                                }) { Text("忘记") }
-                            }
-                        }
-                    } else {
-                        Text(photoOptions?.model?.title.orEmpty(), fontWeight = FontWeight.SemiBold)
-                        target?.let {
-                            Text(if (sawScan && !state.scanning) "未发现预设仪表，可重新扫描或手动选择。"
-                                 else "预设仪表：" + it.name)
+            confirmText = "完成",
+            onConfirm = collapse,
+            dismissText = if (selectingPreset && onManualConnect != null) "手动连接" else null,
+            onDismiss = { close(); onManualConnect?.invoke() },
+        ) {
+            Column(Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selectingPreset) {
+                    Text("选择自己的仪表，投屏时会自动连接。", style = MaterialTheme.typography.bodyMedium)
+                    Text("已保存", style = MaterialTheme.typography.titleSmall)
+                    if (presets.isEmpty()) Text("尚未保存仪表", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    presets.forEach { item ->
+                        val active = selected == item
+                        Text(item.name + " · " + niuBleMaskedDigest(item.digest),
+                            fontWeight = FontWeight.SemiBold)
+                        Row {
+                            TextButton(onClick = {
+                                selected = if (active) null else item
+                                NiuBlePresets.select(context, selected)
+                            }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
+                            TextButton(onClick = {
+                                NiuBlePresets.forget(context, item)
+                                presets = NiuBlePresets.all(context)
+                                selected = NiuBlePresets.selected(context)
+                            }) { Text("忘记") }
                         }
                     }
-                    if (selectingPreset) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("附近设备", style = MaterialTheme.typography.titleSmall)
-                            TextButton(onClick = { if (state.scanning) controller.stopScan() else requestScan() }) {
-                                Text(if (state.scanning) "停止扫描" else "扫描")
-                            }
+                } else {
+                    Text(photoOptions?.model?.title.orEmpty(), fontWeight = FontWeight.SemiBold)
+                    target?.let {
+                        Text(if (sawScan && !state.scanning) "未发现预设仪表，可重新扫描或手动选择。"
+                             else "预设仪表：" + it.name)
+                    }
+                }
+                if (selectingPreset) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("附近设备", style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = { if (state.scanning) controller.stopScan() else requestScan() }) {
+                            Text(if (state.scanning) "停止扫描" else "扫描")
                         }
-                        Text(if (state.scanning) "正在查找附近的 NIU Link 和其他设备…" else state.status,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val groups = state.devices.partition { niuIsLinkName(it.name) }
-                        listOf("NIU Link" to groups.first, "其他设备" to groups.second).forEach { (title, devices) ->
-                            if (devices.isNotEmpty()) {
-                                Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                androidx.compose.material3.Surface(shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.surface) {
-                                    Column {
-                                        devices.forEachIndexed { index, device ->
-                                            val digest = niuBleDeviceDigest(device.address)
-                                            if (index > 0) HorizontalDivider()
-                                            Column(Modifier.fillMaxWidth().clickable {
-                                                candidate = NiuBlePreset(digest, device.displayName)
-                                            }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                                Text(device.displayName, style = MaterialTheme.typography.bodyLarge)
-                                                Text((if (selected?.digest == digest) "自动连接 · " else "") +
-                                                    device.shortId + (if (device.rssi == 127) "" else " · " + device.rssi + " dBm"),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
+                    }
+                    Text(if (state.scanning) "正在查找附近的 NIU Link 和其他设备…" else state.status,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val groups = state.devices.partition { niuIsLinkName(it.name) }
+                    listOf("NIU Link" to groups.first, "其他设备" to groups.second).forEach { (title, devices) ->
+                        if (devices.isNotEmpty()) {
+                            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            androidx.compose.material3.Surface(shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surface) {
+                                Column {
+                                    devices.forEachIndexed { index, device ->
+                                        val digest = niuBleDeviceDigest(device.address)
+                                        if (index > 0) HorizontalDivider()
+                                        Column(Modifier.fillMaxWidth().clickable {
+                                            candidate = NiuBlePreset(digest, device.displayName)
+                                        }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                            Text(device.displayName, style = MaterialTheme.typography.bodyLarge)
+                                            Text((if (selected?.digest == digest) "自动连接 · " else "") +
+                                                device.shortId + (if (device.rssi == 127) "" else " · " + device.rssi + " dBm"),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
                             }
                         }
-                    } else if (!connectionInProgress) {
-                        Text(state.status, color = MaterialTheme.colorScheme.primary)
-                        OutlinedButton(onClick = {
-                            if (state.scanning) controller.stopScan() else requestScan()
-                        }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (state.scanning) "停止扫描" else "扫描附近蓝牙")
-                        }
-                        state.devices.sortedBy { if (niuBleDeviceDigest(it.address) == selected?.digest) 0 else 1 }
-                            .forEach { device ->
-                                TextButton(onClick = {
-                                    target = null
-                                    requestConnect(device.address)
-                                }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
-                                }
-                            }
-                    } else {
-                        Text(state.status, color = MaterialTheme.colorScheme.primary)
-                        TextButton(onClick = { diagnostics.record("停止蓝牙 · 用户断开"); liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
-                        if (state.connected) {
-                            Text(state.connectedName ?: "蓝牙仪表")
-                            if (state.gattRoles == null) {
-                                Text(state.gattRoleFailure?.text ?: "等待识别仪表服务…")
-                            } else {
-                                Text("接收通知 · " + state.notify.phase.text)
-                                if (state.notify.phase == NiuBleNotifyPhase.LISTENING) {
-                                    Text("车辆授权 · " + liveAuthState.status.text)
-                                    FilledTonalButton(onClick = { liveAuthOpen = true },
-                                        modifier = Modifier.fillMaxWidth()) { Text("车辆授权会话") }
-                                } else {
-                                    FilledTonalButton(onClick = requestNotifications,
-                                        enabled = state.notify.phase != NiuBleNotifyPhase.ENABLING &&
-                                            state.notify.phase != NiuBleNotifyPhase.STOPPING,
-                                        modifier = Modifier.fillMaxWidth()) { Text("开启通知") }
-                                }
-                            }
-                        }
                     }
-                    if (!selectingPreset) {
-                        if (liveAuthState.authorized && !ready) Text("已授权，图片通道尚未就绪。")
-                        if (ready) {
-                            OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("单张图片测试")
+                } else if (!connectionInProgress) {
+                    Text(state.status, color = MaterialTheme.colorScheme.primary)
+                    OutlinedButton(onClick = {
+                        if (state.scanning) controller.stopScan() else requestScan()
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (state.scanning) "停止扫描" else "扫描附近蓝牙")
+                    }
+                    state.devices.sortedBy { if (niuBleDeviceDigest(it.address) == selected?.digest) 0 else 1 }
+                        .forEach { device ->
+                            TextButton(onClick = {
+                                target = null
+                                requestConnect(device.address)
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
                             }
                         }
-                        Text("点完成回到首页，可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(state.status, color = MaterialTheme.colorScheme.primary)
+                    TextButton(onClick = { diagnostics.record("停止蓝牙 · 用户断开"); liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
+                    if (state.connected) {
+                        Text(state.connectedName ?: "蓝牙仪表")
+                        if (state.gattRoles == null) {
+                            Text(state.gattRoleFailure?.text ?: "等待识别仪表服务…")
+                        } else {
+                            Text("接收通知 · " + state.notify.phase.text)
+                            if (state.notify.phase == NiuBleNotifyPhase.LISTENING) {
+                                Text("车辆授权 · " + liveAuthState.status.text)
+                                FilledTonalButton(onClick = { liveAuthOpen = true },
+                                    modifier = Modifier.fillMaxWidth()) { Text("车辆授权会话") }
+                            } else {
+                                FilledTonalButton(onClick = requestNotifications,
+                                    enabled = state.notify.phase != NiuBleNotifyPhase.ENABLING &&
+                                        state.notify.phase != NiuBleNotifyPhase.STOPPING,
+                                    modifier = Modifier.fillMaxWidth()) { Text("开启通知") }
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = collapse) { Text("完成") } },
-            dismissButton = if (selectingPreset && onManualConnect != null) {
-                { TextButton(onClick = { close(); onManualConnect?.invoke() }) { Text("手动连接") } }
-            } else null,
-        )
+                if (!selectingPreset) {
+                    if (liveAuthState.authorized && !ready) Text("已授权，图片通道尚未就绪。")
+                    if (ready) {
+                        OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("单张图片测试")
+                        }
+                    }
+                    Text("点完成回到首页，可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         candidate?.let { item ->
-            AlertDialog(onDismissRequest = { candidate = null },
-                title = { Text(item.name) }, text = { Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？") },
-                confirmButton = { TextButton(onClick = {
+            NiuPresetDialog(
+                title = item.name,
+                onDismissRequest = { candidate = null },
+                confirmText = "保存并自动连接",
+                onConfirm = {
                     controller.stopScan()
                     NiuBlePresets.select(context, item)
                     candidate = null
                     close()
-                }) { Text("保存并自动连接") } },
-                dismissButton = { TextButton(onClick = { candidate = null }) { Text("取消") } })
+                },
+                dismissText = "取消",
+                onDismiss = { candidate = null },
+            ) {
+                Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？")
+            }
         }
     }
     if (open && homeDismiss == null) {

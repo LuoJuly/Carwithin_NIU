@@ -27,6 +27,7 @@ import java.util.function.Consumer;
 final class NiuConnection implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 4_000;
     private static final long HANDSHAKE_GAP_MS = 350;
+    private static final long STOP_WAIT_MS = 250;
     static final long ACK_TIMEOUT_MS = 10_000;
 
     private final Socket socket = new Socket();
@@ -40,6 +41,10 @@ final class NiuConnection implements AutoCloseable {
     // Owned by the video writer for this socket only. A reconnect must send fresh SPS/PPS.
     private byte[] lastConfiguration;
     private final boolean fragmentedWrite;
+    /** Test-only override so loopback tests can force packet-by-packet writes. */
+    private volatile Boolean fragmentedWriteForTest;
+    /** Test-only wrapper around the connected socket stream (synchronization or failure injection). */
+    private volatile OutputStreamWrapper outputStreamWrapperForTest;
     private final int fragmentDelayMs;
     private final boolean replyLogging;
     private final long heartbeatTimeoutMillis;
@@ -52,10 +57,17 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean cancelled;
     private volatile boolean startSent;
+    /** True only after the complete START control frame has been written; gates STOP. */
+    private volatile boolean startCompleted;
     private volatile boolean awaitingAck;
     private volatile boolean ackReceived;
     private volatile boolean startRejected;
     private volatile IOException failure;
+    /** A write to the socket threw; the stream may hold a partial frame, so STOP must not be inserted. */
+    private volatile boolean writeFailed;
+    private volatile boolean stopAttempted;
+    private volatile boolean stopCompleted;
+    private volatile boolean stopTimedOut;
     private volatile int replies;
     private volatile long lastValidActivityNanos;
     private volatile long lastHeartbeatSentNanos;
@@ -106,6 +118,20 @@ final class NiuConnection implements AutoCloseable {
         replyLogger = logger;
     }
 
+    /** Test-only seam: force fragmented packet writes independently of option defaults. */
+    void setFragmentedWriteForTest(boolean fragmented) {
+        fragmentedWriteForTest = fragmented;
+    }
+
+    /** Test-only seam: wrap the connected socket output stream for synchronization or failure injection. */
+    void setOutputStreamWrapperForTest(OutputStreamWrapper wrapper) {
+        outputStreamWrapperForTest = wrapper;
+    }
+
+    interface OutputStreamWrapper {
+        OutputStream wrap(OutputStream raw) throws IOException;
+    }
+
     // Delay even the TCP handshake until the encoder has produced a self-contained picture.
     boolean startWithFirstFrame(byte[] frame) throws IOException {
         checkHealth();
@@ -134,7 +160,9 @@ final class NiuConnection implements AutoCloseable {
             // Blocking exact reads: timeout checks must never interrupt a partial frame.
             socket.setSoTimeout(0);
             socket.setSendBufferSize(256 * 1024);
-            out = socket.getOutputStream();
+            OutputStream rawOut = socket.getOutputStream();
+            OutputStreamWrapper wrapper = outputStreamWrapperForTest;
+            out = wrapper == null ? rawOut : wrapper.wrap(rawOut);
             Consumer<String> logger = replyLogger;
             if (logger != null && replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
             lastValidActivityNanos = System.nanoTime();
@@ -143,8 +171,7 @@ final class NiuConnection implements AutoCloseable {
                 awaitingAck = true;
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
-                startSent = true;
-                write(NiuProtocol.start());
+                writeStart();
                 startReader();
                 awaitNavigationAck();
             } else {
@@ -152,8 +179,7 @@ final class NiuConnection implements AutoCloseable {
                 pause(HANDSHAKE_GAP_MS);
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
-                startSent = true;
-                write(NiuProtocol.start());
+                writeStart();
                 startReader();
             }
         } catch (IOException | RuntimeException error) {
@@ -194,10 +220,22 @@ final class NiuConnection implements AutoCloseable {
             packets = NiuProtocol.videoPackets(framed, checksum);
         }
         if (packets.isEmpty()) throw new IOException("视频分片为空，未写入仪表");
+        Boolean fragmentedOverride = fragmentedWriteForTest;
+        boolean fragmented = fragmentedOverride != null ? fragmentedOverride : fragmentedWrite;
         synchronized (writeLock) {
+            // Once cancellation is visible, no new frame may start. A frame already started
+            // below finishes as a whole; only a hard socket close can abort it.
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
-            NiuPacketWriter.write(out, packets, fragmentedWrite, fragmentDelayMs, () -> closed || cancelled);
+            if (!startCompleted) throw new IOException("小牛投屏尚未启动");
+            try {
+                NiuPacketWriter.write(out, packets, fragmented, fragmentDelayMs, () -> closed);
+            } catch (IOException error) {
+                // A failed or interrupted write may have left a partial fragment on the wire.
+                // STOP must never be appended to that damaged stream.
+                writeFailed = true;
+                throw error;
+            }
             if (configuration != null) lastConfiguration = configuration;
         }
     }
@@ -276,7 +314,32 @@ final class NiuConnection implements AutoCloseable {
         synchronized (writeLock) {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
-            out.write(frame);
+            try {
+                out.write(frame);
+            } catch (IOException error) {
+                writeFailed = true;
+                throw error;
+            }
+        }
+    }
+
+    /**
+     * Writes START and only then marks the session eligible for STOP, all under writeLock.
+     * A concurrent stop therefore either observes an incomplete START (no STOP) or waits
+     * until this complete START is on the wire (STOP allowed once).
+     */
+    private void writeStart() throws IOException {
+        synchronized (writeLock) {
+            if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+            if (out == null) throw new IOException("小牛仪表连接尚未建立");
+            try {
+                out.write(NiuProtocol.start());
+            } catch (IOException error) {
+                writeFailed = true;
+                throw error;
+            }
+            startSent = true;
+            startCompleted = true;
         }
     }
 
@@ -458,9 +521,11 @@ final class NiuConnection implements AutoCloseable {
 
     /** Immediate stop path: never blocks the caller while a STOP frame is attempted. */
     void cancel() {
-        if (closed || closing.get()) return;
+        // Publish cancellation first so no new video frame can start, then let a helper
+        // wait (bounded) for the frame already inside writeLock to finish.
         cancelled = true;
         ack.countDown();
+        if (closed || closing.get()) return;
         Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();
@@ -473,34 +538,66 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void stopAndClose() {
-        if (!closing.compareAndSet(false, true)) return;
         cancelled = true;
         ack.countDown();
-        Thread end = new Thread(() -> {
-            try {
-                writeStop();
-            } catch (IOException ignored) {
-                if (replyLogging && replyLogger != null) replyLogger.accept("小牛 TCP 停止请求写入失败");
-            }
-        }, "NIU dashboard stop");
+        if (!closing.compareAndSet(false, true)) return;
+        Thread end = new Thread(this::writeStop, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();
+        boolean finished = false;
         try {
-            end.join(250);
+            end.join(STOP_WAIT_MS);
+            finished = !end.isAlive();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        }
+        if (!finished) {
+            stopTimedOut = true;
+            if (!stopCompleted && startCompleted) {
+                logStop("小牛 TCP 停止请求等待旧写入超时，已强制关闭仪表连接，未插入结束请求，未确认仪表恢复");
+            }
         }
         closeSocket();
     }
 
-    private void writeStop() throws IOException {
-        synchronized (writeLock) {
-            if (!startSent || out == null || !socket.isConnected() || socket.isClosed() ||
-                    socket.isOutputShutdown()) return;
-            out.write(NiuProtocol.stop());
-            out.flush();
-            if (replyLogging && replyLogger != null) replyLogger.accept("小牛 TCP 停止请求已写入，仪表恢复待核实");
+    private void writeStop() {
+        try {
+            writeStopLocked();
+        } finally {
+            stopCompleted = true;
         }
+    }
+
+    /**
+     * Runs while holding writeLock, so an already-started video frame either finishes
+     * ahead of STOP or the socket is force-closed by stopAndClose. STOP is attempted at
+     * most once and is never appended after a failed/partial write or an unfinished START.
+     */
+    private void writeStopLocked() {
+        synchronized (writeLock) {
+            if (!startCompleted || stopAttempted) return;
+            if (stopTimedOut || closed) return;
+            if (writeFailed) {
+                logStop("小牛 TCP 视频写入已失败，未发送结束请求，仪表恢复状态未知");
+                return;
+            }
+            if (out == null || !socket.isConnected() || socket.isClosed() || socket.isOutputShutdown()) return;
+            stopAttempted = true;
+            try {
+                out.write(NiuProtocol.stop());
+                out.flush();
+                logStop("小牛 TCP 停止请求已写入，仪表恢复待核实");
+            } catch (IOException error) {
+                writeFailed = true;
+                logStop("小牛 TCP 停止请求写入失败，仪表恢复状态未知");
+            }
+        }
+    }
+
+    private void logStop(String line) {
+        if (!replyLogging) return;
+        Consumer<String> logger = replyLogger;
+        if (logger != null) logger.accept(line);
     }
 
     private void closeSocket() {

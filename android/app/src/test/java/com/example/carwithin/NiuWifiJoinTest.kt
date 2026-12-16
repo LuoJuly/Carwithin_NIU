@@ -41,6 +41,54 @@ class NiuWifiJoinTest {
         assertFalse(NiuJoinProfile("ap", "do-not-log").toString().contains("do-not-log"))
     }
 
+    @Test fun dashboardPresetSourceAndAutoJoinFailClosed() {
+        val bound = NiuJoinProfile("NIU Link+ 123456", "test-only")
+        assertEquals(NiuDashboardJoinStatus.NONE, niuDashboardJoinInfo(null).status)
+        assertEquals(NiuDashboardJoinStatus.NONE, niuDashboardJoinInfo(NiuJoinProfile(NIU_SSID_EXAMPLE, "test-only")).status)
+        val open = niuDashboardJoinInfo(NiuJoinProfile("NIU Link+ 123456", ""))
+        assertEquals(NiuDashboardJoinStatus.MISSING_PASSWORD, open.status)
+        assertEquals("NIU Link+ 123456", open.ssid)
+        val ready = niuDashboardJoinInfo(bound)
+        assertEquals(NiuDashboardJoinStatus.READY, ready.status)
+        assertEquals("NIU Link+ 123456", ready.ssid)
+        assertFalse(ready.toString().contains("test-only"))
+        assertSame(bound, niuDashboardJoinProfileForAutoJoin("NIU Link+ 123456", bound))
+        assertNull(niuDashboardJoinProfileForAutoJoin("other", bound))
+        assertNull(niuDashboardJoinProfileForAutoJoin("NIU Link+ 123456", NiuJoinProfile("NIU Link+ 123456", "")))
+        assertNull(niuDashboardJoinProfileForAutoJoin(NIU_SSID_EXAMPLE, NiuJoinProfile(NIU_SSID_EXAMPLE, "test-only")))
+        fun allowed(
+            requested: Boolean = true, current: String = bound.name, boundSsid: String = bound.name,
+            preset: NiuJoinProfile? = bound, requestConfirmed: Boolean = true, tcpReady: Boolean = true,
+            live: Boolean = true,
+        ) = niuDashboardAutoJoinAllowed(
+            requested, bound.name, current, boundSsid, preset, requestConfirmed, tcpReady, live,
+        )
+        assertTrue(allowed())
+        assertFalse(allowed(requested = false))
+        assertFalse(allowed(requestConfirmed = false))
+        assertFalse(allowed(tcpReady = false))
+        assertFalse(allowed(live = false))
+        assertFalse(allowed(current = "other"))
+        assertFalse(allowed(boundSsid = "other"))
+        assertFalse(allowed(preset = null))
+        assertFalse(allowed(preset = NiuJoinProfile(bound.name, "")))
+        assertFalse(allowed(preset = NiuJoinProfile(NIU_SSID_EXAMPLE, "test-only")))
+    }
+
+    @Test fun joinLocalIpv4RejectsUnusableAddresses() {
+        for (valid in listOf("192.168.1.20", "10.0.0.2", "172.20.10.2")) assertTrue(valid, niuJoinLocalIpv4Valid(valid))
+        for (bad in listOf(null, "", "192.168.1", "192.168.1.256", "192.168.01.2", "abc", "0.0.0.0", "0.1.2.3",
+            "127.0.0.1", "169.254.1.1", "224.0.0.1", "255.255.255.255")) {
+            assertFalse(bad.toString(), niuJoinLocalIpv4Valid(bad))
+        }
+    }
+
+    @Test fun modelTitlesIncludeVerifiedScreens() {
+        assertEquals("小牛 FX Pro 2025 5 寸（实验）", InstrumentModel.NIU_FX_PRO_2025.title)
+        assertEquals("小牛 NX 风速 2025 4.3 寸", NiuPhotoModel.WIND.title)
+        assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
+    }
+
     private class Vehicle : NiuAuthorizedVehicleProjectionSession, NiuAuthorizedNetworkSetup {
         var id = 42L
         var ready = true

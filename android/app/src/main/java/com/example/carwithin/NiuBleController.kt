@@ -384,6 +384,12 @@ internal class NiuBleController(
     }
 
     fun permissionDenied(kind: String) = main.post {
+        diagnostics.record(when (kind) {
+            "扫描" -> "蓝牙权限被拒绝：无法扫描"
+            "连接" -> "蓝牙权限被拒绝：无法连接"
+            "通知" -> "蓝牙权限被拒绝：无法订阅通知"
+            else -> "蓝牙权限被拒绝：蓝牙不可用或无权限"
+        })
         if (notifyOperationActive || notifyTracker.state.listening) {
             abortNotifyOnMain("蓝牙权限已拒绝，通知已关闭")
         }
