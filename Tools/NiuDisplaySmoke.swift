@@ -1275,7 +1275,8 @@ struct NiuDisplaySmoke {
         precondition(NiuProjectionStatusDecoder.preflight(
             projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 9)) == .reject,
             "unknown hotspot value is not reusable")
-        for rejectedAddress in [[127, 0, 0, 1], [224, 0, 0, 1], [169, 254, 1, 1], [255, 255, 255, 255]] {
+        let rejectedAddresses: [[UInt8]] = [[127, 0, 0, 1], [224, 0, 0, 1], [169, 254, 1, 1], [255, 255, 255, 255]]
+        for rejectedAddress in rejectedAddresses {
             precondition(NiuProjectionStatusDecoder.preflight(
                 projectionStatusField(address: rejectedAddress, tcp: 0, hotspot: 0)) == .reject,
                 "loopback/multicast/link-local/broadcast addresses stay rejected")
