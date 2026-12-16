@@ -780,13 +780,33 @@ struct NiuDisplaySmoke {
         precondition(!legacyOff.isTimedOut(at: 1_000_000))
         precondition(!legacyOff.takeBeatIfDue(at: 3))
         // NX direct P2P session override keeps active heartbeats disabled without editing saved setting.
-        var direct = NiuVideoSettings()
-        direct.model = .nxPro2025
+        // NX 风速 Pro 2026 is the direct-required model; NX Pro 2025 is not.
+        var direct = NiuTransportSettings()
+        direct.strictStart = false
         direct.periodicHeartbeat = true
+        direct.heartbeatInterval = .second5
+        direct.heartbeatTimeout = .second30
+        direct.responseLogging = true
         direct.idleHeartbeatCompat = true
-        let adapted = direct.adapted(for: .wifiDirectP2P)
-        precondition(!adapted.periodicHeartbeat && !adapted.idleHeartbeatCompat)
-        precondition(direct.periodicHeartbeat && direct.idleHeartbeatCompat)
+        let adaptedDirect = direct.adapted(for: .wifiDirectP2P, model: .nxWindPro2026)
+        precondition(adaptedDirect.strictStart && !adaptedDirect.periodicHeartbeat &&
+                     !adaptedDirect.idleHeartbeatCompat,
+                     "direct-required model disables both heartbeat switches for the session")
+        precondition(adaptedDirect.heartbeatInterval == .second5 &&
+                     adaptedDirect.heartbeatTimeout == .second30 &&
+                     adaptedDirect.responseLogging,
+                     "direct override keeps independent timeout and logging settings")
+        precondition(direct.strictStart == false && direct.periodicHeartbeat &&
+                     direct.idleHeartbeatCompat,
+                     "session adaptation must not mutate the saved original values")
+        let nonDirectModel = direct.adapted(for: .wifiDirectP2P, model: .nxPro2025)
+        precondition(nonDirectModel == direct,
+                     "NX Pro 2025 is not a direct-required model and keeps user settings")
+        let nonDirectMode = direct.adapted(for: .instrumentWiFi, model: .nxWindPro2026)
+        precondition(nonDirectMode == direct,
+                     "NX direct-required model outside P2P keeps user settings")
+        let nilModel = direct.adapted(for: .wifiDirectP2P, model: nil)
+        precondition(nilModel == direct, "unknown model never applies the direct override")
     }
 
     private static func responseFrame(type: UInt8, subtype: UInt8, sequence: UInt8,

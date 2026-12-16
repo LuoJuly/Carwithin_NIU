@@ -1084,6 +1084,24 @@ struct NiuTransportSettings: Equatable, Sendable {
         defaults.set(responseLogging, forKey: Self.responseLoggingKey)
         defaults.set(idleHeartbeatCompat, forKey: Self.idleHeartbeatCompatKey)
     }
+
+    /// 只有要求直连 P2P 的车型（如 NX 风速 Pro 2026）在直连会话中套用
+    /// 严格启动并临时关闭主动心跳；普通车型的直连会话保持用户设置。
+    static func usesNXDirectP2PProfile(for linkMode: NiuWifiLinkMode,
+                                       model: NiuModelIdentity?) -> Bool {
+        linkMode == .wifiDirectP2P && model?.requiresDirectP2P == true
+    }
+
+    /// 纯值适配：返回会话临时副本，不修改调用者保存的原始设置。
+    func adapted(for linkMode: NiuWifiLinkMode,
+                 model: NiuModelIdentity?) -> NiuTransportSettings {
+        guard Self.usesNXDirectP2PProfile(for: linkMode, model: model) else { return self }
+        var copy = self
+        copy.strictStart = true
+        copy.periodicHeartbeat = false
+        copy.idleHeartbeatCompat = false
+        return copy
+    }
 }
 
 /// 仪表回包的纯解码结果。只描述帧本身；不读写 socket、不读系统时间。

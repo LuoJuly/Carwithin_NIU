@@ -1698,17 +1698,15 @@ struct NiuVideoSettings: Equatable {
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
         guard usesNXDirectP2PProfile(for: linkMode) else { return self }
         var copy = self
-        copy.strictStart = true
+        copy.transport = transport.adapted(for: linkMode, model: model)
         copy.format = .timestampCountdown
         copy.checksum = .crc16
-        copy.periodicHeartbeat = false
-        copy.idleHeartbeatCompat = false
         return copy
     }
 
     /// 设置摘要用它判断当前会话是否被 NX 直连临时覆盖（不写回存档）。
     func usesNXDirectP2PProfile(for linkMode: NiuWifiLinkMode) -> Bool {
-        linkMode == .wifiDirectP2P && model?.requiresDirectP2P == true
+        NiuTransportSettings.usesNXDirectP2PProfile(for: linkMode, model: model)
     }
 
     var strictStart: Bool {
