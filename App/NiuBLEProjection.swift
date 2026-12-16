@@ -6146,7 +6146,7 @@ final class NiuPhotoStartup {
         if failureEvidence && verificationRetries < 1 && module.synchronizingBaudRate != true {
             verificationRetries += 1
             verification = nil
-            verifyAt = now + 0.3
+            self.verifyAt = now + 0.3
             return pending("等待复核蓝牙原速状态")
         }
         if failureEvidence && verificationReads >= 2 {
