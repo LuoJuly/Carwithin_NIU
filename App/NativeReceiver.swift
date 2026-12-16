@@ -95,6 +95,7 @@ final class NativeReceiver {
     var onTailingState: ((String) -> Void)?
     private let niu = NiuOutput()
     var onNiuState: ((String) -> Void)?
+    var onNiuRuntimeStatus: ((NiuOutputRuntimeStatus) -> Void)?
     private let zxmoto = ZxMotoOutput()
     var onZxMotoState: ((String) -> Void)?
     private lazy var carLinkDirect = CarLinkDirect(queue: queue)
@@ -148,9 +149,11 @@ final class NativeReceiver {
     /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
     func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
                              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+                             onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                              requestKeyframe: @escaping () -> Void) {
         niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
-                             onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+                             onState: onState, onLog: onLog, onStatus: onStatus,
+                             requestKeyframe: requestKeyframe)
     }
 
     func appendNiuIndependentFrame(_ pixelBuffer: CVPixelBuffer) {
@@ -416,6 +419,7 @@ final class NativeReceiver {
                     linkMode: configuration.niuLinkMode,
                     onState: { [weak self] in self?.onNiuState?($0) },
                     onLog: { [weak self] in self?.log($0) },
+                    onStatus: { [weak self] in self?.onNiuRuntimeStatus?($0) },
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "小牛仪表解码恢复") })
             }
             if let target = configuration.tailingAddress {

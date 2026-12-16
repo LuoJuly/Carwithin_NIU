@@ -671,12 +671,6 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
 
 /// A scan target is independent of GATT discovery and vehicle authorization.
 struct NiuBLEPreset: Codable {
-    static func isLink(_ name: String?) -> Bool {
-        guard let name else { return false }
-        let compact = name.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
-        return compact.hasPrefix("niulink") && compact.dropFirst(7).first?.isLetter != true
-    }
-
     let name: String
     let digest: String
     private static let listKey = "niu.ble.presets.v1"
@@ -763,7 +757,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle,
                   provisioningEnvironmentIsCurrent() else {
                 if let gate = provisioningGate, gate.isActive {
-                    gate.fail(CWL("小牛账户车辆、蓝牙预设或精确绑定目标已变化，未自动连接或发送密码。"))
+                    gate.fail(CWL("小牛账户车辆、蓝牙预设或精确绑定目标已变化，未自动连接或发送密码。"), reason: .vehicleMismatch)
                     reportProvisioningState(gate.state)
                 }
                 return
@@ -840,13 +834,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         style.subtitle = detail
         style.titleAlignment = .leading
         style.titlePadding = 3
-        let link = NiuBLEPreset.isLink(name)
-        style.image = UIImage(systemName: active ? "checkmark.circle.fill" :
-            (link ? "scooter" : "radiowaves.left.and.right"))
+        style.image = UIImage(systemName: active ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
         style.imagePadding = 12
         style.baseForegroundColor = .label
         style.imageColorTransformer = UIConfigurationColorTransformer { _ in
-            active || link ? .systemBlue : .secondaryLabel
+            active ? .systemBlue : .secondaryLabel
         }
         style.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var output = attributes
@@ -961,6 +953,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             case .saved:
                 detailParts.append(active ? CWL("已选 · 自动连接") : CWL("已保存"))
             }
+            let boundConflict = NiuPresetTargetPolicy.isBoundConflict(
+                digest: item.digest, vehicle: vehicle?.identity)
+            if boundConflict {
+                detailParts.append(CWL("与当前车辆绑定不一致"))
+            }
             detailParts.append("…\(item.digest.suffix(6))")
             if kind == .currentVehicleBound, let vehicle {
                 detailParts.append("\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary))
@@ -968,7 +965,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let row = presetRow(item.name, detail: detailParts.joined(separator: " · "),
                                 active: active, in: group)
             row.addAction(UIAction { [weak self] _ in
-                let alert = UIAlertController(title: item.name, message: nil, preferredStyle: .alert)
+                let message = boundConflict
+                    ? CWL("此预设与当前车辆已绑定的设备摘要不一致。不会切换车辆或使用当前车辆凭据；仅在你手动确认后设为自动连接。")
+                    : nil
+                let alert = UIAlertController(title: item.name, message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: active ? CWL("关闭自动连接") : CWL("设为自动连接"), style: .default) { _ in
                     NiuBLEPreset.select(active ? nil : item)
                     self?.presetsChanged()
@@ -2541,7 +2541,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let rejection {
             liveSessionStatusLabel.text = rejection.message
             if presentationMode == .networkProvisioning {
-                failProvisioning(rejection.message)
+                failProvisioning(rejection.message, reason: .notConnected)
             }
             return
         }
@@ -3271,7 +3271,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         isScanning = true
         scanButton.isEnabled = false
         setScanButtonTitle(CWL("正在扫描…"))
-        setStatus(presentationMode == .presets ? CWL("正在查找附近的 NIU Link 和其他设备…") :
+        setStatus(presentationMode == .presets ? CWL("正在查找附近蓝牙设备（名称不用于识别车辆）…") :
             CWL("正在扫描附近全部蓝牙设备（不限名称），最多显示 \(activeScanDeviceLimit) 个，约 \(Int(duration)) 秒后自动停止。"))
         if let target = scanTarget {
             setStatus(CWL("正在查找预设仪表：") + target.name)
@@ -3291,7 +3291,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.scanTarget = nil
                 if self.presentationMode == .networkProvisioning {
                     guard let gate = self.provisioningGate, gate.isActive else { return }
-                    gate.fail(CWL("未在扫描时限内找到已选择的蓝牙仪表，未连接其他设备，也未发送密码。"))
+                    gate.fail(CWL("未在扫描时限内找到已选择的蓝牙仪表，未连接其他设备，也未发送密码。"), reason: .notConnected)
                     self.reportProvisioningState(gate.state)
                     self.recordConnection("配网自动授权：未找到所选预设仪表")
                     return
@@ -3345,7 +3345,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let boundMatches = summary?.boundPeerDigest == nil || summary?.boundPeerDigest == target.digest
             guard summary?.label == gate.accountVehicle, boundMatches,
                   NiuKqiCredentialVault.shared.current(for: id) != nil else {
-                gate.fail(CWL("小牛账户车辆、车辆凭据或精确绑定目标与所选蓝牙仪表不匹配，未连接或发送密码。"))
+                gate.fail(CWL("小牛账户车辆、车辆凭据或精确绑定目标与所选蓝牙仪表不匹配，未连接或发送密码。"), reason: .vehicleMismatch)
                 reportProvisioningState(gate.state)
                 return
             }
@@ -3371,8 +3371,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let names = [peripheral.name, advertised, discoveredNames[id]].compactMap {
             $0?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty }
-        let linkName = names.first { NiuBLEPreset.isLink($0) }
-        let name = linkName ?? names.first ?? CWL("未命名设备")
+        let name = names.first ?? CWL("未命名设备")
         var shouldRebuild = false
         if discoveredPeripherals[id] == nil {
             if discoveredOrder.count >= maximumDevices {
@@ -3383,19 +3382,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 let incomingDigest = NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
                 let incomingProtected = incomingDigest == selectedDigest || incomingDigest == boundDigest
                 // Exact current-vehicle or explicit-selection identity reserves a
-                // slot regardless of advertised name; never evict either protected
-                // target. Ordinary NIU Link candidates keep the old presets rule.
-                guard incomingProtected || (presentationMode == .presets && linkName != nil) else { return }
+                // slot regardless of advertised name; never identify by name or RSSI.
+                guard incomingProtected || presentationMode == .presets else { return }
                 let candidates = discoveredOrder.filter { candidate in
                     let digest = NiuLocalDashboardProfile.hashIdentifier(candidate.uuidString)
                     return digest != selectedDigest && digest != boundDigest
                 }
-                let victim: UUID?
-                if incomingProtected {
-                    victim = candidates.last { !NiuBLEPreset.isLink(discoveredNames[$0]) } ?? candidates.last
-                } else {
-                    victim = candidates.last { !NiuBLEPreset.isLink(discoveredNames[$0]) }
-                }
+                let victim: UUID? = candidates.last
                 guard let old = victim, let index = discoveredOrder.firstIndex(of: old) else { return }
                 discoveredOrder.remove(at: index)
                 discoveredPeripherals[old] = nil
@@ -3429,7 +3422,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
         let priority = presetGroup()
-        let links = presetGroup()
         let others = presetGroup()
         let selected = presentationMode == .presets ? NiuBLEPreset.selected?.digest : nil
         let vehicle = presetVehicleIdentity()
@@ -3459,8 +3451,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let rssi = discoveredRSSI[id]
             let rssiText = (rssi == nil || rssi == 127) ? CWL("RSSI 未知") : "RSSI \(rssi!) dBm"
             var title = "\(name)\n\(shortID) · \(rssiText)"
+            let boundConflict = NiuPresetTargetPolicy.isBoundConflict(digest: digest, vehicle: vehicle?.identity)
             if kind == .currentVehicleBound {
                 title += "\n" + CWL("当前车辆 · 已验证")
+            } else if boundConflict {
+                title += "\n" + CWL("与当前车辆绑定不一致")
             } else if kind == .sameNameUnverified {
                 title += "\n" + CWL("同名待验证")
             }
@@ -3478,13 +3473,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     if let vehicle {
                         detailParts.append("\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary))
                     }
+                } else if boundConflict {
+                    detailParts.append(CWL("与当前车辆绑定不一致"))
                 } else if kind == .sameNameUnverified {
                     detailParts.append(CWL("同名待验证"))
                 } else if active {
                     detailParts.append(CWL("已选"))
                 }
-                let targetGroup = (kind == .currentVehicleBound || active)
-                    ? priority : (NiuBLEPreset.isLink(name) ? links : others)
+                let targetGroup = (kind == .currentVehicleBound || active) ? priority : others
                 button = presetRow(name, detail: detailParts.joined(separator: " · "), active: active,
                                    in: targetGroup)
             } else {
@@ -3494,9 +3490,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 guard let self else { return }
                 if self.presentationMode == .presets {
                     let preset = NiuBLEPreset(name: name, digest: digest)
-                    let message = kind == .sameNameUnverified
-                        ? CWL("此设备仅与当前车辆蓝牙同名，尚未验证。仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
-                        : CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
+                    let boundConflict = NiuPresetTargetPolicy.isBoundConflict(digest: digest,
+                                                                              vehicle: vehicle?.identity)
+                    let message: String
+                    if boundConflict {
+                        message = CWL("此设备与当前车辆已绑定的设备摘要不一致。不会切换车辆、替换凭据或使用当前车辆凭据；仅在你手动确认后保存为自己的仪表预设。")
+                    } else if kind == .sameNameUnverified {
+                        message = CWL("此设备仅与当前车辆蓝牙同名，尚未验证。仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
+                    } else {
+                        message = CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
+                    }
                     let alert = UIAlertController(title: name, message: message, preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: CWL("保存并自动连接"), style: .default) { [weak self] _ in
                         self?.stopScan()
@@ -3516,11 +3519,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if !priority.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: CWL("当前车辆 / 已选"), views: [priority]))
         }
-        if !links.arrangedSubviews.isEmpty {
-            devicesStack.addArrangedSubview(makeSection(title: "NIU Link", views: [links]))
-        }
         if !others.arrangedSubviews.isEmpty {
-            devicesStack.addArrangedSubview(makeSection(title: CWL("其他设备"), views: [others]))
+            devicesStack.addArrangedSubview(makeSection(title: CWL("其他设备（名称与 RSSI 不用于识别车辆）"), views: [others]))
         }
     }
 
@@ -3716,7 +3716,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     peripheral.setNotifyValue(false, for: characteristic)
                 }
                 if self.presentationMode == .networkProvisioning, let gate = self.provisioningGate, gate.isActive {
-                    gate.fail(CWL("开启通知超时，未继续授权或发送密码。"))
+                    gate.fail(CWL("开启通知超时，未继续授权或发送密码。"), reason: .notificationsNotReady)
                     self.reportProvisioningState(gate.state)
                 }
                 self.setStatus(CWL("通知操作超时，已断开并清理连接，不会重试旧特征。"))
@@ -3839,7 +3839,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func failNotificationState(_ detail: String) {
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
-            gate.fail(CWL("开启通知失败，未继续授权或发送密码。"))
+            gate.fail(CWL("开启通知失败，未继续授权或发送密码。"), reason: .notificationsNotReady)
             reportProvisioningState(gate.state)
         }
         notificationWorkItem?.cancel()
@@ -4778,7 +4778,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func prepareLiveAdaptiveForNewSession() {
         liveAdaptive.reset(upperQuality: NiuPhotoField.next.read(),
                            upperBytes: NiuPhotoField.limit.read())
-        liveStats.reset()
         liveTransferStartedAt = 0
     }
 
@@ -5267,8 +5266,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if !authorizedIntegration.isTransferActive && livePhotoID != nil { endLivePhotos() }
     }
 
+    private func imageProfileVersionForLog() -> Int {
+        navigationProvider?.protocolVersion ?? 0
+    }
+
     private func transmitPreparedImage(_ image: NiuBLEPreparedNavigationImage) {
         liveTransferStartedAt = ProcessInfo.processInfo.systemUptime
+        if case .ready(let usable) = authorizedIntegration.imageReadiness(
+            imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy) {
+            let taskMTU = (navigationProvider as? NiuBLENavigationTaskLimits)?.navigationTaskMTU
+            let attachMTU = navigationProvider?.mtu ?? 0
+            let source = taskMTU.map { CWL("任务 MTU {1}（iOS 任务层）", [String($0)]) }
+                ?? CWL("ATT MTU {1}（GATT 观测）", [String(attachMTU)])
+            let observed = connectedPeripheral?.maximumWriteValueLength(for: .withResponse) ?? 0
+            appendDiagnosticLog(.photoStage(
+                "图片预算 · 协议 v\(imageProfileVersionForLog()) · \(source) · 净载荷 \(usable) 字节 · 用户上限 \(imageProfile.userPayloadLimit) 字节 · GATT写入观测上限 \(observed) 字节"))
+        }
         do {
             try authorizedIntegration.sendImage(image,
                                                 profile: imageProfile,
@@ -5367,7 +5380,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     let adaptiveNote = NiuPhotoField.adaptiveTransfer
                         ? " · 自适应 Q\(liveAdaptive.quality) · 目标 \(liveAdaptive.byteTargetForNextFrame()) 字节 · 退避 \(liveAdaptive.backoffMilliseconds) ms"
                         : ""
-                    appendDiagnosticLog(.photoStage("连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · \(elapsedMs) ms\(adaptiveNote)"))
+                    appendDiagnosticLog(.photoStage(
+                        "连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · 协议 v\(imageProfileVersionForLog()) · 回执 \(confirmMs) ms · 重传 \(retransmits) 片 · 总耗时 \(elapsedMs) ms\(adaptiveNote)"))
                 }
             }
             appendDiagnosticLog(.photoStage(traceSummary))
@@ -6174,7 +6188,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   !self.isDisposed, self.connectionEpoch == epoch,
                   self.connectingPeripheral === peripheral else { return }
             if self.presentationMode == .networkProvisioning, let gate = self.provisioningGate, gate.isActive {
-                gate.fail(CWL("连接已选择的蓝牙仪表超时，未继续授权或发送密码。"))
+                gate.fail(CWL("连接已选择的蓝牙仪表超时，未继续授权或发送密码。"), reason: .notConnected)
                 self.reportProvisioningState(gate.state)
             }
             self.setStatus(CWL("连接超时，已取消并清理连接。"))
@@ -6239,7 +6253,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.photoStage("蓝牙连接失败"))
         let detail = error?.localizedDescription ?? CWL("未知错误")
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
-            gate.fail(CWL("连接已选择的蓝牙仪表失败，未继续授权或发送密码。"))
+            gate.fail(CWL("连接已选择的蓝牙仪表失败，未继续授权或发送密码。"), reason: .notConnected)
             reportProvisioningState(gate.state)
         }
         let reconnecting = liveReconnectActive
@@ -6254,7 +6268,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let detail = error?.localizedDescription
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive,
            !provisioningAuthorizedNotified {
-            gate.fail(CWL("蓝牙连接已断开，未发送配网信息，也不会自动重试。"))
+            gate.fail(CWL("蓝牙连接已断开，未发送配网信息，也不会自动重试。"), reason: .notConnected)
             reportProvisioningState(gate.state)
         }
         let wasLiveContinuous = livePhotoID != nil && !singleFrame
@@ -6286,7 +6300,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   !self.isDisposed, self.connectionEpoch == epoch,
                   self.connectedPeripheral === peripheral else { return }
             if self.presentationMode == .networkProvisioning, let gate = self.provisioningGate, gate.isActive {
-                gate.fail(CWL("匹配服务与特征超时，未继续授权或发送密码。"))
+                gate.fail(CWL("匹配服务与特征超时，未继续授权或发送密码。"), reason: .capabilityUnknown)
                 self.reportProvisioningState(gate.state)
             }
             self.setStatus(CWL("发现 GATT 服务超时，已断开并清理。"))
@@ -6829,7 +6843,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased()
               }) else { return }
         if presentationMode == .networkProvisioning {
-            failProvisioning(CWL("小牛 GATT 服务已变化，未发送配网信息。"))
+            failProvisioning(CWL("小牛 GATT 服务已变化，未发送配网信息。"), reason: .sessionChanged)
         }
         setStatus(CWL("小牛 GATT 服务已变化，已停止通知并断开连接。"))
         resetNotificationState(disable: true)
@@ -6909,15 +6923,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         onProvisioningState?(state)
     }
 
-    private func failProvisioning(_ message: String) {
+    private func failProvisioning(_ message: String, reason: NiuProvisioningBlockReason = .failed) {
         guard presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive else { return }
-        gate.fail(message)
+        gate.fail(message, reason: reason)
         reportProvisioningState(gate.state)
     }
 
-    private func abortProvisioning(reason: String) {
+    private func abortProvisioning(reason: String, blockReason: NiuProvisioningBlockReason = .failed) {
         guard presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive else { return }
-        gate.fail(reason)
+        gate.fail(reason, reason: blockReason)
         reportProvisioningState(gate.state)
         stopScan()
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
@@ -6934,7 +6948,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   let peer = connectedPeripheral?.identifier else { return }
             guard liveSessionController.capabilities.contains(.projectionStatus),
                   liveHotspot != nil else {
-                gate.fail(NiuProvisioningHelpState.unsupportedVehicle.message)
+                gate.fail(NiuProvisioningHelpState.unsupportedVehicle.message, reason: .capabilityUnknown)
                 reportProvisioningState(gate.state)
                 return
             }
@@ -6965,7 +6979,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             onProvisioningAuthorized?()
         case .denied, .exhausted, .unavailable, .sdkMissing, .notReady:
             guard gate.isActive else { return }
-            gate.fail(liveSessionStatusText(liveSessionController.state))
+            gate.fail(liveSessionStatusText(liveSessionController.state), reason: .notAuthorized)
             reportProvisioningState(gate.state)
         default:
             break
@@ -8044,6 +8058,9 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
 
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void) {
+        // `type` belongs to the SDK protocol interface (1 only); page scene
+        // numbers must not be mapped into it. Phone hotspot carries
+        // sup_conf_network=false while unknown capability stays rejected.
         guard type == 1, supportsVehicleNetwork == false else { completion(.rejected); return }
         submit(profile, generation: generation, completion: completion)
     }

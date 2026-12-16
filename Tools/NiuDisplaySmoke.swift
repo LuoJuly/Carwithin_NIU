@@ -55,6 +55,7 @@ struct NiuDisplaySmoke {
         projectionSessionCoordinator()
         provisioningStartGate()
         provisioningAssist()
+        wifiRoutingHistoryAndReasons()
         doubleBluetoothProvisioning()
         niuCapabilityAndSetupDiagnostics()
         outputRetryPolicy()
@@ -429,6 +430,7 @@ struct NiuDisplaySmoke {
         precondition(base.heartbeatInterval == .second3, "saved interval defaults to 3 s")
         precondition(base.heartbeatTimeout == .off)
         precondition(!base.responseLogging)
+        precondition(!base.idleHeartbeatCompat, "idle compatibility heartbeat defaults off")
         precondition(NiuHeartbeatInterval.allCases.map(\.rawValue) == [1, 2, 3, 5])
         precondition(NiuHeartbeatTimeout.allCases.map(\.rawValue) == [0, 10, 15, 30])
 
@@ -438,9 +440,10 @@ struct NiuDisplaySmoke {
         customized.heartbeatInterval = .second5
         customized.heartbeatTimeout = .second30
         customized.responseLogging = true
+        customized.idleHeartbeatCompat = true
         customized.save(defaults: defaults)
         precondition(NiuTransportSettings.load(defaults: defaults) == customized,
-                     "all five transport settings must round-trip")
+                     "all transport settings must round-trip")
         for key in NiuTransportSettings.keys {
             precondition(defaults.object(forKey: key) != nil, "\(key) must be saved")
         }
@@ -451,13 +454,16 @@ struct NiuDisplaySmoke {
         precondition(restored.heartbeatInterval == .second3)
         precondition(restored.heartbeatTimeout == .off)
         precondition(restored.strictStart && restored.periodicHeartbeat && restored.responseLogging)
+        precondition(restored.idleHeartbeatCompat)
         // Turning one switch off must not affect the others.
         var partly = customized
         partly.periodicHeartbeat = false
+        partly.idleHeartbeatCompat = false
         partly.save(defaults: defaults)
         let reloaded = NiuTransportSettings.load(defaults: defaults)
-        precondition(!reloaded.periodicHeartbeat)
-        precondition(reloaded.strictStart && reloaded.responseLogging)
+        precondition(!reloaded.periodicHeartbeat && !reloaded.idleHeartbeatCompat)
+        precondition(reloaded.strictStart && reloaded.responseLogging &&
+                     reloaded.heartbeatInterval == .second5 && reloaded.heartbeatTimeout == .second30)
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 
@@ -708,6 +714,79 @@ struct NiuDisplaySmoke {
             precondition(!state.takeBeatIfDue(at: due - 0.001))
             precondition(state.takeBeatIfDue(at: due), "\(Int(interval)) s heartbeat must be due")
         }
+
+        // Compatibility idle policy requires the periodic heartbeat master switch:
+        // strict write idle >3s beat, strict read idle >10s timeout, no override when master off.
+        precondition(!NiuTransportSettings().idleHeartbeatCompat)
+        precondition(!NiuHeartbeatState().idleHeartbeatCompat)
+        var masterOff = NiuHeartbeatState(isEnabled: false, interval: 3, timeout: 15,
+                                          idleHeartbeatCompat: true)
+        masterOff.restart(at: 100)
+        precondition(!masterOff.takeBeatIfDue(at: 1_000_000), "master off must not send heartbeats")
+        precondition(!masterOff.isTimedOut(at: 114.999), "master off keeps original 15s timeout")
+        precondition(masterOff.isTimedOut(at: 115), "master off does not override original timeout")
+        var masterOffNoTimeout = NiuHeartbeatState(isEnabled: false, interval: 3, timeout: 0,
+                                                   idleHeartbeatCompat: true)
+        masterOffNoTimeout.restart(at: 100)
+        precondition(!masterOffNoTimeout.isTimedOut(at: 1_000_000),
+                     "master off with timeout off must not adopt 10s override")
+        var idle = NiuHeartbeatState(isEnabled: true, interval: 5, timeout: 30,
+                                     idleHeartbeatCompat: true)
+        idle.restart(at: 100)
+        precondition(!idle.takeBeatIfDue(at: 103), "strict >3s: exactly 3s is not due")
+        precondition(idle.takeBeatIfDue(at: 103.001), "write idle beyond 3s sends a beat")
+        precondition(idle.takeBeatIfDue(at: 103.5),
+                     "without a successful write the beat stays due")
+        idle.recordSuccessfulWrite(at: 103.2)
+        precondition(!idle.takeBeatIfDue(at: 106.2), "strict >3s after successful write")
+        precondition(idle.takeBeatIfDue(at: 106.201))
+        idle.recordSuccessfulWrite(at: 106.2)
+        precondition(!idle.takeBeatIfDue(at: 109.2))
+        precondition(idle.takeBeatIfDue(at: 109.201))
+        // Invalid frames do not count as valid responses; writes do not refresh read timeout.
+        precondition(!NiuResponseFrameKind.malformedShape.isLiveResponse)
+        precondition(!NiuResponseFrameKind.invalidChecksum(type: 0x06, subtype: 0x07).isLiveResponse)
+        precondition(!NiuResponseFrameKind.ignored(type: 0x06, subtype: 0x09).isLiveResponse)
+        precondition(!NiuResponseFrameKind.refusal(status: 3).isLiveResponse)
+        precondition(NiuResponseFrameKind.startAcknowledged.isLiveResponse)
+        precondition(NiuResponseFrameKind.heartbeat.isLiveResponse)
+        precondition(NiuResponseFrameKind.handshakeEcho.isLiveResponse)
+        precondition(!idle.isTimedOut(at: 110), "strict >10s: exactly 10s is not timed out")
+        precondition(idle.isTimedOut(at: 110.001), "idle read timeout beyond 10s")
+        idle.recordSuccessfulWrite(at: 115)
+        precondition(idle.isTimedOut(at: 115.001), "own writes must not refresh read timeout")
+        idle.recordValidResponse(at: 115)
+        precondition(!idle.isTimedOut(at: 125), "valid response refreshes strict 10s timeout")
+        precondition(idle.isTimedOut(at: 125.001))
+        idle.restart(at: 200)
+        precondition(!idle.isTimedOut(at: 210))
+        precondition(idle.isTimedOut(at: 210.001))
+        precondition(!idle.takeBeatIfDue(at: 203))
+        precondition(idle.takeBeatIfDue(at: 203.001), "reconnect resets write idle timer")
+        // Master on + compatibility off preserves original periodic schedule/timeout.
+        var periodic = NiuHeartbeatState(isEnabled: true, interval: 5, timeout: 30,
+                                         idleHeartbeatCompat: false)
+        periodic.restart(at: 100)
+        precondition(!periodic.takeBeatIfDue(at: 103), "no idle beats when compat off")
+        precondition(periodic.takeBeatIfDue(at: 105))
+        precondition(!periodic.takeBeatIfDue(at: 106))
+        periodic.recordSuccessfulWrite(at: 108)
+        precondition(!periodic.isTimedOut(at: 129.999))
+        precondition(periodic.isTimedOut(at: 130))
+        // Original timeout-off config stays off when compatibility is disabled.
+        var legacyOff = NiuHeartbeatState(isEnabled: false, interval: 5, timeout: 0,
+                                          idleHeartbeatCompat: false)
+        legacyOff.restart(at: 0)
+        precondition(!legacyOff.isTimedOut(at: 1_000_000))
+        precondition(!legacyOff.takeBeatIfDue(at: 3))
+        // NX direct P2P session override keeps active heartbeats disabled without editing saved setting.
+        var direct = NiuVideoSettings()
+        direct.model = .nxPro2025
+        direct.periodicHeartbeat = true
+        direct.idleHeartbeatCompat = true
+        let adapted = direct.adapted(for: .wifiDirectP2P)
+        precondition(!adapted.periodicHeartbeat && !adapted.idleHeartbeatCompat)
+        precondition(direct.periodicHeartbeat && direct.idleHeartbeatCompat)
     }
 
     private static func responseFrame(type: UInt8, subtype: UInt8, sequence: UInt8,
@@ -1993,6 +2072,10 @@ struct NiuDisplaySmoke {
                                                   vehicle: vehicleA) == .currentVehicleBound)
         precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestB,
                                                   vehicle: vehicleA) == .sameNameUnverified)
+        precondition(NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleA))
+        precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestA, vehicle: vehicleA))
+        precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleUnbound))
+        precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleLegacy))
         let tailConflict = NiuPresetVehicleIdentity(label: "车A", bleName: "NIU Link+ 111ABC",
                                                      flags: declaredManual, boundPeerDigest: nil,
                                                      protocolVersion: 20)
@@ -2272,6 +2355,430 @@ struct NiuDisplaySmoke {
             wifiBinding: nil, boundPeerDigest: bound, targetIsAutomatic: automatic)
     }
 
+    /// Submission-bound wait routes, failure/TCP distinction, partial/stale
+    /// status handling, local WLAN history and redacted block reasons.
+    private static func wifiRoutingHistoryAndReasons() {
+        let profile = NiuNetworkProfile(ssid: "lab", password: "test-only")
+        guard let scopeA = NiuWLANHistory.scope(boundPeerDigest: "digest-vehicle-A", model: "model-X", mode: .joinedNetwork),
+              let scopeB = NiuWLANHistory.scope(boundPeerDigest: "digest-vehicle-B", model: "model-X", mode: .joinedNetwork),
+              let scopeModel = NiuWLANHistory.scope(boundPeerDigest: "digest-vehicle-A", model: "model-Y", mode: .joinedNetwork),
+              let scopeMode = NiuWLANHistory.scope(boundPeerDigest: "digest-vehicle-A", model: "model-X", mode: .instrumentWiFi) else {
+            preconditionFailure("valid vehicle/model/mode scopes must exist")
+        }
+        precondition(NiuWLANHistory.scope(boundPeerDigest: "  ", model: "model-X", mode: .joinedNetwork) == nil)
+        precondition(NiuWLANHistory.scope(boundPeerDigest: "digest-vehicle-A", model: "", mode: .joinedNetwork) == nil)
+        precondition(scopeA != scopeB && scopeA != scopeModel && scopeA != scopeMode)
+        precondition(!scopeA.contains("digest-vehicle-A") && !scopeA.contains("model-X"),
+                     "stored scope key must not contain the plaintext identity/model")
+
+        // Unknown vehicle-network capability stays protected.
+        let unknownStatus = projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 3)
+        let unknownLink = FakeHotspotBusiness(network: nil, status: unknownStatus)
+        let unknownAdapter = NiuHotspotAdapter(unknownLink)
+        let unknownSession = NiuProjectionSessionCoordinator()
+        unknownSession.activate(provider: unknownAdapter, mode: .phoneHotspot,
+                                localAddresses: ["192.168.1.20"])
+        precondition(!unknownAdapter.supportsSetup(.phoneHotspot))
+        precondition(!unknownAdapter.supportsSetup(.joinedNetwork))
+        var unknownRejected = false
+        unknownAdapter.submitNetwork(.joinPhoneHotspot(profile), generation: 7) { reply in
+            if case .rejected = reply { unknownRejected = true }
+        }
+        precondition(unknownRejected && unknownLink.events.isEmpty)
+
+        // Dashboard AP provisioning binds the wait route to the submitted
+        // dashboard branch: polling must stay on TCP even when vehicle network
+        // capability is true, and must never query the phone-hotspot path.
+        let dashboardStatus = projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 3)
+        let dashboardLink = FakeHotspotBusiness(network: true, status: dashboardStatus)
+        let dashboardAdapter = NiuHotspotAdapter(dashboardLink)
+        let dashboardSession = NiuProjectionSessionCoordinator()
+        dashboardSession.activate(provider: dashboardAdapter, mode: .instrumentWiFi,
+                                  localAddresses: ["192.168.1.20"])
+        let dashboardAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
+        guard let dashboardRequest = dashboardAttempt.request(nil, active: 7) else {
+            preconditionFailure("dashboard request")
+        }
+        dashboardAdapter.submitNetwork(dashboardRequest, generation: 7) { reply in
+            precondition(dashboardAttempt.accept(reply, active: 7))
+        }
+        precondition(dashboardAttempt.acknowledged)
+        precondition(dashboardAdapter.networkWaitRoute == .tcp)
+        dashboardAdapter.refreshNetworkStatus(generation: 7)
+        precondition(dashboardLink.events == ["dashboard", "tcp1"],
+                     "dashboard AP polling must use the TCP route, not hotspot")
+        precondition(dashboardAdapter.dashboardTCPReady)
+        precondition(dashboardAdapter.dashboardServerIPv4 == "192.168.1.50")
+
+        // Hotspot status 2 (failed) must not become TCP-ready merely because
+        // the TCP byte also carries 2.
+        let failedStatus = projectionStatusField(address: [192, 168, 1, 10], tcp: 2, hotspot: 2)
+        let failedLink = FakeHotspotBusiness(network: false, status: failedStatus)
+        let failedAdapter = NiuHotspotAdapter(failedLink)
+        let failedSession = NiuProjectionSessionCoordinator()
+        failedSession.activate(provider: failedAdapter, mode: .phoneHotspot,
+                               localAddresses: ["192.168.1.20"])
+        failedAdapter.refreshNetworkStatus(generation: 7)
+        precondition(failedLink.events == ["tcp1"])
+        precondition(failedAdapter.dashboardHotspotState == .failed)
+        precondition(!failedAdapter.dashboardTCPReady)
+        precondition(failedSession.state == .networkFailed && !failedSession.projectionInfoReady)
+
+        // Partial status: hotspot-only waits for TCP; TCP-only waits for network.
+        let partialSource = FakeProjectionSource(generation: 50)
+        let partialCoordinator = NiuProjectionSessionCoordinator()
+        partialCoordinator.activate(provider: partialSource, mode: .phoneHotspot,
+                                    localAddresses: ["192.168.1.20"])
+        partialSource.emit(projectionStatusField(address: nil, tcp: 2, hotspot: 0))
+        precondition(!partialCoordinator.projectionInfoReady,
+                     "phone hotspot/joined paths still require a complete address snapshot")
+        partialSource.emit(Data(#"{"db_wifi_projection_info":{"hotspotConnectionStatus":3}}"#.utf8))
+        precondition(partialCoordinator.state == .waitingForTCP && !partialCoordinator.projectionInfoReady)
+        partialSource.emit(Data(#"{"db_wifi_projection_info":{"tcpServerStatus":2}}"#.utf8))
+        precondition(partialCoordinator.state == .waitingForNetwork && !partialCoordinator.projectionInfoReady)
+        partialSource.emit(Data(#"{"db_wifi_projection_info":{"tcpServreIP":"192.168.1.50","tcpServerStatus":2,"hotspotConnectionStatus":3}}"#.utf8))
+        precondition(partialCoordinator.projectionInfoReady)
+        partialSource.projectionSessionGeneration = 51
+        precondition(partialCoordinator.projectionConnectionGeneration == 0)
+        precondition(!partialCoordinator.projectionInfoReady)
+        precondition(partialCoordinator.currentWiFiProjectionInfo() == nil)
+
+        // A failed/empty refresh clears the adapter's previous ready address.
+        let staleLink = FakeHotspotBusiness(network: false, status: dashboardStatus)
+        let staleAdapter = NiuHotspotAdapter(staleLink)
+        let staleSession = NiuProjectionSessionCoordinator()
+        staleSession.activate(provider: staleAdapter, mode: .phoneHotspot,
+                              localAddresses: ["192.168.1.20"])
+        staleAdapter.refreshNetworkStatus(generation: 7)
+        precondition(staleAdapter.dashboardTCPReady && staleAdapter.dashboardServerIPv4 != nil)
+        staleLink.status = nil
+        var staleFresh = true
+        staleAdapter.refreshNetworkStatus(generation: 7) { staleFresh = $0 }
+        precondition(!staleFresh)
+        precondition(!staleAdapter.dashboardTCPReady && staleAdapter.dashboardServerIPv4 == nil)
+        precondition(staleAdapter.dashboardHotspotState == .unknown)
+        let staleEvents = staleLink.events.count
+        staleLink.generation = 8
+        staleAdapter.refreshNetworkStatus(generation: 7)
+        precondition(staleLink.events.count == staleEvents)
+
+        // Redacted block reasons stay distinct and classify observe/reuse/failure.
+        precondition(NiuProvisioningBlockReason.from(reply: .observing, mode: .phoneHotspot) == .some(.observing))
+        precondition(NiuProvisioningBlockReason.from(reply: .reusing, mode: .phoneHotspot) == .some(.reused))
+        precondition(NiuProvisioningBlockReason.from(reply: .statusCode(1), mode: .phoneHotspot) == .some(.failed))
+        precondition(NiuProvisioningBlockReason.from(reply: .channelOccupied, mode: .joinedNetwork) == .some(.failed))
+        precondition(NiuProvisioningBlockReason.from(reply: .accepted, mode: .phoneHotspot) == nil)
+        precondition(NiuProvisioningBlockReason.from(reply: .dashboardRequested, mode: .instrumentWiFi) == nil)
+        precondition(NiuProvisioningBlockReason.from(rejection: .foreignSubnet(local: ["192.168.1.2"],
+                                                                              target: "10.0.0.3")) == .subnetMismatch)
+        precondition(NiuProvisioningBlockReason.from(rejection: .selfAddress) == .invalidAddress)
+        precondition(NiuProvisioningBlockReason.from(rejection: .notConnected(.connecting)) == .notConnected)
+        precondition(NiuProvisioningBlockReason.from(rejection: .modeNotSupported(.joinedNetwork)) == .capabilityUnknown)
+        precondition(!NiuProvisioningBlockReason.observing.isTerminalFailure)
+        precondition(!NiuProvisioningBlockReason.reused.isTerminalFailure)
+        precondition(NiuProvisioningBlockReason.timedOut.isTerminalFailure)
+        let reasons: [NiuProvisioningBlockReason] = [
+            .notConnected, .notificationsNotReady, .notAuthorized, .vehicleMismatch,
+            .capabilityUnknown, .navigationBusy, .observing, .reused, .failed, .timedOut,
+            .invalidAddress, .subnetMismatch, .sessionChanged, .cancelled
+        ]
+        precondition(Set(reasons.map(\.title)).count == reasons.count)
+        precondition(Set(reasons.map(\.message)).count == reasons.count)
+        precondition(Set(reasons.map(\.logLabel)).count == reasons.count)
+
+        // Structured gate block reasons stay available on real failures.
+        let busyGate = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model", importedVehicleID: nil,
+            accountVehicle: "vehicle", presetDigest: "digest", presetName: "preset",
+            wifiBinding: nil)
+        _ = busyGate.start(hasExistingAuthorizedSession: false, busy: true)
+        precondition(busyGate.blockReason == .navigationBusy)
+        let expireGate = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model", importedVehicleID: nil,
+            accountVehicle: "vehicle", presetDigest: "digest", presetName: "preset",
+            wifiBinding: nil)
+        _ = expireGate.start(hasExistingAuthorizedSession: false, busy: false,
+                             selectedPresetDigest: "digest")
+        expireGate.expire()
+        precondition(expireGate.blockReason == .timedOut && expireGate.state == .timedOut)
+        let cancelGate = NiuProvisioningAssistGate(
+            mode: .joinedNetwork, vehicleTitle: "model", importedVehicleID: nil,
+            accountVehicle: "vehicle", presetDigest: "digest", presetName: "preset",
+            wifiBinding: nil)
+        _ = cancelGate.start(hasExistingAuthorizedSession: false, busy: false,
+                             selectedPresetDigest: "digest")
+        cancelGate.cancel()
+        precondition(cancelGate.blockReason == .cancelled && cancelGate.state == .cancelled)
+        let capabilityGate = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model", importedVehicleID: nil,
+            accountVehicle: "vehicle", presetDigest: "digest", presetName: "preset",
+            wifiBinding: nil)
+        _ = capabilityGate.start(hasExistingAuthorizedSession: false, busy: false,
+                                 selectedPresetDigest: "digest")
+        precondition(capabilityGate.targetDiscovered(peerDigest: "digest",
+                                                     selectedPresetDigest: "digest"))
+        precondition(capabilityGate.connected(peerDigest: "digest", credentialLabel: "vehicle",
+                                              selectedPresetDigest: "digest",
+                                              environmentCurrent: true))
+        precondition(capabilityGate.serviceMatched(true))
+        precondition(capabilityGate.notificationsEnabled(credentialLabel: "vehicle",
+                                                         selectedPresetDigest: "digest",
+                                                         accountVehicle: "vehicle",
+                                                         environmentCurrent: true,
+                                                         currentBoundPeerDigest: "digest"))
+        precondition(!capabilityGate.authorizationSucceeded(
+            credentialLabel: "vehicle", selectedPresetDigest: "digest",
+            accountVehicle: "vehicle", environmentCurrent: true,
+            currentBoundPeerDigest: "digest", requireVerifiedBinding: true,
+            capabilitySupported: false))
+        precondition(capabilityGate.blockReason == .capabilityUnknown)
+
+        // Local history entry policy: only an explicitly saved bound preset in
+        // use on the current network may be marked confirmed.
+        precondition(NiuWLANHistory.canRecordSaved(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                   ssid: "Home", presetExists: true, isTemporary: false))
+        precondition(!NiuWLANHistory.canRecordSaved(mode: .joinedNetwork, boundPeerDigest: nil,
+                                                    ssid: "Home", presetExists: true, isTemporary: false))
+        precondition(!NiuWLANHistory.canRecordSaved(mode: .phoneHotspot, boundPeerDigest: "digest-A",
+                                                    ssid: "Home", presetExists: true, isTemporary: false))
+        precondition(!NiuWLANHistory.canRecordSaved(mode: .instrumentWiFi, boundPeerDigest: "digest-A",
+                                                    ssid: "Manual", presetExists: false, isTemporary: false))
+        precondition(!NiuWLANHistory.canRecordSaved(mode: .instrumentWiFi, boundPeerDigest: "digest-A",
+                                                    ssid: "Temporary", presetExists: true, isTemporary: true))
+        precondition(NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                     ssid: "Home", presetExists: true, isTemporary: false,
+                                                     boundSSID: "Home", scopedHistoryContains: true,
+                                                     currentNetworkSSID: "Home"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .phoneHotspot, boundPeerDigest: "digest-A",
+                                                      ssid: "Home", presetExists: true, isTemporary: false,
+                                                      boundSSID: "Home", scopedHistoryContains: true,
+                                                      currentNetworkSSID: "Home"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                      ssid: "Home", presetExists: true, isTemporary: false,
+                                                      boundSSID: "Other", scopedHistoryContains: true,
+                                                      currentNetworkSSID: "Home"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                      ssid: "Home", presetExists: true, isTemporary: false,
+                                                      boundSSID: "Home", scopedHistoryContains: false,
+                                                      currentNetworkSSID: "Home"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                      ssid: "Home", presetExists: true, isTemporary: false,
+                                                      boundSSID: "Home", scopedHistoryContains: true,
+                                                      currentNetworkSSID: "Wrong"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                      ssid: "Temporary", presetExists: true, isTemporary: true,
+                                                      boundSSID: "Temporary", scopedHistoryContains: true,
+                                                      currentNetworkSSID: "Temporary"))
+        precondition(!NiuWLANHistory.canRecordSuccess(mode: .joinedNetwork, boundPeerDigest: "digest-A",
+                                                      ssid: "Typed", presetExists: false, isTemporary: false,
+                                                      boundSSID: "Typed", scopedHistoryContains: false,
+                                                      currentNetworkSSID: "Typed"))
+        // Async confirmation callbacks must match the original vehicle/model/mode
+        // scope and the original preset open state; a stale A-vehicle callback
+        // can never mark the same-named B-vehicle preset successful.
+        precondition(NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: "scope-A", expectedScope: "scope-A",
+            presetNowIsOpen: false, expectedIsOpen: false))
+        precondition(!NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: "scope-B", expectedScope: "scope-A",
+            presetNowIsOpen: false, expectedIsOpen: false),
+            "stale callback from another vehicle/model scope must be rejected")
+        precondition(!NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: "scope-A", expectedScope: "scope-A",
+            presetNowIsOpen: true, expectedIsOpen: false),
+            "preset open state change during await must be rejected")
+        precondition(!NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: nil, expectedScope: "scope-A",
+            presetNowIsOpen: false, expectedIsOpen: false))
+        precondition(!NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: "scope-A", expectedScope: "scope-A",
+            presetNowIsOpen: nil, expectedIsOpen: false))
+        precondition(!NiuWLANHistory.canCommitConfirmedSuccess(
+            scopeNow: "scope-A", expectedScope: "",
+            presetNowIsOpen: false, expectedIsOpen: false))
+
+        // AP partial status: TCP=2 is sufficient when structure is valid and
+        // hotspot is not explicitly failed; missing IP stays nil.
+        let apNoIPStatus = projectionStatusField(address: nil, tcp: 2, hotspot: 0)
+        guard case .success(let apNoIP) = NiuProjectionStatusDecoder.decodePartial(apNoIPStatus) else {
+            preconditionFailure("AP no-IP partial status must decode structurally")
+        }
+        precondition(apNoIP.serverIPv4 == nil && apNoIP.tcpStatusRaw == 2 &&
+                     apNoIP.hotspotState == .disconnected && apNoIP.reportsAPTCPReady)
+        if case .success = NiuProjectionStatusDecoder.decode(apNoIPStatus) {
+            preconditionFailure("strict snapshot must still require IP/hotspot/TCP")
+        }
+        let apTCPOnly = Data([78, 87, 0, 2, 2]) + Data(repeating: 0, count: 35)
+        guard case .success(let tcpOnly) = NiuProjectionStatusDecoder.decodePartial(apTCPOnly) else {
+            preconditionFailure("TCP-only partial field must decode")
+        }
+        precondition(tcpOnly.serverIPv4 == nil && tcpOnly.hotspotState == nil &&
+                     tcpOnly.tcpStatusRaw == 2 && tcpOnly.reportsAPTCPReady)
+        let apFailedStatus = projectionStatusField(address: nil, tcp: 2, hotspot: 2)
+        guard case .success(let failedPartial) = NiuProjectionStatusDecoder.decodePartial(apFailedStatus) else {
+            preconditionFailure("failed partial field must still parse structurally")
+        }
+        precondition(failedPartial.hotspotState == .failed && !failedPartial.reportsAPTCPReady)
+        var badPartial = apNoIPStatus
+        badPartial[39] = 1
+        precondition(NiuProjectionStatusDecoder.decodePartial(badPartial) == .failure(.nonzeroPadding))
+        let badPartialAddress = projectionStatusField(address: [0, 0, 0, 0], tcp: 2, hotspot: 0)
+        precondition(NiuProjectionStatusDecoder.decodePartial(badPartialAddress) == .failure(.invalidAddress))
+        let dupPartial = projectionStatusField(address: nil, tcp: 2, hotspot: 0, duplicateTCP: true)
+        precondition(NiuProjectionStatusDecoder.decodePartial(dupPartial) == .failure(.duplicateTag(2)))
+        let badLengthPartial = Data([78, 87, 0, 2, 2])
+        precondition(NiuProjectionStatusDecoder.decodePartial(badLengthPartial) == .failure(.invalidLength(5)))
+
+        // Dashboard AP adapter accepts TCP=2 without IP, rejects failed hotspot
+        // and malformed/stale fields, and never marks phone/joined ready.
+        let apLink = FakeHotspotBusiness(network: false, status: apNoIPStatus)
+        let apAdapter = NiuHotspotAdapter(apLink)
+        let apSession = NiuProjectionSessionCoordinator()
+        apSession.activate(provider: apAdapter, mode: .phoneHotspot, localAddresses: ["192.168.1.20"])
+        let apAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
+        guard let apRequest = apAttempt.request(nil, active: 7) else { preconditionFailure("AP request") }
+        apAdapter.submitNetwork(apRequest, generation: 7) { reply in
+            precondition(apAttempt.accept(reply, active: 7))
+        }
+        precondition(apAttempt.acknowledged)
+        apAdapter.refreshNetworkStatus(generation: 7)
+        precondition(apLink.events == ["dashboard", "tcp1"])
+        precondition(apAdapter.dashboardTCPReady && apAdapter.dashboardServerIPv4 == nil)
+        precondition(!apSession.projectionInfoReady,
+                     "AP partial status must not become a configured-network address")
+
+        let apFailLink = FakeHotspotBusiness(network: false, status: apFailedStatus)
+        let apFailAdapter = NiuHotspotAdapter(apFailLink)
+        let apFailSession = NiuProjectionSessionCoordinator()
+        apFailSession.activate(provider: apFailAdapter, mode: .phoneHotspot,
+                               localAddresses: ["192.168.1.20"])
+        let apFailAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
+        guard let apFailRequest = apFailAttempt.request(nil, active: 7) else { preconditionFailure("AP fail request") }
+        apFailAdapter.submitNetwork(apFailRequest, generation: 7) { reply in
+            precondition(apFailAttempt.accept(reply, active: 7))
+        }
+        apFailAdapter.refreshNetworkStatus(generation: 7)
+        precondition(!apFailAdapter.dashboardTCPReady && apFailAdapter.dashboardHotspotState == .failed)
+        precondition(apFailSession.state == .networkFailed && !apFailSession.projectionInfoReady)
+
+        apLink.status = badPartial
+        var badFresh = true
+        apAdapter.refreshNetworkStatus(generation: 7) { badFresh = $0 }
+        precondition(badFresh && !apAdapter.dashboardTCPReady && apAdapter.dashboardServerIPv4 == nil)
+        apLink.status = apNoIPStatus
+        apAdapter.refreshNetworkStatus(generation: 7)
+        precondition(apAdapter.dashboardTCPReady)
+        let staleEventCount = apLink.events.count
+        apLink.generation = 8
+        apAdapter.refreshNetworkStatus(generation: 7)
+        precondition(!apAdapter.dashboardTCPReady && apAdapter.dashboardServerIPv4 == nil &&
+                     apLink.events.count == staleEventCount)
+
+        // Counterexample: TCP-only AP status with no IP must not synthesize a
+        // generic .1 gateway target; missing target waits or asks for manual input.
+        precondition(apAdapter.dashboardServerIPv4 == nil && !apSession.projectionInfoReady)
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: .accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: nil,
+            candidates: [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.23")],
+            joinedSSID: "NIU Link+ TEST", boundSSID: "NIU Link+ TEST",
+            confirmedLocal: "192.168.1.23", active: true, sessionMatches: true)
+            == .failure(.missingAddress),
+            "missing address must not be guessed from local IP")
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: .accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "10.0.0.1",
+            candidates: [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.23")],
+            joinedSSID: "NIU Link+ TEST", boundSSID: "NIU Link+ TEST",
+            confirmedLocal: "192.168.1.23", active: true, sessionMatches: true)
+            == .failure(.routeMismatch))
+
+        // Per-vehicle/model/mode history: dedupe, confirmed-vs-saved, cap 10,
+        // fallback and dashboard candidate selection.
+        let suite = "CarWithin.NiuWLANHistorySmoke"
+        guard let historyDefaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("history defaults")
+        }
+        historyDefaults.removePersistentDomain(forName: suite)
+        defer { historyDefaults.removePersistentDomain(forName: suite) }
+        NiuWLANHistory.recordSaved(ssid: "Home", isOpen: false, scope: scopeA, at: 1,
+                                   defaults: historyDefaults)
+        var entries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(entries.count == 1 && entries[0].ssid == "Home" && !entries[0].confirmedSuccess)
+        NiuWLANHistory.recordSaved(ssid: "Home", isOpen: false, scope: scopeA, at: 2,
+                                   defaults: historyDefaults)
+        entries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(entries.count == 1 && !entries[0].confirmedSuccess)
+        NiuWLANHistory.recordConfirmedSuccess(ssid: "Home", isOpen: false, scope: scopeA, at: 3,
+                                              defaults: historyDefaults)
+        entries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(entries.count == 1 && entries[0].confirmedSuccess && entries[0].updatedAt == 3)
+        NiuWLANHistory.recordSaved(ssid: "Home", isOpen: false, scope: scopeA, at: 4,
+                                   defaults: historyDefaults)
+        entries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(entries.count == 1 && entries[0].confirmedSuccess,
+                     "re-saving must not downgrade a confirmed success")
+        for index in 0..<12 {
+            NiuWLANHistory.recordConfirmedSuccess(ssid: "Net\(index)", isOpen: false, scope: scopeA,
+                                                  at: Double(10 + index), defaults: historyDefaults)
+        }
+        entries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(entries.count == NiuWLANHistory.maxEntries)
+        precondition(entries.first?.ssid == "Net11" && entries.last?.ssid == "Net2")
+        precondition(NiuWLANHistory.entries(scope: scopeB, defaults: historyDefaults).isEmpty)
+        precondition(NiuWLANHistory.entries(scope: scopeModel, defaults: historyDefaults).isEmpty)
+        precondition(NiuWLANHistory.entries(scope: scopeMode, defaults: historyDefaults).isEmpty)
+        let storedText = historyDefaults.data(forKey: "niu.wlan.history.v1")
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        precondition(!storedText.contains("digest-vehicle-A") && !storedText.contains("model-X"))
+        precondition(!storedText.lowercased().contains("password"))
+
+        let fallbackEntries = [
+            NiuWLANHistoryEntry(ssid: "Failed", isOpen: false, confirmedSuccess: false, updatedAt: 3),
+            NiuWLANHistoryEntry(ssid: "Previous", isOpen: false, confirmedSuccess: true, updatedAt: 2)
+        ]
+        precondition(NiuWLANHistory.fallback(entries: fallbackEntries, failedSSID: "Failed") { _ in true }
+                        == .restored("Previous"))
+        precondition(NiuWLANHistory.fallback(entries: fallbackEntries, failedSSID: "Failed") { _ in false }
+                        == .manualRetry)
+        precondition(NiuWLANHistory.fallback(entries: fallbackEntries, failedSSID: "Other",
+                                             isUsable: { $0.ssid == "Previous" })
+                        == .restored("Previous"))
+
+        let dashboardEntries = [
+            NiuWLANHistoryEntry(ssid: "NIU Link+ A", isOpen: false, confirmedSuccess: false, updatedAt: 1),
+            NiuWLANHistoryEntry(ssid: "NIU Link+ B", isOpen: false, confirmedSuccess: true, updatedAt: 2),
+            NiuWLANHistoryEntry(ssid: "OpenAP", isOpen: true, confirmedSuccess: true, updatedAt: 3)
+        ]
+        precondition(NiuWLANHistory.matchDashboardHotspot(entries: [], encryptedPresetSSIDs: ["NIU Link+ A"])
+                        == .none)
+        precondition(NiuWLANHistory.matchDashboardHotspot(entries: dashboardEntries,
+                                                          encryptedPresetSSIDs: ["NIU Link+ A"])
+                        == .unique("NIU Link+ A"))
+        precondition(NiuWLANHistory.matchDashboardHotspot(entries: dashboardEntries,
+                                                          encryptedPresetSSIDs: ["NIU Link+ A", "NIU Link+ B"])
+                        == .multiple(["NIU Link+ A", "NIU Link+ B"]))
+        precondition(NiuWLANHistory.matchDashboardHotspot(entries: dashboardEntries,
+                                                          encryptedPresetSSIDs: ["OpenAP"]) == .none)
+
+        NiuWLANHistory.forget(ssid: "Net11", defaults: historyDefaults)
+        let afterForget = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(afterForget.count == NiuWLANHistory.maxEntries - 1)
+        precondition(!afterForget.contains { $0.ssid == "Net11" })
+
+        NiuWLANHistory.recordConfirmedSuccess(ssid: "Keep", isOpen: false, scope: scopeA, at: 99,
+                                              defaults: historyDefaults)
+        precondition(NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+                        .first { $0.ssid == "Keep" }?.confirmedSuccess == true)
+        NiuWLANHistory.invalidateConfirmed(ssid: "Keep", defaults: historyDefaults)
+        precondition(NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+                        .first { $0.ssid == "Keep" }?.confirmedSuccess == false,
+                     "preset change must invalidate confirmed success")
+        NiuWLANHistory.clear(scope: scopeA, defaults: historyDefaults)
+        precondition(NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults).isEmpty)
+        precondition(NiuWLANHistory.entries(scope: scopeB, defaults: historyDefaults).isEmpty)
+    }
+
     private static func outputRetryPolicy() {
         // START refusal stops retries even during a manual refresh; a failure before
         // the first frame stops automatic retries; a drop after frames is retried.
@@ -2300,8 +2807,8 @@ struct NiuDisplaySmoke {
         let authorized = true
         let navigationIdle = true
         var events: [String] = []
-        let status: Data
-        init(network: Bool, status: Data) {
+        var status: Data?
+        init(network: Bool?, status: Data?) {
             self.supportsVehicleNetwork = network
             self.status = status
         }
@@ -3220,6 +3727,38 @@ struct NiuDisplaySmoke {
         if case .rejected = recovery.request(at: 20, running: true, isFXPro: true) {} else { preconditionFailure("bounded recovery must end") }
         recovery.reset()
         precondition(recovery.request(at: 30, running: true, isFXPro: true) == .softKeyframe)
+        // Recovery status exposes availability, cooldown/failure reason and bounded per-session limit.
+        let cooldownStatus = recovery.status(at: 30.5, running: true, isFXPro: true)
+        precondition(!cooldownStatus.available && cooldownStatus.message.contains("冷却"))
+        let idleStatus = recovery.status(at: 35, running: false, isFXPro: true)
+        precondition(!idleStatus.available && !idleStatus.message.isEmpty)
+        var exhaustedRecovery = NiuBlackScreenRecoveryState()
+        precondition(exhaustedRecovery.request(at: 1, running: true, isFXPro: true) == .softKeyframe)
+        precondition(exhaustedRecovery.request(at: 4, running: true, isFXPro: true) == .deepReconnect)
+        let exhaustedStatus = exhaustedRecovery.status(at: 7, running: true, isFXPro: true)
+        precondition(!exhaustedStatus.available && exhaustedStatus.message.contains("完成"))
+        if case .rejected(let reason) = exhaustedRecovery.request(at: 10, running: true, isFXPro: true) {
+            precondition(!reason.isEmpty && exhaustedRecovery.status(at: 11, running: true, isFXPro: true).lastFailure == reason)
+        } else { preconditionFailure("per-session recovery must stay bounded") }
+        // Runtime evidence separates TCP, first frame, valid response and unknown screen confirmation.
+        let runtime = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: true,
+                                             lastValidResponseAt: 14, recoveryAvailable: true,
+                                             recoveryMessage: "可用：补关键帧", recoveryLastFailure: "通道占用",
+                                             heartbeatSummary: "心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
+        precondition(!runtime.displayConfirmed)
+        precondition(runtime.lastValidResponseAge(at: 16) == 2)
+        let runtimeSummary = runtime.summary(at: 16)
+        precondition(runtimeSummary.contains("TCP") && runtimeSummary.contains("首帧") &&
+                     runtimeSummary.contains("2.0") && runtimeSummary.contains("未知") &&
+                     runtimeSummary.contains("可用") && runtimeSummary.contains("通道占用") &&
+                     runtimeSummary.contains("空闲兼容"))
+        let noResponse = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: false,
+                                               lastValidResponseAt: nil, recoveryAvailable: false,
+                                               recoveryMessage: "不可用", recoveryLastFailure: nil,
+                                               heartbeatSummary: "心跳：总开关关闭（不发心跳）")
+        precondition(noResponse.lastValidResponseAge(at: 20) == nil)
+        precondition(noResponse.summary(at: 20).contains("尚未收到有效回复"))
+        precondition(!noResponse.displayConfirmed && !noResponse.summary(at: 20).contains("屏幕已确认"))
 
         // Measured Wi-Fi snapshot: isolated by model + link mode, rejects corrupt/version/bounds.
         let wifi = NiuWifiSnapshot(width: 800, height: 260, frameRate: 15, quality: 2, bitrateLimit: 1,
@@ -3227,7 +3766,7 @@ struct NiuDisplaySmoke {
                                    autoRefresh: 3000, refreshAfterMotion: true, keyframeInterval: 1,
                                    spsLevel: 31, format: 2, checksum: 1, strictStart: true,
                                    periodicHeartbeat: false, heartbeatInterval: 3, heartbeatTimeout: 15,
-                                   responseLogging: true)
+                                   responseLogging: true, idleHeartbeatCompat: true)
         guard let wifiData = NiuSnapshotCodec.encodeWifi(wifi, model: "fx.pro-2025", mode: "3") else {
             preconditionFailure("valid wifi snapshot must encode")
         }
@@ -3243,10 +3782,65 @@ struct NiuDisplaySmoke {
             object["width"] = 9999
             let badWidth = try? JSONSerialization.data(withJSONObject: object)
             precondition((try? NiuSnapshotCodec.decodeWifi(badWidth ?? Data(), model: "fx.pro-2025", mode: "3")) == nil)
+            object["width"] = 800
+            object["idleHeartbeatCompat"] = "bad"
+            let badCompat = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeWifi(badCompat ?? Data(), model: "fx.pro-2025", mode: "3")) == nil)
+            object.removeValue(forKey: "idleHeartbeatCompat")
+            let oldSnapshotData = try? JSONSerialization.data(withJSONObject: object)
+            var legacyExpected = wifi
+            legacyExpected.idleHeartbeatCompat = false
+            precondition((try? NiuSnapshotCodec.decodeWifi(oldSnapshotData ?? Data(),
+                                                          model: "fx.pro-2025", mode: "3")) == legacyExpected,
+                         "old snapshots without idleHeartbeatCompat decode as off")
         } else { preconditionFailure("snapshot must be JSON object") }
         NiuSnapshotCodec.saveWifi(wifiData, model: "fx.pro-2025", mode: "3", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == wifi)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "nx.pro-2025.5", mode: "3", defaults: defaults)) == nil)
+        NiuSnapshotCodec.clearWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)
+        // Device scope: same model/mode but another device must never see or
+        // decode the snapshot; legacy unscoped decoding still works when no
+        // device scope is requested.
+        precondition(NiuSnapshotCodec.deviceScopeHash(nil) == nil &&
+                     NiuSnapshotCodec.deviceScopeHash("  ") == nil)
+        let wifiScopeA = NiuSnapshotCodec.deviceScopeHash("device-A")!
+        let wifiScopeB = NiuSnapshotCodec.deviceScopeHash("device-B")!
+        precondition(wifiScopeA != wifiScopeB &&
+                     NiuSnapshotCodec.wifiKey(model: "fx.pro-2025", mode: "3", deviceScope: "device-A") !=
+                     NiuSnapshotCodec.wifiKey(model: "fx.pro-2025", mode: "3", deviceScope: "device-B"))
+        guard let scopedWifiData = NiuSnapshotCodec.encodeWifi(wifi, model: "fx.pro-2025", mode: "3",
+                                                               deviceScope: "device-A") else {
+            preconditionFailure("device-scoped wifi snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeWifi(scopedWifiData, model: "fx.pro-2025", mode: "3",
+                                                       deviceScope: "device-A")) == wifi)
+        precondition((try? NiuSnapshotCodec.decodeWifi(scopedWifiData, model: "fx.pro-2025", mode: "3",
+                                                       deviceScope: "device-B")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeWifi(scopedWifiData, model: "fx.pro-2025", mode: "3")) == nil,
+                     "a device-scoped blob must not decode without device identity")
+        if var object = try? JSONSerialization.jsonObject(with: scopedWifiData) as? [String: Any] {
+            precondition((object["deviceScope"] as? String) == wifiScopeA,
+                         "raw device identity must not appear in snapshot payload")
+            object.removeValue(forKey: "deviceScope")
+            let legacy = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeWifi(legacy ?? Data(), model: "fx.pro-2025",
+                                                           mode: "3", deviceScope: "device-A")) == nil,
+                         "old unscoped snapshot cannot cross into a device-scoped restore")
+        } else { preconditionFailure("scoped wifi snapshot must be JSON object") }
+        NiuSnapshotCodec.saveWifi(scopedWifiData, model: "fx.pro-2025", mode: "3",
+                                  deviceScope: "device-A", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3",
+                                                     deviceScope: "device-A", defaults: defaults)) == wifi)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3",
+                                                     deviceScope: "device-B", defaults: defaults)) == nil)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3",
+                                                     defaults: defaults)) == nil)
+        NiuSnapshotCodec.clearWifi(model: "fx.pro-2025", mode: "3", deviceScope: "device-B", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3",
+                                                     deviceScope: "device-A", defaults: defaults)) == wifi)
+        NiuSnapshotCodec.clearWifi(model: "fx.pro-2025", mode: "3", deviceScope: "device-A", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3",
+                                                     deviceScope: "device-A", defaults: defaults)) == nil)
         NiuSnapshotCodec.clearWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == nil)
 
@@ -3273,6 +3867,28 @@ struct NiuDisplaySmoke {
         } else { preconditionFailure("ble snapshot must be JSON object") }
         NiuSnapshotCodec.saveBle(bleData, model: "wind", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == ble)
+        guard let scopedBleData = NiuSnapshotCodec.encodeBle(ble, model: "wind", deviceScope: "device-A") else {
+            preconditionFailure("device-scoped BLE snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeBle(scopedBleData, model: "wind",
+                                                       deviceScope: "device-A")) == ble)
+        precondition((try? NiuSnapshotCodec.decodeBle(scopedBleData, model: "wind",
+                                                       deviceScope: "device-B")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeBle(scopedBleData, model: "play",
+                                                       deviceScope: "device-A")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeBle(scopedBleData, model: "wind")) == nil,
+                     "a device-scoped BLE blob must not decode without device identity")
+        NiuSnapshotCodec.saveBle(scopedBleData, model: "wind", deviceScope: "device-A", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", deviceScope: "device-A",
+                                                    defaults: defaults)) == ble)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", deviceScope: "device-B",
+                                                    defaults: defaults)) == nil)
+        NiuSnapshotCodec.clearBle(model: "wind", deviceScope: "device-B", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", deviceScope: "device-A",
+                                                    defaults: defaults)) == ble)
+        NiuSnapshotCodec.clearBle(model: "wind", deviceScope: "device-A", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", deviceScope: "device-A",
+                                                    defaults: defaults)) == nil)
         NiuSnapshotCodec.clearBle(model: "wind", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == nil)
     }

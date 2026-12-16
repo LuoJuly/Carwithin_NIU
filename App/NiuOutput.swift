@@ -254,27 +254,35 @@ final class NiuOutput: @unchecked Sendable {
 
     func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
                onState: @escaping (String) -> Void,
-               onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+               onLog: @escaping (String) -> Void,
+               onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
+               requestKeyframe: @escaping () -> Void) {
         start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
-              independent: false, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+              independent: false, onState: onState, onLog: onLog, onStatus: onStatus,
+              requestKeyframe: requestKeyframe)
     }
 
     /// 独立来源（手机整屏/地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
     func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
                           onState: @escaping (String) -> Void,
-                          onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+                          onLog: @escaping (String) -> Void,
+                          onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
+                          requestKeyframe: @escaping () -> Void) {
         start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
-              independent: true, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+              independent: true, onState: onState, onLog: onLog, onStatus: onStatus,
+              requestKeyframe: requestKeyframe)
     }
 
     private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
                        independent: Bool, onState: @escaping (String) -> Void,
-                       onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+                       onLog: @escaping (String) -> Void,
+                       onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
+                       requestKeyframe: @escaping () -> Void) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                            linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
-                           requestKeyframe: requestKeyframe)
+                           onStatus: onStatus, requestKeyframe: requestKeyframe)
         session = next
         next.start()
     }
@@ -325,11 +333,13 @@ final class NiuOutput: @unchecked Sendable {
         let independentSource: Bool
         let onState: (String) -> Void
         let onLog: (String) -> Void
+        let onStatus: ((NiuOutputRuntimeStatus) -> Void)?
         let requestKeyframe: () -> Void
 
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
+        private var firstFrameWritten = false
         private var queued = 0
         /// 输入积压后暂停接收非关键帧，直到下一个 IDR。
         private var resyncPending = false
@@ -400,7 +410,9 @@ final class NiuOutput: @unchecked Sendable {
              linkMode: NiuWifiLinkMode,
              independent: Bool,
              settings: NiuVideoSettings, onState: @escaping (String) -> Void,
-             onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+             onLog: @escaping (String) -> Void,
+             onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
+             requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
@@ -412,7 +424,45 @@ final class NiuOutput: @unchecked Sendable {
                                               compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
             self.onLog = onLog
+            self.onStatus = onStatus
             self.requestKeyframe = requestKeyframe
+        }
+
+        private func emitRuntimeStatus() {
+            guard let onStatus else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let status = lock.withLock { () -> NiuOutputRuntimeStatus in
+                let linked = link != nil && !cancelled
+                let recoveryRunning = !cancelled && link != nil && startGate.refusedStatus == nil
+                let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
+                                                          isFXPro: settings.model == .fxPro2025)
+                let heartbeatSummary: String
+                if settings.periodicHeartbeat {
+                    if settings.idleHeartbeatCompat {
+                        heartbeatSummary = CWL("心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
+                    } else {
+                        heartbeatSummary = CWL("心跳：周期 {1}s / 超时 {2}",
+                            [String(Int(settings.heartbeatInterval.seconds)),
+                             String(Int(settings.heartbeatTimeout.seconds))])
+                    }
+                } else {
+                    heartbeatSummary = CWL("心跳：总开关关闭（不发心跳；原超时 {1}）",
+                                           [String(Int(settings.heartbeatTimeout.seconds))])
+                }
+                return NiuOutputRuntimeStatus(
+                    connectedAt: linked ? connectionStartedAt : nil,
+                    tcpConnected: linked,
+                    firstFrameWritten: linked && firstFrameWritten,
+                    lastValidResponseAt: linked ? heartbeat.lastValidResponseAt : nil,
+                    recoveryAvailable: recovery.available,
+                    recoveryMessage: recovery.message,
+                    recoveryLastFailure: recovery.lastFailure,
+                    heartbeatSummary: heartbeatSummary)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.active else { return }
+                onStatus(status)
+            }
         }
 
         func start() {
@@ -638,7 +688,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func install(_ socket: TailingSocket) -> NiuOutboundLink {
             let now = ProcessInfo.processInfo.systemUptime
-            return lock.withLock {
+            let installed = lock.withLock { () -> NiuOutboundLink in
                 socketGeneration &+= 1
                 let installed = NiuOutboundLink(socket: socket, generation: socketGeneration)
                 link = installed
@@ -648,9 +698,22 @@ final class NiuOutput: @unchecked Sendable {
                 startGate.begin(at: now, enabled: settings.strictStart)
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
-                                              timeout: settings.heartbeatTimeout.seconds)
+                                              timeout: settings.heartbeatTimeout.seconds,
+                                              idleHeartbeatCompat: settings.idleHeartbeatCompat)
                 heartbeat.restart(at: now)
+                firstFrameWritten = false
                 return installed
+            }
+            emitRuntimeStatus()
+            return installed
+        }
+
+        /// 仅当前连接的成功写入（视频/控制/心跳）可以推迟空闲兼容心跳；
+        /// 旧连接或已停止会话的写入不更新时间。
+        private func recordSuccessfulWrite(generation: Int, at now: TimeInterval) {
+            lock.withLock {
+                guard generation == socketGeneration, !cancelled else { return }
+                heartbeat.recordSuccessfulWrite(at: now)
             }
         }
 
@@ -711,11 +774,13 @@ final class NiuOutput: @unchecked Sendable {
             let metadata = settings.responseLogging ? NiuResponseFrameDecoder.metadata(frame) : nil
             let now = ProcessInfo.processInfo.systemUptime
             var logLine: String?
+            var validResponseRecorded = false
             lock.withLock {
                 guard generation == socketGeneration, !cancelled else { return }
                 startGate.record(kind, at: now)
                 if kind.isLiveResponse {
                     heartbeat.recordValidResponse(at: now)
+                    validResponseRecorded = true
                 }
                 if let metadata {
                     // 这是从连接建立到收到回包的时间，不是请求往返延迟。
@@ -724,6 +789,7 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             if let logLine { onLog(logLine) }
+            if validResponseRecorded { emitRuntimeStatus() }
         }
 
         /// 每个 pump 周期最前面调用：严格 ACK 门禁、心跳发送、心跳超时。
@@ -767,8 +833,10 @@ final class NiuOutput: @unchecked Sendable {
                     allowed = !strictPending && startGate.allowsVideo(at: now)
                 }
                 if !strictPending, failure == nil, heartbeat.isTimedOut(at: now) {
+                    let timeoutSeconds = settings.periodicHeartbeat && settings.idleHeartbeatCompat
+                        ? NiuHeartbeatState.idleReadTimeout : settings.heartbeatTimeout.seconds
                     failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
-                                  [String(Int(settings.heartbeatTimeout.seconds))])
+                                  [String(Int(timeoutSeconds))])
                 }
                 if !strictPending, allowed, heartbeat.takeBeatIfDue(at: now) { sendBeat = true }
             }
@@ -776,6 +844,7 @@ final class NiuOutput: @unchecked Sendable {
             if let failure { throw TailingError.protocolFailure(failure) }
             if sendBeat {
                 try link.writeHeartbeat(timeout: 2)
+                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 if settings.responseLogging { onLog("小牛投屏：已发送周期心跳 05/09") }
             }
             return allowed
@@ -783,6 +852,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func finishNavigation(asynchronously: Bool = false) {
             guard let current = takeLink() else { return }
+            emitRuntimeStatus()
             let finish: @Sendable () -> Void = { [self] in
                 current.link.finish(canSend: current.canSend, onLog: onLog)
             }
@@ -920,14 +990,18 @@ final class NiuOutput: @unchecked Sendable {
                                             fragmented: settings.fragmentedWrite,
                                             delayMs: settings.fragmentDelayMs,
                                             timeout: 2)
+                        recordSuccessfulWrite(generation: generation,
+                                              at: ProcessInfo.processInfo.systemUptime)
                         bytesSent += packets.reduce(0) { $0 + $1.count }
                         if pending != nil {
                             pending = nil
+                            lock.withLock { firstFrameWritten = true }
                             if settings.responseLogging {
                                 onLog("小牛首帧 · 分片 \(packets.count) · 独立参数组 \(units.count == 2 ? units[0].count : 0) B")
                             }
                             onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
                             emitDiagnostic(.firstFrameWritten)
+                            emitRuntimeStatus()
                         }
                         framesSent += 1
                         maxFrameBytes = max(maxFrameBytes, frame.data.count)
@@ -1361,10 +1435,26 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-            let decision = lock.withLock {
-                blackScreenRecovery.request(at: ProcessInfo.processInfo.systemUptime,
-                                            running: !cancelled, isFXPro: isFXPro)
+            let decision = lock.withLock { () -> NiuBlackScreenRecoveryDecision in
+                if cancelled {
+                    let message = CWL("投屏已停止，无法执行黑屏恢复。")
+                    blackScreenRecovery.noteFailure(message)
+                    return .rejected(message)
+                }
+                if link == nil {
+                    let message = CWL("当前未连接仪表或正在重连，无法执行黑屏恢复。")
+                    blackScreenRecovery.noteFailure(message)
+                    return .rejected(message)
+                }
+                if let status = startGate.refusedStatus {
+                    let message = NiuDashboardRefusal.message(status: status)
+                    blackScreenRecovery.noteFailure(message)
+                    return .rejected(message)
+                }
+                return blackScreenRecovery.request(at: ProcessInfo.processInfo.systemUptime,
+                                                   running: true, isFXPro: isFXPro)
             }
+            emitRuntimeStatus()
             switch decision {
             case .softKeyframe:
                 report("黑屏恢复 1/2：补发关键帧与 SPS/PPS…")
@@ -1612,6 +1702,7 @@ struct NiuVideoSettings: Equatable {
         copy.format = .timestampCountdown
         copy.checksum = .crc16
         copy.periodicHeartbeat = false
+        copy.idleHeartbeatCompat = false
         return copy
     }
 
@@ -1639,6 +1730,10 @@ struct NiuVideoSettings: Equatable {
     var responseLogging: Bool {
         get { transport.responseLogging }
         set { transport.responseLogging = newValue }
+    }
+    var idleHeartbeatCompat: Bool {
+        get { transport.idleHeartbeatCompat }
+        set { transport.idleHeartbeatCompat = newValue }
     }
 
     private static let frameRateKey = "niuVideo.frameRate"

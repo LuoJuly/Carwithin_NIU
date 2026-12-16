@@ -399,19 +399,22 @@ public enum NiuBLEProjectionFraming {
     /// payloads instead of oversized legacy frames.
     public static let legacyJPEGPayloadCap = 501
 
-    // Payload budget = MTU minus framing overhead minus notification overhead.
+    /// Official Android framing path: ATT MTUs above 23 are capped at 512
+    /// before legacy v10/v20 subtract 11 bytes and v2.1 subtracts 18 bytes.
+    /// The full-load payload ceilings are 501 and 494 bytes respectively.
     public static func payloadBudget(mtu: Int, protocolVersion: Int) -> Int {
         guard mtu > 0, protocolVersion > 0 else { return 0 }
+        let attMTU = mtu > 23 ? min(mtu, 512) : mtu
         if protocolVersion >= 21 {
             // v2.1 keeps its existing framing and notification deduction, with
             // the real-device-observed conservative 494-byte payload ceiling.
-            let notificationOverhead = mtu > 23 ? 3 : 0
-            let budget = max(0, mtu - 15 - notificationOverhead)
+            let notificationOverhead = attMTU > 23 ? 3 : 0
+            let budget = max(0, attMTU - 15 - notificationOverhead)
             return min(budget, NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
         }
-        // Legacy v10/v20 always reserves the three ATT bytes, including MTU 23,
-        // so 23 becomes 23 - 8 - 3 = 12.
-        let budget = max(0, mtu - 8 - 3)
+        // Legacy v10/v20 always reserves the three ATT bytes at MTU 23, but
+        // above that the framing overhead totals 11 (8-byte header + 3).
+        let budget = attMTU > 23 ? max(0, attMTU - 11) : max(0, attMTU - 8 - 3)
         return min(budget, legacyJPEGPayloadCap)
     }
 
@@ -1496,6 +1499,11 @@ public final class NiuBLEProjectionSender {
     public private(set) var jpegQuality: Double = 0.50
     public private(set) var confirmedThroughIndex: UInt16?
     public private(set) var lastTransferDescriptor: NiuBLEProjectionTransferDescriptor?
+    /// True only between an accepted 04 missing-index ACK and completion of
+    /// its command-05 selective retransmit sequence.
+    public var isSelectiveRetryActive: Bool { selectiveRetry != nil }
+    /// Chunk currently awaiting its own command-05 business confirmation.
+    public var awaitingSelectiveRetryIndex: UInt16? { selectiveRetry?.awaitingIndex }
 
     private struct SelectiveRetryState {
         let groupEnd: UInt16
@@ -1597,6 +1605,9 @@ public final class NiuBLEProjectionSender {
         guard transport.isConnected else {
             throw NiuBLEProjectionError.notConnected
         }
+        guard NiuAdaptiveNavigationImageProfile.supportedProtocolVersions.contains(transport.protocolVersion) else {
+            throw NiuBLEProjectionError.invalidTransport
+        }
 
         // Validate the caller's length before copying, then normalize slices to
         // a zero-based Data so every chunk range starts at index 0 regardless
@@ -1618,23 +1629,20 @@ public final class NiuBLEProjectionSender {
         let metadata = try NiuBLEProjectionMetadata(width: width,
                                                     height: height,
                                                     byteLength: UInt32(byteCount))
+        // Android ATT MTU framing source and iOS task-MTU source stay separate:
+        // task budgets use -16/-20 in NiuAdaptiveNavigationImageProfile, while
+        // this physical framing cap uses ATT cap 512 with -11 (legacy) / -18 (v2.1).
+        let framingBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
+                                                                  protocolVersion: transport.protocolVersion)
         let budget: Int
         if let explicit = configuration.explicitPayloadBudget {
-            // The caller already subtracted the authorized task-MTU overhead once.
-            guard explicit > 0 else { throw NiuBLEProjectionError.invalidTransport }
-            if transport.protocolVersion < 21 {
-                // Explicit budgets still obey the legacy physical and frame caps.
-                let physical = max(0, transport.mtu - 11)
-                budget = min(explicit,
-                             NiuBLEProjectionFraming.legacyJPEGPayloadCap,
-                             physical)
-            } else {
-                budget = explicit
-            }
+            // The caller already subtracted the task-MTU overhead once. Never
+            // subtract it again here, but still obey the physical ATT framing cap.
+            guard explicit > 0, framingBudget > 0 else { throw NiuBLEProjectionError.invalidTransport }
+            budget = min(explicit, framingBudget)
         } else {
-            let transportBudget = NiuBLEProjectionFraming.payloadBudget(mtu: transport.mtu,
-                                                                        protocolVersion: transport.protocolVersion)
-            budget = configuration.maxPayloadBudget.map { min($0, transportBudget) } ?? transportBudget
+            guard framingBudget > 0 else { throw NiuBLEProjectionError.invalidTransport }
+            budget = configuration.maxPayloadBudget.map { min($0, framingBudget) } ?? framingBudget
         }
         var effectiveBudget = budget
         // The observed GATT with-response limit is a physical ceiling that is
@@ -1647,11 +1655,14 @@ public final class NiuBLEProjectionSender {
                 effectiveBudget = min(effectiveBudget, max(0, observed - frameOverhead))
             }
         }
-        if let groupTailTransport, groupTailTransport.observedMaximumWriteLength > 8 {
+        if let groupTailTransport {
             // The real mixed transport clamps to the observed with-response
-            // capacity minus the 8-byte legacy protocol header.
-            effectiveBudget = min(effectiveBudget,
-                                  groupTailTransport.observedMaximumWriteLength - 8)
+            // capacity minus the protocol's own framing overhead.
+            let frameOverhead = transport.protocolVersion >= 21 ? 15 : 8
+            let observed = groupTailTransport.observedMaximumWriteLength
+            if observed > frameOverhead {
+                effectiveBudget = min(effectiveBudget, observed - frameOverhead)
+            }
         }
         if transport.protocolVersion == 21 {
             effectiveBudget = min(effectiveBudget, NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
@@ -1757,10 +1768,15 @@ public final class NiuBLEProjectionSender {
     public func receive(_ acknowledgement: NiuBLEProjectionAcknowledgement,
                         now: TimeInterval) throws {
         guard isActive else {
+            // A duplicate/late 04 reply after completion must not turn a
+            // completed transfer into a failed one. Other inactive states
+            // still reject without mutating an existing terminal failure.
+            if state == .completed { return }
             let error = NiuBLEProjectionError.unexpectedAcknowledgement(
                 expected: expectedIndex,
                 received: acknowledgement.confirmedThroughIndex
             )
+            if case .failed = state { throw error }
             fail(error)
             throw error
         }
@@ -2884,7 +2900,7 @@ public struct NiuAdaptiveNavigationImageProfile: Equatable, Sendable {
     public var isValid: Bool {
         (Self.minimumSide...Self.maximumSide).contains(width)
             && (Self.minimumSide...Self.maximumSide).contains(height)
-            && (1...255).contains(chunkGroupSize)
+            && (1...Self.defaultChunkGroupSize).contains(chunkGroupSize)
             && maximumFileBytes > 0
             && maximumFileBytes <= Self.maximumImageBytes
             && userPayloadLimit >= 0
@@ -3957,7 +3973,7 @@ public enum NiuBLEProjectionTransferDiagnostics {
                 lastGroupMilliseconds = ms(event.elapsed)
             case .retransmitRequested:
                 let index = event.index.map { String($0) } ?? "-"
-                parts.append("重传请求 #\(index) 缺 \(event.missingCount) 片 @\(ms(event.elapsed))ms")
+                parts.append("重传请求 #\(index) 重发 \(event.missingCount) 片 @\(ms(event.elapsed))ms")
             case .completed:
                 parts.append("全部确认 \(ms(event.elapsed))ms")
                 finalEvent = event
@@ -4011,7 +4027,7 @@ public final class NiuBLEAuthorizedIntegration {
     private var activeByteCount = 0
     private var begunAt: TimeInterval?
     public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
-    private static let maximumTraceEvents = 64
+    private static let maximumTraceEvents = 256
 
     public private(set) var lastResult: NiuBLETransferResult?
     /// Bounded stage/confirmation/rejection history for the current transfer.
@@ -4149,12 +4165,16 @@ public final class NiuBLEAuthorizedIntegration {
             appendTrace(.staleReplyRejected, at: now, index: acknowledgement.confirmedThroughIndex)
             throw NiuBLEIntegrationError.rejectedAcknowledgement
         }
+        let selectiveRetryWasActive = sender.isSelectiveRetryActive
         do {
             try sender.receive(acknowledgement, now: now)
         } catch let error as NiuBLEProjectionError {
             finishIfDone(sender, at: now, error: error)
             throw NiuBLEIntegrationError.projection(error)
         }
+        // While a selective 05 retry is active, duplicate/late 04 group ACKs
+        // are ignored by the sender and must not inflate the transfer trace.
+        guard !selectiveRetryWasActive else { return }
         if !acknowledgement.missingIndices.isEmpty {
             appendTrace(.retransmitRequested,
                         at: now,
@@ -4182,11 +4202,20 @@ public final class NiuBLEAuthorizedIntegration {
             appendTrace(.staleReplyRejected, at: now, index: acknowledgement.index)
             throw NiuBLEIntegrationError.rejectedAcknowledgement
         }
+        // Only the currently outstanding command-05 chunk may advance. A
+        // late/duplicate chunk reply is ignored without adding trace noise.
+        guard let outstandingIndex = sender.awaitingSelectiveRetryIndex,
+              outstandingIndex == acknowledgement.index else { return }
         do {
             try sender.receiveChunkAcknowledgement(acknowledgement, now: now)
         } catch let error as NiuBLEProjectionError {
             finishIfDone(sender, at: now, error: error)
             throw NiuBLEIntegrationError.projection(error)
+        }
+        // An early business reply is buffered until its link write completes;
+        // record the confirmation only once the sender actually advances.
+        if sender.isActive, sender.awaitingSelectiveRetryIndex == outstandingIndex {
+            return
         }
         appendTrace(.groupConfirmed, at: now, index: acknowledgement.index)
         finishIfDone(sender, at: now, error: nil)
@@ -4195,7 +4224,25 @@ public final class NiuBLEAuthorizedIntegration {
     public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState? {
         guard let sender = activeSender else { return nil }
         refreshControlStage(at: now)
+        let before: (expected: UInt16, attempt: Int)?
+        if case .awaitingAcknowledgement(let expected, let attempt) = sender.state {
+            before = (expected, attempt)
+        } else {
+            before = nil
+        }
         let state = sender.tick(now: now)
+        // A timeout may resend the whole current group. Count those resent
+        // chunks as retransmits too, not only selective missing-index replies.
+        if let before,
+           case .awaitingAcknowledgement(let expected, let attempt) = state,
+           expected == before.expected, attempt > before.attempt {
+            let groupStart = sender.confirmedThroughIndex.map { Int($0) + 1 } ?? 0
+            let resent = max(0, Int(expected) - groupStart + 1) * (attempt - before.attempt)
+            if resent > 0 {
+                appendTrace(.retransmitRequested, at: now,
+                            index: expected, missingCount: resent)
+            }
+        }
         finishIfDone(sender, at: now, error: nil)
         return state
     }

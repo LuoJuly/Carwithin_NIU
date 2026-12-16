@@ -968,6 +968,15 @@ struct NiuBLEProjectionSmoke {
                 _ = fastSlow.record(durationMilliseconds: 200, retransmits: 0, bytes: 1000)
             }
             check(fastSlow.targetBytes == 9216, "stable healthy frames recover byte target gradually")
+            var firstProtected = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 6144)
+            _ = firstProtected.record(durationMilliseconds: 2000, retransmits: 2, bytes: 3000)
+            check(firstProtected.qualityForNextFrame() < 60 &&
+                  firstProtected.byteTargetForNextFrame() < 6144,
+                  "stressed link adapts subsequent frames")
+            check(firstProtected.qualityForNextFrame(forceFull: true) == 60 &&
+                  firstProtected.byteTargetForNextFrame(forceFull: true) == 6144 &&
+                  firstProtected.intervalMilliseconds(baseMilliseconds: 300, forceFull: true) == 300,
+                  "first or one-shot frame keeps full configured quality, limit and 300ms base interval")
 
             let retransmitTrace = [
                 NiuBLEProjectionTransferEvent(stage: .groupConfirmed, at: 1, elapsed: 1,
@@ -1826,6 +1835,55 @@ struct NiuBLEProjectionSmoke {
         }
         check(invalidMissingSender.state == .failed(.invalidMissingIndices),
               "invalid missing index fails closed")
+        for missing in [[UInt16(0), 1, 2, 3, 4, 5, 6], [1, 1]] {
+            let peer = MockPeer(mtu: 100, protocolVersion: 21)
+            let sender = try! NiuBLEProjectionSender(transport: peer,
+                                                     configuration: configuration)
+            try! sender.begin(fileData: payload, width: 345, height: 255,
+                              speedKmh: nil, now: 0)
+            do {
+                try sender.receive(
+                    NiuBLEProjectionAcknowledgement(sessionToken: peer.sessionToken,
+                                                    confirmedThroughIndex: 29,
+                                                    missingIndices: missing),
+                    now: 0)
+                check(false, "missing list count/duplicate rejected")
+            } catch let error as NiuBLEProjectionError {
+                check(error == .invalidMissingIndices, "missing list count/duplicate rejected")
+            } catch {
+                check(false, "missing list count/duplicate unexpected error")
+            }
+            check(sender.state == .failed(.invalidMissingIndices),
+                  "invalid missing list fails closed")
+        }
+        let groupStartPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let groupStartSender = try! NiuBLEProjectionSender(
+            transport: groupStartPeer,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 2,
+                                                         acknowledgementTimeout: 1))
+        try! groupStartSender.begin(fileData: payload, width: 345, height: 255,
+                                    speedKmh: nil, now: 0)
+        try! groupStartSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: groupStartPeer.sessionToken,
+                                            confirmedThroughIndex: 1),
+            now: 0.01)
+        do {
+            try groupStartSender.receive(
+                NiuBLEProjectionAcknowledgement(sessionToken: groupStartPeer.sessionToken,
+                                                confirmedThroughIndex: 3,
+                                                missingIndices: [1]),
+                now: 0.02)
+            check(false, "missing index outside the current group rejected")
+        } catch let error as NiuBLEProjectionError {
+            check(error == .invalidMissingIndices,
+                  "missing index outside the current group rejected")
+        } catch {
+            check(false, "out-of-group missing index unexpected error")
+        }
+        check(groupStartSender.state == .failed(.invalidMissingIndices),
+              "out-of-group missing index fails closed")
 
         // Internal navigation transport: no UI wiring, but fake-channel tests cover
         // single-flight writes, stale generations, write limits, notification binding
@@ -2235,6 +2293,14 @@ struct NiuBLEProjectionSmoke {
               "v21 framing stays capped at 494 payload bytes above MTU 512")
         check(NiuBLEProjectionFraming.payloadBudget(mtu: 517, protocolVersion: 20) == 501,
               "legacy framing keeps 501 payload bytes")
+        for highMTU in [513, 517, 1000] {
+            check(NiuBLEProjectionFraming.payloadBudget(mtu: highMTU, protocolVersion: 20) == 501 &&
+                  NiuBLEProjectionFraming.payloadBudget(mtu: highMTU, protocolVersion: 21) == 494,
+                  "ATT MTU above 23 is capped at 512 before -11/-18 deductions")
+        }
+        check(NiuBLEProjectionFraming.payloadBudget(mtu: 512, protocolVersion: 20) == 501 &&
+              NiuBLEProjectionFraming.payloadBudget(mtu: 512, protocolVersion: 21) == 494,
+              "ATT MTU 512 yields full 501/494 payload ceilings")
         check(imageProfile.acknowledgementGroupCount(chunkCount: 61) == 3,
               "grouping is 30 chunks plus the last partial group")
         check(imageProfile.acknowledgementGroupCount(chunkCount: 30) == 1
@@ -2714,6 +2780,10 @@ struct NiuBLEProjectionSmoke {
                       "target and checksum selected independently")
             }
         }
+        var invalidGroupProfile = NiuAdaptiveNavigationImageProfile()
+        invalidGroupProfile.chunkGroupSize = 31
+        check(!invalidGroupProfile.isValid,
+              "saved adaptive profile rejects groups above the 30-chunk protocol limit")
         check(imageProfile.usableBytes(mtuSize: 247, protocolVersion: 21, gattWriteLimit: 100) == 85,
               "actual write limit clamps v21 payload")
         check(integration.imageReadiness(imageProfile) == .missingFileChecksumCapability,
@@ -2762,6 +2832,32 @@ struct NiuBLEProjectionSmoke {
               "mock integration reports 23 chunks")
         check(integrationPeer.protocolViolation == nil,
               "mock integration keeps the sender contract")
+        let completedResult = integration.lastResult
+        do {
+            try integration.receive(NiuBLEProjectionAcknowledgement(
+                sessionToken: integrationPeer.sessionToken,
+                confirmedThroughIndex: 0), now: 50)
+            check(false, "late ACK after completion must not be accepted")
+        } catch let error as NiuBLEIntegrationError {
+            check(error == .noActiveTransfer, "late ACK reports no active transfer")
+        } catch {
+            check(false, "late ACK returned unexpected error")
+        }
+        check(integration.lastResult == completedResult && !integration.isTransferActive,
+              "late ACK cannot mutate a completed transfer result")
+
+        // A full-group timeout resend is a retransmit too, not only selective
+        // missing-index replies; the trace counter must include those chunks.
+        let timeoutPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let timeoutIntegration = NiuBLEAuthorizedIntegration(transportProvider: { timeoutPeer })
+        try! timeoutIntegration.sendImage(preparedImage, profile: imageProfile,
+                                          acknowledgementTimeout: 1,
+                                          fileChecksumPolicy: filePolicy, now: 0)
+        _ = timeoutIntegration.tick(now: 1.1)
+        check(timeoutIntegration.isTransferActive &&
+              NiuBLEProjectionRetransmitCounter.chunkCount(in: timeoutIntegration.trace) == 23,
+              "timeout group resend counts all resent chunks in retransmit statistics")
+        timeoutIntegration.stop()
 
         let staleAckPeer = MockPeer(mtu: 247, protocolVersion: 21)
         let staleIntegration = NiuBLEAuthorizedIntegration(transportProvider: { staleAckPeer })
@@ -4381,6 +4477,42 @@ struct NiuBLEProjectionSmoke {
                                                            protocolVersion: 30) == nil,
               "unsupported protocol still fails closed")
 
+        // An explicit task budget is never applied twice, but still yields to
+        // the physical ATT framing cap and observed with-response write length.
+        let explicitPeer = MockPeer(mtu: 100, protocolVersion: 21)
+        let explicitSender = try! NiuBLEProjectionSender(
+            transport: explicitPeer,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2,
+                                                         explicitPayloadBudget: 200))
+        try! explicitSender.begin(fileData: syntheticPayload(count: 500),
+                                  width: 345, height: 255, speedKmh: nil, now: 0)
+        check(explicitSender.lastTransferDescriptor?.payloadBudget == 82,
+              "explicit budget stays capped by v21 framing at ATT MTU 100")
+        explicitSender.cancel()
+
+        let observedChannel = MockMixedChannel()
+        observedChannel.protocolVersion = 21
+        observedChannel.mtu = 517
+        observedChannel.maximumWriteLength = 500
+        observedChannel.supportsWriteWithoutResponse = false
+        observedChannel.maximumWriteLengthWithoutResponse = 0
+        let observedTransport = NiuBLEProjectionNavigationTransport(channel: observedChannel, timeout: 2)
+        let observedSender = try! NiuBLEProjectionSender(
+            transport: observedTransport,
+            configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                         maximumFileBytes: 65535,
+                                                         chunkGroupSize: 30,
+                                                         acknowledgementTimeout: 0.2,
+                                                         explicitPayloadBudget: 494))
+        try! observedSender.begin(fileData: syntheticPayload(count: 1200),
+                                  width: 345, height: 255, speedKmh: nil, now: 0)
+        check(observedSender.lastTransferDescriptor?.payloadBudget == 485,
+              "observed GATT write limit subtracts v21 framing even with explicit task budget")
+        observedSender.cancel()
+
         let mixedChannel = MockMixedChannel()
         let mixedNow: TimeInterval = 0
         let mixedTransport = NiuBLEProjectionNavigationTransport(channel: mixedChannel,
@@ -4697,6 +4829,26 @@ struct NiuBLEProjectionSmoke {
                 && singleDataWrites[0].bytes == 408
                 && singleDataWrites[0].mode == .acknowledged,
               "the single final data chunk requests a response")
+        // The acknowledged link write completion cannot substitute for the
+        // business ACK, and a later duplicate ACK cannot reopen/fail it.
+        try! singleSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: singleTransport.sessionToken,
+                                            confirmedThroughIndex: 0),
+            now: 0.01)
+        check(singleSender.state == .completed && singleSender.confirmedThroughIndex == 0,
+              "single chunk completes only after its business ACK")
+        try! singleSender.receive(
+            NiuBLEProjectionAcknowledgement(sessionToken: singleTransport.sessionToken,
+                                            confirmedThroughIndex: 0),
+            now: 0.02)
+        check(singleSender.state == .completed,
+              "duplicate late single-chunk ACK keeps the completed result")
+        try! singleSender.receiveChunkAcknowledgement(
+            NiuBLEProjectionChunkAcknowledgement(sessionToken: singleTransport.sessionToken,
+                                                  index: 0),
+            now: 0.03)
+        check(singleSender.state == .completed,
+              "pointless late chunk retry reply cannot change a completed single chunk")
 
         // Cancellation and invalidation fail closed without a completion.
         let cancelChannel = MockMixedChannel()
