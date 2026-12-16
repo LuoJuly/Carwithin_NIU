@@ -6431,7 +6431,7 @@ extension ReceiverViewController {
         return true
     }
 
-    private func niuPresetSection() -> SettingsSection {
+    private func niuPresetSections() -> [SettingsSection] {
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
             var row = SettingsRow.action(preset.modelName ?? preset.title,
                                          icon: Self.niuModelIcon(preset)) { [weak self] in
@@ -6471,16 +6471,17 @@ extension ReceiverViewController {
             }
             return row
         }
-        return SettingsSection(CWL("小牛投屏"), headerImage: "niu_nxt_hyper",
-            footer: CWL("按实际仪表选择车型，自动切换 Wi-Fi 或蓝牙输出。FX Pro 2025 默认手机热点，NX 风速 Pro 2026 默认直连。蓝牙车型保留各自的图片参数。"),
-            wifiRows + bluetoothRows)
+        return [
+            SettingsSection(CWL("小牛 Wi-Fi 投屏"), headerImage: "niu_nxt_hyper", wifiRows),
+            SettingsSection(CWL("小牛蓝牙投屏"), headerImage: "niu_nx_wind", bluetoothRows)
+        ]
     }
 
     fileprivate func niuModelPresetsPage() -> SettingsPageController {
         page(CWL("车型预设")) { [unowned self] in
             guard !running, !waitingForNetwork else { return [SettingsSection(footer: editingLockedFooter, [])] }
             let selected = NiuVideoSettings.load()
-            var sections = [niuPresetSection()]
+            var sections = niuPresetSections()
             if outputMode == .niu && selected.preset.isExperimentalModel {
                 var edit = SettingsRow.action(CWL("修改当前车型尺寸…"), icon: ("aspectratio", .systemTeal)) { [unowned self] in
                     self.presentNiuCustomResolution(preservingModel: true)
@@ -7559,11 +7560,10 @@ extension ReceiverViewController {
                 row.onDelete = { [weak self] in self?.deleteVehiclePreset(entry.id) }
                 return row
             }
-            return [
-                SettingsSection(actions),
-                niuPresetSection(),
-                SettingsSection(CWL("已导入车型"), rows)
-            ]
+            var sections = [SettingsSection(actions)]
+            sections.append(contentsOf: niuPresetSections())
+            sections.append(SettingsSection(CWL("已导入车型"), rows))
+            return sections
         }
     }
 
