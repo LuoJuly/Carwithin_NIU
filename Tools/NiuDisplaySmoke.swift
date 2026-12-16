@@ -61,6 +61,7 @@ struct NiuDisplaySmoke {
         outputRetryPolicy()
         localDashboardProfile()
         spsEditing()
+        fxProKeyframeMergePolicy(defaults)
         autoRefreshSchedule()
         autoFrameRateSchedule()
         sourceFrameRateResolver()
@@ -1237,11 +1238,108 @@ struct NiuDisplaySmoke {
         precondition(preflight([2,0,3,0]) == .submit)
         precondition(preflight([3,1]) == .observe)
         precondition(preflight([2,1,3,3]) == .observe)
-        precondition(preflight([2,2,3,3]) == .observe)
+        // Existing TCP=2 service is read-only reuse, not a new hotspot submission.
+        precondition(preflight([2,2,3,3]) == .reuse)
         precondition(preflight([1,10,1,1,7,2,2,3,3]) == .reuse)
         precondition(preflight([3,3,0,1]) == .reject)
         precondition(preflight([2,9,3,3]) == .reject)
         precondition(preflight([2,0,3,0,3,1]) == .reject)
+
+        // AP pre-read: explicit idle (TCP=0, hotspot=0) may submit even without IP;
+        // failed hotspot 2, malformed addresses, missing/unknown/conflicting states
+        // must never be treated as idle or as an accepted hotspot request.
+        let idleNoIP = projectionStatusField(address: nil, tcp: 0, hotspot: 0)
+        precondition(NiuProjectionStatusDecoder.preflight(idleNoIP) == .submit)
+        // Android alignment: 0.0.0.0 is an unassigned-IP sentinel only for
+        // explicit idle (TCP=0, hotspot=0), never a reusable address.
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: [0, 0, 0, 0], tcp: 0, hotspot: 0)) == .submit)
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: [0, 0, 0, 0], tcp: 2, hotspot: 0)) == .reject,
+            "0.0.0.0 sentinel must never authorize TCP reuse")
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: [0, 0, 0, 0], tcp: 0, hotspot: 3)) == .reject)
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: nil, tcp: 0, hotspot: 2)) == .reject,
+            "hotspot failure must never look like explicit idle")
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 2)) == .reject,
+            "failed hotspot rejects AP TCP=2 reuse")
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: nil, tcp: 2, hotspot: 0)) == .reuse,
+            "AP TCP=2 without IP is only read-only service evidence")
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: nil, tcp: 2, hotspot: 3)) == .reuse)
+        let tcpOnlyPartial = Data([78, 87, 0, 2, 2]) + Data(repeating: 0, count: 35)
+        precondition(NiuProjectionStatusDecoder.preflight(tcpOnlyPartial) == .reuse)
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 9)) == .reject,
+            "unknown hotspot value is not reusable")
+        for rejectedAddress in [[127, 0, 0, 1], [224, 0, 0, 1], [169, 254, 1, 1], [255, 255, 255, 255]] {
+            precondition(NiuProjectionStatusDecoder.preflight(
+                projectionStatusField(address: rejectedAddress, tcp: 0, hotspot: 0)) == .reject,
+                "loopback/multicast/link-local/broadcast addresses stay rejected")
+        }
+        guard case .failure(.invalidAddress) = NiuProjectionStatusDecoder.decodePartial(
+            projectionStatusField(address: [0, 0, 0, 0], tcp: 0, hotspot: 0)) else {
+            preconditionFailure("0.0.0.0 sentinel must never decode as a reusable address")
+        }
+        let missingHotspot = Data([78, 87, 0, 2, 0]) + Data(repeating: 0, count: 35)
+        let missingTCP = Data([78, 87, 0, 3, 0]) + Data(repeating: 0, count: 35)
+        precondition(NiuProjectionStatusDecoder.preflight(missingHotspot) == .reject)
+        precondition(NiuProjectionStatusDecoder.preflight(missingTCP) == .reject)
+        var paddingIdle = idleNoIP
+        paddingIdle[39] = 1
+        precondition(NiuProjectionStatusDecoder.preflight(paddingIdle) == .reject,
+                     "preflight must finish full structural validation before deciding")
+        precondition(NiuProjectionStatusDecoder.preflight(
+            projectionStatusField(address: nil, tcp: 0, hotspot: 0, duplicateTCP: true)) == .reject)
+        var idleCallbacks = 0
+        _ = NiuProjectionStatusDecoder.decode(
+            projectionStatusField(address: nil, tcp: 0, hotspot: 2),
+            onIdle: { idleCallbacks += 1 }, onProgress: { _ in })
+        precondition(idleCallbacks == 0, "hotspot=2 is failure, not idle")
+        _ = NiuProjectionStatusDecoder.decode(idleNoIP,
+                                              onIdle: { idleCallbacks += 1 },
+                                              onProgress: { _ in })
+        precondition(idleCallbacks == 1)
+
+        // Dashboard prepare decision: only explicit idle submits; observing/reusing
+        // are read-only, acknowledged for polling, never auto-approved or auto-started.
+        precondition(NiuDashboardPrepareDecision.decide(.submit) == .submit)
+        precondition(NiuDashboardPrepareDecision.decide(.observe) == .observe)
+        precondition(NiuDashboardPrepareDecision.decide(.reuse) == .reuse)
+        precondition(NiuDashboardPrepareDecision.decide(.reject) == .reject)
+        for reply in [NiuNetworkReply.observing, .reusing] {
+            precondition(reply.decision(for: .instrumentWiFi) == .observing)
+            precondition(!reply.decision(for: .instrumentWiFi).mayAutoStartAfterReady)
+            precondition(NiuProvisioningBlockReason.from(reply: reply, mode: .instrumentWiFi) == .some(.observing))
+            let apAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 20)
+            precondition(apAttempt.request(nil, active: 20) != nil)
+            precondition(apAttempt.accept(reply, active: 20))
+            precondition(apAttempt.acknowledged && !apAttempt.startApproved)
+            precondition(!apAttempt.claimStart())
+            precondition(!apAttempt.accept(.dashboardRequested, active: 20))
+        }
+        precondition(NiuNetworkReply.dashboardRequested.decision(for: .instrumentWiFi) == .accepted)
+        precondition(NiuNetworkReply.dashboardRequested.decision(for: .instrumentWiFi).mayAutoStartAfterReady)
+
+        // External submit keeps the old strict reuse condition: only a complete
+        // connected snapshot with valid IP + TCP=2 may reply reusing/auto-start.
+        precondition(NiuExternalNetworkPreflightDecision.decide(.submit, strictReportsReady: false) == .submit)
+        precondition(NiuExternalNetworkPreflightDecision.decide(.observe, strictReportsReady: false) == .observe)
+        precondition(NiuExternalNetworkPreflightDecision.decide(.reject, strictReportsReady: false) == .reject)
+        precondition(NiuExternalNetworkPreflightDecision.decide(.reuse, strictReportsReady: true) == .reuse)
+        precondition(NiuExternalNetworkPreflightDecision.decide(.reuse, strictReportsReady: false) == .observe,
+                     "partial TCP=2 without full snapshot only observes/writes nothing")
+        let externalAPReadyNoIP = projectionStatusField(address: nil, tcp: 2, hotspot: 3)
+        precondition(NiuProjectionStatusDecoder.preflight(externalAPReadyNoIP) == .reuse)
+        precondition(NiuExternalNetworkPreflightDecision.decide(
+            NiuProjectionStatusDecoder.preflight(externalAPReadyNoIP),
+            strictReportsReady: false) == .observe,
+            "external TCP=2 without IP must stay observe-only and never auto-start")
+        precondition(!NiuNetworkReply.observing.decision(for: .joinedNetwork).mayAutoStartAfterReady)
+        precondition(!NiuNetworkReply.observing.decision(for: .phoneHotspot).mayAutoStartAfterReady)
         precondition(NiuHotspotState.decode(2) == .failed)
         precondition(NiuHotspotState.decode(3) == .connected)
         precondition(NiuHotspotState.decode(4) == .unknown)
@@ -1257,7 +1355,7 @@ struct NiuDisplaySmoke {
         _ = NiuProjectionStatusDecoder.decode(disconnected, onIdle: { idleCount += 1 }, onProgress: { _ in })
         disconnected[7] = 3
         _ = NiuProjectionStatusDecoder.decode(disconnected, onIdle: { idleCount += 1 }, onProgress: { _ in })
-        precondition(idleCount == 1, "idle preflight without IP requires a valid table")
+        precondition(idleCount == 1, "idle preflight without IP requires TCP=0 and hotspot=0")
         guard case .success(let snapshot) = NiuProjectionStatusDecoder.decode(valid) else {
             preconditionFailure("valid projection status must decode")
         }
@@ -2667,6 +2765,12 @@ struct NiuDisplaySmoke {
         precondition(!apSession.projectionInfoReady,
                      "AP partial status must not become a configured-network address")
 
+        let apUnknownPartial = projectionStatusField(address: nil, tcp: 2, hotspot: 9)
+        guard case .success(let unknownPartial) = NiuProjectionStatusDecoder.decodePartial(apUnknownPartial) else {
+            preconditionFailure("unknown hotspot partial still parses structurally")
+        }
+        precondition(unknownPartial.hotspotState == .unknown && !unknownPartial.reportsAPTCPReady)
+
         let apFailLink = FakeHotspotBusiness(network: false, status: apFailedStatus)
         let apFailAdapter = NiuHotspotAdapter(apFailLink)
         let apFailSession = NiuProjectionSessionCoordinator()
@@ -2693,6 +2797,37 @@ struct NiuDisplaySmoke {
         apAdapter.refreshNetworkStatus(generation: 7)
         precondition(!apAdapter.dashboardTCPReady && apAdapter.dashboardServerIPv4 == nil &&
                      apLink.events.count == staleEventCount)
+
+        // Dashboard pre-read observing/reusing reply stays acknowledged read-only:
+        // adapter polls the TCP route, never approves auto start and never marks a
+        // configured-network address usable from AP TCP=2 alone.
+        do {
+            let link = FakeHotspotBusiness(network: true,
+                                           status: projectionStatusField(address: nil, tcp: 2, hotspot: 0))
+            link.dashboardReply = .reusing
+            let adapter = NiuHotspotAdapter(link)
+            let session = NiuProjectionSessionCoordinator()
+            session.activate(provider: adapter, mode: .instrumentWiFi,
+                             localAddresses: ["192.168.1.20"])
+            let readOnlyAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
+            guard let command = readOnlyAttempt.request(nil, active: 7) else {
+                preconditionFailure("AP read-only request")
+            }
+            adapter.submitNetwork(command, generation: 7) { reply in
+                guard case .reusing = reply else {
+                    preconditionFailure("expected read-only reusing reply")
+                }
+                precondition(readOnlyAttempt.accept(reply, active: 7))
+            }
+            precondition(readOnlyAttempt.acknowledged && !readOnlyAttempt.startApproved)
+            precondition(!readOnlyAttempt.claimStart())
+            precondition(adapter.networkWaitRoute == .tcp)
+            adapter.refreshNetworkStatus(generation: 7)
+            precondition(adapter.dashboardTCPReady)
+            precondition(link.events == ["dashboard", "tcp1"])
+            precondition(!session.projectionInfoReady,
+                         "AP TCP=2 alone must not become a configured-network start target")
+        }
 
         // Counterexample: TCP-only AP status with no IP must not synthesize a
         // generic .1 gateway target; missing target waits or asks for manual input.
@@ -2817,9 +2952,10 @@ struct NiuDisplaySmoke {
     }
 
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
+        var dashboardReply: NiuNetworkReply = .dashboardRequested
         func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("dashboard")
-            completion(.dashboardRequested)
+            completion(dashboardReply)
         }
         var generation: UInt32 = 7
         let vehicleName = "fixture"
@@ -3276,6 +3412,79 @@ struct NiuDisplaySmoke {
         let idrOnly = hexBytes("00000001658888")
         precondition(NiuSPSLevelEditor.patchingLevel(idrOnly, level: 31) == idrOnly,
                      "non-SPS access units must stay unchanged")
+    }
+
+    /// FX Pro 2025 experimental merged keyframes: default off preserves split +
+    /// session dedupe; on merges SPS/PPS+IDR, skips split/dedupe, never changes
+    /// other models, encoder/profile settings or protocol defaults.
+    private static func fxProKeyframeMergePolicy(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let fx = NiuModelIdentity.fxPro2025
+        let nx = NiuModelIdentity.nxPro2025
+        let off = NiuKeyframeSendPolicy.plan(model: fx, format: .timestampCountdown, mergeEnabled: false)
+        precondition(off == NiuKeyframeSendPolicy.Plan(mergesParameterSets: false,
+                                                       separateParameterSets: true,
+                                                       deduplicateParameterSets: true))
+        let on = NiuKeyframeSendPolicy.plan(model: fx, format: .timestampCountdown, mergeEnabled: true)
+        precondition(on == NiuKeyframeSendPolicy.Plan(mergesParameterSets: true,
+                                                      separateParameterSets: false,
+                                                      deduplicateParameterSets: false))
+        let onCountdown = NiuKeyframeSendPolicy.plan(model: fx, format: .countdown, mergeEnabled: true)
+        precondition(onCountdown == NiuKeyframeSendPolicy.Plan(mergesParameterSets: true,
+                                                               separateParameterSets: false,
+                                                               deduplicateParameterSets: false))
+        let offCountdown = NiuKeyframeSendPolicy.plan(model: fx, format: .countdown, mergeEnabled: false)
+        precondition(offCountdown == NiuKeyframeSendPolicy.Plan(mergesParameterSets: false,
+                                                                separateParameterSets: false,
+                                                                deduplicateParameterSets: false))
+        let nxPlan = NiuKeyframeSendPolicy.plan(model: nx, format: .timestampCountdown, mergeEnabled: true)
+        precondition(nxPlan == NiuKeyframeSendPolicy.Plan(mergesParameterSets: false,
+                                                          separateParameterSets: true,
+                                                          deduplicateParameterSets: false),
+                     "other models must ignore the FX-only merge option")
+        let otherPlan = NiuKeyframeSendPolicy.plan(model: nil, format: .timestampCountdown, mergeEnabled: true)
+        precondition(otherPlan == NiuKeyframeSendPolicy.Plan(mergesParameterSets: false,
+                                                             separateParameterSets: false,
+                                                             deduplicateParameterSets: false))
+
+        precondition(!NiuKeyframeSendPolicy.isSupported(model: nil))
+        precondition(!NiuKeyframeSendPolicy.isSupported(model: nx))
+        precondition(NiuKeyframeSendPolicy.isSupported(model: fx))
+        precondition(!NiuKeyframeSendPolicy.loadMergeEnabled(model: fx, defaults: defaults),
+                     "default must be off")
+        NiuKeyframeSendPolicy.saveMergeEnabled(true, model: fx, defaults: defaults)
+        precondition(NiuKeyframeSendPolicy.loadMergeEnabled(model: fx, defaults: defaults),
+                     "FX Pro merge option must persist")
+        precondition(!NiuKeyframeSendPolicy.loadMergeEnabled(model: nx, defaults: defaults),
+                     "other models must load off even if FX key exists")
+        precondition(!NiuKeyframeSendPolicy.loadMergeEnabled(model: nil, defaults: defaults))
+        NiuKeyframeSendPolicy.saveMergeEnabled(false, model: nx, defaults: defaults)
+        precondition(NiuKeyframeSendPolicy.loadMergeEnabled(model: fx, defaults: defaults),
+                     "saving another model must not alter FX preference")
+        NiuKeyframeSendPolicy.saveMergeEnabled(true, model: nil, defaults: defaults)
+        precondition(NiuKeyframeSendPolicy.loadMergeEnabled(model: fx, defaults: defaults))
+        NiuKeyframeSendPolicy.reset(defaults: defaults)
+        precondition(!NiuKeyframeSendPolicy.loadMergeEnabled(model: fx, defaults: defaults),
+                     "restoring defaults turns merge off")
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+
+        // Merged access unit keeps SPS/PPS+IDR together, patches SPS level without
+        // splitting or duplicating parameter sets, and is idempotent.
+        let config = hexBytes("000000016764001e0000016801")
+        let picture = hexBytes("0000010602000000016503000000016504")
+        let combined = NiuSPSLevelEditor.prepare(config + picture, level: 31,
+                                                  separateParameterSets: false)
+        let expected = hexBytes("000000016764001f0000016801") + picture
+        precondition(combined == [expected], "merged IDR must stay one patched access unit")
+        precondition(NiuSPSLevelEditor.prepare(combined[0], level: 31,
+                                               separateParameterSets: false) == combined,
+                     "merged access unit must not duplicate SPS/PPS")
+        let split = NiuSPSLevelEditor.prepare(config + picture, level: 31,
+                                              separateParameterSets: true)
+        precondition(split == [hexBytes("000000016764001f0000016801"), picture],
+                     "default split behavior remains unchanged")
+        precondition(NiuSPSLevelEditor.prepare(config + picture, level: nil,
+                                               separateParameterSets: true) == [config, picture])
     }
 
     /// `NiuAutoRefresh` stores milliseconds while the pump compares systemUptime seconds.

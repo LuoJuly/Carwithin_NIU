@@ -480,6 +480,14 @@ final class NiuOutput: @unchecked Sendable {
                     self.mapSpeed.start()
                 }
             }
+            if settings.model == .fxPro2025 {
+                let policy = NiuKeyframeSendPolicy.plan(model: settings.model,
+                                                        format: settings.format,
+                                                        mergeEnabled: settings.mergeKeyframeParameterSets)
+                onLog(policy.mergesParameterSets
+                    ? CWL("小牛投屏：FX Pro 关键帧合并发送（实验）已用于本次会话：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍正常分片）；写入不代表仪表已显示")
+                    : CWL("小牛投屏：FX Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示"))
+            }
             report("正在连接小牛仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var retry = 0
@@ -522,7 +530,11 @@ final class NiuOutput: @unchecked Sendable {
                     }
                     // Never switch the dashboard to an empty source. Keep the exact
                     // prepared IDR through the optional START acknowledgement.
-                    guard let first = prepareFirstPicture(), active else { return }
+                    guard let first = prepareFirstPicture() else {
+                        if active { emitDiagnostic(.firstFrameFailed) }
+                        return
+                    }
+                    guard active else { return }
                     guard case .address(let verified) = resolveLocalAddress(), verified == local else { continue }
                     let began = ProcessInfo.processInfo.systemUptime
                     let previousFrames = framesSent
@@ -902,10 +914,13 @@ final class NiuOutput: @unchecked Sendable {
             let generation = link.generation
             // 每条新 TCP 连接必须重新发送 SPS/PPS，不能沿用旧连接的配置去重状态。
             lock.withLock { sentConfiguration.reset() }
+            let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
+                                                             format: settings.format,
+                                                             mergeEnabled: settings.mergeKeyframeParameterSets)
             var pending: H264EncodedFrame? = first
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
-            while active {
+            pumpLoop: while active {
                 if isClosed(generation) { throw TailingError.closed }
                 let now = ProcessInfo.processInfo.systemUptime
                 // 先服务严格 ACK/心跳，再做暂停和无画面提前返回：
@@ -958,14 +973,27 @@ final class NiuOutput: @unchecked Sendable {
                     }
                 }
                 if let frame {
-                    let separate = (settings.model == .nxPro2025 || settings.model == .fxPro2025)
-                        && settings.format == .timestampCountdown
                     var units = NiuSPSLevelEditor.prepare(frame.data, level: settings.spsLevel.levelIDC,
-                                                           separateParameterSets: separate)
-                    // FX experiment: send each distinct decoder configuration once per TCP session.
-                    if settings.model == .fxPro2025, units.count == 2 {
+                                                           separateParameterSets: keyframePolicy.separateParameterSets)
+                    // FX default: send each distinct decoder configuration once per TCP session.
+                    // Experimental merged mode skips both splitting and in-session dedupe.
+                    if keyframePolicy.deduplicateParameterSets, units.count == 2 {
                         let skip = lock.withLock { sentConfiguration.shouldSkip(units[0]) }
                         if skip { units.removeFirst() }
+                    }
+                    if frame.isKeyframe, keyframePolicy.mergesParameterSets {
+                        // H264Encoder already guarantees SPS/PPS on keyframes; check
+                        // the merged access unit order/completeness before writing.
+                        guard let merged = units.first,
+                              H264AnnexB.containsNAL(type: 7, in: merged),
+                              H264AnnexB.containsNAL(type: 8, in: merged),
+                              H264AnnexB.containsNAL(type: 5, in: merged) else {
+                            if pending != nil {
+                                throw TailingError.protocolFailure("首帧合并关键帧缺少 SPS/PPS/IDR")
+                            }
+                            onLog("小牛投屏：合并关键帧缺少 SPS/PPS/IDR，已跳过该帧等待下一个 IDR")
+                            continue pumpLoop
+                        }
                     }
                     let packets: [Data]
                     switch settings.format {
@@ -997,7 +1025,12 @@ final class NiuOutput: @unchecked Sendable {
                             pending = nil
                             lock.withLock { firstFrameWritten = true }
                             if settings.responseLogging {
-                                onLog("小牛首帧 · 分片 \(packets.count) · 独立参数组 \(units.count == 2 ? units[0].count : 0) B")
+                                let policySummary = keyframePolicy.mergesParameterSets
+                                    ? CWL("合并 SPS/PPS+IDR 同一访问单元")
+                                    : (units.count == 2
+                                        ? CWL("独立参数组 {1} B", [String(units[0].count)])
+                                        : CWL("单访问单元"))
+                                onLog("小牛首帧 · 分片 \(packets.count) · \(policySummary)")
                             }
                             onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
                             emitDiagnostic(.firstFrameWritten)
@@ -1679,6 +1712,8 @@ struct NiuVideoSettings: Equatable {
     var keyframeInterval: NiuKeyframeInterval = .second1
     /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。
     var spsLevel: NiuSPSLevel = .auto
+    /// 仅小牛 FX Pro 2025：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（实验，默认关）。
+    var mergeKeyframeParameterSets = false
     /// 分片线上格式；与分辨率、预设、校验设置相互独立。
     var format: NiuFragmentFormat = .countdown
     /// 标准分片尾部 2 字节；时间戳＋字节偏移格式没有校验字段。
@@ -1753,7 +1788,8 @@ struct NiuVideoSettings: Equatable {
         "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
-        keyframeIntervalKey, spsLevelKey, NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
+        keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
+        NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
     ] + NiuTransportSettings.keys
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
@@ -1780,6 +1816,8 @@ struct NiuVideoSettings: Equatable {
         // 显式车型身份与分辨率分开；旧 800×480 + P2P 存档在缺失身份时迁移为 NX。
         settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
                                                linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
+        settings.mergeKeyframeParameterSets = NiuKeyframeSendPolicy.loadMergeEnabled(
+            model: settings.model, defaults: defaults)
         settings.aspectCompensation = NiuAspectCompensationStore.load(
             preset: settings.preset, model: settings.model,
             resolution: settings.resolution, defaults: defaults)
@@ -1903,6 +1941,7 @@ struct NiuVideoSettings: Equatable {
         defaults.set(refreshAfterMotion, forKey: Self.refreshAfterMotionKey)
         defaults.set(keyframeInterval.rawValue, forKey: Self.keyframeIntervalKey)
         defaults.set(spsLevel.rawValue, forKey: packetKey(Self.spsLevelKey))
+        NiuKeyframeSendPolicy.saveMergeEnabled(mergeKeyframeParameterSets, model: model, defaults: defaults)
         NiuFragmentFormatStore.save(format, defaults: defaults)
         defaults.set(checksum.rawValue, forKey: packetKey(Self.checksumKey))
         NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,

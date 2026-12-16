@@ -1282,6 +1282,51 @@ enum NiuDashboardRefusal {
     }
 }
 
+/// 小牛 FX Pro 2025 的“关键帧合并发送（实验）”策略与持久化。
+/// 默认关闭时保持原行为：时间戳＋倒计数下拆分 SPS/PPS 配置帧并在会话内去重。
+/// 开启后仅批量改变同一访问单元的组装：每个 IDR 合并 SPS/PPS+IDR、跳过拆分与去重；
+/// 不改变编码器档位、分辨率、帧率、SPS 等级、GOP、心跳或其他车型行为。
+enum NiuKeyframeSendPolicy {
+    static let mergeDefaultsKey = "niuVideo.fxPro2025.mergeKeyframeParameterSets"
+
+    struct Plan: Equatable, Sendable {
+        let mergesParameterSets: Bool
+        let separateParameterSets: Bool
+        let deduplicateParameterSets: Bool
+    }
+
+    static func isSupported(model: NiuModelIdentity?) -> Bool {
+        model == .fxPro2025
+    }
+
+    static func plan(model: NiuModelIdentity?, format: NiuFragmentFormat,
+                     mergeEnabled: Bool) -> Plan {
+        let fx = isSupported(model: model)
+        let merge = fx && mergeEnabled
+        let separate = (model == .nxPro2025 || fx) && format == .timestampCountdown && !merge
+        let deduplicate = fx && !mergeEnabled && format == .timestampCountdown
+        return Plan(mergesParameterSets: merge,
+                    separateParameterSets: separate,
+                    deduplicateParameterSets: deduplicate)
+    }
+
+    static func loadMergeEnabled(model: NiuModelIdentity?,
+                                 defaults: UserDefaults = .standard) -> Bool {
+        guard isSupported(model: model) else { return false }
+        return defaults.bool(forKey: mergeDefaultsKey)
+    }
+
+    static func saveMergeEnabled(_ enabled: Bool, model: NiuModelIdentity?,
+                                 defaults: UserDefaults = .standard) {
+        guard isSupported(model: model) else { return }
+        defaults.set(enabled, forKey: mergeDefaultsKey)
+    }
+
+    static func reset(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: mergeDefaultsKey)
+    }
+}
+
 /// 每条 TCP 连接/每次刷新独立跟踪 FX Pro 已发送的解码配置。
 /// 仅在调用方锁内调用，保证清空与判断/记录是原子操作。
 struct NiuSentConfigurationTracker: Equatable, Sendable {
@@ -2679,6 +2724,48 @@ enum NiuNetworkRequest {
     case joinConfiguredNetwork(NiuNetworkProfile)
 }
 
+/// Dashboard AP pre-read decision. Only explicit idle (TCP=0, hotspot=0) may
+/// submit a prepare write. Existing services or joining states return a
+/// read-only reply that is acknowledged for polling but never accepted as an
+/// "open hotspot" request or approved for automatic switch/start.
+enum NiuDashboardPrepareDecision: Equatable, Sendable {
+    case submit
+    case observe
+    case reuse
+    case reject
+
+    static func decide(_ preflight: NiuProjectionStatusDecoder.HotspotPreflight)
+        -> NiuDashboardPrepareDecision {
+        switch preflight {
+        case .submit: return .submit
+        case .observe: return .observe
+        case .reuse: return .reuse
+        case .reject: return .reject
+        }
+    }
+}
+
+/// External (phone hotspot / configured network) submission pre-read. Only a
+/// complete, strict connected+TCP snapshot may reuse an existing configuration;
+/// AP-only TCP=2 evidence without the full hotspot/address snapshot stays
+/// read-only observation and never gains auto-start approval.
+enum NiuExternalNetworkPreflightDecision: Equatable, Sendable {
+    case submit
+    case observe
+    case reuse
+    case reject
+
+    static func decide(_ preflight: NiuProjectionStatusDecoder.HotspotPreflight,
+                       strictReportsReady: Bool) -> NiuExternalNetworkPreflightDecision {
+        switch preflight {
+        case .submit: return .submit
+        case .observe: return .observe
+        case .reuse: return strictReportsReady ? .reuse : .observe
+        case .reject: return .reject
+        }
+    }
+}
+
 enum NiuNetworkReply {
     case dashboardReady(NiuNetworkProfile)
     case dashboardRequested
@@ -2734,7 +2821,11 @@ extension NiuNetworkReply {
             return .accepted
         case (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
             return .reuse
-        case (.phoneHotspot, .observing), (.joinedNetwork, .observing):
+        case (.phoneHotspot, .observing), (.joinedNetwork, .observing),
+             // Dashboard pre-read: existing service / joining only enters
+             // read-only polling. It is acknowledged but never approved as an
+             // accepted request, an automatic network switch or an auto start.
+             (.instrumentWiFi, .observing), (.instrumentWiFi, .reusing):
             return .observing
         case (_, .statusCode(let code)):
             return .unknownStatus(code)
@@ -3528,7 +3619,7 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
         case .vehicleMismatch: return CWL("车辆或蓝牙预设不匹配")
         case .capabilityUnknown: return CWL("车辆配网能力未知")
         case .navigationBusy: return CWL("导航或投屏占用")
-        case .observing: return CWL("车辆正在入网（观察中）")
+        case .observing: return CWL("仅只读核实（未重复请求）")
         case .reused: return CWL("车辆已有连接（已复用）")
         case .failed: return CWL("车辆拒绝或失败")
         case .timedOut: return CWL("等待超时")
@@ -3554,7 +3645,7 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
         case .navigationBusy:
             return CWL("车辆导航、投屏或其他连接正忙，未提交配网。请先结束占用后手动重试。")
         case .observing:
-            return CWL("仪表正在入网，仅继续复查状态，未重复发送密码。")
+            return CWL("车辆正在入网或已有 Wi-Fi 服务；未重复请求，仅继续只读核实状态。")
         case .reused:
             return CWL("仪表报告已有连接，已复用现有配置；等待新的 TCP 和地址校验，不会重复发送密码。")
         case .failed:
@@ -4293,10 +4384,14 @@ struct NiuPartialProjectionStatus: Equatable, Sendable {
 
     /// Dashboard AP readiness only requires a structurally valid TCP=2 field.
     /// IP and hotspot fields belong to the external-WLAN path and may be absent;
-    /// an explicit hotspot failure still rejects readiness.
+    /// an explicit hotspot failure or unknown hotspot value still rejects readiness.
     var reportsAPTCPReady: Bool {
         guard tcpStatusRaw == 2 else { return false }
-        return hotspotState != .failed
+        guard let hotspotState else { return true }
+        switch hotspotState {
+        case .disconnected, .connecting, .connected: return true
+        case .failed, .unknown: return false
+        }
     }
 }
 
@@ -4374,12 +4469,44 @@ enum NiuProjectionStatusDecoder {
     /// checks. An incomplete report can revoke an address, never supply one.
     enum HotspotPreflight: Equatable { case submit, observe, reuse, reject }
 
+    /// Decide only after the complete field structure, tags, padding and any
+    /// present address have been validated. Never rely on decode callbacks that
+    /// may fire before required fields/address validation.
     static func preflight(_ data: Data) -> HotspotPreflight {
-        var decision = HotspotPreflight.reject
-        let result = decode(data, onIdle: { decision = .submit },
-                            onJoining: { decision = .observe }, onProgress: { _ in })
-        if case .success(let status) = result, status.reportsTCPReady { return .reuse }
-        return decision
+        let parsed: ParsedStatus
+        switch parse(data) {
+        case .failure:
+            return .reject
+        case .success(let value):
+            parsed = value
+        }
+        let hotspot = parsed.hotspotStatus.map { NiuHotspotState.decode(Int($0)) }
+        let tcp = parsed.tcpStatus
+        if let hotspot, hotspot == .unknown { return .reject }
+        if hotspot == .failed { return .reject }
+        if let tcp, tcp > 2 { return .reject }
+        let explicitIdle = tcp == 0 && hotspot == .disconnected
+        if let address = parsed.address {
+            let text = address.map(String.init).joined(separator: ".")
+            // Android alignment: 0.0.0.0 is accepted only as the unassigned-IP
+            // sentinel for explicit idle. It is never a reusable address.
+            if address == [0, 0, 0, 0] {
+                return explicitIdle ? .submit : .reject
+            }
+            guard NiuIPv4.isValid(text) else { return .reject }
+        }
+        // Explicit idle requires both status fields present and exactly TCP=0,
+        // hotspot=0. A missing address field is legal and does not guess a gateway.
+        if explicitIdle { return .submit }
+        // Existing TCP=2 (including AP-only partial fields) without hotspot
+        // failure only indicates an existing service worth read-only checking.
+        // It never authorizes a write, auto network switch or auto start.
+        if tcp == 2 { return .reuse }
+        if hotspot == .connecting || hotspot == .connected {
+            return .observe
+        }
+        if tcp == 1 { return .observe }
+        return .reject
     }
 
     private struct ParsedStatus {
@@ -4471,7 +4598,9 @@ enum NiuProjectionStatusDecoder {
             parsed = value
         }
         if let tcpStatus = parsed.tcpStatus { onTCPStatus(tcpStatus) }
-        if parsed.tcpStatus == 0 && (parsed.hotspotStatus == 0 || parsed.hotspotStatus == 2) { onIdle() }
+        // Hotspot status 2 is an explicit failure, never idle; a missing status
+        // field is incomplete and never counts as explicit idle either.
+        if parsed.tcpStatus == 0 && parsed.hotspotStatus == 0 { onIdle() }
         if (parsed.hotspotStatus == 1 || parsed.hotspotStatus == 3), (parsed.tcpStatus ?? 0) <= 2 { onJoining() }
         if let hotspotStatus = parsed.hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
         guard let address = parsed.address, let tcpStatus = parsed.tcpStatus, let hotspotStatus = parsed.hotspotStatus else {

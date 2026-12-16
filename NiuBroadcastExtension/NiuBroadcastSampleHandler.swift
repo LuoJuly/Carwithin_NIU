@@ -336,6 +336,76 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
 
 private final class BroadcastEncoderCallbackBox {
     var handler: ((Result<(Data, Bool), Error>) -> Void)?
+    var mergeKeyframeParameterSets = false
+}
+
+private func broadcastNextStartCode(in bytes: [UInt8], from offset: Int) -> (start: Int, length: Int)? {
+    guard offset >= 0 else { return nil }
+    var index = offset
+    while index + 2 < bytes.count {
+        if bytes[index] == 0, bytes[index + 1] == 0 {
+            if bytes[index + 2] == 1 { return (index, 3) }
+            if index + 3 < bytes.count, bytes[index + 2] == 0, bytes[index + 3] == 1 {
+                return (index, 4)
+            }
+        }
+        index += 1
+    }
+    return nil
+}
+
+private func broadcastAnnexBContainsNAL(type: UInt8, in data: Data) -> Bool {
+    let bytes = [UInt8](data)
+    guard let first = broadcastNextStartCode(in: bytes, from: 0) else { return false }
+    var position = first.start
+    while let unit = broadcastNextStartCode(in: bytes, from: position) {
+        let start = unit.start + unit.length
+        guard start < bytes.count else { return false }
+        if bytes[start] & 0x1f == type { return true }
+        position = start
+    }
+    return false
+}
+
+/// FX Pro experimental merge mode only: rebuild one keyframe access unit with
+/// exactly one SPS followed by exactly one PPS, then the original non-parameter
+/// NAL units (SEI/IDR) in order. Parameter sets already present win; format
+/// parameter sets fill missing SPS/PPS. Never used by default/non-FX mode.
+private func broadcastMergedKeyframeAnnexB(_ annexB: Data,
+                                           formatSPS: Data?,
+                                           formatPPS: Data?) -> Data? {
+    let bytes = [UInt8](annexB)
+    guard let first = broadcastNextStartCode(in: bytes, from: 0) else { return nil }
+    var position = first.start
+    var existingSPS: Data?
+    var existingPPS: Data?
+    var rest = Data()
+    while let unit = broadcastNextStartCode(in: bytes, from: position) {
+        let start = unit.start + unit.length
+        guard start < bytes.count else { break }
+        let next = broadcastNextStartCode(in: bytes, from: start)?.start ?? bytes.count
+        guard next > start else { break }
+        let type = bytes[start] & 0x1f
+        var normalized = Data([0, 0, 0, 1])
+        normalized.append(contentsOf: bytes[start..<next])
+        switch type {
+        case 7:
+            if existingSPS == nil { existingSPS = normalized }
+        case 8:
+            if existingPPS == nil { existingPPS = normalized }
+        default:
+            rest.append(normalized)
+        }
+        position = next
+    }
+    guard let sps = existingSPS ?? formatSPS,
+          let pps = existingPPS ?? formatPPS,
+          broadcastAnnexBContainsNAL(type: 5, in: rest) else { return nil }
+    var output = Data(capacity: sps.count + pps.count + rest.count)
+    output.append(sps)
+    output.append(pps)
+    output.append(rest)
+    return output
 }
 
 private let broadcastCompressionCallback: VTCompressionOutputCallback = { reference, _, status, infoFlags, sampleBuffer in
@@ -387,25 +457,59 @@ private let broadcastCompressionCallback: VTCompressionOutputCallback = { refere
         offset += nalLength
     }
     if isKeyframe, let format = CMSampleBufferGetFormatDescription(sampleBuffer) {
-        var sets = Data()
-        var count = 0
-        for index in 0..<2 {
-            var pointer: UnsafePointer<UInt8>?
-            var size = 0
-            var total = 0
-            var headerLength: Int32 = 0
-            let parameterStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
-                format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
-                parameterSetSizeOut: &size, parameterSetCountOut: &total,
-                nalUnitHeaderLengthOut: &headerLength
-            )
-            if parameterStatus == noErr, let pointer, size > 0 {
-                sets.append(contentsOf: [0, 0, 0, 1])
-                sets.append(pointer, count: size)
-                count += 1
+        if box.mergeKeyframeParameterSets {
+            var formatSPS: Data?
+            var formatPPS: Data?
+            for index in 0..<2 {
+                var pointer: UnsafePointer<UInt8>?
+                var size = 0
+                var total = 0
+                var headerLength: Int32 = 0
+                let parameterStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: &total,
+                    nalUnitHeaderLengthOut: &headerLength
+                )
+                guard parameterStatus == noErr, let pointer, size > 0 else { continue }
+                let type = pointer.pointee & 0x1f
+                var unit = Data([0, 0, 0, 1])
+                unit.append(pointer, count: size)
+                if type == 7, formatSPS == nil {
+                    formatSPS = unit
+                } else if type == 8, formatPPS == nil {
+                    formatPPS = unit
+                }
             }
+            guard let normalized = broadcastMergedKeyframeAnnexB(annexB,
+                                                                 formatSPS: formatSPS,
+                                                                 formatPPS: formatPPS) else {
+                handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: -4,
+                                          userInfo: [NSLocalizedDescriptionKey: "H.264 关键帧缺少 SPS/PPS/IDR"])))
+                return
+            }
+            annexB = normalized
+        } else {
+            // Default/non-FX keeps the original screen-sharing behavior unchanged.
+            var sets = Data()
+            var count = 0
+            for index in 0..<2 {
+                var pointer: UnsafePointer<UInt8>?
+                var size = 0
+                var total = 0
+                var headerLength: Int32 = 0
+                let parameterStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: &total,
+                    nalUnitHeaderLengthOut: &headerLength
+                )
+                if parameterStatus == noErr, let pointer, size > 0 {
+                    sets.append(contentsOf: [0, 0, 0, 1])
+                    sets.append(pointer, count: size)
+                    count += 1
+                }
+            }
+            if count == 2 { annexB = sets + annexB }
         }
-        if count == 2 { annexB = sets + annexB }
     }
     guard !annexB.isEmpty else {
         handler?(.failure(NSError(domain: "NiuBroadcastEncoder", code: -3,
@@ -420,8 +524,10 @@ private final class BroadcastH264Encoder {
     private let box = BroadcastEncoderCallbackBox()
     private let fps: Int
 
-    init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeIntervalSeconds: Int) throws {
+    init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeIntervalSeconds: Int,
+         mergeKeyframeParameterSets: Bool = false) throws {
         self.fps = max(1, min(30, fps))
+        box.mergeKeyframeParameterSets = mergeKeyframeParameterSets
         var created: VTCompressionSession?
         let attributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
@@ -618,7 +724,8 @@ private final class NiuBroadcastWifiSender {
                     width: max(160, self.configuration.width), height: max(96, self.configuration.height),
                     fps: max(1, min(20, self.configuration.frameRate)),
                     bitrate: max(300_000, self.configuration.bitrate),
-                    keyframeIntervalSeconds: 1
+                    keyframeIntervalSeconds: 1,
+                    mergeKeyframeParameterSets: self.configuration.mergeKeyframeParameterSets == true
                 )
             } catch {
                 self.onStatus?("error", "扩展 Wi-Fi 编码器初始化失败：\(error.localizedDescription)")

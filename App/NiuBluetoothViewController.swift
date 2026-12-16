@@ -8074,13 +8074,32 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
         guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
-            guard let self, let host = self.host, self.authorized, self.navigationIdle, let data,
-                  NiuProjectionStatusDecoder.preflight(data) == .submit,
-                  let write = NiuHotspot20.prepareDashboard(protocolVersion: self.protocolVersion,
-                      protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
+            guard let self, let host = self.host, self.authorized, self.navigationIdle,
+                  generation == self.generation, let data else { completion(.rejected); return }
+            switch NiuDashboardPrepareDecision.decide(NiuProjectionStatusDecoder.preflight(data)) {
+            case .observe:
+                // Existing joining state: read-only verification, never resubmit.
+                completion(.observing)
+                return
+            case .reuse:
+                // Existing TCP service: read-only verification, never resubmit or
+                // claim the vehicle accepted opening the AP.
+                completion(.reusing)
+                return
+            case .reject:
+                completion(.rejected)
+                return
+            case .submit:
+                break
+            }
+            guard let write = NiuHotspot20.prepareDashboard(protocolVersion: self.protocolVersion,
+                protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
             else { completion(.rejected); return }
-            host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
-                guard reply != nil else { completion(.rejected); return }
+            host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
+                guard let self, self.authorized, self.navigationIdle,
+                      generation == self.generation, reply != nil else {
+                    completion(.rejected); return
+                }
                 switch write.result {
                 case .success:
                     completion(reply == Data([1]) ? .dashboardRequested : .rejected)
@@ -8107,7 +8126,14 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else {
                 completion(.rejected); return
             }
-            switch NiuProjectionStatusDecoder.preflight(data) {
+            let strictReady: Bool
+            if case .success(let snapshot) = NiuProjectionStatusDecoder.decode(data) {
+                strictReady = snapshot.reportsTCPReady
+            } else {
+                strictReady = false
+            }
+            switch NiuExternalNetworkPreflightDecision.decide(
+                NiuProjectionStatusDecoder.preflight(data), strictReportsReady: strictReady) {
             case .reuse: completion(.reusing); return
             case .observe: completion(.observing); return
             case .reject: completion(.rejected); return
@@ -8142,7 +8168,11 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         guard let host, type == 1, generation == self.generation, let secret = key(),
               let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
                                                   canBus: canBus) else { completion(nil); return }
-        host.sendNetwork(read, owner: self, timeout: 1.3) { data in completion(data?.count == 40 ? data : nil) }
+        host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
+            guard let self, self.authorized, self.navigationIdle,
+                  generation == self.generation else { completion(nil); return }
+            completion(data?.count == 40 ? data : nil)
+        }
     }
     func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) {
         guard supportsVehicleNetwork == true else { completion(nil); return }

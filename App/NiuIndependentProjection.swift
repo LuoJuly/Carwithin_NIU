@@ -152,7 +152,8 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         let token = generation
         latestPreviewImage = image
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == token || self.activeMode == .carPlay else { return }
+            // Old-session callbacks must not overwrite a stopped/new session's preview.
+            guard let self, self.generation == token else { return }
             self.onPreview?(image, status)
         }
     }
@@ -160,7 +161,8 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
     private func handleStatus(_ status: String) {
         let token = generation
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == token || self.activeMode == .carPlay else { return }
+            // Include stop()/stop(reason:) messages: they capture the new token.
+            guard let self, self.generation == token else { return }
             self.onStatus?(status)
         }
     }

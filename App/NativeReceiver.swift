@@ -244,6 +244,7 @@ final class NativeReceiver {
                 DispatchQueue.main.async { self?.onBrowserDisplay?(display, viewerID) }
             }
             let browserSourceRun = self.generation
+            let niuRun = self.generation
             self.videoOutput.onStaleBrowserSource = { [weak self] in
                 self?.queue.async { [weak self] in
                     guard let self, self.generation == browserSourceRun,
@@ -417,9 +418,15 @@ final class NativeReceiver {
                     : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
                     linkMode: configuration.niuLinkMode,
-                    onState: { [weak self] in self?.onNiuState?($0) },
+                    onState: { [weak self] in
+                        guard let self, self.generation == niuRun else { return }
+                        self.onNiuState?($0)
+                    },
                     onLog: { [weak self] in self?.log($0) },
-                    onStatus: { [weak self] in self?.onNiuRuntimeStatus?($0) },
+                    onStatus: { [weak self] in
+                        guard let self, self.generation == niuRun else { return }
+                        self.onNiuRuntimeStatus?($0)
+                    },
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "小牛仪表解码恢复") })
             }
             if let target = configuration.tailingAddress {

@@ -469,6 +469,9 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var fragmentFormat: Int? = nil
     /// 仅标准倒计数使用；false 时写 00 00 兼容校验。
     var useChecksum: Bool? = nil
+    /// 仅小牛 FX Pro 2025 实验开启时传入 true：避免重复前置已有的 SPS/PPS；
+    /// 缺省 false 保持屏幕共享扩展原有编码/前置行为不变。
+    var mergeKeyframeParameterSets: Bool? = nil
 }
 
 struct NiuBroadcastStatus: Codable, Equatable, Sendable {

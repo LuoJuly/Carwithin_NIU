@@ -4670,6 +4670,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 DispatchQueue.main.async {
                     guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网回执：" + ReceiverViewController.niuNetworkReplyLogLabel(reply))
+                    if mode == .instrumentWiFi {
+                        switch reply {
+                        case .observing:
+                            ReceiverViewController.logNiuNetworkSetup("蓝牙配网：仪表 Wi-Fi 正在加入，未重复请求，仅只读核实")
+                        case .reusing:
+                            ReceiverViewController.logNiuNetworkSetup("蓝牙配网：仪表 Wi-Fi 已有 TCP 服务响应，未重复请求，仅只读核实")
+                        default:
+                            break
+                        }
+                    }
                     let decision = reply.decision(for: mode)
                     if let reason = NiuProvisioningBlockReason.from(reply: reply, mode: mode) {
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：回执分类（\(reason.logLabel)）")
@@ -4679,14 +4689,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         switch reply {
                         case .reusing:
                             diagnostic.skip(.configurationSubmission)
-                            diagnostic.begin(.configurationReuse, at: replyNow)
-                            diagnostic.complete(.configurationReuse, at: replyNow)
-                            diagnostic.begin(.networkJoin, at: replyNow)
-                            diagnostic.pending(.networkJoin, detail: "已复用配置，待入网确认", at: replyNow)
+                            if mode == .instrumentWiFi {
+                                diagnostic.begin(.configurationReuse, at: replyNow)
+                                diagnostic.pending(.configurationReuse,
+                                                   detail: "未重复请求，正在核实仪表 Wi-Fi",
+                                                   at: replyNow)
+                                diagnostic.begin(.tcp, at: replyNow)
+                                diagnostic.pending(.tcp, detail: "只读复核现有服务", at: replyNow)
+                            } else {
+                                diagnostic.begin(.configurationReuse, at: replyNow)
+                                diagnostic.complete(.configurationReuse, at: replyNow)
+                                diagnostic.begin(.networkJoin, at: replyNow)
+                                diagnostic.pending(.networkJoin, detail: "已复用配置，待入网确认", at: replyNow)
+                            }
                         case .observing:
-                            diagnostic.complete(.configurationSubmission, at: replyNow)
-                            diagnostic.begin(.networkJoin, at: replyNow)
-                            diagnostic.pending(.networkJoin, detail: "仅复查入网状态", at: replyNow)
+                            if mode == .instrumentWiFi {
+                                diagnostic.skip(.configurationSubmission)
+                                diagnostic.begin(.configurationReuse, at: replyNow)
+                                diagnostic.pending(.configurationReuse,
+                                                   detail: "未重复请求，正在核实仪表 Wi-Fi",
+                                                   at: replyNow)
+                                diagnostic.begin(.tcp, at: replyNow)
+                                diagnostic.pending(.tcp, detail: "只读复核连接状态", at: replyNow)
+                            } else {
+                                diagnostic.complete(.configurationSubmission, at: replyNow)
+                                diagnostic.begin(.networkJoin, at: replyNow)
+                                diagnostic.pending(.networkJoin, detail: "仅复查入网状态", at: replyNow)
+                            }
                         case .dashboardReady:
                             diagnostic.complete(.configurationSubmission, at: replyNow)
                             diagnostic.begin(.networkJoin, at: replyNow)
@@ -4791,10 +4820,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     switch reply {
                     case .observing:
                         submitted = false
-                        waiting = CWL("车辆正在入网（观察中），仅复查状态，未重复发送密码…")
+                        waiting = mode == .instrumentWiFi
+                            ? CWL("未重复请求，正在只读核实仪表 Wi-Fi 状态…")
+                            : CWL("车辆正在入网（观察中），仅复查状态，未重复发送密码…")
                     case .reusing:
                         submitted = false
-                        waiting = CWL("仪表报告已有连接（已复用），正在复核新状态、IP 和本机路由…")
+                        waiting = mode == .instrumentWiFi
+                            ? CWL("仪表 Wi-Fi 已有服务响应，未重复请求，正在只读核实；不会仅凭 TCP 状态自动切网或投屏…")
+                            : CWL("仪表报告已有连接（已复用），正在复核新状态、IP 和本机路由…")
                     case .statusCode(let code):
                         submitted = false
                         waiting = CWL("仪表返回未知状态码 \(code)，仅复查状态，不会自动转为成功或启动…")
@@ -4808,18 +4841,34 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     coordinator?.invalidateNetworkSnapshot()
                     let route: NiuNetworkWaitRoute = dashboard ? .tcp : setup.networkWaitRoute
                     if dashboard {
-                        if case .statusCode = reply {
+                        switch reply {
+                        case .statusCode:
                             progress.message = waiting
-                        } else if case .dashboardReady = reply {
+                        case .dashboardReady:
                             progress.message = CWL("仪表热点已返回，等待新的 TCP 就绪状态…")
-                        } else {
+                        case .dashboardRequested, .accepted:
                             progress.message = CWL("仪表已接受热点请求，正在等待新的 TCP 服务状态…")
+                        case .observing, .reusing:
+                            // Never claim the vehicle accepted opening the AP; only read-only verification.
+                            progress.message = waiting
+                        default:
+                            progress.message = waiting
                         }
                     }
                     let settled = DispatchTime.now() + (submitted ? 1.0 : 0.0)
                     let deadline = settled + route.budget
                     DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                         guard let self, self.niuSetup === attempt, !autoJoinStarted else { return }
+                        if dashboard, decision == .observing {
+                            ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（只读核实仪表 Wi-Fi）")
+                            self.logNiuBlocked(.timedOut, mode: mode)
+                            self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                             detail: "只读核实仪表 Wi-Fi 超时",
+                                                             at: ProcessInfo.processInfo.systemUptime)
+                            finish(self, startAfterProvisioning ? NiuProvisioningStartBlock.timeout.message
+                                : CWL("未在时限内复查到仪表 Wi-Fi 状态；未重复请求，不会自动切网或投屏。请手动检查。"))
+                            return
+                        }
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（等待 TCP 状态）")
                         self.logNiuBlocked(.timedOut, mode: mode)
                         self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
@@ -4845,6 +4894,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 let adapter = setup as? NiuHotspotAdapter
                                 let freshStatus = setup.networkStatusRevision != previousRevision
                                 if freshStatus, adapter?.dashboardTCPReady == true {
+                                    if decision == .observing {
+                                        // Pre-read saw an existing joining/TCP service only. Do not
+                                        // treat TCP=2 as accepted, auto-switch Wi-Fi or auto-start.
+                                        progress.message = CWL("已复查到仪表 Wi-Fi 服务响应；未重复请求，不会仅凭该状态自动切网或启动投屏。")
+                                        if startAfterProvisioning {
+                                            owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                                                               stage: .tcp,
+                                                                               detail: "仅只读复核，未获明确接受",
+                                                                               at: ProcessInfo.processInfo.systemUptime)
+                                            finish(owner, NiuProvisioningStartBlock.notAccepted.message)
+                                            return
+                                        }
+                                        ReceiverViewController.logNiuNetworkSetup("蓝牙配网：状态已复查（未重复请求，仅只读核实仪表 Wi-Fi）")
+                                        owner.updateNiuSetupDiagnostic(token: diagnosticToken,
+                                                                       at: ProcessInfo.processInfo.systemUptime) { diagnostic in
+                                            let now = ProcessInfo.processInfo.systemUptime
+                                            diagnostic.pending(.configurationReuse,
+                                                               detail: "未重复请求，已只读复查仪表 Wi-Fi 服务",
+                                                               at: now)
+                                            diagnostic.pending(.tcp, detail: "只读复核完成；未自动切网或投屏", at: now)
+                                        }
+                                        finish(owner, CWL("仪表 Wi-Fi 服务已有响应，但本次未重复提交请求；仅完成只读核实，不会自动切换网络或启动投屏。请手动继续。"))
+                                        return
+                                    }
                                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
                                         let now = ProcessInfo.processInfo.systemUptime
@@ -5033,7 +5106,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     return
                                 }
                                 if freshStatus {
-                                    progress.message = CWL("仪表已有回执，正在等待新的 TCP 就绪状态…")
+                                    progress.message = decision == .observing
+                                        ? CWL("未重复请求，正在只读复核仪表 Wi-Fi 状态…")
+                                        : CWL("仪表已有回执，正在等待新的 TCP 就绪状态…")
                                 }
                                 if DispatchTime.now() >= requestAt {
                                     setup.refreshNetworkStatus(generation: attempt.generation)
@@ -8305,6 +8380,11 @@ extension ReceiverViewController {
         // 车型/尺寸切换后读取目标车型自己的画面比例补偿，避免旧车型设置泄漏或覆盖目标设置。
         settings.aspectCompensation = NiuAspectCompensationStore.load(
             preset: settings.preset, model: settings.model, resolution: settings.resolution)
+        if modelSelection, preset.modelIdentity == .fxPro2025 {
+            // Re-selecting the FX Pro preset restores its experimental defaults (merge off).
+            settings.mergeKeyframeParameterSets = false
+            NiuKeyframeSendPolicy.reset()
+        }
         settings.save()
         if modelSelection {
             applyNiuModelLinkSelection(settings.model, preferredMode: preferredMode)
@@ -8404,6 +8484,35 @@ extension ReceiverViewController {
         case .u3All2026: return ("niu_u3_pro", .label)
         default: return ("scooter", .systemGray)
         }
+    }
+
+    /// 仅小牛 FX Pro 2025 的 Wi-Fi 输出显示：关键帧合并发送（实验，默认关，下次投屏生效）。
+    private func niuFXProKeyframeSection(_ settings: NiuVideoSettings) -> SettingsSection? {
+        guard settings.model == .fxPro2025 else { return nil }
+        let strategyDetail: () -> String = {
+            let current = NiuVideoSettings.load()
+            guard current.model == .fxPro2025 else { return CWL("仅小牛 FX Pro 2025 可用") }
+            return current.mergeKeyframeParameterSets
+                ? CWL("已开启（实验）：每个 IDR 合并 SPS/PPS+IDR，下次投屏生效")
+                : CWL("已关闭（默认）：分离 SPS/PPS 并会话内去重，下次投屏生效")
+        }
+        return SettingsSection(CWL("FX Pro 关键帧策略（实验）"), footer: CWL("仅小牛 FX Pro 2025 的 Wi-Fi 输出显示，默认关闭并单独保存。关闭时保持原有行为：主发送路径将每个 IDR 的 SPS/PPS 作为独立配置帧发送并在会话内去重，屏幕共享扩展保持原前置方式；开启后主发送路径每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按当前分片格式正常分片），跳过拆分和会话内去重，屏幕共享扩展同样确保关键帧带 SPS/PPS 且避免重复前置。不改变编码器档位、分辨率、帧率、SPS 等级、GOP、心跳或其他协议默认。切换只在下次启动 CarPlay 或独立投屏生效，不会热改当前会话；日志会标明本次会话策略，首帧写入不代表仪表已显示。"), [
+            niuToggleRow(CWL("关键帧合并发送（实验）"), icon: ("rectangle.compress.vertical", .systemIndigo),
+                         value: settings.mergeKeyframeParameterSets) { [unowned self] value in
+                self.saveNiuFXProKeyframeMerge(value)
+            },
+            .info(CWL("当前关键帧策略"), strategyDetail(), icon: ("info.circle", .systemGray))
+        ])
+    }
+
+    private func saveNiuFXProKeyframeMerge(_ enabled: Bool) {
+        guard !running, !waitingForNetwork else { return }
+        var settings = NiuVideoSettings.load()
+        guard settings.model == .fxPro2025 else { return }
+        settings.mergeKeyframeParameterSets = enabled
+        settings.save()
+        log("小牛投屏：FX Pro 关键帧合并发送（实验）\(enabled ? "已开启" : "已关闭")，下次启动 CarPlay/独立投屏生效；本次会话策略不变，写入不代表仪表已显示")
+        refreshNiuIdleStatus()
     }
 
     /// 仪表互通开关：严格启动确认、周期心跳、心跳超时和回包日志互相独立。
@@ -9531,6 +9640,9 @@ extension ReceiverViewController {
                 }
                 let settings = NiuVideoSettings.load()
                 let adapted = settings.adapted(for: link.mode)
+                let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
+                                                                format: adapted.format,
+                                                                mergeEnabled: settings.mergeKeyframeParameterSets)
                 wifiConfiguration = NiuBroadcastWifiConfiguration(
                     targetAddress: target, localAddress: local, linkModeRaw: link.mode.rawValue,
                     width: settings.resolution.width, height: settings.resolution.height,
@@ -9540,7 +9652,8 @@ extension ReceiverViewController {
                     strictStart: adapted.strictStart,
                     fragmentDelayMilliseconds: min(3, max(0, adapted.fragmentDelayMs)),
                     fragmentFormat: adapted.format.rawValue,
-                    useChecksum: adapted.checksum == .crc16
+                    useChecksum: adapted.checksum == .crc16,
+                    mergeKeyframeParameterSets: keyframePolicy.mergesParameterSets
                 )
             }
             let token = UUID()
@@ -9590,6 +9703,15 @@ extension ReceiverViewController {
             independentPanel.refresh(mode: mode, running: true, status: independentCoordinator.currentStatus)
             refreshNiuBLECard()
             log(CWL("小牛 Wi-Fi 独立投屏已启动：") + mode.title + " → \(target):\(NiuProtocol.port)")
+            if mode == .phoneScreen, NiuVideoSettings.load().model == .fxPro2025 {
+                let current = NiuVideoSettings.load()
+                let policy = NiuKeyframeSendPolicy.plan(model: current.model,
+                                                        format: current.adapted(for: link.mode).format,
+                                                        mergeEnabled: current.mergeKeyframeParameterSets)
+                log(policy.mergesParameterSets
+                    ? "小牛投屏：FX Pro 关键帧合并发送（实验）已开启；屏幕共享扩展本次确保 SPS/PPS+IDR 且避免重复前置（写入不代表仪表已显示）"
+                    : "小牛投屏：FX Pro 关键帧合并发送（实验）未开启；屏幕共享扩展保持原行为（写入不代表仪表已显示）")
+            }
             if mode != .phoneScreen {
                 receiver.startNiuIndependent(localAddress: local, targetAddress: target, linkMode: link.mode,
                     onState: { [weak self] message in
@@ -10090,7 +10212,7 @@ extension ReceiverViewController {
             let niuSessionNote = niuSettings.usesNXDirectP2PProfile(for: niuLink.mode)
                 ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格启动、关闭主动心跳；不改保存设置）")
                 : ""
-            return [
+            var sections = [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先选择保存的连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点和已配置网络需先让仪表入网。IP 留空时尝试自动发现，手填优先。iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。仅仪表 Wi-Fi 留空时使用网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
                     .control(CWL("连接方式"), icon: ("wifi.router", .systemGreen), niuLinkModeControl),
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
@@ -10174,6 +10296,10 @@ extension ReceiverViewController {
                 niuAspectSection(),
                 viewAreaSection()
             ]
+            if let fxKeyframe = niuFXProKeyframeSection(niuSettings) {
+                sections.insert(fxKeyframe, at: min(1, sections.count))
+            }
+            return sections
         case .tailingSeven:
             return [SettingsSection(outputMode.title, footer: CWL("先加入仪表 Wi-Fi，启动 CarPlay，再从仪表手动进入投屏页面。留空时尝试当前网段的 .1；需要时填写仪表实际地址。"), [
                 .field(CWL("仪表 IP 地址"), tailingSevenAddressField, placeholder: CWL("留空自动发现")),
