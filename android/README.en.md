@@ -6,9 +6,12 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Download and install
 
-[Download the NIU build 1.1.5 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5) for Android 8.0 or newer. The NIU output uses local CarLife over the dashboard Wi-Fi network on TCP 11119.
+[Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
 
-From 小牛蓝牙连接, connect to your own dashboard and check the NIU characteristic pair. Tap 开启通知 to count incoming packets and bytes, then 停止通知 to stop. Bluetooth image transfer is still limited to local testing.
+- Choose Wi-Fi 投屏 or 蓝牙投屏（实验） under 当前输出 → 小牛, then open 设置 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
+- Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
+- Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. Adjust the byte limit, quality and pacing. NX Wind has a reported vehicle result. NXT Play still needs testing.
+- The widget opens the app and shows a recent frame. Open 诊断与实验 to inspect Bluetooth and export combined logs.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
 

@@ -494,10 +494,11 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
     }
 
-    internal fun applyNiuRecommendation(model: InstrumentModel): Boolean {
+    internal fun applyNiuRecommendation(advice: NiuProjectionRecommendation): Boolean {
+        val model = advice.model ?: return false
         if (!model.usesNiu || source != null || output != null || route != null ||
             state.value.connecting || state.value.connected) return false
-        val preset = NiuProjectionRecommendation.settingsFor(model, niuSettings(model))
+        val preset = NiuProjectionRecommendation.settingsFor(model, niuSettings(model), advice.preferredMode)
         selectModel(model)
         return applyNiuSettings(model, preset, resetDisplayArea = false)
     }
@@ -1100,7 +1101,7 @@ class ProjectionService : Service() {
         if (targetText.isBlank()) {
             return NiuRouteAttempt(
                 null,
-                "手机热点模式：请填写仪表在手机热点中的 IPv4，或从已就绪车辆蓝牙会话读取。请先在官方 App 连接并配置仪表，本应用不会下发热点设置。",
+                "手机热点模式：请先让仪表加入手机热点。支持蓝牙配网的仪表可在授权后使用「车辆 Wi-Fi 配网」。已入网可查找或填写仪表 IPv4。",
             )
         }
         val parsed = NiuIpv4.parse(targetText)
@@ -1500,7 +1501,7 @@ class ProjectionService : Service() {
                 enabled = integration.enabled,
                 scale = integration.scale,
                 message = if (!integration.enabled) {
-                    "魔术轮未启用（可在小牛投屏设置中开启）"
+                    "魔术轮未启用（可在「Wi-Fi 输出设置」中开启）"
                 } else if (integration.bound) {
                     "已绑定业务会话，等待旋转；当前 ${integration.scale.let { s ->
                         java.lang.String.format(java.util.Locale.ROOT, "%.2f×", s)
@@ -1915,7 +1916,7 @@ class ProjectionService : Service() {
                         }, 15_000L)
                         mutableState.update {
                             it.copy(connected = true, connecting = false,
-                                connection = "小牛仪表 TCP 已连接，首帧已写入")
+                                connection = "小牛仪表 TCP 已连接，首帧已写入，画面待核实")
                         }
                     }
                 }

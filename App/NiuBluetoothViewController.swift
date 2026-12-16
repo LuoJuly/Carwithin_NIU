@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// Shared by Settings and the BLE sheet. Opening the account page does not open Bluetooth.
 final class NiuAccountController: UIViewController {
-    var applyRecommendation: ((NiuPreset) -> Bool)?
+    var applyRecommendation: ((NiuProjectionRecommendation) -> Bool)?
     var beforeChange: (() -> Void)?
     var onChange: (() -> Void)?
     private let account = UITextField()
@@ -269,7 +269,7 @@ final class NiuAccountController: UIViewController {
                     self.refresh()
                     return
                 }
-                let ok = self.applyRecommendation?(preset) == true
+                let ok = self.applyRecommendation?(advice) == true
                 result?.text = ok ? CWL("已应用，可在输出设置中调整。") : CWL("请先停止投屏和连接，再应用推荐设置。")
                 result?.isHidden = false
             })
@@ -355,7 +355,7 @@ final class NiuAccountController: UIViewController {
                 var credentials = try await NiuKqiCloud.fetchBySerial(session, sn: vehicle.sn)
                 try Task.checkCancellation()
                 let info = await NiuKqiCloud.fetchFeatures(session, vehicle: vehicle)
-                credentials.projectionFeatures = info.flags
+                credentials.projectionFeatures = (credentials.projectionFeatures ?? [:]).merging(info.flags) { _, new in new }
                 credentials.panelSize = info.panel
                 guard let self, !Task.isCancelled else { return }
                 credentials.vehicleLabel = vehicle.selectionLabel
@@ -1031,7 +1031,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     /// CarPlay knob sink for the same wheel direction handler; the owning
     /// receiver gates it to a running NIU output.
-    var applyRecommendation: ((NiuPreset) -> Bool)?
+    var applyRecommendation: ((NiuProjectionRecommendation) -> Bool)?
     var onWheelDirection: ((NiuWheelDirection) -> Void)?
 
     private lazy var authorizedIntegration = NiuBLEAuthorizedIntegration(
@@ -1138,7 +1138,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                  completion: @escaping (Data?) -> Void) {
         precondition(Thread.isMainThread)
         guard pendingNetwork == nil, owner.authorized, networkIdle(owner),
-              (op.frame.count == 20 || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
+              op.protocolVersion == owner.protocolVersion, niuMatch?.protocolVersion == owner.protocolVersion,
+              (op.isQuery || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
               let tx = transmitCharacteristic, tx.properties.contains(.write),
               op.frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
             op.clearFrame()
@@ -6914,17 +6915,23 @@ final class NiuKqiLiveAdapterSession: NiuLiveVehicleAdapterSession,
     }
 }
 
-final class NiuPhoneHotspot20: NiuHotspotBusiness {
+final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     private weak var host: NiuBluetoothViewController?
+    let protocolVersion: Int
+    private let canBus: Bool
     private let key: () -> String?
     let generation: UInt32
     let vehicleName: String
-    let supportsVehicleNetwork: Bool? = false
+    let supportsVehicleNetwork: Bool?
     var authorized: Bool { host != nil && key() != nil }
     var navigationIdle: Bool { host?.networkIdle(self) == true }
 
-    init(host: NiuBluetoothViewController, generation: UInt32, name: String, key: @escaping () -> String?) {
+    init(host: NiuBluetoothViewController, generation: UInt32, name: String,
+         protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool, key: @escaping () -> String?) {
+        self.supportsVehicleNetwork = vehicleNetwork
         self.host = host
+        self.protocolVersion = protocolVersion
+        self.canBus = canBus
         self.generation = generation
         self.vehicleName = name
         self.key = key
@@ -6932,9 +6939,36 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness {
 
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void) {
-        guard profile.valid, !profile.password.isEmpty, generation == self.generation, type == 1,
+        guard type == 1, supportsVehicleNetwork == false else { completion(.rejected); return }
+        submit(profile, generation: generation, completion: completion)
+    }
+
+    func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
+                             completion: @escaping (NiuNetworkReply) -> Void) {
+        guard supportsVehicleNetwork == true else { completion(.rejected); return }
+        submit(profile, generation: generation, completion: completion)
+    }
+
+    func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
+        guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
+        readTCPStatus(type: 1, generation: generation) { [weak self] data in
+            guard let self, let host = self.host, self.authorized, self.navigationIdle, let data,
+                  NiuProjectionStatusDecoder.preflight(data) == .submit,
+                  let write = NiuHotspot20.prepareDashboard(protocolVersion: self.protocolVersion,
+                      protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
+            else { completion(.rejected); return }
+            host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
+                if reply != nil, write.channelOccupied { completion(.channelOccupied); return }
+                completion(reply == Data([1]) ? .dashboardRequested : .rejected)
+            }
+        }
+    }
+
+    private func submit(_ profile: NiuNetworkProfile, generation: UInt32,
+                        completion: @escaping (NiuNetworkReply) -> Void) {
+        guard profile.valid, !profile.password.isEmpty, generation == self.generation,
               authorized, navigationIdle else { completion(.rejected); return }
-        readTCPStatus(type: type, generation: generation) { [weak self] data in
+        readTCPStatus(type: 1, generation: generation) { [weak self] data in
             guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else {
                 completion(.rejected); return
             }
@@ -6944,9 +6978,13 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness {
             case .reject: completion(.rejected); return
             case .submit: break
             }
-            guard let write = NiuHotspot20.configure(ssid: profile.ssid, password: profile.password)
+            guard let write = NiuHotspot20.configure(ssid: profile.ssid, password: profile.password,
+                protocolVersion: self.protocolVersion,
+                protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+                vehicleNetwork: self.supportsVehicleNetwork == true)
             else { completion(.rejected); return }
             host.sendNetwork(write, owner: self, timeout: 3.2) { reply in
+                if reply != nil, write.channelOccupied { completion(.channelOccupied); return }
                 completion(reply == Data([1]) ? .accepted : .rejected)
             }
         }
@@ -6954,13 +6992,14 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness {
 
     func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void) {
         guard let host, type == 1, generation == self.generation, let secret = key(),
-              let read = try? NiuHotspot20.query(key: secret) else { completion(nil); return }
+              let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
+                                                  canBus: canBus) else { completion(nil); return }
         host.sendNetwork(read, owner: self, timeout: 1.3) { data in completion(data?.count == 40 ? data : nil) }
     }
-    func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32, completion: @escaping (Bool) -> Void) {
-        completion(false)
+    func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) {
+        guard supportsVehicleNetwork == true else { completion(nil); return }
+        readTCPStatus(type: 1, generation: generation, completion: completion)
     }
-    func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) { completion(nil) }
 }
 
 final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
@@ -6973,13 +7012,17 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
 
     private var photoKey: String?
     func phoneHotspot(_ binding: NiuLiveVehicleConnectionContext, host: NiuBluetoothViewController) -> NiuPhoneHotspot20? {
-        guard credentials.protocolVersion == 20, binding.protocolVersion == 20, binding.peerIdentifier == peer,
+        guard [20, 21].contains(binding.protocolVersion), credentials.protocolVersion == binding.protocolVersion,
+              binding.peerIdentifier == peer,
               credentials.projectionFeatures?["wifi_navigation"] == true,
-              credentials.projectionFeatures?["sup_conf_network"] == false,
+              let vehicleNetwork = credentials.projectionFeatures?["sup_conf_network"],
               let token = UInt32(exactly: generation), token > 0, generation == binding.connectionGeneration,
               authorizedConnectionGeneration == generation, photoKey != nil else { return nil }
         return NiuPhoneHotspot20(host: host, generation: token,
-            name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac) { [weak self] in
+            name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac,
+            protocolVersion: binding.protocolVersion,
+            canBus: credentials.projectionFeatures?["can_bus"] == true,
+            vehicleNetwork: vehicleNetwork) { [weak self] in
             guard let self, self.authorizedConnectionGeneration == binding.connectionGeneration,
                   NiuKqiCredentialVault.shared.current(for: self.peer) == self.credentials else { return nil }
             return self.photoKey

@@ -55,7 +55,7 @@ import org.json.JSONObject
 @Composable
 internal fun NiuKqiCredentialDialog(
     standalone: Boolean = false,
-    onApplyRecommendation: ((InstrumentModel) -> Boolean)? = null,
+    onApplyRecommendation: ((NiuProjectionRecommendation) -> Boolean)? = null,
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
@@ -114,12 +114,8 @@ internal fun NiuKqiCredentialDialog(
                 bleAes = obj.optString("bleAes").ifBlank { null },
                 bleSign = obj.optString("bleSign").ifBlank { null },
                 bleName = obj.optString("bleName").ifBlank { null },
-                protocolVersion = when (val value = obj.optInt("bus_protocol_type", 0)) {
-                    10, 20, 21 -> value
-                    1 -> 10
-                    2 -> 20
-                    else -> 20
-                },
+                protocolVersion = NiuKqiCloud.bleVersion(obj),
+                projectionFeatures = NiuKqiCloud.busFeatures(obj),
             )
         }
         parsed.onSuccess {
@@ -376,7 +372,7 @@ internal fun NiuKqiCredentialDialog(
 private fun NiuRecommendationCard(
     vehicle: NiuKqiCredentials,
     busy: Boolean,
-    onApply: ((InstrumentModel) -> Boolean)?,
+    onApply: ((NiuProjectionRecommendation) -> Boolean)?,
 ) {
     val advice = remember(vehicle) {
         NiuProjectionRecommendation.suggest(vehicle.vehicleLabel, vehicle.panelSize, vehicle.projectionFeatures)
@@ -411,7 +407,7 @@ private fun NiuRecommendationCard(
                             confirming = false
                             result = when {
                                 vehicle != NiuKqiCredentialVault.current() -> "车辆已变更，请重新打开登录页。"
-                                onApply(model) -> "已应用，可在输出设置中调整。"
+                                onApply(advice) -> "已应用，可在输出设置中调整。"
                                 else -> "暂时无法应用，请停止投屏并断开连接后重试。"
                             }
                         }) { Text("应用") }

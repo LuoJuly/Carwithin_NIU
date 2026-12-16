@@ -26,6 +26,16 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
+    /// Only opt in for transports that own a long-running dashboard session.
+    func enableKeepAlive() throws {
+        let fd = try duplicate()
+        defer { release(fd) }
+        var enabled: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw TailingError.system(CWL("设置 TCP 保活"), errno)
+        }
+    }
+
     static func create() throws -> TailingSocket {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TailingError.system(CWL("创建 TCP"), errno) }

@@ -9,6 +9,18 @@ class NiuVehicleEnvelopeTest {
         null, "试验车辆", 20)
     private fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
+    @Test fun protocol21AndCanTableSurviveCredentialStorageIndependently() {
+        val response = org.json.JSONObject("""{"bus_protocol_type":1,"protocolVersion":"21"}""")
+        val flags = NiuKqiCloud.projectionFeatures(response)
+        assertEquals(21, NiuKqiCloud.bleVersion(response))
+        assertEquals(true, flags[NiuKqiCloud.CAN_BUS])
+        val vehicle = value.copy(protocolVersion = 21, projectionFeatures = flags)
+        val k = key()
+        assertEquals(vehicle, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(vehicle, k), k))
+        assertEquals(20, NiuKqiCloud.bleVersion(org.json.JSONObject("""{"bus_protocol_type":2}""")))
+        assertEquals(21, NiuKqiCloud.bleVersion(org.json.JSONObject("""{"bus_protocol_type":21}""")))
+    }
+
     @Test fun projectionFeaturesAreExplicitOptionalAndBoundToSavedVehicle() {
         val response = org.json.JSONObject("""{"features":[
             {"featureName":"wifi_navigation","isSupport":true},

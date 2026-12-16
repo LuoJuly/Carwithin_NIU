@@ -178,6 +178,7 @@ final class NiuOutput: @unchecked Sendable {
         private var socket: TailingSocket?
         private var socketGeneration = 0
         private var closedGeneration = -1
+        private var readerFailure: String?
         /// 当前连接的严格启动确认与心跳状态；只在新连接安装时重置。
         private var startGate = NiuStartAcknowledgementGate()
         private var heartbeat = NiuHeartbeatState()
@@ -267,6 +268,8 @@ final class NiuOutput: @unchecked Sendable {
                     var navigationRequested = false
                     do {
                         let socket = try TailingSocket.create()
+                        do { try socket.enableKeepAlive() }
+                        catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
                         try socket.connect(localIP: local, remoteIP: targetAddress,
                                            port: NiuProtocol.port, timeout: 4)
                         guard active else { socket.close(); return }
@@ -302,9 +305,12 @@ final class NiuOutput: @unchecked Sendable {
                         break
                     } catch {
                         let isRefreshing = lock.withLock { refreshing }
-                        if active, !isRefreshing, navigationRequested, framesSent == previousFrames {
+                        let refused = lock.withLock { startGate.refusedStatus }
+                        if active, !isRefreshing, navigationRequested, framesSent == previousFrames || refused != nil {
                             finishNavigation()
-                            let reason = "导航启动或首帧写入失败，已停止自动重试：" + error.localizedDescription
+                            let detail = refused.map { CWL("仪表拒绝导航启动（状态 {1}）", [String($0)]) }
+                                ?? error.localizedDescription
+                            let reason = "导航启动或首帧写入失败，已停止自动重试：" + detail
                             report(reason)
                             onLog(reason)
                             return
@@ -399,6 +405,7 @@ final class NiuOutput: @unchecked Sendable {
                 self.socket = socket
                 socketGeneration &+= 1
                 closedGeneration = -1
+                readerFailure = nil
                 connectionStartedAt = now
                 startGate.begin(at: now, enabled: settings.strictStart)
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
@@ -429,9 +436,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func startReader(_ socket: TailingSocket, generation: Int) {
-            // 默认（严格/心跳/超时/回包日志全关）保持旧的宽松消费，只读掉字节。
-            let inspectResponses = settings.strictStart || settings.periodicHeartbeat
-                || settings.heartbeatTimeout != .off || settings.responseLogging
+            // Even in compatibility mode an explicit, validated refusal ends this attempt.
             DispatchQueue.global(qos: .utility).async { [self] in
                 do {
                     while active {
@@ -444,12 +449,16 @@ final class NiuOutput: @unchecked Sendable {
                             throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
                         }
                         let body = length > 0 ? try socket.readExactly(length, timeout: 5) : Data()
-                        guard inspectResponses else { continue }
                         var frame = Data(capacity: 4 + length)
                         frame.append(header)
                         frame.append(body)
                         handleResponse(frame, generation: generation)
                     }
+                } catch TailingError.protocolFailure(let message) {
+                    // A malformed response does not imply that the write side is closed.
+                    lock.withLock { if generation == socketGeneration { readerFailure = message } }
+                } catch TailingError.timeout(let operation) {
+                    lock.withLock { if generation == socketGeneration { readerFailure = operation } }
                 } catch {
                     markClosed(generation)
                 }
@@ -493,7 +502,12 @@ final class NiuOutput: @unchecked Sendable {
                     allowed = false
                     return
                 }
-                if settings.strictStart {
+                if let readerFailure, startGate.refusedStatus == nil {
+                    failure = readerFailure
+                    allowed = false
+                    return
+                }
+                if settings.strictStart || startGate.refusedStatus != nil {
                     let outcome = startGate.outcome(at: now)
                     switch outcome {
                     case .refused(let status):

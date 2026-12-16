@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,10 +18,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -36,6 +41,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
@@ -141,6 +147,9 @@ internal fun NiuBleSection(
     homeDismiss: (() -> Unit)? = null,
     pictureReady: Boolean = false,
     singleTest: Boolean = false,
+    diagnosticsLayout: Boolean = false,
+    diagnosticsExtraExperimental: (@Composable ColumnScope.() -> Unit)? = null,
+    onManualConnect: (() -> Unit)? = null,
     requestFrames: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -359,53 +368,91 @@ internal fun NiuBleSection(
         ?.takeIf { candidateMatch != null }
         ?.let(::niuBleDeviceDigest)
 
-    if (homeDismiss == null) Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (showConnection) FilledTonalButton(
-            onClick = { open = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("蓝牙连接与调试")
-        }
-        OutlinedButton(
-            onClick = { previewOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (photoOptions != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试")
-        }
-        OutlinedButton(
-            onClick = { streamOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("连续导航图片（本地回环）")
-        }
-        OutlinedButton(
-            onClick = { navTestOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("蓝牙导航测试（本地）")
-        }
-        OutlinedButton(
-            onClick = { authTestOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("车辆认证（离线测试）")
-        }
-        OutlinedButton(
-            onClick = { liveAuthOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("车辆授权会话")
-        }
-        OutlinedButton(
-            onClick = { settingsOpen = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("蓝牙参数")
+    if (homeDismiss == null) {
+        if (diagnosticsLayout) {
+            Group {
+                Setting(SettingsSymbols.Antenna, IconBlue, "蓝牙连接与调试") { open = true }
+            }
+            Group("实验性功能") {
+                Setting(SettingsSymbols.Photo, IconOrange,
+                    if (photoOptions != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试") {
+                    previewOpen = true
+                }
+                Rule()
+                Setting(SettingsSymbols.Repeat, IconBlue, "连续导航图片（本地回环）") {
+                    streamOpen = true
+                }
+                Rule()
+                Setting(SettingsSymbols.Compass, IconBlue, "蓝牙导航测试（本地）") {
+                    navTestOpen = true
+                }
+                Rule()
+                Setting(SettingsSymbols.ShieldCheck, IconGreen, "车辆认证（离线测试）") {
+                    authTestOpen = true
+                }
+                Rule()
+                Setting(SettingsSymbols.Key, IconBlue, "车辆授权会话") {
+                    liveAuthOpen = true
+                }
+                Rule()
+                Setting(SettingsSymbols.Sliders, IconGray, "蓝牙参数") {
+                    settingsOpen = true
+                }
+                diagnosticsExtraExperimental?.let { extra ->
+                    Rule()
+                    extra()
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showConnection) FilledTonalButton(
+                    onClick = { open = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("蓝牙连接与调试")
+                }
+                OutlinedButton(
+                    onClick = { previewOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (photoOptions != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试")
+                }
+                OutlinedButton(
+                    onClick = { streamOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("连续导航图片（本地回环）")
+                }
+                OutlinedButton(
+                    onClick = { navTestOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("蓝牙导航测试（本地）")
+                }
+                OutlinedButton(
+                    onClick = { authTestOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("车辆认证（离线测试）")
+                }
+                OutlinedButton(
+                    onClick = { liveAuthOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("车辆授权会话")
+                }
+                OutlinedButton(
+                    onClick = { settingsOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("蓝牙参数")
+                }
+            }
         }
     }
 
@@ -482,9 +529,25 @@ internal fun NiuBleSection(
         var expanded by remember { mutableStateOf(true) }
         val ready = liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND
         if (!selectingPreset && !singleTest) {
-            Text(state.status + " · " + liveAuthState.status.text, style = MaterialTheme.typography.bodySmall)
-            FilledTonalButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("连接仪表")
+            val noPreset = NiuBlePresets.selected(context) == null
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = true }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(state.status + " · " + liveAuthState.status.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("连接详情", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    if (noPreset) {
+                        Text("尚未选择蓝牙预设，请点击上方「蓝牙预设」选择仪表或手动连接。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "连接详情",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
                 pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it }, preview = {
@@ -637,6 +700,9 @@ internal fun NiuBleSection(
                 }
             },
             confirmButton = { TextButton(onClick = collapse) { Text("完成") } },
+            dismissButton = if (selectingPreset && onManualConnect != null) {
+                { TextButton(onClick = { close(); onManualConnect?.invoke() }) { Text("手动连接") } }
+            } else null,
         )
         candidate?.let { item ->
             AlertDialog(onDismissRequest = { candidate = null },

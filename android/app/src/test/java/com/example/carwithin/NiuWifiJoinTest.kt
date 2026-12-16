@@ -11,6 +11,11 @@ class NiuWifiJoinTest {
         assertEquals("", niuSuggestedSsid(ap, null, true))
         assertEquals("", niuSuggestedSsid(lan, null, false))
         assertEquals("existing", niuSuggestedSsid(ap, "existing", false))
+        assertEquals("NIU Link+ 123ABC", niuSuggestedSsid(ap, null, false, "\"NIU Link+ 123ABC\""))
+        assertEquals(NIU_SSID_EXAMPLE, niuSuggestedSsid(ap, null, false, "home"))
+        assertEquals("saved", niuSuggestedSsid(ap, "saved", false, "NIU Link+ 123ABC"))
+        assertEquals("", niuSuggestedSsid(ap, null, true, "NIU Link+ 123ABC"))
+        assertEquals("", niuSuggestedSsid(lan, null, false, "NIU Link+ 123ABC"))
         assertFalse(NiuJoinProfile(NIU_SSID_EXAMPLE, "").valid())
         assertTrue(NiuJoinProfile("NIU Link+ 123ABC", "").valid())
     }
@@ -71,10 +76,10 @@ class NiuWifiJoinTest {
             onWrite()
             return NiuNetworkReply.Accepted
         }
-        override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): Boolean {
+        override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long): NiuNetworkReply {
             events.add("vehicle")
             onWrite()
-            return true
+            return NiuNetworkReply.Accepted
         }
         private fun status() = NiuAuthorizedProjectionStatusReply(generation, NiuProjectionNavigationReply.ALLOWED_IDLE,
             """{"db_wifi_projection_info":{"tcpServreIP":"10.1.2.3","tcpServerStatus":2,"hotspotConnectionStatus":3}}""".encodeToByteArray())
@@ -149,13 +154,13 @@ class NiuWifiJoinTest {
         }
     }
 
-    @Test fun readOnlyPreflightIsSingleUseAndOnlyForTheCurrentPhoneHotspot() {
+    @Test fun readOnlyPreflightIsSingleUseAndOnlyForTheCurrentSession() {
         for (reply in listOf(NiuNetworkReply.Observing, NiuNetworkReply.Reusing)) {
             val vehicle = Vehicle()
             for (mode in listOf(NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.CONFIGURED_NETWORK)) {
                 val attempt = vehicle.attempt(mode)
                 assertNotNull(attempt.request(vehicle, profile))
-                assertEquals(mode == NiuConnectionMode.PHONE_HOTSPOT, attempt.accept(vehicle, reply))
+                assertTrue(attempt.accept(vehicle, reply))
                 assertFalse(attempt.accept(vehicle, reply))
                 assertNull(attempt.request(vehicle, profile))
             }

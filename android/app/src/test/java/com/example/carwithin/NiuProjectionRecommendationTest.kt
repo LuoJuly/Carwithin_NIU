@@ -10,6 +10,18 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun configuredNetworkRequiresMatchingProfileAndExplicitCapability() {
+        val shared = wifi + ("sup_conf_network" to true)
+        val advice = suggest("NX Pro 2025", "800×480", shared)
+        val model = requireNotNull(advice.model)
+        assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, advice.preferredMode)
+        val settings = NiuProjectionRecommendation.settingsFor(model, NiuSettings.defaultFor(model), advice.preferredMode)
+        assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, settings.connectionMode)
+        assertNull(suggest("NX Pro 2025", "800×260", shared).preferredMode)
+        assertNull(suggest("NX Pro 2025", "800×480", wifi).preferredMode)
+        assertNull(suggest("NX 2026 风速Pro", "800×480", shared + direct).preferredMode)
+    }
+
     @Test fun fxTopUsesHotspotWithoutDirectOrBluetooth() {
         val advice = suggest("FX 顶配版 活力橙", "800×480")
         assertEquals(InstrumentModel.NIU_FX_PRO_2025, advice.model)

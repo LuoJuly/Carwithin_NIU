@@ -108,7 +108,7 @@ internal class NiuBleController(
 
     // Only the IO caller waits. GATT ownership and callbacks stay serialized on main.
     fun exchangeHotspot(owner: NiuLiveConnectionContext, op: NiuHotspot20, timeout: Long, authorized: () -> Boolean): ByteArray? {
-        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0 || owner.protocolVersion != 20) return null
+        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0 || owner.protocolVersion != op.protocolVersion) return null
         val deadline = android.os.SystemClock.elapsedRealtime() + timeout
         val task = HotspotExchange(op) {
             authorized() && liveConnectionContext()?.sameAs(owner) == true &&
@@ -118,17 +118,21 @@ internal class NiuBleController(
         main.post {
             val link = gatt
             val characteristic = txCharacteristic
+            if (op.frame.size > niuBleAcknowledgedWriteLimit(observedMtu)) {
+                diagnostics.record("网络请求超过当前蓝牙单次写入上限，未发送")
+                task.done.countDown()
+                return@post
+            }
             if (task.cancelled || !task.valid() || !hotspotIdle(owner) || link == null || characteristic == null ||
                 mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
                 kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
-                navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight ||
-                op.frame.size > niuBleAcknowledgedWriteLimit(observedMtu)) {
+                navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight) {
                 task.done.countDown()
                 return@post
             }
             hotspotPending = task
             if (!writeBusinessFrame(link, characteristic, op.frame.copyOf())) finishHotspot(null)
-            else diagnostics.submitted(if (op.frame.size == 20) "网络状态查询" else "手机热点配置", op.frame.size)
+            else diagnostics.submitted(if (op.isQuery) "网络状态查询" else "车辆 Wi-Fi 配网", op.frame.size)
         }
         try {
             return if (task.done.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)) task.result else null
@@ -148,7 +152,7 @@ internal class NiuBleController(
         diagnostics.record(when (task.result?.size) {
             40 -> "已收到仪表网络状态"
             1 -> "已收到热点配置回执"
-            else -> "网络业务未确认"
+            else -> if (task.op.channelOccupied) "车辆报告 Wi-Fi 通道被占用" else "网络业务未确认"
         })
         task.done.countDown()
     }

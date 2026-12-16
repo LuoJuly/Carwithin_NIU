@@ -1007,7 +1007,7 @@ struct NiuStartAcknowledgementGate: Equatable, Sendable {
     /// 只接受严格的 06/07 结果；必须在确认窗口内收到，且第一次成功/拒绝后不再改变。
     /// 其他回包、CRC 错误、迟到的 ACK 和未知负载都不改变状态。
     mutating func record(_ response: NiuResponseFrameKind, at now: TimeInterval) {
-        guard isEnabled, !cancelled, !acknowledged, refusedStatus == nil else { return }
+        guard !cancelled, !acknowledged, refusedStatus == nil else { return }
         guard let begunAt, now >= begunAt,
               now - begunAt < NiuResponseFrameDecoder.acknowledgementDeadline else { return }
         switch response {
@@ -1026,9 +1026,9 @@ struct NiuStartAcknowledgementGate: Equatable, Sendable {
 
     func outcome(at now: TimeInterval,
                  deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline) -> Outcome {
+        if let status = refusedStatus { return .refused(status) }
         guard isEnabled else { return .inactive }
         if cancelled { return .cancelled }
-        if let status = refusedStatus { return .refused(status) }
         if acknowledged { return .acknowledged }
         guard let begunAt else { return .waiting }
         return now - begunAt >= deadline ? .timedOut : .waiting
@@ -1096,6 +1096,7 @@ struct NiuProjectionRecommendation: Equatable {
     let title: String
     let guidance: String
     let preset: NiuPreset?
+    var preferredMode: NiuWifiLinkMode? = nil
 
     var preview: String? {
         guard let preset, let model = preset.modelName, let size = preset.resolution else { return nil }
@@ -1136,9 +1137,14 @@ struct NiuProjectionRecommendation: Equatable {
         if let panel, panel != candidate.resolution?.title {
             return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
         }
+        if !direct, flags["sup_conf_network"] == true {
+            return Self(title: CWL("已配置网络"),
+                        guidance: CWL("手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。"),
+                        preset: candidate, preferredMode: .joinedNetwork)
+        }
         if candidate == .fxPro2025 {
             return Self(title: CWL("手机热点（试配）"),
-                        guidance: CWL("用小牛电动让仪表加入手机热点，保持应用在后台。请勿同时启动两路投屏。"), preset: candidate)
+                        guidance: CWL("开启手机热点，授权后尝试车辆 Wi-Fi 配网。请勿同时启动两路投屏。"), preset: candidate)
         }
         let hint = direct ? CWL("iPhone 需在系统设置中手动加入仪表已开放的直连网络。") : CWL("请先让手机加入仪表热点。")
         return Self(title: title, guidance: hint, preset: candidate)
@@ -1744,7 +1750,9 @@ enum NiuNetworkRequest {
 
 enum NiuNetworkReply {
     case dashboardReady(NiuNetworkProfile)
+    case dashboardRequested
     case observing, reusing
+    case channelOccupied
     case accepted
     case rejected
 }
@@ -1812,8 +1820,10 @@ final class NiuNetworkSetupAttempt {
         case (.instrumentWiFi, .dashboardReady(let profile)) where profile.valid:
             acknowledged = true
             return true
-        case (.phoneHotspot, .accepted), (.joinedNetwork, .accepted),
-             (.phoneHotspot, .observing), (.phoneHotspot, .reusing):
+        case (.instrumentWiFi, .dashboardRequested),
+             (.phoneHotspot, .accepted), (.joinedNetwork, .accepted),
+             (.phoneHotspot, .observing), (.phoneHotspot, .reusing),
+             (.joinedNetwork, .observing), (.joinedNetwork, .reusing):
             acknowledged = true
             return true
         default: return false
@@ -2033,6 +2043,7 @@ enum NiuProjectionStatusDecoder {
     }
 
     static func decode(_ data: Data, onIdle: () -> Void = {}, onJoining: () -> Void = {},
+                       onTCPStatus: (UInt8) -> Void = { _ in },
                        onProgress: (NiuHotspotState) -> Void)
         -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
@@ -2076,6 +2087,7 @@ enum NiuProjectionStatusDecoder {
             index = start + length
         }
 
+        if let tcpStatus { onTCPStatus(tcpStatus) }
         if tcpStatus == 0 && (hotspotStatus == 0 || hotspotStatus == 2) { onIdle() }
         if (hotspotStatus == 1 || hotspotStatus == 3), (tcpStatus ?? 0) <= 2 { onJoining() }
         if let hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
@@ -2116,6 +2128,10 @@ protocol NiuProjectionEventSource: AnyObject {
 
 /// Typed, authorized SDK calls only. The owner checks the generation and navigation
 /// slot at the write and delivers matching vehicle replies on the main queue.
+protocol NiuDashboardHotspotBusiness: AnyObject {
+    func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void)
+}
+
 protocol NiuHotspotBusiness: AnyObject {
     var generation: UInt32 { get }
     var vehicleName: String { get }
@@ -2125,7 +2141,7 @@ protocol NiuHotspotBusiness: AnyObject {
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void)
     func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
-                             completion: @escaping (Bool) -> Void)
+                             completion: @escaping (NiuNetworkReply) -> Void)
     func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void)
     func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void)
 }
@@ -2176,7 +2192,8 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
 
     func supportsSetup(_ mode: NiuWifiLinkMode) -> Bool {
         projectionSessionIsActive && link.navigationIdle &&
-            (mode == .phoneHotspot || (mode == .joinedNetwork && network == true))
+            (mode == .phoneHotspot || (mode == .joinedNetwork && network == true) ||
+                (mode == .instrumentWiFi && link is NiuDashboardHotspotBusiness))
     }
 
     func submitNetwork(_ request: NiuNetworkRequest, generation: UInt32,
@@ -2186,7 +2203,15 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         switch request {
         case .joinPhoneHotspot(let ap): mode = .phoneHotspot; profile = ap
         case .joinConfiguredNetwork(let ap): mode = .joinedNetwork; profile = ap
-        case .prepareDashboard: completion(.rejected); return
+        case .prepareDashboard:
+            guard let ap = link as? NiuDashboardHotspotBusiness,
+                  generation == projectionSessionGeneration, supportsSetup(.instrumentWiFi),
+                  handler != nil, let token = reserve(timeout: 5) else { completion(.rejected); return }
+            ap.prepareDashboard(generation: generation) { [weak self] result in
+                guard let self, self.finish(token) else { return }
+                completion(self.supportsSetup(.instrumentWiFi) ? result : .rejected)
+            }
+            return
         }
         guard profile.valid, generation == projectionSessionGeneration, supportsSetup(mode),
               handler != nil, let token = reserve(timeout: 5) else { completion(.rejected); return }
@@ -2195,7 +2220,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
             completion(self.supportsSetup(mode) ? result : .rejected)
         }
         if network == true {
-            link.startVehicleNetwork(profile, generation: generation) { reply($0 ? .accepted : .rejected) }
+            link.startVehicleNetwork(profile, generation: generation, completion: reply)
         } else {
             link.startHotConfig(profile, type: 1, generation: generation, completion: reply)
         }
@@ -2205,11 +2230,16 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         refreshNetworkStatus(generation: generation) { _ in }
     }
 
+    private(set) var dashboardTCPReady = false
+
     func refreshNetworkStatus(generation: UInt32, completion: @escaping (Bool) -> Void) {
         guard generation == projectionSessionGeneration, projectionSessionIsActive,
               link.navigationIdle, handler != nil, let token = reserve(timeout: 1.5) else { completion(false); return }
         let reply: (Data?) -> Void = { [weak self] data in
             guard let self, self.finish(token), self.projectionSessionIsActive, let data else { completion(false); return }
+            self.dashboardTCPReady = false
+            _ = NiuProjectionStatusDecoder.decode(data, onTCPStatus: { self.dashboardTCPReady = $0 == 2 },
+                                                   onProgress: { _ in })
             self.handler?(data)
             self.networkStatusRevision &+= 1
             completion(true)

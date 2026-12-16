@@ -54,6 +54,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean startSent;
     private volatile boolean awaitingAck;
     private volatile boolean ackReceived;
+    private volatile boolean startRejected;
     private volatile IOException failure;
     private volatile int replies;
     private volatile long lastValidActivityNanos;
@@ -120,6 +121,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     boolean navigationRequested() { return startSent; }
+    boolean startRejected() { return startRejected; }
 
     void start() throws IOException {
         try {
@@ -149,6 +151,7 @@ final class NiuConnection implements AutoCloseable {
                 write(NiuProtocol.handshake());
                 pause(HANDSHAKE_GAP_MS);
                 lastStartSentNanos = System.nanoTime();
+                ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
                 startSent = true;
                 write(NiuProtocol.start());
                 startReader();
@@ -358,9 +361,8 @@ final class NiuConnection implements AutoCloseable {
                 logReply(reply, "重复确认，已忽略", lastStartSentNanos);
                 return;
             }
-            // Only a reply inside the strict START window may complete it. A late packet must
-            // never latch success or refresh liveness; the await loop owns the timeout.
-            if (strict && (!awaitingAck || now - ackDeadlineNanos >= 0)) {
+            // Compatibility mode tolerates silence, but a valid refusal is still terminal.
+            if ((strict && !awaitingAck) || now - ackDeadlineNanos >= 0) {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
             }
@@ -382,12 +384,15 @@ final class NiuConnection implements AutoCloseable {
             int status = reply.payload[0] & 0xff;
             if (status != 0) {
                 logReply(reply, "确认拒绝，状态 " + status, lastStartSentNanos);
-                if (awaitingAck) rejectStrict("小牛仪表拒绝导航启动，状态 " + status);
+                startRejected = true;
+                failure = new IOException("小牛仪表拒绝导航启动，状态 " + status);
+                ack.countDown();
+                stopAndClose();
                 return;
             }
             lastValidActivityNanos = now;
+            ackReceived = true;
             if (awaitingAck) {
-                ackReceived = true;
                 awaitingAck = false;
                 ack.countDown();
             }
@@ -439,7 +444,11 @@ final class NiuConnection implements AutoCloseable {
     private void fail(IOException error) {
         if (failure == null) failure = new IOException("小牛仪表连接中断：" + message(error), error);
         ack.countDown();
-        closeSocket();
+        // A protocol/parser error can leave the write side usable. Never reconnect
+        // just to issue STOP, and never send it on a different session.
+        if (startSent && !(error instanceof java.io.EOFException) && !(error instanceof java.net.SocketException))
+            stopAndClose();
+        else closeSocket();
     }
 
     private static String message(IOException error) {

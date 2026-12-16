@@ -5,6 +5,7 @@ internal data class NiuProjectionRecommendation(
     val title: String,
     val guidance: String,
     val model: InstrumentModel? = null,
+    val preferredMode: NiuConnectionMode? = null,
 ) {
     val preview: String? get() = model?.let {
         val defaults = NiuSettings.defaultFor(it)
@@ -13,12 +14,12 @@ internal data class NiuProjectionRecommendation(
     }
 
     companion object {
-        fun settingsFor(model: InstrumentModel, current: NiuSettings): NiuSettings {
+        fun settingsFor(model: InstrumentModel, current: NiuSettings, preferredMode: NiuConnectionMode? = null): NiuSettings {
             val standard = NiuSettings.standardFor(model, current)
             val preserveDynamic = current.dynamicFps &&
                 (model == InstrumentModel.NIU_OS_FIVE || model == InstrumentModel.NIU_NXT_HYPER)
             return standard.copy(
-                connectionMode = NiuSettings.defaultFor(model).connectionMode,
+                connectionMode = preferredMode ?: NiuSettings.defaultFor(model).connectionMode,
                 fps = if (preserveDynamic) NIU_DYNAMIC_FPS else standard.fps,
             )
         }
@@ -52,9 +53,14 @@ internal data class NiuProjectionRecommendation(
                     } else null
                 }
             }
+            if (reason == null && !direct && flags["sup_conf_network"] == true) {
+                return NiuProjectionRecommendation("已配置网络",
+                    "手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。",
+                    candidate, NiuConnectionMode.CONFIGURED_NETWORK)
+            }
             if (reason == null && candidate == InstrumentModel.NIU_FX_PRO_2025) {
                 return NiuProjectionRecommendation("手机热点（试配）",
-                    "用小牛电动让仪表加入手机热点，保持应用在后台。请勿同时启动两路投屏。", candidate)
+                    "开启手机热点，授权后尝试车辆 Wi-Fi 配网。请勿同时启动两路投屏。", candidate)
             }
             val route = if (candidate == InstrumentModel.NIU_OS_FIVE && !direct) "手动选择" else title
             return NiuProjectionRecommendation(route, reason ?: hint, candidate.takeIf { reason == null })

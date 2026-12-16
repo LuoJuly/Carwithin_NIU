@@ -532,7 +532,7 @@ public final class MirrorSession {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
-                    if (niuLink.navigationRequested() && packets[0] == 0)
+                    if (niuLink.startRejected() || (niuLink.navigationRequested() && packets[0] == 0))
                         closeReason="导航启动或首帧写入失败，已停止自动重试："+e.getMessage();
                     else if(e instanceof IOException)
                         transportFailure="小牛投屏连接中断："+e.getClass().getSimpleName()+" / "+e.getMessage();

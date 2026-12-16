@@ -545,6 +545,47 @@ struct NiuBLEProjectionSmoke {
             check(read.receive(head) == nil && read.receive(middle + tail) == assembled, "ordered network status")
             let invalid = try NiuHotspot20.query(key: negotiated)
             check(invalid.receive(head + tail) == Data(), "reject missing network fragment")
+            func packet21(_ hex: String) -> Data { Data(NiuKqiCrypto.hexToBytes(hex)) }
+            func config21(_ available: Bool) -> NiuHotspot20? {
+                NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", protocolVersion: 21,
+                                       protectedDataAvailable: available)
+            }
+            let setup21 = config21(true)
+            let ap20 = NiuHotspot20.prepareDashboard(protocolVersion: 20, protectedDataAvailable: true)
+            let ap21 = NiuHotspot20.prepareDashboard(protocolVersion: 21, protectedDataAvailable: true)
+            let apFields = packet21("09000001000c000001000d00000100")
+            check(ap20?.frame.dropFirst(7).dropLast() == apFields, "dashboard AP without credentials")
+            check(ap21?.frame.dropFirst(5).dropLast(2).map { $0 &- 0x33 } == Array(apFields), "21 dashboard AP")
+            check(NiuHotspot20.prepareDashboard(protocolVersion: 10, protectedDataAvailable: true) == nil, "unsupported AP")
+            let vehicle20 = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", vehicleNetwork: true)
+            check(vehicle20?.frame[11] == 4, "20 vehicle network mode")
+            let busy20 = networkFrame("01f000", block: "09" + String(repeating: "00", count: 15))
+            check(vehicle20?.receive(busy20) == Data() && vehicle20?.channelOccupied == true, "20 occupied")
+            let vehicle21 = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", protocolVersion: 21,
+                                                   protectedDataAvailable: true, vehicleNetwork: true)
+            check(vehicle21?.frame == packet21("5aa50028133c333334373d33333919e8be1be2c83e33333b9495969798999a9b3f3333343340333334335b96"), "21 vehicle network mode")
+            check(vehicle21?.receive(packet21("5aa50004d33c1296")) == Data() && vehicle21?.channelOccupied == true, "21 occupied")
+            let invalidBusy = config21(true)
+            check(invalidBusy?.receive(packet21("5aa50004d33c1396")) == Data() && invalidBusy?.channelOccupied == false, "bad checksum")
+            let ack21 = packet21("5aa500049333c996")
+            let state21 = packet21("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
+            check(setup21?.frame == packet21("5aa50028133c333334343d33333919e8be1be2c83e33333b9495969798999a9b3f3333343340333334335896"), "21 iOS configuration")
+            check(config21(false)?.frame == packet21("5aa50028133c333334343d33333919e8be1be2c83e33333b9495969798999a9b3f3333343340333334345996"), "21 phone unavailable")
+            check(setup21?.receive(receipt) == nil && setup21?.receive(state21) == nil &&
+                  setup21?.receive(ack21) == Data([1]) && setup21?.receive(ack21) == nil, "21 ACK isolation")
+            for bad in [packet21("5aa50004d3330996"), packet21("5aa500049334ca96"), ack21 + ack21, Data(ack21.prefix(6))] {
+                check(config21(true)?.receive(bad) == Data(), "reject invalid 21 ACK")
+            }
+            let read21 = try NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+            let can21 = try NiuHotspot20.query(key: negotiated, protocolVersion: 21, canBus: true)
+            check(read21.frame == packet21("5aa50006014333890596") && can21.frame == packet21("5aa5000601383362d396"), "21 status requests")
+            check(read21.receive(ack21) == nil && read21.receive(state21) == assembled, "21 NW status")
+            var corrupt21 = state21
+            corrupt21[7] ^= 1
+            for bad in [packet21("5aa50004c133f796"), corrupt21, state21 + ack21] {
+                let transaction = try NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+                check(transaction.receive(bad) == Data() && transaction.receive(state21) == nil, "reject invalid 21 status")
+            }
             let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
             check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
                   NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&

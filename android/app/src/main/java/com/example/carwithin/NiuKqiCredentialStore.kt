@@ -32,7 +32,7 @@ internal object NiuVehicleEnvelope {
             }
             stream.writeInt(value.protocolVersion)
             value.vehicleLabel?.let { stream.writeUTF(it) }
-            val flags = value.projectionFeatures.filterKeys { it in NiuKqiCloud.projectionLabels }
+            val flags = value.projectionFeatures.filterKeys { it in NiuKqiCloud.projectionLabels || it == NiuKqiCloud.CAN_BUS }
             if (flags.isNotEmpty() || value.panelSize != null) {
                 if (value.vehicleLabel == null) stream.writeUTF("")
                 stream.writeByte(flags.size)
@@ -67,10 +67,10 @@ internal object NiuVehicleEnvelope {
                     if (stream.available() > 0) stream.readUTF().ifBlank { null } else null,
                     if (stream.available() > 0) buildMap {
                         val count = stream.readUnsignedByte()
-                        require(count in 0..NiuKqiCloud.projectionLabels.size && (count > 0 || stream.available() > 0))
+                        require(count in 0..(NiuKqiCloud.projectionLabels.size + 1) && (count > 0 || stream.available() > 0))
                         repeat(count) {
                             val name = stream.readUTF()
-                            require(name in NiuKqiCloud.projectionLabels && name !in this)
+                            require((name in NiuKqiCloud.projectionLabels || name == NiuKqiCloud.CAN_BUS) && name !in this)
                             put(name, stream.readBoolean())
                         }
                     } else emptyMap(),

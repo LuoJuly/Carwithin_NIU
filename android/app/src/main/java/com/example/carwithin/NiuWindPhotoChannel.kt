@@ -85,7 +85,7 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 }
 
 internal enum class NiuPhotoModel(val title: String) {
-    WIND("小牛 NX 风速 2025"), PLAY("小牛 NXT Play 2024（玩家版）");
+    WIND("小牛 NX 风速 2025"), PLAY("小牛 NXT Play 2024");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 

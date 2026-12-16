@@ -159,7 +159,7 @@ public class NiuConnectionTest {
             assertFrame(in, NiuProtocol.START);
             out.write(reply(0x06, 0x07, 0x00, new byte[]{0x00}, false));
             out.flush();
-            sleep(400);
+            assertFrame(in, NiuProtocol.stop());
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(
                 route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT, port, 2_000)) {
@@ -209,6 +209,32 @@ public class NiuConnectionTest {
                     fail("silent dashboard must trip heartbeat timeout");
                 } catch (IOException expected) {
                     assertTrue(expected.getMessage().contains("心跳超时"));
+                }
+            }
+        });
+    }
+
+    @Test public void optionalAckStillHonorsVerifiedRefusalAndSendsStopOnce() throws Exception {
+        NiuStreamOptions lenient = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, false, 2, 0, false, false, 30);
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{2}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.stop());
+            assertTrue(in.read() == -1);
+        }, (route, port) -> {
+            try (NiuConnection link = new NiuConnection(route, NiuProtocol.FORMAT_COUNTDOWN, lenient, port, 2000)) {
+                link.start();
+                long deadline = System.nanoTime() + 2_000_000_000L;
+                try {
+                    while (System.nanoTime() < deadline) { link.checkHealth(); sleep(10); }
+                    fail("valid refusal was ignored");
+                } catch (IOException expected) {
+                    assertTrue(link.startRejected());
+                    assertTrue(expected.getMessage().contains("拒绝导航启动"));
                 }
             }
         });

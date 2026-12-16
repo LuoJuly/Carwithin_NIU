@@ -127,7 +127,27 @@ internal object NiuKqiCloud {
         data.optJSONObject("featureDic")?.let { dict ->
             for (id in featureTypes.keys) dict.optJSONObject(id)?.let { ingest(it, id) }
         }
+        busFeatures(data).forEach { (name, value) -> flags[name] = value }
         return flags - conflicts
+    }
+
+    // Bus type selects a field table. It is not a BLE version when the latter is explicit.
+    internal const val CAN_BUS = "can_bus"
+    internal fun busFeatures(data: JSONObject): Map<String, Boolean> =
+        when (data.optInt("bus_protocol_type", -1)) {
+            1 -> mapOf(CAN_BUS to true)
+            0, 2 -> mapOf(CAN_BUS to false)
+            else -> emptyMap()
+        }
+
+    internal fun bleVersion(data: JSONObject): Int {
+        val explicit = data.optInt("protocolVersion", 0)
+        if (explicit in setOf(10, 20, 21)) return explicit
+        return when (val raw = data.optInt("bus_protocol_type", explicit)) {
+            10, 20, 21 -> raw
+            1 -> 10
+            else -> 20
+        }
     }
 
     fun screenSize(raw: String?): String? {
@@ -143,7 +163,7 @@ internal object NiuKqiCloud {
         return try {
             val data = request("GET", session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
                 token = session.token, timeout = 4500)
-            credentials.copy(projectionFeatures = projectionFeatures(data),
+            credentials.copy(projectionFeatures = credentials.projectionFeatures.filterKeys { it == CAN_BUS } + projectionFeatures(data),
                 panelSize = screenSize(firstString(data, "screen_resolution", "screenResolution")))
         } catch (_: Exception) { credentials }
     }
@@ -229,13 +249,6 @@ internal object NiuKqiCloud {
         val password = data.optString("blePassword")
         if (mac.isBlank()) return Result.failure(NiuKqiCloudError("车辆凭据缺少 BLE MAC"))
         if (password.isBlank()) return Result.failure(NiuKqiCloudError("车辆凭据缺少 BLE 密码"))
-        val rawVersion = data.optInt("bus_protocol_type", data.optInt("protocolVersion", 0))
-        val version = when (rawVersion) {
-            10, 20, 21 -> rawVersion
-            1 -> 10
-            2 -> 20
-            else -> 20
-        }
         return Result.success(
             NiuKqiCredentials(
                 bleMac = mac,
@@ -243,7 +256,8 @@ internal object NiuKqiCloud {
                 bleAes = data.optString("bleAes").ifBlank { null },
                 bleSign = data.optString("bleSign").ifBlank { null },
                 bleName = data.optString("bleName").ifBlank { null },
-                protocolVersion = version,
+                protocolVersion = bleVersion(data),
+                projectionFeatures = busFeatures(data),
             ),
         )
     }

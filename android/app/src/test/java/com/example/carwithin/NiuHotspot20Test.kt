@@ -23,6 +23,126 @@ class NiuHotspot20Test {
         return (0..2).map { packet(if (it == 0) 0xa1 else 0x81, 2-it, cipher.copyOfRange(it*16, it*16+16)) }
     }
 
+    private fun hex(s: String) = NiuKqiCrypto.hexToBytes(s)
+
+    @Test fun protocol21WireExamplesAndIsolation() {
+        val setup = NiuHotspot20.configure(profile, 21)
+        assertArrayEquals(hex("5aa50023133c333334343f333334343d33333919e8be1be2c83e33333b9495969798999a9b4796"), setup.frame)
+        assertFalse(setup.isQuery)
+        val ok = hex("5aa500049333c996")
+        assertNull(setup.receive(packet(0xb3, 0)))
+        assertNull(setup.receive(hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")))
+        assertArrayEquals(byteArrayOf(1), setup.receive(ok))
+        assertNull(setup.receive(ok))
+        for (bad in listOf(hex("5aa500049334ca96"), hex("5aa50004d3330996"), ok + ok, ok.copyOf(6),
+            ok.clone().also { it[3]++ }, ok.clone().also { it[6]++ }, ok.clone().also { it[7]++ })) {
+            val write = NiuHotspot20.configure(profile, 21)
+            assertArrayEquals(byteArrayOf(), write.receive(bad))
+            assertNull(write.receive(ok))
+        }
+        val read = NiuHotspot20.query(key, 21)
+        assertTrue(read.isQuery)
+        assertArrayEquals(hex("5aa50006014333890596"), read.frame)
+        assertArrayEquals(hex("5aa5000601383362d396"), NiuHotspot20.query(key, 21, true).frame)
+        assertNull(read.receive(ok))
+        val response = hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
+        assertArrayEquals(ready, read.receive(response))
+        val wrongHeader = response.clone().also { it[5]++; it[6]-- }
+        for (bad in listOf(hex("5aa50004c133f796"), wrongHeader, response + ok, response.copyOf(10),
+            response.clone().also { it[7]++ })) {
+            assertArrayEquals(byteArrayOf(), NiuHotspot20.query(key, 21).receive(bad))
+        }
+        assertNull(NiuHotspot20.query(key).receive(response))
+    }
+
+    @Test fun protocol21RequiresCurrentIdleSessionAndNeverWritesTwice() {
+        var active = true
+        var writes = 0
+        var polls = 0
+        val link = NiuPhoneHotspot20("test", 7, { if (active) key else null }, { true }, 21) { op, _ ->
+            if (op.isQuery) {
+                polls++
+                op.receive(hex(if (polls == 1) "5aa5002b81818a33353336333333333333333333333333333333333333333333333333333333333333333333334d96" else "5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696"))
+            } else {
+                writes++
+                op.receive(hex("5aa500049333c996"))
+            }
+        }
+        assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 8, 5000))
+        assertSame(NiuNetworkReply.Accepted, link.startHotConfig(profile, 1, 7, 5000))
+        assertSame(NiuNetworkReply.Reusing, link.startHotConfig(profile, 1, 7, 5000))
+        active = false
+        assertNull(link.readTcpStatus(1, 7, 1000))
+        assertEquals(2, polls)
+        assertEquals(1, writes)
+    }
+
+    @Test fun dashboardHasNoCredentialsAndDoesNotInterruptAnActiveNetwork() {
+        for (version in listOf(20, 21)) {
+            var current = ready
+            var count = 0
+            val link = NiuPhoneHotspot20("test", 7, { key }, { true }, version) { op, _ ->
+                if (op.isQuery) current else {
+                    count++
+                    val fields = if (version == 20) op.frame.copyOfRange(7, op.frame.size - 1)
+                        else ByteArray(op.frame.size - 7) { (op.frame[it + 5] - 0x33).toByte() }
+                    assertArrayEquals(hex("09000001000c00000101"), fields)
+                    op.receive(if (version == 20) packet(0xb3, 0) else hex("5aa500049333c996"))
+                }
+            }
+            val adapter = NiuHotspotAdapter(link)
+            fun submit() = adapter.submitNetwork(NiuNetworkRequest.PrepareDashboard, 7, 5000)
+            assertSame(NiuNetworkReply.Rejected, submit())
+            current = idle
+            assertSame(NiuNetworkReply.DashboardRequested, submit())
+            assertFalse(adapter.dashboardTcpReady(500))
+            current = idle.clone().also { it[4] = 2 }
+            assertTrue(adapter.dashboardTcpReady(500))
+            current = current.clone().also { it[39] = 2 }
+            assertFalse(adapter.dashboardTcpReady(500))
+            assertEquals(1, count)
+        }
+    }
+
+    @Test fun configuredNetworkUsesOnlyModeFourAndChecksStatusAgain() {
+        for (version in listOf(20, 21)) {
+            var current = idle
+            var writes = 0
+            val link = NiuPhoneHotspot20("test", 7, { key }, { true }, version, supportsVehicleNetwork = true) { op, _ ->
+                if (op.isQuery) current else {
+                    writes++
+                    if (version == 20) assertEquals(4, op.frame[11].toInt())
+                    else assertArrayEquals(hex("5aa50023133c333334373f333334343d33333919e8be1be2c83e33333b9495969798999a9b4a96"), op.frame)
+                    op.receive(if (version == 20) packet(0xb3, 0) else hex("5aa500049333c996"))
+                }
+            }
+            val adapter = NiuHotspotAdapter(link)
+            val request = NiuNetworkRequest.JoinConfiguredNetwork(profile)
+            assertSame(NiuNetworkWaitRoute.HOTSPOT, adapter.networkWaitRoute)
+            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+            assertSame(NiuNetworkReply.Rejected, adapter.submitNetwork(request, 8, 5000))
+            assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(request, 7, 5000))
+            current = idle.clone().also { it[6] = 1 }
+            assertSame(NiuNetworkReply.Observing, adapter.submitNetwork(request, 7, 5000))
+            current = ready
+            assertSame(NiuNetworkReply.Reusing, adapter.submitNetwork(NiuNetworkRequest.JoinPhoneHotspot(profile), 7, 5000))
+            assertArrayEquals(ready, adapter.requestProjectionStatus(1000)?.data)
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun channelBusyRequiresAnIntactMatchingNegativeReply() {
+        for (version in listOf(20, 21)) {
+            val busy = if (version == 21) hex("5aa50004d33c1296") else packet(0xf0, 0, byteArrayOf(9).copyOf(16))
+            val link = NiuPhoneHotspot20("test", 7, { key }, { true }, version) { op, _ ->
+                if (op.isQuery) idle else op.receive(busy)
+            }
+            assertSame(NiuNetworkReply.ChannelOccupied, link.startHotConfig(profile, 1, 7, 5000))
+            busy[busy.lastIndex - 1]++
+            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+        }
+    }
+
     @Test fun utf8LengthAndAcknowledgement() {
         val op = NiuHotspot20.configure(profile)
         assertEquals(40, op.frame.size)

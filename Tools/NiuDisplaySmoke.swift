@@ -89,6 +89,11 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX 2026 风速Pro", "800×336", direct).preset == nil)
         precondition(suggest("NX Pro 2025", "800×480", direct).preset == nil)
         precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025)
+        var shared = wifi
+        shared["sup_conf_network"] = true
+        precondition(suggest("NX Pro 2025", "800×480", shared).preferredMode == .joinedNetwork)
+        precondition(suggest("NX Pro 2025", "800×336", shared).preferredMode == nil)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == nil)
         precondition(suggest("FX 顶配版 活力橙", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2025", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2026", "800×480", wifi).preset == nil)
@@ -593,6 +598,17 @@ struct NiuDisplaySmoke {
         disabled.begin(at: 0, enabled: false)
         precondition(disabled.outcome(at: 0) == .inactive)
         precondition(disabled.allowsVideo(at: 0), "legacy handshake must send immediately")
+        disabled.record(.invalidChecksum(type: 6, subtype: 7), at: 1)
+        precondition(disabled.allowsVideo(at: 1))
+        disabled.record(.refusal(status: 2), at: 2)
+        precondition(disabled.outcome(at: 2) == .refused(2) && !disabled.allowsVideo(at: 2))
+        disabled.begin(at: 10, enabled: false)
+        disabled.record(.startAcknowledged, at: 11)
+        disabled.record(.refusal(status: 2), at: 12)
+        precondition(disabled.allowsVideo(at: 12))
+        disabled.begin(at: 20, enabled: false)
+        disabled.record(.refusal(status: 2), at: 31)
+        precondition(disabled.allowsVideo(at: 31))
 
         var gate = NiuStartAcknowledgementGate()
         gate.begin(at: 100, enabled: true)
@@ -1250,6 +1266,21 @@ struct NiuDisplaySmoke {
             adapter.refreshNetworkStatus(generation: 7)
             precondition(link.events.count == 2 && !session.projectionInfoReady)
         }
+        do {
+            let link = FakeHotspotBusiness(network: false, status: projectionStatusField(address: nil, tcp: 2, hotspot: 0))
+            let adapter = NiuHotspotAdapter(link)
+            let session = NiuProjectionSessionCoordinator()
+            session.activate(provider: adapter, mode: .phoneHotspot, localAddresses: ["192.168.1.20"])
+            let request = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
+            guard let command = request.request(nil, active: 7) else { preconditionFailure("AP request") }
+            adapter.submitNetwork(command, generation: 7) { reply in
+                precondition(request.accept(reply, active: 7))
+            }
+            precondition(request.acknowledged && !adapter.dashboardTCPReady)
+            adapter.refreshNetworkStatus(generation: 7)
+            precondition(adapter.dashboardTCPReady && !session.projectionInfoReady)
+            precondition(link.events == ["dashboard", "tcp1"])
+        }
         source.emit(projectionStatusField(address: nil, tcp: 2, hotspot: 3))
         precondition(coordinator.state == .waitingForTCP && !coordinator.projectionInfoReady)
         source.emit(projectionStatusField(address: nil, tcp: 2, hotspot: 2))
@@ -1438,7 +1469,7 @@ struct NiuDisplaySmoke {
                 let attempt = NiuNetworkSetupAttempt(mode: mode, generation: 20)
                 precondition(attempt.request(profile, active: 20) != nil)
                 precondition(!attempt.accept(reply, active: 21))
-                precondition(attempt.accept(reply, active: 20) == (mode == .phoneHotspot))
+                precondition(attempt.accept(reply, active: 20))
                 precondition(!attempt.accept(reply, active: 20))
             }
         }
@@ -1480,7 +1511,11 @@ struct NiuDisplaySmoke {
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil)
     }
 
-    private final class FakeHotspotBusiness: NiuHotspotBusiness {
+    private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
+        func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
+            events.append("dashboard")
+            completion(.dashboardRequested)
+        }
         var generation: UInt32 = 7
         let vehicleName = "fixture"
         let supportsVehicleNetwork: Bool?
@@ -1498,9 +1533,9 @@ struct NiuDisplaySmoke {
             completion(.accepted)
         }
         func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
-                                 completion: @escaping (Bool) -> Void) {
+                                 completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("vehicle")
-            completion(true)
+            completion(.accepted)
         }
         func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void) {
             events.append("hotspot")

@@ -124,10 +124,10 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
-    private val phoneSupported = !windEnabled && context.protocolVersion == 20 &&
-        credentials.protocolVersion == 20 && host.networkController != null &&
+    private val phoneSupported = !windEnabled && context.protocolVersion in setOf(20, 21) &&
+        credentials.protocolVersion == context.protocolVersion && host.networkController != null &&
         credentials.projectionFeatures["wifi_navigation"] == true &&
-        credentials.projectionFeatures["sup_conf_network"] == false
+        credentials.projectionFeatures["sup_conf_network"] != null
     private var photoKey: String? = null
 
     override fun capabilities(): NiuAuthorizedSdkCapabilities {
@@ -142,6 +142,8 @@ internal class NiuKqiAuthorizedSdkSession(
             val business = NiuPhoneHotspot20(
                 credentials.vehicleLabel ?: credentials.bleName ?: credentials.maskedMac(), context.generation,
                 ::key, { controller.hotspotIdle(context) },
+                protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
+                supportsVehicleNetwork = credentials.projectionFeatures["sup_conf_network"] == true,
             ) { operation, timeout ->
                 controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }

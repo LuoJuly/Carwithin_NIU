@@ -7738,41 +7738,97 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     }
 }
 
-/// Manual phone hotspot, legacy variable-length table only. No credentials in traces.
+/// Network setup. Both formats contain recoverable credentials. Never trace the payload.
 final class NiuHotspot20 {
+    private(set) var channelOccupied = false
     private(set) var frame: Data
     private let key: String?
+    let protocolVersion: Int
+    let isQuery: Bool
     private var received = Data()
     private var terminal = false
 
     private init(_ body: [UInt8], key: String?) {
         self.key = key
+        self.protocolVersion = 20
+        self.isQuery = key != nil
         self.frame = Data(body + [body.reduce(UInt8(0), &+)])
     }
 
-    static func configure(ssid: String, password: String) -> NiuHotspot20? {
+    private init(command: UInt8, payload: [UInt8]) {
+        key = nil
+        protocolVersion = 21
+        isQuery = command == 1
+        let length = payload.count + 3
+        var bytes: [UInt8] = [0x5a, 0xa5, UInt8(length >> 8), UInt8(truncatingIfNeeded: length), command]
+        bytes += payload.map { $0 &+ 0x33 }
+        let checksum = bytes.reduce(UInt8(0), &+)
+        frame = Data(bytes + [checksum, 0x96])
+    }
+
+    // Dashboard creates the network. The phone sends no SSID or password.
+    static func prepareDashboard(protocolVersion: Int, protectedDataAvailable: Bool) -> NiuHotspot20? {
+        let body: [UInt8] = [9, 0, 0, 1, 0, 12, 0, 0, 1, 0, 13, 0, 0, 1, protectedDataAvailable ? 0 : 1]
+        return writeFrame(body, protocolVersion: protocolVersion)
+    }
+
+    static func configure(ssid: String, password: String, protocolVersion: Int = 20,
+                          protectedDataAvailable: Bool? = nil, vehicleNetwork: Bool = false) -> NiuHotspot20? {
         guard (1...32).contains(ssid.utf8.count), !ssid.utf8.contains(0),
               (8...63).contains(password.utf8.count), password.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
         func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
             [tag, 0, 0, UInt8(value.count)] + value
         }
-        // iOS reports platform zero. Do not infer the optional phone status field.
-        var body = field(9, [1])
+        var body = field(9, [vehicleNetwork ? 4 : 1])
         body += field(10, Array(ssid.utf8))
         body += field(11, Array(password.utf8))
         body += field(12, [0])
+        if protocolVersion == 21 {
+            guard let protectedDataAvailable else { return nil }
+            body += field(13, [protectedDataAvailable ? 0 : 1])
+        }
+        return writeFrame(body, protocolVersion: protocolVersion)
+    }
+
+    private static func writeFrame(_ body: [UInt8], protocolVersion: Int) -> NiuHotspot20? {
+        if protocolVersion == 21 { return NiuHotspot20(command: 0x13, payload: body) }
+        guard protocolVersion == 20 else { return nil }
         return NiuHotspot20([1, 0x33, 0, 0, 0, 0, UInt8(body.count)] + body, key: nil)
     }
 
-    static func query(key: String) throws -> NiuHotspot20 {
+    static func query(key: String, protocolVersion: Int = 20, canBus: Bool = false) throws -> NiuHotspot20 {
+        if protocolVersion == 21 {
+            return NiuHotspot20(command: 1, payload: canBus ? [5, 0, 0x2f] : [0x10, 0, 0x56])
+        }
+        guard protocolVersion == 20 else { throw NiuKqiError.message("不支持当前配网协议") }
         let cipher = try NiuKqiCrypto.aes("100056" + String(repeating: "0", count: 26), key: key, decrypt: false)
         return NiuHotspot20([1, 0x21, 0] + NiuKqiCrypto.hexToBytes(cipher), key: key)
     }
 
     func clearFrame() { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
 
+    private func receive21(_ data: Data) -> Data? {
+        guard data.count >= 5, data.starts(with: [0x5a, 0xa5]) else { return nil }
+        let code = data[data.startIndex + 4]
+        let expected: UInt8 = isQuery ? 0x81 : 0x93
+        guard code == expected || code == (expected | 0x40) else { return nil }
+        terminal = true
+        let size = isQuery && code == expected ? 40 : 1
+        guard data.count == size + 7, data.last == 0x96,
+              data[data.startIndex + 2] == 0, data[data.startIndex + 3] == UInt8(size + 3),
+              data.dropLast(2).reduce(UInt8(0), &+) == data[data.endIndex - 2] else { return Data() }
+        let decoded = Data(data.dropFirst(5).prefix(size).map { $0 &- 0x33 })
+        guard code == expected else {
+            channelOccupied = !isQuery && decoded.first == 9
+            return Data()
+        }
+        if !isQuery { return decoded.first == 0 ? Data([1]) : Data() }
+        return decoded.starts(with: [0x4e, 0x57]) ? decoded : Data()
+    }
+
     /// nil for unrelated or incomplete notifications. Empty Data rejects this transaction.
     func receive(_ data: Data) -> Data? {
+        if !terminal && protocolVersion == 21 { return receive21(data) }
         guard !terminal, data.count >= 2, data.first == 1 else { return nil }
         let code = data[data.startIndex + 1]
         let expected: [UInt8] = key == nil ? [0xb3, 0xf0] : [0xa1, 0x81, 0xe1, 0xc1]
@@ -7783,7 +7839,9 @@ final class NiuHotspot20 {
             let part = Array(data[i..<(i+20)])
             guard part[0] == 1, NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex(part)) else { return Data() }
             guard let key else {
-                return data.count == 20 && code == 0xb3 && part[2] == 0 && part[3] == 0 ? Data([1]) : Data()
+                guard data.count == 20, part[2] == 0 else { return Data() }
+                channelOccupied = code == 0xf0 && part[3] == 9
+                return code == 0xb3 && part[3] == 0 ? Data([1]) : Data()
             }
             let index = received.count / 16
             guard index < 3, part[1] == (index == 0 ? 0xa1 : 0x81), Int(part[2]) == 2 - index,
@@ -8276,6 +8334,9 @@ enum NiuKqiCloud {
             }
         }
         for key in conflicts { flags.removeValue(forKey: key) }
+        if let bus = data["bus_protocol_type"], let type = Int(String(describing: bus)), (0...2).contains(type) {
+            flags["can_bus"] = type == 1
+        }
         return flags
     }
 
@@ -8359,7 +8420,9 @@ enum NiuKqiCloud {
         let password = data["blePassword"] as? String ?? ""
         guard !mac.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE MAC") }
         guard !password.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE 密码") }
-        let rawVersion = data["bus_protocol_type"] as? Int ?? data["protocolVersion"] as? Int ?? 0
+        let explicit = Int(String(describing: data["protocolVersion"] ?? "")) ?? 0
+        let bus = Int(String(describing: data["bus_protocol_type"] ?? ""))
+        let rawVersion = [10, 20, 21].contains(explicit) ? explicit : (bus ?? explicit)
         let version: Int
         switch rawVersion {
         case 10, 20, 21: version = rawVersion
@@ -8373,7 +8436,8 @@ enum NiuKqiCloud {
             bleAes: (data["bleAes"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             bleSign: (data["bleSign"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             bleName: (data["bleName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            protocolVersion: version
+            protocolVersion: version,
+            projectionFeatures: bus == 1 ? ["can_bus": true] : nil
         )
     }
 
@@ -8908,7 +8972,7 @@ enum NiuPhotoModel: String, CaseIterable {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
-    var title: String { self == .play ? "小牛 NXT Play 2024（玩家版）" : "小牛 NX 风速 2025" }
+    var title: String { self == .play ? "小牛 NXT Play 2024" : "小牛 NX 风速 2025" }
     func initial(_ field: NiuPhotoField) -> Int {
         guard self == .play else { return field.spec.initial }
         switch field {
@@ -8951,9 +9015,13 @@ enum NiuPhotoField: String, CaseIterable {
         return Double(minimum + extra) / 1000
     }
     func read(_ defaults: UserDefaults = .standard) -> Int {
-        if let n = defaults.object(forKey: key) as? Int, spec.range.contains(n) { return n }
-        if self == .interval && NiuPhotoModel.current == .wind && defaults.integer(forKey: "niu.photo.pace") == 1 { return 300 }
-        return NiuPhotoModel.current.initial(self)
+        read(for: NiuPhotoModel.current, defaults: defaults)
+    }
+    func read(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> Int {
+        let storedKey = "niu.photo." + model.rawValue + "." + rawValue
+        if let n = defaults.object(forKey: storedKey) as? Int, spec.range.contains(n) { return n }
+        if self == .interval && model == .wind && defaults.integer(forKey: "niu.photo.pace") == 1 { return 300 }
+        return model.initial(self)
     }
     static var skipSame: Bool {
         get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? (NiuPhotoModel.current == .play)) }
