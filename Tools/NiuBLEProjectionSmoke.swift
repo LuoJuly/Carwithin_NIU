@@ -2848,8 +2848,8 @@ struct NiuBLEProjectionSmoke {
 
         // A full-group timeout resend is a retransmit too, not only selective
         // missing-index replies; the trace counter must include those chunks.
-        let timeoutPeer = MockPeer(mtu: 247, protocolVersion: 21)
-        let timeoutIntegration = NiuBLEAuthorizedIntegration(transportProvider: { timeoutPeer })
+        let timeoutRetransmitPeer = MockPeer(mtu: 247, protocolVersion: 21)
+        let timeoutIntegration = NiuBLEAuthorizedIntegration(transportProvider: { timeoutRetransmitPeer })
         try! timeoutIntegration.sendImage(preparedImage, profile: imageProfile,
                                           acknowledgementTimeout: 1,
                                           fileChecksumPolicy: filePolicy, now: 0)
