@@ -107,6 +107,8 @@ internal data class NiuPhotoOptions(
     val values: Map<NiuPhotoField, Int> = emptyMap(),
     val skipSame: Boolean = model != NiuPhotoModel.PLAY,
     val adaptive: Boolean = false,
+    val adaptiveTransfer: Boolean = false,
+    val autoReconnect: Boolean = false,
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)

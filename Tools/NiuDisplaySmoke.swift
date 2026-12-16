@@ -53,6 +53,8 @@ struct NiuDisplaySmoke {
         precondition(NiuDiscoveredDashboard.link(for: "10.0.0.3", mode: .wifiDirectP2P, candidates: links) == nil)
         wifiProjectionGate()
         projectionSessionCoordinator()
+        provisioningStartGate()
+        outputRetryPolicy()
         localDashboardProfile()
         spsEditing()
         autoRefreshSchedule()
@@ -1511,6 +1513,184 @@ struct NiuDisplaySmoke {
         precondition(NiuAuthorizedVehicleAdapterRegistry.shared.installedProjectionCoordinator == nil)
     }
 
+    /// Provisioning reply classification, one-shot start gate, local interface
+    /// filtering, BLE abnormal-vs-business status mapping and output retry guard.
+    private static func provisioningStartGate() {
+        let profile = NiuNetworkProfile(ssid: "lab", password: "test-only")
+        // Verified abnormal frames keep 06/09 occupied split; ordinary business
+        // status codes never map to the legacy BLE abnormal hints.
+        precondition(NiuBleAbnormalReply.hint(for: 0x04) == CWL("蓝牙业务超时"))
+        precondition(NiuBleAbnormalReply.hint(for: 0x08) == CWL("蓝牙帧结构异常"))
+        precondition(NiuBleAbnormalReply.hint(for: 0x10) == CWL("蓝牙无数据"))
+        precondition(NiuBleAbnormalReply.hint(for: 0x20) == CWL("蓝牙指令未定义"))
+        precondition(NiuBleAbnormalReply.hint(for: 0x06) == nil)
+        precondition(NiuBleAbnormalReply.description(for: 0x04).contains("4"))
+        precondition(NiuBleAbnormalReply.description(for: 0x04).contains("0x04"))
+        precondition(NiuBleAbnormalReply.description(for: 0x63).contains("99"))
+        precondition(NiuNetworkReply.abnormal(0x04).decision(for: .joinedNetwork) == .abnormal(4))
+        precondition(NiuNetworkReply.statusCode(4).decision(for: .joinedNetwork) == .unknownStatus(4))
+        precondition(NiuNetworkReply.statusCode(0).decision(for: .joinedNetwork) == .unknownStatus(0))
+        precondition(NiuNetworkReply.channelOccupied.decision(for: .joinedNetwork) == .busy(.wifiChannel))
+        precondition(NiuNetworkReply.bluetoothOccupied.decision(for: .joinedNetwork) == .busy(.bluetooth))
+        precondition(NiuNetworkReply.dashboardReady(profile).decision(for: .instrumentWiFi) == .accepted)
+        precondition(NiuNetworkReply.dashboardReady(NiuNetworkProfile(ssid: "ap", password: "short"))
+                        .decision(for: .instrumentWiFi) == .incompatible)
+        precondition(NiuNetworkReply.accepted.decision(for: .instrumentWiFi) == .incompatible)
+        precondition(NiuNetworkReply.reusing.decision(for: .joinedNetwork) == .reuse)
+        precondition(NiuNetworkReply.observing.decision(for: .phoneHotspot) == .observing)
+        precondition(NiuNetworkReply.abnormal(4).decision(for: .joinedNetwork).mayAutoStartAfterReady == false)
+        precondition(NiuNetworkReply.statusCode(0).decision(for: .joinedNetwork).mayAutoStartAfterReady == false)
+        precondition(NiuNetworkReply.dashboardRequested.decision(for: .instrumentWiFi).mayAutoStartAfterReady)
+        precondition(NiuNetworkReply.reusing.decision(for: .joinedNetwork).mayAutoStartAfterReady)
+
+        // Reply acceptance and duplicate-callback/start protection.
+        let attempt = NiuNetworkSetupAttempt(mode: .joinedNetwork, generation: 20)
+        precondition(attempt.request(profile, active: 20) != nil)
+        precondition(!attempt.claimStart())
+        precondition(attempt.accept(.reusing, active: 20))
+        precondition(!attempt.accept(.accepted, active: 20))
+        precondition(attempt.claimStart())
+        precondition(!attempt.claimStart())
+        for reply in [NiuNetworkReply.statusCode(4), .abnormal(4), .rejected, .channelOccupied, .bluetoothOccupied] {
+            let rejected = NiuNetworkSetupAttempt(mode: .joinedNetwork, generation: 20)
+            precondition(rejected.request(profile, active: 20) != nil)
+            precondition(!rejected.accept(reply, active: 20))
+            precondition(!rejected.claimStart())
+        }
+        let stale = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 20)
+        precondition(stale.request(profile, active: 20) != nil)
+        precondition(!stale.accept(.accepted, active: 21))
+        precondition(!stale.claimStart())
+
+        let bridge = NiuLocalLinkCandidate(interface: "bridge100", address: "172.20.10.1", prefixLength: 28)
+        let wifi = NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")
+        let cellular = NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3")
+        let ready = NiuWiFiProjectionInfo(serverIPv4: "172.20.10.5", hotspotState: .connected, tcpReady: true)
+        let accepted = NiuNetworkReplyDecision.accepted
+        let reuse = NiuNetworkReplyDecision.reuse
+        let candidates = [bridge, wifi, cellular]
+
+        // Interface-role filtering: phoneHotspot uses only tethering, joinedNetwork only Wi-Fi;
+        // cellular is never eligible. Wrong route/subnet and stale presets are rejected.
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: ready,
+            candidates: candidates, active: true, sessionMatches: true) == .success("172.20.10.5"))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: ready,
+            candidates: candidates, active: true, sessionMatches: true) == .failure(.routeMismatch))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: ready,
+            candidates: [wifi, cellular], active: true, sessionMatches: true) == .failure(.routeMismatch),
+            "en0 must not satisfy phone hotspot routing")
+        let joinedInfo = NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50", hotspotState: .connected, tcpReady: true)
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: reuse, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: joinedInfo,
+            candidates: candidates, active: true, sessionMatches: true) == .success("192.168.1.50"))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7,
+            info: NiuWiFiProjectionInfo(serverIPv4: "10.9.9.9", hotspotState: .connected, tcpReady: true),
+            candidates: candidates, active: true, sessionMatches: true) == .failure(.routeMismatch))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7,
+            info: NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50", hotspotState: .connected, tcpReady: false),
+            candidates: candidates, active: true, sessionMatches: true) == .failure(.waitingTCP))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: joinedInfo,
+            candidates: candidates, active: false, sessionMatches: true) == .failure(.inactiveUI))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: accepted, providerReady: true,
+            generation: 8, expectedGeneration: 7, info: joinedInfo,
+            candidates: candidates, active: true, sessionMatches: true) == .failure(.sessionChanged))
+        for reply in [NiuNetworkReplyDecision.unknownStatus(4), .observing, .busy(.wifiChannel),
+                      .rejected, .abnormal(4), .incompatible] {
+            precondition(NiuProvisioningStartGate.nonDashboardTarget(
+                mode: .joinedNetwork, decision: reply, providerReady: true,
+                generation: 7, expectedGeneration: 7, info: joinedInfo,
+                candidates: candidates, active: true, sessionMatches: true) != .success("192.168.1.50"),
+                "non-explicit or unknown replies must never auto-start: \(reply)")
+        }
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: ready,
+            candidates: candidates, active: true, sessionMatches: false) == .failure(.sessionChanged))
+
+        // Instrument hotspot: fresh TCP + bound/joined preset + fresh address + route.
+        let wifiCandidates = [wifi, cellular]
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .success("192.168.1.50"))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: false, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .failure(.waitingTCP))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ OTHER",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .failure(.stalePreset))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "10.9.9.9",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .failure(.routeMismatch))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: nil,
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .failure(.missingAddress))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: NiuNetworkReply.statusCode(4).decision(for: .instrumentWiFi), freshTCP: true,
+            providerReady: true, generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: "192.168.1.20",
+            active: true, sessionMatches: true) == .failure(.unknownStatus))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: [bridge], joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: nil,
+            active: true, sessionMatches: true) == .failure(.routeMismatch))
+        precondition(NiuProvisioningStartGate.dashboardTarget(
+            decision: accepted, freshTCP: true, providerReady: true,
+            generation: 7, expectedGeneration: 7, serverIPv4: "192.168.1.50",
+            candidates: wifiCandidates, joinedSSID: "NIU Link+ 123ABC",
+            boundSSID: "NIU Link+ 123ABC", confirmedLocal: nil,
+            active: true, sessionMatches: true) == .failure(.routeMismatch),
+            "system join confirmation of a local IPv4 is required")
+    }
+
+    private static func outputRetryPolicy() {
+        // START refusal stops retries even during a manual refresh; a failure before
+        // the first frame stops automatic retries; a drop after frames is retried.
+        precondition(NiuOutputRetryPolicy.shouldStop(active: true, refreshing: false,
+                                                     navigationRequested: true, sentAnyFrame: false, refused: false))
+        precondition(NiuOutputRetryPolicy.shouldStop(active: true, refreshing: true,
+                                                     navigationRequested: true, sentAnyFrame: false, refused: true))
+        precondition(!NiuOutputRetryPolicy.shouldStop(active: true, refreshing: false,
+                                                      navigationRequested: true, sentAnyFrame: true, refused: false))
+        precondition(!NiuOutputRetryPolicy.shouldStop(active: true, refreshing: true,
+                                                      navigationRequested: true, sentAnyFrame: false, refused: false))
+        precondition(!NiuOutputRetryPolicy.shouldStop(active: false, refreshing: false,
+                                                      navigationRequested: true, sentAnyFrame: false, refused: false))
+        precondition(!NiuOutputRetryPolicy.shouldStop(active: true, refreshing: false,
+                                                      navigationRequested: false, sentAnyFrame: false, refused: false))
+    }
+
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("dashboard")
@@ -1628,6 +1808,9 @@ struct NiuDisplaySmoke {
         NiuWiFiJoin.bind("test-ap", to: .phoneHotspot, defaults: defaults)
         precondition(NiuWiFiJoin.name(.phoneHotspot, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.wifiDirectP2P, defaults: defaults) == nil)
+        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("iOS 不能"),
+                     "iOS must clearly say the system manual hotspot is required")
+        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("手动"), "hotspot hint must stay manual")
         NiuWiFiJoin.forget("test-ap", defaults: defaults)
         precondition(NiuWiFiJoin.name(.instrumentWiFi, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.joinedNetwork, defaults: defaults) == "test-lan")

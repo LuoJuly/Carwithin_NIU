@@ -202,6 +202,20 @@ internal fun NiuBleSection(
     var settingsOpen by remember { mutableStateOf(false) }
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     val settings = photoOptions?.applyTo(baseSettings) ?: baseSettings
+    val liveReconnect = remember(controller, liveHost, diagnostics) {
+        NiuBleLiveReconnectController(context, controller, liveHost, diagnostics)
+    }
+    DisposableEffect(liveReconnect) {
+        onDispose { liveReconnect.dispose() }
+    }
+    val selectedBlePresetDigest = NiuBlePresets.selected(context)?.digest
+    LaunchedEffect(settings.photoOptions?.model, settings.photoOptions?.autoReconnect, selectedBlePresetDigest) {
+        liveReconnect.onContextChanged(
+            settings.photoOptions?.model,
+            selectedBlePresetDigest,
+            settings.photoOptions?.autoReconnect == true,
+        )
+    }
     val capture = remember { mutableStateOf<NiuScreenCaptureService.Capture?>(null) }
     val carLifeStream = homeStream ?: remember { mutableStateOf(false) }
     val wantsFrames = streamOpen || (open && photoOptions != null && !singleTest)
@@ -550,7 +564,8 @@ internal fun NiuBleSection(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
-                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it }, preview = {
+                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it },
+                reconnect = liveReconnect, preview = {
                     val jpeg = confirmed
                     val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
                     if (bitmap != null && jpeg != null) {

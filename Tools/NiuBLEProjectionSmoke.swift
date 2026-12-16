@@ -776,6 +776,217 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoModel.play.initial(.interval) == 300 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 450, adaptive: true) == 0.65 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 300, adaptive: false) == 0.30, "independent photo limits and pacing")
+
+            // MARK: Adaptive transfer settings and pure feedback controller
+            let originalTransfer = NiuPhotoField.adaptiveTransfer
+            let originalReconnect = NiuPhotoField.autoReconnect
+            NiuPhotoField.adaptiveTransfer = true
+            check(NiuPhotoField.adaptiveTransfer, "adaptive transfer persists")
+            NiuPhotoField.adaptiveTransfer = false
+            check(!NiuPhotoField.adaptiveTransfer, "adaptive transfer defaults/persists off")
+            NiuPhotoField.autoReconnect = true
+            check(NiuPhotoField.autoReconnect, "auto reconnect persists")
+            NiuPhotoField.autoReconnect = false
+            check(!NiuPhotoField.autoReconnect, "auto reconnect defaults/persists off")
+            NiuPhotoField.adaptiveTransfer = originalTransfer
+            NiuPhotoField.autoReconnect = originalReconnect
+
+            var adaptive = NiuBLEAdaptiveTransfer(
+                upperQuality: 60,
+                latencyHighMilliseconds: 900,
+                latencyHealthyMilliseconds: 500,
+                healthyFramesToRecover: 3,
+                qualityDegradeStep: 8,
+                qualityRecoverStep: 4,
+                initialBackoffMilliseconds: 100,
+                maxBackoffMilliseconds: 1500,
+                backoffRecoverStepMilliseconds: 100)
+            check(!adaptive.record(durationMilliseconds: 200, retransmits: 0),
+                  "low latency is not stress")
+            check(adaptive.quality == 60 && adaptive.backoffMilliseconds == 0,
+                  "low latency keeps quality and backoff")
+            check(adaptive.intervalMilliseconds(baseMilliseconds: 300) == 300 &&
+                  adaptive.remainingDelayMilliseconds(baseMilliseconds: 300, elapsedMilliseconds: 200) == 100,
+                  "manual shortest interval and elapsed deduction")
+            check(adaptive.remainingDelayMilliseconds(baseMilliseconds: 0, elapsedMilliseconds: 0) == 0,
+                  "zero shortest interval is allowed")
+            check(adaptive.record(durationMilliseconds: 1200, retransmits: 0),
+                  "high latency is stress")
+            check(adaptive.quality == 52 && adaptive.backoffMilliseconds == 100,
+                  "high latency lowers quality and backs off")
+            check(adaptive.intervalMilliseconds(baseMilliseconds: 300) == 400 &&
+                  adaptive.remainingDelayMilliseconds(baseMilliseconds: 300, elapsedMilliseconds: 250) == 150 &&
+                  adaptive.remainingDelayMilliseconds(baseMilliseconds: 300, elapsedMilliseconds: 500) == 0,
+                  "adaptive interval deducts elapsed time")
+            check(adaptive.record(durationMilliseconds: 1200, retransmits: 0) &&
+                  adaptive.quality == 44 && adaptive.backoffMilliseconds == 200,
+                  "repeated stress degrades further")
+            var retransmitAdaptive = NiuBLEAdaptiveTransfer(
+                upperQuality: 60,
+                latencyHighMilliseconds: 900,
+                latencyHealthyMilliseconds: 500,
+                healthyFramesToRecover: 3,
+                qualityDegradeStep: 8,
+                qualityRecoverStep: 4,
+                initialBackoffMilliseconds: 100,
+                maxBackoffMilliseconds: 1500,
+                backoffRecoverStepMilliseconds: 100)
+            check(retransmitAdaptive.record(durationMilliseconds: 100, retransmits: 1) &&
+                  retransmitAdaptive.quality == 52 && retransmitAdaptive.backoffMilliseconds == 100 &&
+                  retransmitAdaptive.intervalMilliseconds(baseMilliseconds: 0) == 100,
+                  "retransmit feedback degrades even with fast confirmation")
+            _ = adaptive.record(durationMilliseconds: 300, retransmits: 0)
+            _ = adaptive.record(durationMilliseconds: 300, retransmits: 0)
+            check(adaptive.quality == 44 && adaptive.backoffMilliseconds == 200,
+                  "recovery waits for consecutive healthy frames")
+            _ = adaptive.record(durationMilliseconds: 300, retransmits: 0)
+            check(adaptive.quality == 48 && adaptive.backoffMilliseconds == 100,
+                  "healthy streak recovers quality and backoff gradually")
+            _ = adaptive.record(durationMilliseconds: 300, retransmits: 0)
+            check(adaptive.quality == 52 && adaptive.backoffMilliseconds == 0,
+                  "healthy recovery drains interval backoff")
+            for _ in 0..<20 { _ = adaptive.record(durationMilliseconds: 300, retransmits: 0) }
+            check(adaptive.quality == 60 && adaptive.backoffMilliseconds == 0,
+                  "recovery never exceeds user quality or accumulates")
+            check(adaptive.qualityForNextFrame(forceFull: true) == 60 &&
+                  adaptive.intervalMilliseconds(baseMilliseconds: 300, forceFull: true) == 300,
+                  "forced refresh uses configured quality and base interval")
+            var medium = NiuBLEAdaptiveTransfer(
+                upperQuality: 60,
+                latencyHighMilliseconds: 900,
+                latencyHealthyMilliseconds: 500,
+                healthyFramesToRecover: 3,
+                qualityDegradeStep: 8,
+                qualityRecoverStep: 4,
+                initialBackoffMilliseconds: 100,
+                maxBackoffMilliseconds: 1500,
+                backoffRecoverStepMilliseconds: 100)
+            _ = medium.record(durationMilliseconds: 1500, retransmits: 0)
+            _ = medium.record(durationMilliseconds: 300, retransmits: 0)
+            _ = medium.record(durationMilliseconds: 300, retransmits: 0)
+            _ = medium.record(durationMilliseconds: 700, retransmits: 0)
+            check(medium.healthyStreak == 0 && medium.quality == 52 && medium.backoffMilliseconds == 100,
+                  "medium latency breaks recovery streak without state change")
+            var bounded = NiuBLEAdaptiveTransfer(
+                upperQuality: 30,
+                latencyHighMilliseconds: 900,
+                latencyHealthyMilliseconds: 500,
+                healthyFramesToRecover: 3,
+                qualityDegradeStep: 8,
+                qualityRecoverStep: 4,
+                initialBackoffMilliseconds: 100,
+                maxBackoffMilliseconds: 1500,
+                backoffRecoverStepMilliseconds: 100)
+            for _ in 0..<100 { _ = bounded.record(durationMilliseconds: 2000, retransmits: 2) }
+            check(bounded.quality == 1 && bounded.backoffMilliseconds == 1500 &&
+                  bounded.intervalMilliseconds(baseMilliseconds: 300) == 1800,
+                  "quality and backoff bounds clamp repeated stress")
+            for _ in 0..<500 { _ = bounded.record(durationMilliseconds: 100, retransmits: 0) }
+            check(bounded.quality == 30 && bounded.backoffMilliseconds == 0,
+                  "quality ceiling and backoff floor are restored after recovery")
+            bounded.updateUpperQuality(12)
+            check(bounded.upperQuality == 12 && bounded.quality <= 12,
+                  "lowered manual quality clamps active quality")
+            bounded.updateUpperQuality(5)
+            check(bounded.quality == 5 && bounded.qualityForNextFrame(forceFull: true) == 5,
+                  "manual quality stays the upper bound")
+            bounded.reset(upperQuality: 25)
+            check(bounded.quality == 25 && bounded.backoffMilliseconds == 0 && bounded.healthyStreak == 0,
+                  "new session resets adaptive state")
+
+            // MARK: Bounded auto reconnect state machine
+            var reconnect = NiuBLEAutoReconnect(maxAttempts: 3, backoffMilliseconds: [10, 20, 30])
+            check(!reconnect.arm(identity: ""), "empty reconnect identity is refused")
+            check(reconnect.arm(identity: "dev"), "reconnect arms bound identity")
+            check(!reconnect.onUnexpectedDisconnect(enabled: false, nowMilliseconds: 0),
+                  "reconnect requires explicit opt-in")
+            check(reconnect.phase == .ready, "disabled disconnect leaves ready state")
+            check(reconnect.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 0),
+                  "enabled disconnect schedules bounded retry")
+            check(reconnect.phase == .waiting && reconnect.waitingRemainingMilliseconds(nowMilliseconds: 0) == 10,
+                  "first reconnect waits backoff")
+            check(reconnect.nextAttempt(nowMilliseconds: 9) == nil,
+                  "reconnect attempt not due before backoff")
+            let firstAttemptOptional = reconnect.nextAttempt(nowMilliseconds: 10)
+            check(firstAttemptOptional?.attempt == 1 && firstAttemptOptional?.identity == "dev",
+                  "first reconnect attempt uses bound identity")
+            guard let firstAttempt = firstAttemptOptional else {
+                fatalError("missing first reconnect attempt")
+            }
+            check(!reconnect.onAuthorizationAvailable(token: firstAttempt.token),
+                  "reconnect does not resume before connected and authorized")
+            check(reconnect.onConnected(token: firstAttempt.token) &&
+                  reconnect.phase == .waitingAuthorization,
+                  "connected reconnect waits for fresh authorization")
+            check(!reconnect.onAuthorizationAvailable(token: firstAttempt.token + 99),
+                  "stale authorization token is rejected")
+            check(reconnect.onAuthorizationAvailable(token: firstAttempt.token) &&
+                  reconnect.phase == .resumed,
+                  "fresh authorization resumes reconnect")
+            check(reconnect.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 1000),
+                  "next unexpected disconnect reuses bounded policy")
+            var exhausted = NiuBLEAutoReconnect(maxAttempts: 3, backoffMilliseconds: [10, 20, 30])
+            _ = exhausted.arm(identity: "dev")
+            _ = exhausted.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 0)
+            guard let e1 = exhausted.nextAttempt(nowMilliseconds: 10) else {
+                fatalError("missing reconnect attempt 1")
+            }
+            check(exhausted.onAttemptFailed(token: e1.token, nowMilliseconds: 10, reason: "connect") &&
+                  exhausted.waitingRemainingMilliseconds(nowMilliseconds: 10) == 20,
+                  "failed reconnect backs off further")
+            guard let e2 = exhausted.nextAttempt(nowMilliseconds: 30) else {
+                fatalError("missing reconnect attempt 2")
+            }
+            check(e2.attempt == 2 &&
+                  exhausted.onAttemptFailed(token: e2.token, nowMilliseconds: 30, reason: "connect") &&
+                  exhausted.waitingRemainingMilliseconds(nowMilliseconds: 30) == 30,
+                  "second failed reconnect uses next bounded delay")
+            guard let e3 = exhausted.nextAttempt(nowMilliseconds: 60) else {
+                fatalError("missing reconnect attempt 3")
+            }
+            check(e3.attempt == 3 &&
+                  !exhausted.onAttemptFailed(token: e3.token, nowMilliseconds: 60, reason: "connect") &&
+                  exhausted.phase == .exhausted,
+                  "reconnect exhausts after bounded attempts")
+            check(exhausted.nextAttempt(nowMilliseconds: 10_000) == nil &&
+                  !exhausted.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 10_000) &&
+                  !exhausted.onConnected(token: e3.token),
+                  "exhausted reconnect needs manual retry")
+            var cancelled = NiuBLEAutoReconnect(maxAttempts: 3, backoffMilliseconds: [10, 20, 30])
+            _ = cancelled.arm(identity: "dev")
+            _ = cancelled.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 0)
+            guard let c1 = cancelled.nextAttempt(nowMilliseconds: 10) else {
+                fatalError("missing cancelled reconnect attempt")
+            }
+            cancelled.cancel(reason: "user")
+            check(cancelled.phase == .cancelled &&
+                  !cancelled.onConnected(token: c1.token) &&
+                  !cancelled.onAuthorizationAvailable(token: c1.token) &&
+                  !cancelled.onAttemptFailed(token: c1.token, nowMilliseconds: 20, reason: "late") &&
+                  cancelled.nextAttempt(nowMilliseconds: 100) == nil,
+                  "cancel rejects stale reconnect callbacks")
+            check(cancelled.arm(identity: "dev") &&
+                  cancelled.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 100),
+                  "manual restart can arm a fresh reconnect")
+            guard let fresh = cancelled.nextAttempt(nowMilliseconds: 110) else {
+                fatalError("missing fresh reconnect attempt")
+            }
+            check(fresh.token != c1.token, "fresh reconnect uses a new token")
+            var rejected = NiuBLEAutoReconnect(maxAttempts: 3, backoffMilliseconds: [10, 20, 30])
+            _ = rejected.arm(identity: "dev")
+            _ = rejected.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 0)
+            guard let r1 = rejected.nextAttempt(nowMilliseconds: 10) else {
+                fatalError("missing rejected reconnect attempt")
+            }
+            check(rejected.onConnected(token: r1.token) &&
+                  rejected.rejectAuthorization(token: r1.token, reason: "denied") &&
+                  rejected.phase == .manualRetry,
+                  "authorization rejection stops reconnect")
+            check(rejected.nextAttempt(nowMilliseconds: 1000) == nil &&
+                  !rejected.onUnexpectedDisconnect(enabled: true, nowMilliseconds: 1000) &&
+                  !rejected.onAttemptFailed(token: r1.token, nowMilliseconds: 1000, reason: "late") &&
+                  !rejected.onAuthorizationAvailable(token: r1.token),
+                  "rejected authorization never restarts automatically")
         } catch { check(false, "photo channel setup") }
 
         func expectError(_ name: String,

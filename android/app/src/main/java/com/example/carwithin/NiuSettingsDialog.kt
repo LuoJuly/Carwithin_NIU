@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.DropdownMenu
@@ -61,8 +63,34 @@ internal fun NiuNetworkSettingsPage(
     var hotspotText by remember(model) { mutableStateOf(initial.hotspotIpOverride) }
     var configuredText by remember(model) { mutableStateOf(initial.configuredIpOverride) }
     val addressStatus by service.niuVehicleAddressStatus.collectAsState()
+    val tempHotspot by service.niuTempHotspotState.collectAsState()
+    var tempHotspotIssue by remember(model) { mutableStateOf("") }
     var error by remember(model) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val tempHotspotPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val check = niuLocalHotspotPreflight(context)
+        if (check == NiuLocalHotspotPreflight.READY) {
+            tempHotspotIssue = ""
+            service.startNiuTempHotspot()
+        } else {
+            tempHotspotIssue = check.message
+        }
+    }
+    fun startTempHotspot() {
+        when (val check = niuLocalHotspotPreflight(context)) {
+            NiuLocalHotspotPreflight.READY -> {
+                tempHotspotIssue = ""
+                service.startNiuTempHotspot()
+            }
+            NiuLocalHotspotPreflight.NEED_PERMISSION -> {
+                tempHotspotIssue = check.message
+                tempHotspotPermissions.launch(
+                    niuLocalHotspotRequiredPermissions(android.os.Build.VERSION.SDK_INT).toTypedArray()
+                )
+            }
+            else -> tempHotspotIssue = check.message
+        }
+    }
     val locked = state.carLifeRunning || state.outputRunning || state.connecting
     val preview = draft.copy(
         ipOverride = ipText.trim(),
@@ -170,7 +198,37 @@ internal fun NiuNetworkSettingsPage(
                             }
                         }
                     }) { Text("打开系统个人热点设置") }
-                    Text("开启手机热点后，可在输出设置中连接并授权车辆，再选择「车辆 Wi-Fi 配网」。仪表已入网时可直接查找 IP。",
+                    when (val temp = tempHotspot) {
+                        NiuTempHotspotStatus.Starting -> Text("正在请求系统创建临时热点…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary)
+                        is NiuTempHotspotStatus.Ready -> Text(
+                            if (temp.adopted) "临时热点使用中（${temp.ssid}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可立即关闭。"
+                            else "临时热点已创建（${temp.ssid}）。仅供本次车辆配网，通常无互联网；密码只保留在内存。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        is NiuTempHotspotStatus.Failed -> Text(temp.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                        NiuTempHotspotStatus.Idle -> Unit
+                    }
+                    if (tempHotspotIssue.isNotEmpty()) Text(tempHotspotIssue,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val temp = tempHotspot
+                        if (temp !is NiuTempHotspotStatus.Starting && temp !is NiuTempHotspotStatus.Ready) {
+                            TextButton(enabled = !locked, onClick = { startTempHotspot() }) { Text("创建临时热点") }
+                        }
+                        if (temp is NiuTempHotspotStatus.Starting || temp is NiuTempHotspotStatus.Ready) {
+                            TextButton(onClick = {
+                                service.closeNiuTempHotspot()
+                                tempHotspotIssue = "已关闭本应用创建的临时热点；不会关闭系统手动热点。"
+                            }) { Text("关闭临时热点") }
+                        }
+                    }
+                    Text("Android 可由系统创建临时热点供本次车辆配网，通常没有互联网，名称和密码只在内存中，不写入预设、日志或剪贴板；系统不支持、定位关闭或已有热点占用时会提示改用手动方式。关闭后仍可使用原系统个人热点。开启手动热点后，可在输出设置中连接并授权车辆，再选择「车辆 Wi-Fi 配网」。仪表已入网时可直接查找 IP。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

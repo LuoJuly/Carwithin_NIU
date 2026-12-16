@@ -376,14 +376,28 @@ final class NiuOutput: @unchecked Sendable {
                     case .failure(let message):
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)"); lastProblem = message }
-                        if active { Thread.sleep(forTimeInterval: 1.5) }
+                        guard let delay = nextRetryDelay(&retry) else {
+                            let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
+                            report(reason)
+                            onLog("小牛投屏：已停止自动重连")
+                            return
+                        }
+                        onLog("小牛投屏：本机地址暂不可用，\(delay) 秒后重试")
+                        waitRetryDelay(delay)
                         continue
                     }
                     guard sameSubnet(local, targetAddress) else {
                         let message = mismatchMessage(local: local)
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)；仪表 \(targetAddress):\(NiuProtocol.port)"); lastProblem = message }
-                        if active { Thread.sleep(forTimeInterval: 2) }
+                        guard let delay = nextRetryDelay(&retry) else {
+                            let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
+                            report(reason)
+                            onLog("小牛投屏：已停止自动重连")
+                            return
+                        }
+                        onLog("小牛投屏：当前网络与仪表不在同一网段，\(delay) 秒后重试")
+                        waitRetryDelay(delay)
                         continue
                     }
                     // Never switch the dashboard to an empty source. Keep the exact
@@ -427,35 +441,42 @@ final class NiuOutput: @unchecked Sendable {
                         lock.withLock { refreshing = false }
                         onLog("小牛投屏：已连接 \(local) → \(targetAddress):\(NiuProtocol.port)")
                         startReader(socket, generation: activeLink.generation)
-                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "仪表已连接，正在发送首帧…")
+                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "TCP 已连接，正在发送首帧…")
                         try pump(activeLink, first: first)
                         break
                     } catch {
                         let isRefreshing = lock.withLock { refreshing }
                         let refused = lock.withLock { startGate.refusedStatus }
-                        if active, !isRefreshing, navigationRequested, framesSent == previousFrames || refused != nil {
+                        if NiuOutputRetryPolicy.shouldStop(active: active, refreshing: isRefreshing,
+                                                           navigationRequested: navigationRequested,
+                                                           sentAnyFrame: framesSent > previousFrames,
+                                                           refused: refused != nil) {
                             finishNavigation()
                             let detail = refused.map { CWL("仪表拒绝导航启动（状态 {1}）", [String($0)]) }
                                 ?? error.localizedDescription
-                            let reason = "导航启动或首帧写入失败，已停止自动重试：" + detail
+                            let reason = "导航启动或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
                             report(reason)
                             onLog(reason)
                             return
                         }
+                        // A manual deep refresh only ignores the close it caused itself.
+                        // The next connection attempt is treated as a fresh attempt, so a
+                        // START refusal/timeout/first-frame failure there still stops retries.
+                        if isRefreshing { lock.withLock { refreshing = false } }
                         if active, !isRefreshing {
                             let message = error.localizedDescription
                             if lastProblem != message {
                                 onLog("小牛投屏连接失败：\(message)")
                                 lastProblem = message
                             }
-                            report("小牛投屏连接失败：\(message)")
+                            report("小牛投屏连接失败：\(message)，未确认仪表出画")
                         }
                     }
                     finishNavigation()
                     if framesSent > previousFrames && ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
                     if active {
                         guard retry < 5 else {
-                            report("小牛仪表重连 5 次未恢复，请检查网络并重新启动投屏。")
+                            report("小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。")
                             onLog("小牛投屏：已停止自动重连")
                             return
                         }
@@ -525,6 +546,22 @@ final class NiuOutput: @unchecked Sendable {
 
         private let mapSpeed = NiuMapSpeed()
         private var active: Bool { lock.withLock { !cancelled } }
+
+        /// Shared finite retry budget for address/route failures and connection failures.
+        private func nextRetryDelay(_ retry: inout Int) -> TimeInterval? {
+            guard retry < 5 else { return nil }
+            let delay = NiuMapCadence.retryDelay(attempt: retry)
+            retry = min(5, retry + 1)
+            return delay
+        }
+
+        /// Sleep in short slices so a user stop cancels a pending retry promptly.
+        private func waitRetryDelay(_ delay: TimeInterval) {
+            let until = ProcessInfo.processInfo.systemUptime + delay
+            while active && ProcessInfo.processInfo.systemUptime < until {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
 
         private func install(_ socket: TailingSocket) -> NiuOutboundLink {
             let now = ProcessInfo.processInfo.systemUptime

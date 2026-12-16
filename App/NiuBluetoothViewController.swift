@@ -721,7 +721,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var singleFrame = false
     private var forceNextFrame = false
     var canRefreshOutput: Bool {
-        !isDisposed && liveSessionController.state.isAuthorized && currentProjectionFrameProvider != nil &&
+        !isDisposed && !liveReconnectActive && liveSessionController.state.isAuthorized &&
+            currentProjectionFrameProvider != nil &&
             (livePhotoID != nil ? !singleFrame && !forceNextFrame : livePhotoButton.isEnabled)
     }
     func refreshOutput() {
@@ -759,6 +760,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var projectionStatus: String {
         if isDisposed { return CWL("蓝牙未连接") }
         if liveSessionController.state.isAuthorized { return CWL("车辆已授权") }
+        if liveReconnectActive { return CWL("正在自动重连") }
         if connectedPeripheral != nil { return CWL("蓝牙已连接") }
         if connectingPeripheral != nil { return CWL("正在连接仪表") }
         return isScanning ? CWL("正在扫描") : CWL("蓝牙未连接")
@@ -849,6 +851,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func presetsChanged() {
+        if liveReconnectActive, let digest = liveReconnectBoundDigest,
+           NiuBLEPreset.selected?.digest != digest {
+            abortLiveReconnect(CWL("蓝牙预设已切换，已停止自动重连，请手动重试。"))
+        }
         refreshPresets()
         if !discoveredOrder.isEmpty { rebuildDevices() }
         onPresetChange?()
@@ -1021,6 +1027,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var imageTransferGeneration = 0
     private var isLocalLoopbackRunning = false
     private var preparedImageCount = 0
+    private var liveAdaptive = NiuBLEAdaptiveTransfer(upperQuality: NiuPhotoField.next.read())
+    private var liveAutoReconnect = NiuBLEAutoReconnect()
+    private var liveReconnectBoundPeer: UUID?
+    private var liveReconnectBoundDigest: String?
+    private var liveReconnectBoundModel: NiuPhotoModel?
+    private var liveReconnectActive = false
+    private var liveReconnectCleanupInProgress = false
+    private var liveReconnectScheduledWork: DispatchWorkItem?
+    private var liveReconnectWatchWork: DispatchWorkItem?
+    private var liveReconnectNotificationRequested = false
+    private var liveReconnectAuthRequested = false
+    private var liveReconnectAttemptStartedAt: TimeInterval = 0
+    private var liveReconnectSawConnecting = false
 
     /// Explicit V3/V4 version-table capability from the currently injected
     /// provider. It is consulted at send time only; a provider without it keeps
@@ -4421,6 +4440,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.livePhotoID = id
             self.photoSource = provider
             self.lastPhoto = nil
+            self.singleFrame = false
+            self.forceNextFrame = false
+            self.prepareLiveAdaptiveForNewSession()
+            self.armLiveReconnectForLivePhotos()
             self.updateImageTransferControls()
             self.capturePhoto(id)
         })
@@ -4428,6 +4451,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func endLivePhotos(_ message: String? = nil) {
+        cancelLiveReconnect(cleanupConnection: true)
         livePhotoID = nil
         singleFrame = false
         forceNextFrame = false
@@ -4437,14 +4461,360 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateImageTransferControls(preserveStatus: true)
     }
 
+    private func prepareLiveAdaptiveForNewSession() {
+        liveAdaptive.reset(upperQuality: NiuPhotoField.next.read())
+    }
+
+    private func armLiveReconnectForLivePhotos() {
+        liveReconnectScheduledWork?.cancel(); liveReconnectScheduledWork = nil
+        liveReconnectWatchWork?.cancel(); liveReconnectWatchWork = nil
+        liveReconnectActive = false
+        liveReconnectBoundPeer = nil
+        liveReconnectBoundDigest = nil
+        liveReconnectBoundModel = nil
+        guard NiuPhotoField.autoReconnect, livePhotoID != nil, !singleFrame,
+              let peripheral = connectedPeripheral,
+              let preset = NiuBLEPreset.selected,
+              preset.digest == NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString),
+              NiuKqiCredentialVault.shared.current(for: peripheral.identifier) != nil else {
+            liveAutoReconnect.cancel(reason: nil)
+            return
+        }
+        let peer = peripheral.identifier
+        liveReconnectBoundPeer = peer
+        liveReconnectBoundDigest = preset.digest
+        liveReconnectBoundModel = NiuPhotoModel.current
+        if !liveAutoReconnect.arm(identity: peer.uuidString) {
+            liveReconnectBoundPeer = nil
+            liveReconnectBoundDigest = nil
+            liveReconnectBoundModel = nil
+        }
+    }
+
+    private func liveReconnectContextMatches() -> Bool {
+        guard !isDisposed, NiuPhotoField.autoReconnect, livePhotoID != nil, !singleFrame,
+              let boundPeer = liveReconnectBoundPeer,
+              let boundDigest = liveReconnectBoundDigest,
+              let boundModel = liveReconnectBoundModel,
+              boundModel == NiuPhotoModel.current,
+              NiuBLEPreset.selected?.digest == boundDigest,
+              NiuLocalDashboardProfile.hashIdentifier(boundPeer.uuidString) == boundDigest,
+              NiuKqiCredentialVault.shared.current(for: boundPeer) != nil else { return false }
+        return true
+    }
+
+    private func pauseLivePhotosForReconnect() {
+        // Rotate the continuous-session id so any old nextPhoto timer or in-flight
+        // JPEG callback fails its id guard instead of touching the resumed session.
+        // Keep it non-nil while waiting so the continuous-send intent stays armed.
+        if livePhotoID != nil { livePhotoID = UUID() }
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        imageTransferGeneration += 1
+        if imagePreparationID != nil {
+            (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelPhotoPreparation()
+            imagePreparationID = nil
+        }
+        if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
+        pendingOutputJPEG = nil
+        photoSource = nil
+    }
+
+    private func scheduleLiveReconnectAttempt(afterMilliseconds delayMs: Int) {
+        liveReconnectScheduledWork?.cancel()
+        let token = liveAutoReconnect.currentToken
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.liveReconnectScheduledWork = nil
+            guard self.liveReconnectActive,
+                  self.liveAutoReconnect.phase == .waiting,
+                  self.liveAutoReconnect.currentToken == token else { return }
+            self.startLiveReconnectAttempt()
+        }
+        liveReconnectScheduledWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, Double(delayMs) / 1000), execute: work)
+    }
+
+    private func startLiveReconnectAttempt() {
+        guard liveReconnectActive, liveReconnectContextMatches(), central?.state == .poweredOn else {
+            if liveReconnectActive {
+                abortLiveReconnect(CWL("预设、车型、权限或蓝牙状态已变化，已停止自动重连，请手动重试。"))
+            }
+            return
+        }
+        let nowMs = Int(ProcessInfo.processInfo.systemUptime * 1000)
+        guard let attempt = liveAutoReconnect.nextAttempt(nowMilliseconds: nowMs) else {
+            if liveReconnectActive {
+                let remaining = liveAutoReconnect.waitingRemainingMilliseconds(nowMilliseconds: nowMs)
+                if remaining > 0 {
+                    scheduleLiveReconnectAttempt(afterMilliseconds: max(1, remaining + 1))
+                } else {
+                    abortLiveReconnect(CWL("自动重连未继续，请手动重试。"))
+                }
+            }
+            return
+        }
+        guard let peer = liveReconnectBoundPeer,
+              let peripheral = central?.retrievePeripherals(withIdentifiers: [peer]).first
+                ?? discoveredPeripherals[peer] else {
+            failLiveReconnectAttempt(attempt, reason: "找不到原绑定仪表")
+            return
+        }
+        liveReconnectNotificationRequested = false
+        liveReconnectAuthRequested = false
+        liveReconnectSawConnecting = false
+        liveReconnectAttemptStartedAt = ProcessInfo.processInfo.systemUptime
+        let progress = CWL("自动重连尝试 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) · 原绑定仪表…")
+        imageStatusLabel.text = progress
+        appendDiagnosticLog(.photoStage("自动重连尝试 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) · 原绑定仪表"))
+        connect(peripheral)
+        scheduleLiveReconnectWatch(attempt)
+        updateImageTransferControls(preserveStatus: true)
+    }
+
+    private func scheduleLiveReconnectWatch(_ attempt: NiuBLEAutoReconnectAttempt) {
+        liveReconnectWatchWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.liveReconnectWatchWork = nil
+            self.pollLiveReconnect(attempt)
+        }
+        liveReconnectWatchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func pollLiveReconnect(_ attempt: NiuBLEAutoReconnectAttempt) {
+        guard liveReconnectActive, liveAutoReconnect.isCurrent(attempt.token) else { return }
+        guard liveReconnectContextMatches() else {
+            abortLiveReconnect(CWL("预设、车型或权限已变化，已停止自动重连，请手动重试。"))
+            return
+        }
+        guard central?.state == .poweredOn else {
+            abortLiveReconnect(CWL("蓝牙不可用，已停止自动重连，请手动重试。"))
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch liveAutoReconnect.phase {
+        case .connecting:
+            if connectingPeripheral?.identifier == liveReconnectBoundPeer {
+                liveReconnectSawConnecting = true
+            }
+            if let connected = connectedPeripheral, connected.identifier == liveReconnectBoundPeer {
+                if roleResolution.roles != nil, notifyCharacteristic != nil,
+                   notificationPhase == .off, !liveReconnectNotificationRequested {
+                    liveReconnectNotificationRequested = true
+                    startNotifications()
+                }
+                switch notificationPhase {
+                case .listening:
+                    if liveAutoReconnect.onConnected(token: attempt.token) {
+                        guard liveReconnectContextMatches() else {
+                            abortLiveReconnect(CWL("预设、车型或权限已变化，已停止自动重连，请手动重试。"))
+                            return
+                        }
+                        liveReconnectAuthRequested = true
+                        imageStatusLabel.text = CWL("自动重连已恢复连接与通知，等待车辆重新授权…")
+                        appendDiagnosticLog(.photoStage("自动重连已恢复连接与通知 · 等待重新授权"))
+                        startLiveVehicleSession()
+                        if !liveSessionController.state.isActive && !liveSessionController.state.isAuthorized {
+                            abortLiveReconnect(CWL("车辆重新授权未启动，请手动重试。"))
+                            return
+                        }
+                    }
+                case .error, .timedOut, .stopped:
+                    failLiveReconnectAttempt(attempt, reason: "通知恢复失败")
+                    return
+                default:
+                    break
+                }
+            } else if connectedPeripheral == nil && connectingPeripheral == nil &&
+                        (liveReconnectSawConnecting || now - liveReconnectAttemptStartedAt > 0.3) {
+                failLiveReconnectAttempt(attempt, reason: "蓝牙连接失败")
+                return
+            }
+            if now - liveReconnectAttemptStartedAt > 35 {
+                failLiveReconnectAttempt(attempt, reason: "自动重连超时")
+                return
+            }
+        case .waitingAuthorization:
+            guard connectedPeripheral?.identifier == liveReconnectBoundPeer,
+                  notificationPhase == .listening else {
+                failLiveReconnectAttempt(attempt, reason: "重连后链路再次断开")
+                return
+            }
+            let state = liveSessionController.state
+            if state.isAuthorized {
+                if let provider = navigationProvider, isNavigationProviderLive(provider),
+                   authorizedIntegration.imageReadiness(
+                       imageProfile,
+                       fileChecksumPolicy: authorizedFileChecksumPolicy
+                   ).usableBytes != nil {
+                    if liveAutoReconnect.onAuthorizationAvailable(token: attempt.token) {
+                        resumeLivePhotosAfterReconnect()
+                        return
+                    }
+                }
+            } else {
+                switch state {
+                case .denied, .exhausted, .expired, .unavailable, .sdkMissing, .notReady:
+                    abortLiveReconnect(CWL("车辆重新授权未通过，已停止自动重连，请手动重试。"))
+                    return
+                case .disconnected:
+                    failLiveReconnectAttempt(attempt, reason: "车辆授权会话断开")
+                    return
+                case .cancelled:
+                    abortLiveReconnect(CWL("自动重连已取消，请手动重试。"))
+                    return
+                default:
+                    break
+                }
+            }
+            if now - liveReconnectAttemptStartedAt > 45 {
+                failLiveReconnectAttempt(attempt, reason: "重新授权超时")
+                return
+            }
+        default:
+            if liveReconnectActive {
+                abortLiveReconnect(CWL("自动重连状态异常，请手动重试。"))
+            }
+            return
+        }
+        scheduleLiveReconnectWatch(attempt)
+    }
+
+    private func resumeLivePhotosAfterReconnect() {
+        guard let id = livePhotoID,
+              let peer = liveReconnectBoundPeer,
+              connectedPeripheral?.identifier == peer,
+              let provider = navigationProvider,
+              isNavigationProviderLive(provider) else {
+            abortLiveReconnect(CWL("蓝牙重连后授权通道不可用，请手动重试。"))
+            return
+        }
+        liveReconnectActive = false
+        liveReconnectScheduledWork?.cancel(); liveReconnectScheduledWork = nil
+        liveReconnectWatchWork?.cancel(); liveReconnectWatchWork = nil
+        photoSource = provider
+        prepareLiveAdaptiveForNewSession()
+        lastPhoto = nil
+        singleFrame = false
+        forceNextFrame = false
+        pendingOutputJPEG = nil
+        imageStatusLabel.text = CWL("蓝牙已恢复并重新授权，从首图继续连续投屏。")
+        appendDiagnosticLog(.photoStage("自动重连恢复 · 已重新授权，从首图继续"))
+        updateImageTransferControls(preserveStatus: true)
+        onProjectionChange?()
+        capturePhoto(id)
+    }
+
+    private func failLiveReconnectAttempt(_ attempt: NiuBLEAutoReconnectAttempt, reason: String) {
+        guard liveReconnectActive, liveAutoReconnect.isCurrent(attempt.token) else { return }
+        liveReconnectWatchWork?.cancel(); liveReconnectWatchWork = nil
+        liveReconnectActive = false
+        cleanupPartialLiveReconnectConnection()
+        let nowMs = Int(ProcessInfo.processInfo.systemUptime * 1000)
+        let more = liveAutoReconnect.onAttemptFailed(token: attempt.token,
+                                                     nowMilliseconds: nowMs,
+                                                     reason: reason)
+        liveReconnectNotificationRequested = false
+        liveReconnectAuthRequested = false
+        liveReconnectSawConnecting = false
+        if more {
+            liveReconnectActive = true
+            let remaining = liveAutoReconnect.waitingRemainingMilliseconds(nowMilliseconds: nowMs)
+            imageStatusLabel.text = CWL("自动重连第 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) 次未成功，准备有限重试…")
+            appendDiagnosticLog(.photoStage("自动重连第 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) 次未成功 · 继续退避"))
+            scheduleLiveReconnectAttempt(afterMilliseconds: remaining)
+            updateImageTransferControls(preserveStatus: true)
+        } else {
+            appendDiagnosticLog(.photoStage("自动重连失败次数耗尽 · 需手动重试"))
+            endLivePhotos(CWL("自动重连已用完，请检查蓝牙与授权后手动重试。"))
+        }
+    }
+
+    private func cleanupPartialLiveReconnectConnection() {
+        guard !liveReconnectCleanupInProgress else { return }
+        liveReconnectCleanupInProgress = true
+        defer { liveReconnectCleanupInProgress = false }
+        if liveSessionController.state.isActive { stopLiveVehicleSession() }
+        if connectedPeripheral != nil { resetNotificationState(disable: true) }
+        if let peripheral = connectedPeripheral ?? connectingPeripheral {
+            central?.cancelPeripheralConnection(peripheral)
+        }
+        finishConnectionState(reason: 5)
+    }
+
+    private func abortLiveReconnect(_ message: String) {
+        liveReconnectScheduledWork?.cancel(); liveReconnectScheduledWork = nil
+        liveReconnectWatchWork?.cancel(); liveReconnectWatchWork = nil
+        let wasActive = liveReconnectActive || liveAutoReconnect.isRecovering
+        liveReconnectActive = false
+        liveAutoReconnect.cancel(reason: nil)
+        if wasActive { cleanupPartialLiveReconnectConnection() }
+        endLivePhotos(message)
+    }
+
+    private func cancelLiveReconnect(cleanupConnection: Bool) {
+        liveReconnectScheduledWork?.cancel(); liveReconnectScheduledWork = nil
+        liveReconnectWatchWork?.cancel(); liveReconnectWatchWork = nil
+        let wasActive = liveReconnectActive || liveAutoReconnect.isRecovering
+        liveReconnectActive = false
+        liveAutoReconnect.cancel(reason: nil)
+        liveReconnectBoundPeer = nil
+        liveReconnectBoundDigest = nil
+        liveReconnectBoundModel = nil
+        liveReconnectNotificationRequested = false
+        liveReconnectAuthRequested = false
+        liveReconnectSawConnecting = false
+        if cleanupConnection && wasActive {
+            cleanupPartialLiveReconnectConnection()
+        }
+    }
+
+    private func startLiveReconnectAfterUnexpectedLoss() -> Bool {
+        guard livePhotoID != nil, !singleFrame, NiuPhotoField.autoReconnect,
+              !liveReconnectActive, liveReconnectContextMatches() else { return false }
+        let nowMs = Int(ProcessInfo.processInfo.systemUptime * 1000)
+        guard liveAutoReconnect.onUnexpectedDisconnect(enabled: true, nowMilliseconds: nowMs) else {
+            return false
+        }
+        pauseLivePhotosForReconnect()
+        liveReconnectActive = true
+        liveReconnectNotificationRequested = false
+        liveReconnectAuthRequested = false
+        liveReconnectSawConnecting = false
+        liveReconnectAttemptStartedAt = 0
+        let remaining = liveAutoReconnect.waitingRemainingMilliseconds(nowMilliseconds: nowMs)
+        cleanupPartialLiveReconnectConnection()
+        let attemptNumber = max(1, liveAutoReconnect.attemptCount + 1)
+        imageStatusLabel.text = CWL("蓝牙意外断开，正在自动重连原绑定仪表（\(attemptNumber)/\(liveAutoReconnect.maxAttempts)）…")
+        appendDiagnosticLog(.photoStage("连续投屏意外断连 · 有限自动重连"))
+        scheduleLiveReconnectAttempt(afterMilliseconds: remaining)
+        updateImageTransferControls(preserveStatus: true)
+        return true
+    }
+
     private func nextPhoto(_ id: UUID, chunks: Int, skipped: Bool = false) {
-        let interval = NiuPhotoField.delay(chunks: chunks, minimum: NiuPhotoField.interval.read(), adaptive: NiuPhotoField.adaptive)
+        guard livePhotoID == id, !liveReconnectActive else { return }
+        let minimum = NiuPhotoField.interval.read()
+        let baseMs = NiuPhotoField.delayMilliseconds(chunks: chunks,
+                                                     minimum: minimum,
+                                                     adaptive: NiuPhotoField.adaptive)
+        let intervalMs: Int
+        if NiuPhotoField.adaptiveTransfer {
+            liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
+            intervalMs = liveAdaptive.intervalMilliseconds(baseMilliseconds: baseMs,
+                                                          forceFull: forceNextFrame)
+        } else {
+            intervalMs = baseMs
+        }
+        let interval = TimeInterval(intervalMs) / 1000
         let wait = max(skipped ? 0.05 : 0, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
     }
 
     private func capturePhoto(_ id: UUID) {
-        guard livePhotoID == id else { return }
+        guard livePhotoID == id, !liveReconnectActive else { return }
         guard !isDisposed, viewIfLoaded?.window != nil, !authorizedIntegration.isTransferActive,
               let provider = navigationProvider, provider === photoSource, isNavigationProviderLive(provider),
               let frame = currentProjectionFrameProvider?() else {
@@ -4452,7 +4822,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let profile = imageProfile
-        let quality = Double((lastPhoto == nil ? NiuPhotoField.first : .next).read()) / 100
+        liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
+        let configuredQuality = (lastPhoto == nil ? NiuPhotoField.first : .next).read()
+        let forceFull = lastPhoto == nil || forceNextFrame || singleFrame || !NiuPhotoField.adaptiveTransfer
+        let qualityPercent = forceFull ? configuredQuality : liveAdaptive.qualityForNextFrame()
+        let quality = Double(qualityPercent) / 100
         lastCapture = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let photo = autoreleasepool { () -> NiuBLEPreparedNavigationImage? in
@@ -4614,11 +4988,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.test(kind: .navigationImage, state: .cancelled,
                                       packets: result.chunkCount, bytes: result.byteCount))
         } else if result.completed {
+            let elapsedMs = Int(max(0, (ProcessInfo.processInfo.systemUptime - lastCapture) * 1000))
+            if livePhotoID != nil, !singleFrame, NiuPhotoField.adaptiveTransfer {
+                liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
+                let retransmits = authorizedIntegration.trace.filter {
+                    $0.stage == .retransmitRequested
+                }.count
+                liveAdaptive.record(durationMilliseconds: elapsedMs, retransmits: retransmits)
+            }
             if let sent, sent.count == result.byteCount, !isDisposed, connectedPeripheral != nil {
                 onConfirmedJPEG?(sent)
                 if livePhotoID != nil {
-                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - lastCapture) * 1000)
-                    appendDiagnosticLog(.photoStage("连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · \(elapsed) ms"))
+                    let adaptiveNote = NiuPhotoField.adaptiveTransfer
+                        ? " · 自适应 Q\(liveAdaptive.quality) · 退避 \(liveAdaptive.backoffMilliseconds) ms"
+                        : ""
+                    appendDiagnosticLog(.photoStage("连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · \(elapsedMs) ms\(adaptiveNote)"))
                 }
             }
             imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节（传输确认不代表仪表已显示）。")
@@ -4629,6 +5013,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imageStatusLabel.text = CWL("图片传输失败：\(reason) · \(result.chunkCount) 分片 / \(result.byteCount) 字节。已停止。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
                                       packets: result.chunkCount, bytes: result.byteCount))
+            let linkLost = connectedPeripheral == nil ||
+                connectedPeripheral?.state != .connected ||
+                notificationPhase != .listening
+            if linkLost && startLiveReconnectAfterUnexpectedLoss() {
+                return
+            }
+            if linkLost && livePhotoID != nil && !singleFrame && NiuPhotoField.autoReconnect {
+                endLivePhotos(CWL("蓝牙意外断开，自动重连不可用，请手动重试。"))
+                updateImageTransferControls(preserveStatus: true)
+                return
+            }
         }
         if let id = livePhotoID {
             if result.completed && !result.cancelled && !singleFrame {
@@ -5446,17 +5841,29 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem = nil
         appendDiagnosticLog(.photoStage("蓝牙连接失败"))
         let detail = error?.localizedDescription ?? CWL("未知错误")
+        let reconnecting = liveReconnectActive
         finishConnectionState(reason: 2)
         controllerPhase = .error
-        setStatus(CWL("连接失败：\(detail)"))
+        setStatus(reconnecting ? CWL("自动重连连接失败，等待有限重试…") : CWL("连接失败：\(detail)"))
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard !isDisposed,
               connectedPeripheral === peripheral || connectingPeripheral === peripheral else { return }
         let detail = error?.localizedDescription
+        let wasLiveContinuous = livePhotoID != nil && !singleFrame
+        if liveReconnectActive && liveReconnectBoundPeer == peripheral.identifier {
+            finishConnectionState(reason: detail == nil ? 0 : 2)
+            setStatus(CWL("自动重连链路再次断开，准备有限重试…"))
+            return
+        }
+        if wasLiveContinuous && NiuPhotoField.autoReconnect && startLiveReconnectAfterUnexpectedLoss() {
+            return
+        }
         finishConnectionState(reason: detail == nil ? 0 : 2)
-        if let detail {
+        if wasLiveContinuous && NiuPhotoField.autoReconnect {
+            endLivePhotos(CWL("蓝牙意外断开，自动重连不可用，请手动重试。"))
+        } else if let detail {
             setStatus(CWL("连接已断开：\(detail)"))
         } else {
             setStatus(CWL("连接已断开，可重新扫描。"))
@@ -5484,6 +5891,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         clearDevices()
         devicesStack.addArrangedSubview(makePlaceholder(CWL("蓝牙不可用，设备列表已清空。")))
         clearNIUDetection()
+        if liveReconnectActive {
+            abortLiveReconnect(CWL("蓝牙不可用，已停止自动重连，请手动重试。"))
+            return
+        }
         if let peripheral = connectedPeripheral ?? connectingPeripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -5525,12 +5936,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disconnectRequested() {
-        guard let peripheral = connectedPeripheral ?? connectingPeripheral else { return }
+        let wasReconnecting = liveReconnectActive || liveAutoReconnect.isRecovering
+        if wasReconnecting || livePhotoID != nil { stopImageTransfer() }
+        guard let peripheral = connectedPeripheral ?? connectingPeripheral else {
+            if wasReconnecting {
+                imageStatusLabel.text = CWL("已取消自动重连并断开连接，请手动重试。")
+                setStatus(CWL("已取消自动重连，请手动重试。"))
+            }
+            return
+        }
         setStatus(CWL("正在断开并清理连接…"))
         resetNotificationState(disable: true)
         central?.cancelPeripheralConnection(peripheral)
         finishConnectionState()
-        setStatus(CWL("已断开连接，可重新扫描。"))
+        if wasReconnecting {
+            imageStatusLabel.text = CWL("已取消自动重连并断开连接，请手动重试。")
+        }
+        setStatus(wasReconnecting ? CWL("已取消自动重连并断开连接，请手动重试。")
+                                  : CWL("已断开连接，可重新扫描。"))
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -5930,6 +6353,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func suspendForBackground() {
         if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
+        cancelLiveReconnect(cleanupConnection: true)
         stopScan()
         resetNotificationState(disable: true)
         kqiNavigationHandoff.invalidate()
@@ -5945,6 +6369,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed else { return }
         let wasConnected = connectedPeripheral != nil || connectingPeripheral != nil
         if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
+        cancelLiveReconnect(cleanupConnection: true)
         isDisposed = true
         connectionEpoch += 1
         scanWorkItem?.cancel(); scanWorkItem = nil

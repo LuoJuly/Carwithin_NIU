@@ -230,6 +230,7 @@ internal fun niuBlePrepareNavigationImage(
     settings: NiuBleSettings,
     subsequent: Boolean = false,
     hyperTest: Boolean = false,
+    qualityOverride: Int? = null,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
     if (raw.size > 32 * 1024 * 1024) return NiuBleImagePreparation.Failed("源文件超过 32 MiB")
@@ -286,7 +287,12 @@ internal fun niuBlePrepareNavigationImage(
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
             val sized = niuBleAdaptiveJpeg(
                 maxBytes = settings.photoMaxBytes,
-                startQuality = settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST) ?: NiuBleAdaptiveFirstQuality,
+                startQuality = if (subsequent && qualityOverride != null) {
+                    qualityOverride.coerceIn(1, 100)
+                } else {
+                    settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
+                        ?: NiuBleAdaptiveFirstQuality
+                },
             ) { quality ->
                 ByteArrayOutputStream().use { stream ->
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) {

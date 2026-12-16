@@ -9100,9 +9100,20 @@ enum NiuPhotoField: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptive") }
     }
-    static func delay(chunks: Int, minimum: Int, adaptive: Bool) -> TimeInterval {
+    static var adaptiveTransfer: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
+    }
+    static var autoReconnect: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "autoReconnect") as? Bool) ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "autoReconnect") }
+    }
+    static func delayMilliseconds(chunks: Int, minimum: Int, adaptive: Bool) -> Int {
         let extra = adaptive ? (chunks > 8 ? 200 : (chunks > 6 ? 100 : 0)) : 0
-        return Double(minimum + extra) / 1000
+        return minimum + extra
+    }
+    static func delay(chunks: Int, minimum: Int, adaptive: Bool) -> TimeInterval {
+        TimeInterval(delayMilliseconds(chunks: chunks, minimum: minimum, adaptive: adaptive)) / 1000
     }
     func read(_ defaults: UserDefaults = .standard) -> Int {
         read(for: NiuPhotoModel.current, defaults: defaults)
@@ -9121,10 +9132,260 @@ enum NiuPhotoField: String, CaseIterable {
         for field in allCases { defaults.removeObject(forKey: field.key) }
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
+        defaults.removeObject(forKey: prefix + "adaptiveTransfer")
+        defaults.removeObject(forKey: prefix + "autoReconnect")
         defaults.removeObject(forKey: prefix + "repeat")
     }
     static func profile(_ defaults: UserDefaults = .standard) -> NiuAdaptiveNavigationImageProfile {
         .init(width: width.read(defaults), height: height.read(defaults), chunkGroupSize: group.read(defaults),
               maximumFileBytes: limit.read(defaults), userPayloadLimit: payload.read(defaults))
+    }
+}
+
+/// Pure bounded adaptation for continuous BLE photo projection. Confirmation latency
+/// and retransmit feedback may lower the next subsequent frame quality and add interval
+/// backoff; consecutive healthy frames recover both. User quality is always the ceiling,
+/// forced/first frames use the configured quality and base interval, and quality/backoff
+/// are clamped so repeated stress never accumulates without bound.
+struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
+    private(set) var upperQuality: Int
+    private(set) var quality: Int
+    private(set) var backoffMilliseconds: Int
+    private(set) var healthyStreak: Int
+
+    private let highLatencyMilliseconds: Int
+    private let healthyLatencyMilliseconds: Int
+    private let recoverFrames: Int
+    private let degradeStep: Int
+    private let recoverStep: Int
+    private let backoffCap: Int
+    private let initialBackoff: Int
+    private let backoffRecoverStep: Int
+
+    init(upperQuality: Int = 100,
+         latencyHighMilliseconds: Int = 900,
+         latencyHealthyMilliseconds: Int = 500,
+         healthyFramesToRecover: Int = 3,
+         qualityDegradeStep: Int = 8,
+         qualityRecoverStep: Int = 4,
+         initialBackoffMilliseconds: Int = 100,
+         maxBackoffMilliseconds: Int = 1500,
+         backoffRecoverStepMilliseconds: Int = 100) {
+        let upper = min(100, max(1, upperQuality))
+        self.upperQuality = upper
+        self.quality = upper
+        self.backoffMilliseconds = 0
+        self.healthyStreak = 0
+        let high = max(0, latencyHighMilliseconds)
+        self.highLatencyMilliseconds = high
+        self.healthyLatencyMilliseconds = min(max(0, latencyHealthyMilliseconds), high)
+        self.recoverFrames = max(1, healthyFramesToRecover)
+        self.degradeStep = max(1, qualityDegradeStep)
+        self.recoverStep = max(0, qualityRecoverStep)
+        let cap = max(0, maxBackoffMilliseconds)
+        self.backoffCap = cap
+        self.initialBackoff = min(max(0, initialBackoffMilliseconds), cap)
+        self.backoffRecoverStep = max(0, backoffRecoverStepMilliseconds)
+    }
+
+    mutating func updateUpperQuality(_ value: Int) {
+        upperQuality = min(100, max(1, value))
+        quality = min(max(1, quality), upperQuality)
+    }
+
+    mutating func reset(upperQuality value: Int) {
+        upperQuality = min(100, max(1, value))
+        quality = upperQuality
+        backoffMilliseconds = 0
+        healthyStreak = 0
+    }
+
+    func qualityForNextFrame(forceFull: Bool = false) -> Int {
+        forceFull ? upperQuality : min(max(1, quality), upperQuality)
+    }
+
+    @discardableResult
+    mutating func record(durationMilliseconds: Int, retransmits: Int) -> Bool {
+        let duration = max(0, durationMilliseconds)
+        let retry = max(0, retransmits)
+        let stressed = retry > 0 || duration >= highLatencyMilliseconds
+        let healthy = retry == 0 && duration <= healthyLatencyMilliseconds
+        if stressed {
+            quality = max(1, quality - degradeStep)
+            if backoffMilliseconds <= 0 {
+                backoffMilliseconds = initialBackoff
+            } else if backoffMilliseconds >= backoffCap {
+                backoffMilliseconds = backoffCap
+            } else {
+                backoffMilliseconds = min(backoffCap, backoffMilliseconds * 2)
+            }
+            healthyStreak = 0
+        } else if healthy {
+            healthyStreak += 1
+            if healthyStreak >= recoverFrames {
+                quality = min(upperQuality, quality + recoverStep)
+                backoffMilliseconds = max(0, backoffMilliseconds - backoffRecoverStep)
+            }
+        } else {
+            healthyStreak = 0
+        }
+        return stressed
+    }
+
+    func intervalMilliseconds(baseMilliseconds: Int, forceFull: Bool = false) -> Int {
+        max(0, baseMilliseconds) + (forceFull ? 0 : backoffMilliseconds)
+    }
+
+    func remainingDelayMilliseconds(baseMilliseconds: Int,
+                                    elapsedMilliseconds: Int,
+                                    forceFull: Bool = false) -> Int {
+        max(0, intervalMilliseconds(baseMilliseconds: baseMilliseconds, forceFull: forceFull)
+            - max(0, elapsedMilliseconds))
+    }
+}
+
+enum NiuBLEAutoReconnectPhase: Equatable, Sendable {
+    case idle
+    case ready
+    case waiting
+    case connecting
+    case waitingAuthorization
+    case resumed
+    case exhausted
+    case cancelled
+    case manualRetry
+}
+
+struct NiuBLEAutoReconnectAttempt: Equatable, Sendable {
+    let token: UInt64
+    let attempt: Int
+    let identity: String
+}
+
+/// Pure token-guarded reconnect state machine mirrored with Android. Authorization is
+/// never implied; callers still run the existing GATT, notification and vehicle
+/// authorization flow and only resume after a fresh authorized image session exists.
+struct NiuBLEAutoReconnect: Equatable, Sendable {
+    let maxAttempts: Int
+    let backoffMilliseconds: [Int]
+
+    private(set) var phase: NiuBLEAutoReconnectPhase = .idle
+    private(set) var currentToken: UInt64 = 0
+    private(set) var attemptCount: Int = 0
+    private(set) var identity: String?
+    private(set) var lastFailure: String?
+    private var nextAttemptAtMilliseconds: Int = 0
+
+    init(maxAttempts: Int = 3, backoffMilliseconds: [Int] = [500, 1500, 3000]) {
+        self.maxAttempts = max(1, maxAttempts)
+        if backoffMilliseconds.isEmpty || backoffMilliseconds.contains(where: { $0 < 0 }) {
+            self.backoffMilliseconds = [500, 1500, 3000]
+        } else {
+            self.backoffMilliseconds = backoffMilliseconds
+        }
+    }
+
+    var isRecovering: Bool {
+        phase == .waiting || phase == .connecting || phase == .waitingAuthorization
+    }
+
+    func isCurrent(_ token: UInt64) -> Bool {
+        token != 0 && token == currentToken
+    }
+
+    @discardableResult
+    mutating func arm(identity newIdentity: String) -> Bool {
+        let clean = newIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            cancel(reason: nil)
+            return false
+        }
+        currentToken += 1
+        identity = clean
+        attemptCount = 0
+        lastFailure = nil
+        nextAttemptAtMilliseconds = 0
+        phase = .ready
+        return true
+    }
+
+    mutating func onUnexpectedDisconnect(enabled: Bool, nowMilliseconds: Int) -> Bool {
+        guard enabled, identity != nil, phase == .ready || phase == .resumed else { return false }
+        currentToken += 1
+        attemptCount = 0
+        lastFailure = nil
+        nextAttemptAtMilliseconds = nowMilliseconds + backoffMilliseconds[0]
+        phase = .waiting
+        return true
+    }
+
+    func waitingRemainingMilliseconds(nowMilliseconds: Int) -> Int {
+        guard phase == .waiting else { return -1 }
+        return max(0, nextAttemptAtMilliseconds - nowMilliseconds)
+    }
+
+    mutating func nextAttempt(nowMilliseconds: Int) -> NiuBLEAutoReconnectAttempt? {
+        guard phase == .waiting, nowMilliseconds >= nextAttemptAtMilliseconds else { return nil }
+        guard attemptCount < maxAttempts else {
+            currentToken += 1
+            phase = .exhausted
+            return nil
+        }
+        guard let identity else { return nil }
+        currentToken += 1
+        attemptCount += 1
+        phase = .connecting
+        return NiuBLEAutoReconnectAttempt(token: currentToken,
+                                          attempt: attemptCount,
+                                          identity: identity)
+    }
+
+    mutating func onConnected(token: UInt64) -> Bool {
+        guard token == currentToken, phase == .connecting else { return false }
+        phase = .waitingAuthorization
+        return true
+    }
+
+    mutating func onAuthorizationAvailable(token: UInt64) -> Bool {
+        guard token == currentToken, phase == .waitingAuthorization else { return false }
+        phase = .resumed
+        return true
+    }
+
+    @discardableResult
+    mutating func onAttemptFailed(token: UInt64,
+                                  nowMilliseconds: Int,
+                                  reason: String? = nil) -> Bool {
+        guard token == currentToken,
+              phase == .connecting || phase == .waitingAuthorization else { return false }
+        lastFailure = reason
+        currentToken += 1
+        guard attemptCount < maxAttempts else {
+            phase = .exhausted
+            return false
+        }
+        let index = min(attemptCount, backoffMilliseconds.count - 1)
+        nextAttemptAtMilliseconds = nowMilliseconds + backoffMilliseconds[index]
+        phase = .waiting
+        return true
+    }
+
+    @discardableResult
+    mutating func rejectAuthorization(token: UInt64, reason: String? = nil) -> Bool {
+        guard token == currentToken,
+              phase == .connecting || phase == .waitingAuthorization else { return false }
+        lastFailure = reason
+        currentToken += 1
+        phase = .manualRetry
+        return true
+    }
+
+    mutating func cancel(reason: String? = nil) {
+        currentToken += 1
+        identity = nil
+        attemptCount = 0
+        lastFailure = reason
+        nextAttemptAtMilliseconds = 0
+        phase = .cancelled
     }
 }

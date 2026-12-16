@@ -367,14 +367,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startLocalCarLife(service: ProjectionService, withInstrument: Boolean = true) {
+    private fun startLocalCarLife(
+        service: ProjectionService,
+        withInstrument: Boolean = true,
+        resumeExisting: Boolean = false,
+    ): Boolean {
         val host = selectedHost
-        if (!service.startCarLife(withInstrument = withInstrument, canReconnect = hasWifiPermission(), host = host)) return
+        if (resumeExisting && withInstrument && service.state.value.carLifeRunning) {
+            if (!service.attachInstrumentToRunningCarLife(canReconnect = hasWifiPermission())) return false
+            service.setFullAmapPending(fullAmapEnabled)
+            if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
+            if (host == LocalCarLifeHost.XIAOMI && fullAmapEnabled) warmUpAmapForXiaomi()
+            return true
+        }
+        if (!service.startCarLife(withInstrument = withInstrument, canReconnect = hasWifiPermission(), host = host)) return false
         service.setFullAmapPending(fullAmapEnabled)
         if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
         if (host == LocalCarLifeHost.XIAOMI && fullAmapEnabled) warmUpAmapForXiaomi()
         if (host == null) service.record("请手动打开系统车联组件或独立百度 CarLife+")
         else host.launch(this, service::record)
+        return true
     }
 
     private fun captureWidgetPicture(service: ProjectionService) {
@@ -1593,7 +1605,9 @@ class MainActivity : ComponentActivity() {
             prefs.getInt(prefix + field.name, fallback)
         }
         return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
-            prefs.getBoolean(prefix + "adaptive", false))
+            prefs.getBoolean(prefix + "adaptive", false),
+            prefs.getBoolean(prefix + "adaptiveTransfer", false),
+            prefs.getBoolean(prefix + "autoReconnect", false))
     }
 
     @Composable
@@ -1715,6 +1729,18 @@ class MainActivity : ComponentActivity() {
                     prefs.edit().putBoolean(prefix + "adaptive", options.adaptive).apply()
                 }
                 Rule()
+                Setting(SettingsSymbols.Speedometer, Green, "自适应传输", if (options.adaptiveTransfer) "开" else "关",
+                    subtitle = "按确认耗时与补发动态降低后续质量和提高间隔，连续健康后逐步恢复；首图、单图和强制刷新保持原质量。", chevron = false) {
+                    options = options.copy(adaptiveTransfer = !options.adaptiveTransfer)
+                    prefs.edit().putBoolean(prefix + "adaptiveTransfer", options.adaptiveTransfer).apply()
+                }
+                Rule()
+                Setting(SettingsSymbols.ShieldCheck, Green, "有限自动重连", if (options.autoReconnect) "开" else "关",
+                    subtitle = "连续发送意外断连时仅重连原绑定仪表并重新授权，有限退避；不自动续开屏幕录制。", chevron = false) {
+                    options = options.copy(autoReconnect = !options.autoReconnect)
+                    prefs.edit().putBoolean(prefix + "autoReconnect", options.autoReconnect).apply()
+                }
+                Rule()
                 Setting(SettingsSymbols.SkipNext, Green, "跳过相同画面", if (options.skipSame) "开" else "关", chevron = false) {
                     options = options.copy(skipSame = !options.skipSame)
                     prefs.edit().putBoolean(prefix + "skipSame", options.skipSame).apply()
@@ -1742,6 +1768,7 @@ class MainActivity : ComponentActivity() {
                     subtitle = "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。分片受 MTU 限制，等待完整回执。") {
                     options = NiuPhotoOptions(model)
                     val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
+                        .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
                     if (model == NiuPhotoModel.WIND) edit.remove("fast")
                     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
                     edit.apply()
@@ -1811,7 +1838,9 @@ class MainActivity : ComponentActivity() {
         val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
         var configureVehicle by remember(state.model, niu?.connectionMode) { mutableStateOf(false) }
         if (configureVehicle && niu != null && !state.connected && !state.connecting) {
-            NiuNetworkSetupDialog(service, state.model, niu.connectionMode) { configureVehicle = false }
+            NiuNetworkSetupDialog(service, state.model, niu.connectionMode,
+                dismiss = { configureVehicle = false },
+                onStartProjection = { startLocalCarLife(service, resumeExisting = true) })
         }
         var editJoin by remember(joinId) { mutableStateOf(false) }
         if (editJoin && joinId != null && !state.connected && !state.connecting) {

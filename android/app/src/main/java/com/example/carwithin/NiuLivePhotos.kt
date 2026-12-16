@@ -29,6 +29,7 @@ internal fun NiuLivePhotos(
     onConfirmed: (ByteArray) -> Unit = {},
     carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
+    reconnect: NiuBleLiveReconnectController? = null,
 ) {
     val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
@@ -44,6 +45,7 @@ internal fun NiuLivePhotos(
     var stopping by remember { mutableStateOf(false) }
     fun stop(reason: String, finishCurrent: Boolean = false) {
         pending = null
+        reconnect?.cancel(reason)
         if (sending == null) return
         if (finishCurrent && transmitting && capture.value == null) {
             diagnostics.record("用户停止 · 等待当前图片回执")
@@ -69,18 +71,112 @@ internal fun NiuLivePhotos(
         carLifeStream?.value = !once && screen == null
         refreshPending = false
         capture.value = screen
+        reconnect?.arm(options.model, session, options.autoReconnect && !once && screen == null)
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val adaptive = NiuBleAdaptiveTransfer(settings.subsequentQuality.coerceIn(1, 100))
             var previous: ByteArray? = null
             var count = 0
             var serial: Long? = null
             var missingSince = SystemClock.elapsedRealtime()
+            var activeSession = session
+            var reconnectAttempted = false
             status = "等待首张画面…"
+
+            suspend fun recoverAfterUnexpectedDisconnect(): Boolean {
+                reconnectAttempted = false
+                val bridge = reconnect ?: return false
+                if (once || stopping || screen != null || !options.autoReconnect) return false
+                if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false)) {
+                    when (val state = bridge.readStatus()) {
+                        is NiuBleReconnectStatus.Failed -> {
+                            status = state.message
+                            reconnectAttempted = true
+                        }
+                        is NiuBleReconnectStatus.Cancelled -> {
+                            status = state.message
+                            reconnectAttempted = true
+                        }
+                        else -> Unit
+                    }
+                    return false
+                }
+                reconnectAttempted = true
+                status = "蓝牙意外断开，正在自动重连并等待重新授权…"
+                onLog("连续投屏意外断连 · 开始有限自动重连")
+                val waitStartedAt = SystemClock.elapsedRealtime()
+                var resumedAt: Long? = null
+                while (isActive) {
+                    if (stopping) {
+                        bridge.cancel("用户停止")
+                        status = "已完成当前图片，按要求停止"
+                        return false
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    val waitState = bridge.readStatus()
+                    val liveNow = NiuAuthorizedIntegration.imageAvailability()
+                    val nextSession = liveNow.session
+                    val freshSessionReady = liveNow.available && nextSession != null &&
+                        nextSession.ready && nextSession !== activeSession
+                    when (val decision = niuBleReconnectWaitDecision(
+                        status = waitState,
+                        nowMs = now,
+                        startedAtMs = waitStartedAt,
+                        resumedAtMs = resumedAt,
+                        freshSessionReady = freshSessionReady,
+                    )) {
+                        NiuBleReconnectWaitDecision.Resume -> {
+                            val readySession = nextSession
+                            if (readySession == null) {
+                                bridge.cancel("恢复等待结束")
+                                status = "自动重连已恢复但图片会话不可用，请手动重试"
+                                return false
+                            }
+                            activeSession = readySession
+                            previous = null
+                            count = 0
+                            serial = null
+                            missingSince = SystemClock.elapsedRealtime()
+                            refreshPending = false
+                            adaptive.reset(settings.subsequentQuality)
+                            status = "蓝牙已恢复并重新授权，从首图继续…"
+                            onLog("自动重连恢复 · 已重新授权，从首图继续")
+                            return true
+                        }
+                        is NiuBleReconnectWaitDecision.Stop -> {
+                            bridge.cancel("恢复等待结束")
+                            status = decision.message
+                            return false
+                        }
+                        is NiuBleReconnectWaitDecision.Continue -> {
+                            if (waitState is NiuBleReconnectStatus.Resumed && resumedAt == null) {
+                                resumedAt = now
+                            }
+                            delay(decision.delayMs)
+                        }
+                    }
+                }
+                return false
+            }
+
             try {
                 while (isActive) {
                     val start = SystemClock.elapsedRealtime()
                     val live = NiuAuthorizedIntegration.imageAvailability()
-                    if (!live.available || live.session !== session || screen?.active == false) {
-                        status = "共享已结束或车辆会话失效，已停止"
+                    if (!live.available || live.session !== activeSession || screen?.active == false) {
+                        if (screen?.active == false) {
+                            status = "屏幕共享已结束"
+                            break
+                        }
+                        if (recoverAfterUnexpectedDisconnect()) continue
+                        if (!reconnectAttempted) {
+                            status = when {
+                                options.autoReconnect && screen == null && !once ->
+                                    "蓝牙连接已断开，无法自动恢复，请手动重试"
+                                options.autoReconnect && screen != null && !once ->
+                                    "蓝牙或屏幕共享已断开，不会自动续开屏幕录制，请手动重试"
+                                else -> "共享已结束或车辆会话失效，已停止"
+                            }
+                        }
                         break
                     }
                     val frame = withContext(Dispatchers.Default) {
@@ -102,8 +198,19 @@ internal fun NiuLivePhotos(
                         continue
                     }
                     serial = frame.first
+                    adaptive.updateUpperQuality(settings.subsequentQuality)
+                    val qualityOverride = if (options.adaptiveTransfer && count > 0 && !force && !once) {
+                        adaptive.qualityForNextFrame()
+                    } else {
+                        null
+                    }
                     val image = withContext(Dispatchers.Default) {
-                        niuBlePrepareNavigationImage(frame.second, settings, subsequent = count > 0)
+                        niuBlePrepareNavigationImage(
+                            frame.second,
+                            settings,
+                            subsequent = count > 0,
+                            qualityOverride = qualityOverride,
+                        )
                     }
                     if (image !is NiuBleImagePreparation.Ready) {
                         status = "图片准备失败，已停止"
@@ -123,39 +230,88 @@ internal fun NiuLivePhotos(
                     val result = try {
                         withContext(Dispatchers.IO) {
                             val transfer = coroutineContext.job
-                            NiuBleFileTransfer.transfer(jpeg, settings, session, diagnostics = diagnostics,
+                            NiuBleFileTransfer.transfer(jpeg, settings, activeSession, diagnostics = diagnostics,
                                 isCancelled = { !transfer.isActive || screen?.active == false })
                         }
                     } finally { transmitting = false }
-                    if (session !== NiuAuthorizedIntegration.imageAvailability().session) {
+                    if (activeSession !== NiuAuthorizedIntegration.imageAvailability().session) {
+                        val liveNow = NiuAuthorizedIntegration.imageAvailability()
+                        if (!liveNow.available || liveNow.session !== activeSession) {
+                            reconnectAttempted = false
+                            if (recoverAfterUnexpectedDisconnect()) continue
+                            if (reconnectAttempted) break
+                            status = if (options.autoReconnect && screen == null && !once) {
+                                "蓝牙连接已断开，无法自动恢复，请手动重试"
+                            } else if (options.autoReconnect && screen != null) {
+                                "蓝牙或屏幕共享已断开，不会自动续开屏幕录制，请手动重试"
+                            } else {
+                                "车辆会话已变化，已停止"
+                            }
+                            break
+                        }
                         status = "车辆会话已变化，已停止"
                         break
                     }
                     if (!result.success || result.skipped || result.ackGroups < 1) {
-                        status = "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
+                        val liveNow = NiuAuthorizedIntegration.imageAvailability()
+                        val sessionLost = !liveNow.available || liveNow.session !== activeSession
+                        reconnectAttempted = false
+                        if (sessionLost && recoverAfterUnexpectedDisconnect()) continue
+                        if (reconnectAttempted) break
+                        status = if (sessionLost && options.autoReconnect && screen == null && !once) {
+                            "蓝牙连接已断开，无法自动恢复，请手动重试"
+                        } else if (sessionLost && options.autoReconnect && screen != null) {
+                            "蓝牙或屏幕共享已断开，不会自动续开屏幕录制，请手动重试"
+                        } else {
+                            "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
+                        }
                         break
                     }
                     onConfirmed(jpeg)
                     previous = jpeg
                     count++
                     val elapsed = SystemClock.elapsedRealtime() - start
+                    if (options.adaptiveTransfer && !once) {
+                        val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
+                        adaptive.record(confirmDuration, result.retransmits)
+                    }
                     status = "已确认 $count 张 · ${jpeg.size} 字节 · $elapsed ms · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
+                    val baseInterval = options.intervalMs(result.chunks)
+                    val effectiveInterval = if (options.adaptiveTransfer) {
+                        adaptive.intervalMs(baseInterval, forceFull = refreshPending)
+                    } else {
+                        baseInterval
+                    }
                     if (count == 1 || count % 10 == 0) {
-                        val interval = options.intervalMs(result.chunks)
-                        onLog("$status · 目标间隔 $interval ms")
+                        val adaptiveNote = if (options.adaptiveTransfer) {
+                            " · 自适应 Q${adaptive.quality} · 退避 ${adaptive.backoffMs} ms"
+                        } else {
+                            ""
+                        }
+                        onLog("$status · 目标间隔 $effectiveInterval ms$adaptiveNote")
                     }
                     if (stopping) {
                         status = "已完成当前图片，按要求停止"
                         break
                     }
                     if (once) break
-                    delay(options.remainingDelayMs(result.chunks, SystemClock.elapsedRealtime() - start))
+                    val delayMs = if (options.adaptiveTransfer) {
+                        adaptive.remainingDelayMs(
+                            baseInterval,
+                            SystemClock.elapsedRealtime() - start,
+                            forceFull = refreshPending,
+                        )
+                    } else {
+                        options.remainingDelayMs(result.chunks, SystemClock.elapsedRealtime() - start)
+                    }
+                    delay(delayMs)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                reconnect?.cancel("连续发送结束")
                 screen?.stop(context)
                 capture.value = null
                 sending = null
@@ -192,7 +348,12 @@ internal fun NiuLivePhotos(
             stop("离开发送页面")
         }
     }
-    LaunchedEffect(ready) { if (!ready && sending != null) stop("授权或图片通道失效") }
+    LaunchedEffect(ready) {
+        if (!ready && sending != null) {
+            val deferToReconnect = options.autoReconnect && carLifeStream?.value == true
+            if (!deferToReconnect) stop("授权或图片通道失效")
+        }
+    }
     if (preview != null) {
         OutlinedButton(
             enabled = ready && pending == null && !single && !refreshPending &&

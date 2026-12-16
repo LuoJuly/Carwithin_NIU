@@ -1044,6 +1044,22 @@ struct NiuStartAcknowledgementGate: Equatable, Sendable {
     }
 }
 
+/// Pure black-screen retry guard for output START/首帧. A definitive START
+/// refusal or a failure before the first frame is written must stop automatic
+/// retries; a manual refresh still only ignores the close it caused itself.
+enum NiuOutputRetryPolicy {
+    static func shouldStop(active: Bool,
+                           refreshing: Bool,
+                           navigationRequested: Bool,
+                           sentAnyFrame: Bool,
+                           refused: Bool) -> Bool {
+        guard active else { return false }
+        if refused { return true }
+        guard navigationRequested, !refreshing else { return false }
+        return !sentAnyFrame
+    }
+}
+
 /// 周期心跳与超时检测的纯状态；每个连接重置。时间由调用方注入。
 struct NiuHeartbeatState: Equatable, Sendable {
     var isEnabled: Bool
@@ -1215,7 +1231,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("原有流程：iPhone 加入仪表自身热点（如 NIU Link+）或与仪表同一局域网。仪表 IP 留空时仍按原有逻辑尝试当前网关，默认行为不变。")
         case .phoneHotspot:
-            return CWL("iOS 不能通过公开 API 创建个人热点。请在系统设置中开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi）。IP 留空时启动会尝试读取车辆状态或发现局域网服务，手填优先。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
+            return CWL("iOS 不能通过公开 API 创建本机热点，也不能由本应用自动开启个人热点。请在系统设置中手动开启「个人热点」并让仪表加入该热点（部分小牛仪表需先用官方 App 预配置这组 Wi-Fi）。IP 留空时启动会尝试读取车辆状态或发现局域网服务，手填优先。本机地址只取自系统暴露的热点接口；未暴露时会明确失败，不会改用仪表 Wi-Fi。")
         case .joinedNetwork:
             return CWL("适用于随车路由或家用局域网：手机和仪表先加入同一网络。IP 留空时尝试读取车辆状态或发现局域网服务，手填优先。本机使用已加入 Wi-Fi 的地址，不会扫描或猜测局域网里的第一个设备。")
         case .wifiDirectP2P:
@@ -1801,6 +1817,87 @@ enum NiuNetworkReply {
 
 /// Poll only the route chosen by the connected adapter. A cloud flag alone
 /// cannot select the route. The deadline never restarts on a phase change.
+enum NiuNetworkBusyKind: Equatable, Sendable {
+    case wifiChannel
+    case bluetooth
+    case vehicle
+}
+
+/// Pure classification of protocol 20/21 network replies. Only an explicit
+/// acceptance or an already-online reuse may lead to an automatic start after
+/// provisioning; unknown status codes only trigger status polling.
+enum NiuNetworkReplyDecision: Equatable, Sendable {
+    case accepted
+    case reuse
+    case observing
+    case unknownStatus(Int)
+    case busy(NiuNetworkBusyKind)
+    case rejected
+    case abnormal(Int)
+    case incompatible
+
+    var acknowledgesRequest: Bool {
+        switch self {
+        case .accepted, .reuse, .observing, .unknownStatus(_): return true
+        case .busy(_), .rejected, .abnormal(_), .incompatible: return false
+        }
+    }
+
+    var mayAutoStartAfterReady: Bool {
+        self == .accepted || self == .reuse
+    }
+}
+
+extension NiuNetworkReply {
+    func decision(for mode: NiuWifiLinkMode) -> NiuNetworkReplyDecision {
+        switch (mode, self) {
+        case (.instrumentWiFi, .dashboardReady(let profile)):
+            return profile.valid ? .accepted : .incompatible
+        case (.instrumentWiFi, .dashboardRequested),
+             (.phoneHotspot, .accepted), (.joinedNetwork, .accepted):
+            return .accepted
+        case (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
+            return .reuse
+        case (.phoneHotspot, .observing), (.joinedNetwork, .observing):
+            return .observing
+        case (_, .statusCode(let code)):
+            return .unknownStatus(code)
+        case (_, .channelOccupied):
+            return .busy(.wifiChannel)
+        case (_, .bluetoothOccupied):
+            return .busy(.bluetooth)
+        case (_, .rejected):
+            return .rejected
+        case (_, .abnormal(let code)):
+            return .abnormal(code)
+        default:
+            return .incompatible
+        }
+    }
+}
+
+/// Only verified BLE abnormal replies use this legacy hex mapping. Ordinary
+/// business status codes (statusCode) never map here even when numerically equal.
+enum NiuBleAbnormalReply {
+    static func hint(for code: Int) -> String? {
+        switch code {
+        case 0x04: return CWL("蓝牙业务超时")
+        case 0x08: return CWL("蓝牙帧结构异常")
+        case 0x10: return CWL("蓝牙无数据")
+        case 0x20: return CWL("蓝牙指令未定义")
+        default: return nil
+        }
+    }
+
+    static func description(for code: Int) -> String {
+        let raw = String(format: "0x%02X", code)
+        if let hint = hint(for: code) {
+            return CWL("异常状态码 {1}（{2}，{3}）", [String(code), raw, hint])
+        }
+        return CWL("异常状态码 {1}（{2}）", [String(code), raw])
+    }
+}
+
 enum NiuNetworkWaitRoute {
     case hotspot, tcp
     var budget: TimeInterval { self == .tcp ? 15 : 20 }
@@ -1833,6 +1930,7 @@ final class NiuNetworkSetupAttempt {
     let generation: UInt32
     private(set) var submitted = false
     private(set) var acknowledged = false
+    private(set) var startClaimed = false
     private var completed = false
     init(mode: NiuWifiLinkMode, generation: UInt32) {
         self.mode = mode
@@ -1858,20 +1956,198 @@ final class NiuNetworkSetupAttempt {
     func accept(_ reply: NiuNetworkReply, active: UInt32) -> Bool {
         guard submitted, !completed, generation == active else { return false }
         completed = true
-        switch (mode, reply) {
-        case (.instrumentWiFi, .dashboardReady(let profile)) where profile.valid:
-            acknowledged = true
-            return true
-        case (.instrumentWiFi, .dashboardRequested),
-             (.phoneHotspot, .accepted), (.joinedNetwork, .accepted),
-             (.phoneHotspot, .observing), (.phoneHotspot, .reusing),
-             (.joinedNetwork, .observing), (.joinedNetwork, .reusing),
-             (.instrumentWiFi, .statusCode(_)),
-             (.phoneHotspot, .statusCode(_)), (.joinedNetwork, .statusCode(_)):
-            acknowledged = true
-            return true
-        default: return false
+        let decision = reply.decision(for: mode)
+        guard decision.acknowledgesRequest else { return false }
+        acknowledged = true
+        return true
+    }
+
+    /// One-shot launch claim; duplicate callbacks or delayed completions cannot start twice.
+    func claimStart() -> Bool {
+        guard acknowledged, !startClaimed else { return false }
+        startClaimed = true
+        return true
+    }
+}
+
+enum NiuProvisioningStartBlock: Equatable, Error, Sendable {
+    case inactiveUI
+    case wrongMode
+    case sessionChanged
+    case notAccepted
+    case unknownStatus
+    case busy
+    case rejected
+    case abnormal
+    case cancelled
+    case timeout
+    case waitingNetwork
+    case waitingTCP
+    case missingAddress
+    case invalidAddress
+    case routeMismatch
+    case stalePreset
+    case notJoined
+    case notReady
+    case alreadyStarted
+
+    var message: String {
+        switch self {
+        case .inactiveUI:
+            return CWL("应用不在前台或已离开配网界面，未自动启动投屏。请返回后手动启动。")
+        case .wrongMode:
+            return CWL("当前连接方式已变化，未自动启动投屏。")
+        case .sessionChanged:
+            return CWL("车辆会话或授权代次已变化，未自动启动投屏。请重新连接并授权后再试。")
+        case .notAccepted:
+            return CWL("车辆未明确接受本次配网请求，未自动启动投屏。")
+        case .unknownStatus:
+            return CWL("仪表返回未知状态，仅复查网络状态，不会自动转为成功或启动投屏。")
+        case .busy:
+            return CWL("车辆通道忙碌，未自动启动投屏。请结束其他投屏或稍后手动重试。")
+        case .rejected:
+            return CWL("车辆拒绝本次配网请求，未自动启动投屏。请核对网络名称、密码和车辆状态后手动重试。")
+        case .abnormal:
+            return CWL("仪表返回异常状态，未自动启动投屏。未自动重发，请检查车辆或稍后手动重试。")
+        case .cancelled:
+            return CWL("已取消本次配网等待，未自动启动投屏。")
+        case .timeout:
+            return CWL("等待配网或 TCP、地址、路由超时，未自动启动投屏。请检查网络后手动重试。")
+        case .waitingNetwork:
+            return CWL("仪表尚未成功加入网络，未自动启动投屏。")
+        case .waitingTCP:
+            return CWL("新 TCP 状态尚未确认就绪，未自动启动投屏。")
+        case .missingAddress:
+            return CWL("尚未读到本次仪表 IP 地址，未自动启动投屏。")
+        case .invalidAddress:
+            return CWL("本次读到的仪表地址无效，未自动启动投屏。")
+        case .routeMismatch:
+            return CWL("仪表 IP 与本机对应网络不在同一网段或路由不匹配，未自动启动投屏。请核对手机连接的网络。")
+        case .stalePreset:
+            return CWL("绑定的 Wi-Fi 预设已变更，未自动启动投屏。请重新选择预设后手动启动。")
+        case .notJoined:
+            return CWL("系统尚未确认加入绑定的仪表热点预设，未自动启动投屏。")
+        case .notReady:
+            return CWL("配网后的新网络状态或 TCP 服务尚未就绪，未自动启动投屏。")
+        case .alreadyStarted:
+            return CWL("本次配网已经启动过一次投屏，未重复启动。")
         }
+    }
+}
+
+enum NiuProvisioningStartResult: Equatable, Sendable {
+    case success(String)
+    case failure(NiuProvisioningStartBlock)
+
+    var address: String? {
+        if case .success(let address) = self { return address }
+        return nil
+    }
+}
+
+/// Final gate for one-shot "start after provisioning". It consumes a classified
+/// reply, fresh readiness, mode/preset/session and local route, and returns the
+/// exact fresh dashboard address to use for this start only.
+enum NiuProvisioningStartGate {
+    static func nonDashboardTarget(mode: NiuWifiLinkMode,
+                                   decision: NiuNetworkReplyDecision,
+                                   providerReady: Bool,
+                                   generation: UInt32,
+                                   expectedGeneration: UInt32,
+                                   info: NiuWiFiProjectionInfo?,
+                                   candidates: [NiuLocalLinkCandidate],
+                                   active: Bool,
+                                   sessionMatches: Bool) -> NiuProvisioningStartResult {
+        guard active else { return .failure(.inactiveUI) }
+        guard mode == .phoneHotspot || mode == .joinedNetwork else { return .failure(.wrongMode) }
+        guard sessionMatches, providerReady, expectedGeneration > 0,
+              generation == expectedGeneration else { return .failure(.sessionChanged) }
+        guard decision.mayAutoStartAfterReady else {
+            switch decision {
+            case .unknownStatus(_): return .failure(.unknownStatus)
+            case .busy(_): return .failure(.busy)
+            case .rejected: return .failure(.rejected)
+            case .abnormal(_): return .failure(.abnormal)
+            case .accepted, .reuse: break
+            default: return .failure(.waitingNetwork)
+            }
+            return .failure(.notAccepted)
+        }
+        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
+            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
+        }
+        switch NiuWiFiProjectionGate.validate(info: info,
+                                             providerReady: providerReady,
+                                             generation: generation,
+                                             expectedGeneration: expectedGeneration,
+                                             mode: mode,
+                                             localAddresses: eligible.map(\.address)) {
+        case .rejected(let rejection):
+            switch rejection {
+            case .notConnected: return .failure(.waitingNetwork)
+            case .tcpNotReady: return .failure(.waitingTCP)
+            case .missingAddress: return .failure(.missingAddress)
+            case .invalidAddress, .selfAddress: return .failure(.invalidAddress)
+            case .foreignSubnet: return .failure(.routeMismatch)
+            case .staleGeneration: return .failure(.sessionChanged)
+            case .noProvider, .providerNotReady: return .failure(.notReady)
+            case .modeNotSupported: return .failure(.wrongMode)
+            }
+        case .usable(let server):
+            let selection = NiuLocalLinkPolicy.select(eligible, for: mode, target: server)
+            guard case .selected(let local) = selection,
+                  NiuLocalLinkPolicy.role(forInterface: local.interface) == mode.localLinkRole,
+                  NiuIPv4.sameSubnet(local.address, server, prefixLength: local.prefixLength) else {
+                return .failure(.routeMismatch)
+            }
+            return .success(server)
+        }
+    }
+
+    static func dashboardTarget(decision: NiuNetworkReplyDecision,
+                                freshTCP: Bool,
+                                providerReady: Bool,
+                                generation: UInt32,
+                                expectedGeneration: UInt32,
+                                serverIPv4: String?,
+                                candidates: [NiuLocalLinkCandidate],
+                                joinedSSID: String?,
+                                boundSSID: String?,
+                                confirmedLocal: String?,
+                                active: Bool,
+                                sessionMatches: Bool) -> NiuProvisioningStartResult {
+        guard active else { return .failure(.inactiveUI) }
+        guard sessionMatches, providerReady, expectedGeneration > 0,
+              generation == expectedGeneration else { return .failure(.sessionChanged) }
+        guard let bound = boundSSID, !bound.isEmpty else { return .failure(.stalePreset) }
+        guard decision.mayAutoStartAfterReady else {
+            switch decision {
+            case .unknownStatus(_): return .failure(.unknownStatus)
+            case .busy(_): return .failure(.busy)
+            case .rejected: return .failure(.rejected)
+            case .abnormal(_): return .failure(.abnormal)
+            default: return .failure(.notAccepted)
+            }
+        }
+        guard let joined = joinedSSID, !joined.isEmpty else { return .failure(.notJoined) }
+        guard joined.utf8.elementsEqual(bound.utf8) else { return .failure(.stalePreset) }
+        guard freshTCP else { return .failure(.waitingTCP) }
+        guard let raw = serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .failure(.missingAddress)
+        }
+        if NiuIPv4.issue(raw, allowEmpty: false) != nil { return .failure(.invalidAddress) }
+        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
+            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .wifi
+        }
+        guard !eligible.map(\.address).contains(raw) else { return .failure(.invalidAddress) }
+        let selection = NiuLocalLinkPolicy.select(eligible, for: .instrumentWiFi, target: raw)
+        guard case .selected(let local) = selection,
+              NiuLocalLinkPolicy.role(forInterface: local.interface) == .wifi,
+              NiuIPv4.sameSubnet(local.address, raw, prefixLength: local.prefixLength) else {
+            return .failure(.routeMismatch)
+        }
+        guard let confirmedLocal, confirmedLocal == local.address else { return .failure(.routeMismatch) }
+        return .success(raw)
     }
 }
 
@@ -2275,6 +2551,8 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     }
 
     private(set) var dashboardTCPReady = false
+    private(set) var dashboardServerIPv4: String?
+    var isNavigationBusy: Bool { !link.navigationIdle }
 
     func refreshNetworkStatus(generation: UInt32, completion: @escaping (Bool) -> Void) {
         guard generation == projectionSessionGeneration, projectionSessionIsActive,
@@ -2282,8 +2560,12 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         let reply: (Data?) -> Void = { [weak self] data in
             guard let self, self.finish(token), self.projectionSessionIsActive, let data else { completion(false); return }
             self.dashboardTCPReady = false
+            self.dashboardServerIPv4 = nil
             _ = NiuProjectionStatusDecoder.decode(data, onTCPStatus: { self.dashboardTCPReady = $0 == 2 },
                                                    onProgress: { _ in })
+            if case .success(let snapshot) = NiuProjectionStatusDecoder.decode(data) {
+                self.dashboardServerIPv4 = snapshot.serverIPv4
+            }
             self.handler?(data)
             self.networkStatusRevision &+= 1
             completion(true)
