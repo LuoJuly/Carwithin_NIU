@@ -210,6 +210,7 @@ internal fun NiuBleSection(
     }
     val selectedBlePresetDigest = NiuBlePresets.selected(context)?.digest
     LaunchedEffect(settings.photoOptions?.model, settings.photoOptions?.autoReconnect, selectedBlePresetDigest) {
+        NiuBleTransferStatsStore.reset()
         liveReconnect.onContextChanged(
             settings.photoOptions?.model,
             selectedBlePresetDigest,

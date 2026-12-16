@@ -73,12 +73,23 @@ internal class NiuPhotoStartup(private val generation: Long, private val clock: 
     private var baudRequested = false
     private var verified = false
     private var stopped = false
+    private var verificationReads = 0
+    private var verificationRetries = 0
     var baudNote = "蓝牙速率未验证，当前适配器没有报告速率状态"
         private set
 
     @Synchronized fun cancelBaud() {
         if (!verified && (initial != null || baudRequested)) stopped = true
+        initial = null
+        verification = null
     }
+
+    private fun readBaudStatusSafely(module: NiuBleNavigationModule, probe: NiuBaudProbe): Boolean =
+        try {
+            module.readBaudStatus(probe)
+        } catch (_: RuntimeException) {
+            false
+        }
 
     private fun verifyBaud(module: NiuBleNavigationModule, request: Boolean): String? {
         if (stopped) return "速率验证已中止，请重新连接"
@@ -87,7 +98,7 @@ internal class NiuPhotoStartup(private val generation: Long, private val clock: 
             if (initial == null && request) {
                 val probe = NiuBaudProbe(generation)
                 initial = probe
-                if (!module.readBaudStatus(probe)) {
+                if (!readBaudStatusSafely(module, probe)) {
                     stopped = true
                     return "无法读取蓝牙速率状态，未请求切换"
                 }
@@ -102,10 +113,20 @@ internal class NiuPhotoStartup(private val generation: Long, private val clock: 
             // Never act on an old "off" reading after the adapter's capability changed.
             if (module.hidBacklink == true || module.baudPreparation != NiuPhotoPreparation.REQUIRED) {
                 stopped = true
+                initial = null
                 return "速率同步条件已变化，请重新连接"
             }
             baudRequested = true
-            module.requestBaudSync()
+            val requestSent = try {
+                module.requestBaudSync()
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!requestSent) {
+                stopped = true
+                return "蓝牙速率切换请求异常，请重新连接"
+            }
             return pending("等待蓝牙速率切换回执")
         }
         if (!module.baudReplyTimedOut && module.baudPreparation != NiuPhotoPreparation.READY)
@@ -113,22 +134,41 @@ internal class NiuPhotoStartup(private val generation: Long, private val clock: 
         val now = clock()
         if (verifyAt == null) verifyAt = now + if (module.baudReplyTimedOut) 1200L else 2000L
         if (now < requireNotNull(verifyAt)) return pending("等待回读蓝牙速率状态")
-        if (verification == null && request) {
+        if (verification == null) {
+            if (!request) return pending("等待回读蓝牙速率状态")
             val probe = NiuBaudProbe(generation)
             verification = probe
-            if (!module.readBaudStatus(probe)) {
+            verificationReads++
+            if (!readBaudStatusSafely(module, probe)) {
                 stopped = true
+                verification = null
                 return "蓝牙速率回读未启动，请重新连接"
             }
         }
         val switched = verification?.enabled ?: return pending("等待仪表确认蓝牙速率状态")
-        if (!switched) {
-            stopped = true
-            return "回读未确认蓝牙速率切换，请重新连接"
+        if (switched) {
+            verified = true
+            baudNote = "蓝牙速率切换已由仪表状态回读确认"
+            return null
         }
-        verified = true
-        baudNote = "蓝牙速率切换已由仪表状态回读确认"
-        return null
+        val failureEvidence = module.baudReplyTimedOut ||
+            module.baudPreparation == NiuPhotoPreparation.FAILED
+        // Only an explicit timeout/failure plus a fresh "still off" readback is evidence
+        // that the original rate is usable. Re-read at most once; never resend the switch.
+        if (failureEvidence && verificationRetries < 1 && module.synchronizingBaudRate != true) {
+            verificationRetries++
+            verification = null
+            verifyAt = now + 300L
+            return pending("等待复核蓝牙原速状态")
+        }
+        if (failureEvidence && verificationReads >= 2) {
+            verified = true
+            baudNote = "蓝牙速率切换未生效，已按回读回退原速"
+            return null
+        }
+        stopped = true
+        verification = null
+        return "回读未确认蓝牙速率切换，请重新连接"
     }
 
     private var navigationRequested = false

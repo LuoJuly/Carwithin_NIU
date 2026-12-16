@@ -92,6 +92,9 @@ public final class MirrorSession {
     /** UI/service asks the active NIU output for a new IDR without dropping the socket. */
     void requestNiuRefresh() {
         niuRefreshPending.set(true);
+        // 仅启用参数集去重的车型（FX Pro）在本次同步帧重发一次相同 SPS/PPS。
+        NiuConnection connection = niu;
+        if (connection != null) connection.resendParameterSetsOnNextIdr();
     }
 
     /** Optional local wheel zoom for the outgoing NIU mirror only. */

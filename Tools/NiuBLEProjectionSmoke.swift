@@ -894,6 +894,102 @@ struct NiuBLEProjectionSmoke {
             check(bounded.quality == 25 && bounded.backoffMilliseconds == 0 && bounded.healthyStreak == 0,
                   "new session resets adaptive state")
 
+            var byteAdaptive = NiuBLEAdaptiveTransfer(upperQuality: 60,
+                                                      upperBytes: 3500)
+            check(byteAdaptive.upperBytes == 3500 && byteAdaptive.targetBytes == 3500 &&
+                  byteAdaptive.byteTargetForNextFrame() == 3500,
+                  "dynamic byte target starts at user limit")
+            check(byteAdaptive.record(durationMilliseconds: 1500, retransmits: 0, bytes: 3000) &&
+                  byteAdaptive.targetBytes == 1600 &&
+                  byteAdaptive.byteTargetForNextFrame(forceFull: true) == 3500,
+                  "stress lowers byte target below slow target and forced keeps user limit")
+            _ = byteAdaptive.record(durationMilliseconds: 1200, retransmits: 1, bytes: 1800)
+            check(byteAdaptive.targetBytes == 1024, "byte target has a 1024 lower bound")
+            for _ in 0..<10 {
+                _ = byteAdaptive.record(durationMilliseconds: 1200, retransmits: 1, bytes: 900)
+            }
+            check(byteAdaptive.targetBytes == 1024, "repeated stress never goes below 1024")
+            for _ in 0..<20 {
+                _ = byteAdaptive.record(durationMilliseconds: 100, retransmits: 0, bytes: 1024)
+            }
+            check(byteAdaptive.targetBytes == 3500, "healthy streak recovers only to user limit")
+            byteAdaptive.updateUpperBytes(99999)
+            check(byteAdaptive.upperBytes == 9216, "byte target never exceeds 9216")
+            byteAdaptive.updateUpperBytes(1024)
+            check(byteAdaptive.upperBytes == 1024 && byteAdaptive.targetBytes == 1024,
+                  "low user limit clamps active byte target")
+            byteAdaptive.updateUpperBytes(6144)
+            _ = byteAdaptive.record(durationMilliseconds: 1500, retransmits: 0, bytes: 5000)
+            check(byteAdaptive.targetBytes < 6144 && byteAdaptive.fallbackToUpperBytes() &&
+                  byteAdaptive.targetBytes == 6144 && !byteAdaptive.fallbackToUpperBytes(),
+                  "fallback restores untouched user limit once")
+            var resetBytes = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 6144)
+            _ = resetBytes.record(durationMilliseconds: 1500, retransmits: 0, bytes: 5000)
+            resetBytes.reset(upperQuality: 25, upperBytes: 4096)
+            check(resetBytes.quality == 25 && resetBytes.targetBytes == 4096 &&
+                  resetBytes.byteTargetForNextFrame(forceFull: true) == 4096,
+                  "new session resets adaptive byte target")
+
+            var fastSlow = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 9216)
+            var verySlow = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 9216)
+            _ = fastSlow.record(durationMilliseconds: 950, retransmits: 0, bytes: 5000)
+            _ = verySlow.record(durationMilliseconds: 3000, retransmits: 0, bytes: 5000)
+            check(fastSlow.targetBytes == 3976 && verySlow.targetBytes == 1333 &&
+                  verySlow.targetBytes < fastSlow.targetBytes,
+                  "throughput budget distinguishes 950ms and 3000ms confirmations")
+            var floorBytes = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 5000)
+            _ = floorBytes.record(durationMilliseconds: 5000, retransmits: 0, bytes: 5000)
+            check(floorBytes.targetBytes == 1024, "throughput budget respects 1024 lower bound")
+            var ceilingBytes = NiuBLEAdaptiveTransfer(upperQuality: 60, upperBytes: 3500)
+            _ = ceilingBytes.record(durationMilliseconds: 950, retransmits: 0, bytes: 9000)
+            check(ceilingBytes.targetBytes == 2476 && ceilingBytes.targetBytes <= ceilingBytes.upperBytes,
+                  "throughput budget stays within user upper limit")
+            for _ in 0..<20 {
+                _ = fastSlow.record(durationMilliseconds: 200, retransmits: 0, bytes: 1000)
+            }
+            check(fastSlow.targetBytes == 9216, "stable healthy frames recover byte target gradually")
+
+            let retransmitTrace = [
+                NiuBLEProjectionTransferEvent(stage: .groupConfirmed, at: 1, elapsed: 1,
+                                              byteCount: 1000, chunkCount: 10, index: 9),
+                NiuBLEProjectionTransferEvent(stage: .retransmitRequested, at: 1.1, elapsed: 1.1,
+                                              byteCount: 1000, chunkCount: 10, index: 9, missingCount: 3),
+                NiuBLEProjectionTransferEvent(stage: .retransmitRequested, at: 1.2, elapsed: 1.2,
+                                              byteCount: 1000, chunkCount: 10, index: 9, missingCount: 2),
+            ]
+            check(NiuBLEProjectionRetransmitCounter.chunkCount(in: retransmitTrace) == 5,
+                  "retransmit counter sums missing chunks in one ACK, not group events")
+
+            var stats = NiuBLETransferStats(windowMilliseconds: 3000)
+            check(stats.snapshot(nowMilliseconds: 0) == nil, "stats wait before first receipt")
+            stats.record(completedAtMilliseconds: 1000, bytes: 3000, durationMilliseconds: 200,
+                         retransmits: 1, chunks: 10, targetBytes: 4096)
+            if let first = stats.snapshot(nowMilliseconds: 1000) {
+                check(first.confirmedFrames == 1 &&
+                      abs(first.fps - 1.0 / 3.0) < 0.0001 &&
+                      abs(first.confirmMilliseconds - 200) < 0.0001 &&
+                      abs(first.effectiveKiBPerSecond - 3000.0 / 1024.0 / 3.0) < 0.0001 &&
+                      abs(first.retransmitPercent - 100.0 / 11.0) < 0.0001 &&
+                      first.targetBytes == 4096,
+                      "first confirmed frame stats")
+            } else { check(false, "first stats snapshot missing") }
+            stats.record(completedAtMilliseconds: 2000, bytes: 4096, durationMilliseconds: 100,
+                         retransmits: 0, chunks: 12, targetBytes: 5120)
+            if let second = stats.snapshot(nowMilliseconds: 2000) {
+                check(second.confirmedFrames == 2 &&
+                      abs(second.fps - 2.0 / 3.0) < 0.0001 &&
+                      abs(second.confirmMilliseconds - 150) < 0.0001 &&
+                      abs(second.effectiveKiBPerSecond - 7096.0 / 1024.0 / 3.0) < 0.0001 &&
+                      second.targetBytes == 5120,
+                      "sliding stats include gaps and real receipts")
+            } else { check(false, "second stats snapshot missing") }
+            check(stats.snapshot(nowMilliseconds: 4000)?.confirmedFrames == 2 &&
+                  stats.snapshot(nowMilliseconds: 4001)?.confirmedFrames == 1 &&
+                  stats.snapshot(nowMilliseconds: 5001) == nil,
+                  "stale receipts expire to waiting instead of keeping inflated FPS")
+            stats.reset()
+            check(stats.snapshot(nowMilliseconds: 2000) == nil, "stats reset on stop or disconnect")
+
             // MARK: Bounded auto reconnect state machine
             var reconnect = NiuBLEAutoReconnect(maxAttempts: 3, backoffMilliseconds: [10, 20, 30])
             check(!reconnect.arm(identity: ""), "empty reconnect identity is refused")
@@ -5383,6 +5479,57 @@ struct NiuBLEProjectionSmoke {
             check(poll() != nil, "wrong connection cannot confirm")
             m.probes.last?.complete(connection: m.connectionGeneration, flags: 1 << 30)
             check(poll() == nil && m.steps == ["baud"], "status confirmed")
+        }
+        do {
+            var time = 0.0
+            let startup = NiuPhotoStartup(clock: { time })
+            let m = MockNavigationControlModule(context: handoffContext)
+            m.baudPreparation = .required
+            m.autoRead = false
+            func poll() -> String? { startup.blocked(m, request: true) }
+            check(poll() != nil, "baud timeout initial status read")
+            m.probes.first?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll() != nil && m.steps == ["baud"], "baud timeout requests switch once")
+            m.baudReplyTimedOut = true
+            m.baudPreparation = .failed
+            check(poll() != nil, "timeout evidence waits before readback")
+            time = 1.199
+            check(poll() != nil && m.probes.count == 1, "timeout readback delay respected")
+            time = 1.2
+            check(poll() != nil && m.probes.count == 2, "first fresh verification read")
+            m.probes.last?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll() != nil && m.probes.count == 2, "still off schedules single bounded reread")
+            time = 1.499
+            check(poll() != nil && m.probes.count == 2, "reread delay respected")
+            time = 1.5
+            check(poll() != nil && m.probes.count == 3, "one fresh reread confirms original rate")
+            m.probes.last?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll() == nil && poll() == nil && m.steps == ["baud"] &&
+                  m.probes.count == 3 && startup.baudNote.contains("回退原速"),
+                  "confirmed original rate falls back without blind switch resend")
+        }
+        do {
+            var time = 0.0
+            let startup = NiuPhotoStartup(clock: { time })
+            let m = MockNavigationControlModule(context: handoffContext)
+            m.baudPreparation = .required
+            m.autoRead = false
+            func poll() -> String? { startup.blocked(m, request: true) }
+            check(poll() != nil, "cancelled timeout initial read")
+            m.probes.first?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll() != nil, "cancelled timeout switch requested")
+            m.baudReplyTimedOut = true
+            m.baudPreparation = .failed
+            check(poll() != nil, "cancelled timeout wait")
+            time = 1.2
+            check(poll() != nil && m.probes.count == 2, "cancelled timeout verification started")
+            startup.cancelBaud()
+            check(poll()?.contains("重新连接") == true && m.probes.count == 2,
+                  "cancelled timeout stops with reconnect hint and no extra read")
+            m.probes.last?.complete(connection: m.connectionGeneration, flags: 0)
+            check(poll()?.contains("重新连接") == true && m.steps == ["baud"] &&
+                  m.probes.count == 2,
+                  "late timeout callback cannot write or extend retries")
         }
         for scenario in 0...2 {
             var time = 0.0

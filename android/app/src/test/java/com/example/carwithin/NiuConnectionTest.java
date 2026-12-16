@@ -122,6 +122,39 @@ public class NiuConnectionTest {
         }
     }
 
+    @Test public void fxRecoveryResendsSameConfigurationOnceOnNextIdrOnly() throws Exception {
+        byte[] config = {0,0,0,1,0x67,1,0,0,0,1,0x68,2};
+        byte[] idr = {0,0,0,1,0x65,3};
+        byte[] nonIdr = {0,0,0,1,0x41,4};
+        NiuStreamOptions options = new NiuStreamOptions(true, false, 0, 0, false, 1, 0,
+            true, false, 2, 0, true, false, 30, true, true);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            // first IDR sends config; duplicate IDR skips; pending resend survives a non-IDR;
+            // the next IDR resends config once; following IDR dedupes again.
+            for (byte[] unit : new byte[][]{config, idr, idr, nonIdr, config, idr, idr}) {
+                byte[] packet = new byte[NiuProtocol.timestampCountdownPackets(unit, 0).get(0).length];
+                in.readFully(packet);
+                int time = java.nio.ByteBuffer.wrap(packet).getInt(7);
+                assertArrayEquals(NiuProtocol.timestampCountdownPackets(unit, time).get(0), packet);
+            }
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 2_000)) {
+                assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+                connection.send(Avc.join(config, idr));
+                connection.resendParameterSetsOnNextIdr();
+                connection.send(nonIdr);
+                connection.send(Avc.join(config, idr));
+                connection.send(Avc.join(config, idr));
+            }
+        });
+    }
+
     @Test public void strictStartTimesOutWithoutAck() throws Exception {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);

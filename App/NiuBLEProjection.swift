@@ -3860,6 +3860,18 @@ public struct NiuBLEProjectionTransferEvent: Equatable, Sendable {
     }
 }
 
+/// Counts actual requested retransmit chunks from the current transfer trace.
+/// Missing chunks can arrive together in one group ACK, so summing missingCount is
+/// required instead of counting retransmitRequested events or group confirmations.
+public enum NiuBLEProjectionRetransmitCounter {
+    public static func chunkCount(in trace: [NiuBLEProjectionTransferEvent]) -> Int {
+        trace.reduce(0) { total, event in
+            guard event.stage == .retransmitRequested else { return total }
+            return total + max(0, event.missingCount)
+        }
+    }
+}
+
 /// Narrowly typed in-process integration for an explicitly injected authorized
 /// session. It owns the wheel router and one image transfer at a time, gates
 /// readiness from the injected transport, and stops/cancels without touching a
@@ -6061,6 +6073,8 @@ final class NiuPhotoStartup {
     private var baudRequested = false
     private var verified = false
     private var stopped = false
+    private var verificationReads = 0
+    private var verificationRetries = 0
     private(set) var baudNote = "蓝牙速率未验证，当前适配器没有报告速率状态"
     private let clock: () -> TimeInterval
 
@@ -6069,10 +6083,13 @@ final class NiuPhotoStartup {
     }
 
     func cancelBaud() {
-        if !verified && initial != nil { stopped = true }
+        if !verified && (initial != nil || baudRequested) { stopped = true }
+        initial = nil
+        verification = nil
     }
 
     private func verifyBaud(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
+        if stopped { return "速率验证已中止，请重新连接" }
         if verified { return nil }
         if !baudRequested {
             if initial == nil && request {
@@ -6092,6 +6109,7 @@ final class NiuPhotoStartup {
             guard request else { return pending("等待蓝牙速率同步") }
             guard module.hidBacklink != true, module.baudPreparation == .required else {
                 stopped = true
+                initial = nil
                 return "速率同步条件已变化，请重新连接"
             }
             baudRequested = true
@@ -6105,22 +6123,40 @@ final class NiuPhotoStartup {
         let now = clock()
         if verifyAt == nil { verifyAt = now + (module.baudReplyTimedOut ? 1.2 : 2.0) }
         guard let verifyAt, now >= verifyAt else { return pending("等待回读蓝牙速率状态") }
-        if verification == nil && request {
+        if verification == nil {
+            guard request else { return pending("等待回读蓝牙速率状态") }
             let probe = NiuBaudProbe(module.connectionGeneration)
             verification = probe
+            verificationReads += 1
             guard module.readBaudStatus(probe) else {
                 stopped = true
+                verification = nil
                 return "蓝牙速率回读未启动，请重新连接"
             }
         }
         guard let switched = verification?.enabled else { return pending("等待仪表确认蓝牙速率状态") }
-        guard switched else {
-            stopped = true
-            return "回读未确认蓝牙速率切换，请重新连接"
+        if switched {
+            verified = true
+            baudNote = "蓝牙速率切换已由仪表状态回读确认"
+            return nil
         }
-        verified = true
-        baudNote = "蓝牙速率切换已由仪表状态回读确认"
-        return nil
+        let failureEvidence = module.baudReplyTimedOut || module.baudPreparation == .failed
+        // Only an explicit timeout/failure plus a fresh "still off" readback is evidence
+        // that the original rate is usable. Re-read at most once; never resend the switch.
+        if failureEvidence && verificationRetries < 1 && module.synchronizingBaudRate != true {
+            verificationRetries += 1
+            verification = nil
+            verifyAt = now + 0.3
+            return pending("等待复核蓝牙原速状态")
+        }
+        if failureEvidence && verificationReads >= 2 {
+            verified = true
+            baudNote = "蓝牙速率切换未生效，已按回读回退原速"
+            return nil
+        }
+        stopped = true
+        verification = nil
+        return "回读未确认蓝牙速率切换，请重新连接"
     }
 
     private var navigationRequested = false
@@ -9152,6 +9188,8 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
     private(set) var quality: Int
     private(set) var backoffMilliseconds: Int
     private(set) var healthyStreak: Int
+    private(set) var upperBytes: Int
+    private(set) var targetBytes: Int
 
     private let highLatencyMilliseconds: Int
     private let healthyLatencyMilliseconds: Int
@@ -9161,6 +9199,10 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
     private let backoffCap: Int
     private let initialBackoff: Int
     private let backoffRecoverStep: Int
+    private let minimumBytes: Int
+    private let byteDegradeStep: Int
+    private let byteRecoverStep: Int
+    private let throughputBudgetMilliseconds: Int
 
     init(upperQuality: Int = 100,
          latencyHighMilliseconds: Int = 900,
@@ -9170,7 +9212,12 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
          qualityRecoverStep: Int = 4,
          initialBackoffMilliseconds: Int = 100,
          maxBackoffMilliseconds: Int = 1500,
-         backoffRecoverStepMilliseconds: Int = 100) {
+         backoffRecoverStepMilliseconds: Int = 100,
+         upperBytes: Int = 9216,
+         minimumBytes: Int = 1024,
+         byteDegradeStep: Int = 1024,
+         byteRecoverStep: Int = 512,
+         throughputBudgetMilliseconds: Int = 800) {
         let upper = min(100, max(1, upperQuality))
         self.upperQuality = upper
         self.quality = upper
@@ -9186,6 +9233,14 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
         self.backoffCap = cap
         self.initialBackoff = min(max(0, initialBackoffMilliseconds), cap)
         self.backoffRecoverStep = max(0, backoffRecoverStepMilliseconds)
+        let minBytes = min(9216, max(1, minimumBytes))
+        let maxBytes = min(9216, max(minBytes, upperBytes))
+        self.minimumBytes = minBytes
+        self.upperBytes = maxBytes
+        self.targetBytes = maxBytes
+        self.byteDegradeStep = max(1, byteDegradeStep)
+        self.byteRecoverStep = max(0, byteRecoverStep)
+        self.throughputBudgetMilliseconds = max(1, throughputBudgetMilliseconds)
     }
 
     mutating func updateUpperQuality(_ value: Int) {
@@ -9193,9 +9248,20 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
         quality = min(max(1, quality), upperQuality)
     }
 
+    mutating func updateUpperBytes(_ value: Int) {
+        upperBytes = min(9216, max(minimumBytes, value))
+        targetBytes = min(max(minimumBytes, targetBytes), upperBytes)
+    }
+
     mutating func reset(upperQuality value: Int) {
+        reset(upperQuality: value, upperBytes: upperBytes)
+    }
+
+    mutating func reset(upperQuality value: Int, upperBytes valueBytes: Int) {
         upperQuality = min(100, max(1, value))
         quality = upperQuality
+        upperBytes = min(9216, max(minimumBytes, valueBytes))
+        targetBytes = upperBytes
         backoffMilliseconds = 0
         healthyStreak = 0
     }
@@ -9204,10 +9270,24 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
         forceFull ? upperQuality : min(max(1, quality), upperQuality)
     }
 
+    func byteTargetForNextFrame(forceFull: Bool = false) -> Int {
+        forceFull ? upperBytes : min(max(minimumBytes, targetBytes), upperBytes)
+    }
+
+    /// Restores the user's untouched per-image limit after a too-low dynamic target stalls encoding.
     @discardableResult
-    mutating func record(durationMilliseconds: Int, retransmits: Int) -> Bool {
+    mutating func fallbackToUpperBytes() -> Bool {
+        let changed = targetBytes < upperBytes
+        targetBytes = upperBytes
+        healthyStreak = 0
+        return changed
+    }
+
+    @discardableResult
+    mutating func record(durationMilliseconds: Int, retransmits: Int, bytes: Int = 0) -> Bool {
         let duration = max(0, durationMilliseconds)
         let retry = max(0, retransmits)
+        let actualBytes = max(0, bytes)
         let stressed = retry > 0 || duration >= highLatencyMilliseconds
         let healthy = retry == 0 && duration <= healthyLatencyMilliseconds
         if stressed {
@@ -9219,12 +9299,23 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
             } else {
                 backoffMilliseconds = min(backoffCap, backoffMilliseconds * 2)
             }
+            let basis = actualBytes > 0 ? min(targetBytes, actualBytes) : targetBytes
+            let slowTarget = min(upperBytes, max(minimumBytes, basis - byteDegradeStep))
+            let throughputTarget: Int
+            if actualBytes > 0, duration > 0 {
+                let budget = actualBytes * throughputBudgetMilliseconds / duration
+                throughputTarget = min(upperBytes, max(minimumBytes, budget))
+            } else {
+                throughputTarget = slowTarget
+            }
+            targetBytes = min(slowTarget, throughputTarget)
             healthyStreak = 0
         } else if healthy {
             healthyStreak += 1
             if healthyStreak >= recoverFrames {
                 quality = min(upperQuality, quality + recoverStep)
                 backoffMilliseconds = max(0, backoffMilliseconds - backoffRecoverStep)
+                targetBytes = min(upperBytes, targetBytes + byteRecoverStep)
             }
         } else {
             healthyStreak = 0
@@ -9241,6 +9332,88 @@ struct NiuBLEAdaptiveTransfer: Equatable, Sendable {
                                     forceFull: Bool = false) -> Int {
         max(0, intervalMilliseconds(baseMilliseconds: baseMilliseconds, forceFull: forceFull)
             - max(0, elapsedMilliseconds))
+    }
+}
+
+struct NiuBLETransferStatsSnapshot: Equatable, Sendable {
+    let confirmedFrames: Int
+    let fps: Double
+    let confirmMilliseconds: Double
+    let effectiveKiBPerSecond: Double
+    let retransmitPercent: Double
+    let targetBytes: Int
+}
+
+/// Bounded sliding window over real completion receipts. A fixed wall-clock span keeps
+/// idle gaps in the denominator so stale peaks decay and become waiting when inactive.
+struct NiuBLETransferStats: Equatable, Sendable {
+    private struct Sample: Equatable, Sendable {
+        let atMilliseconds: Int
+        let bytes: Int
+        let durationMilliseconds: Int
+        let retransmits: Int
+        let chunks: Int
+        let targetBytes: Int
+    }
+
+    private let windowMilliseconds: Int
+    private let capacity: Int
+    private var samples: [Sample] = []
+
+    init(windowMilliseconds: Int = 3000, capacity: Int = 32) {
+        self.windowMilliseconds = max(1, windowMilliseconds)
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func record(completedAtMilliseconds: Int,
+                         bytes: Int,
+                         durationMilliseconds: Int,
+                         retransmits: Int,
+                         chunks: Int,
+                         targetBytes: Int) {
+        samples.append(Sample(atMilliseconds: completedAtMilliseconds,
+                              bytes: max(0, bytes),
+                              durationMilliseconds: max(0, durationMilliseconds),
+                              retransmits: max(0, retransmits),
+                              chunks: max(0, chunks),
+                              targetBytes: max(0, targetBytes)))
+        if samples.count > capacity {
+            samples.removeFirst(samples.count - capacity)
+        }
+        prune(nowMilliseconds: completedAtMilliseconds)
+    }
+
+    func snapshot(nowMilliseconds: Int) -> NiuBLETransferStatsSnapshot? {
+        let active = samples.filter {
+            $0.atMilliseconds <= nowMilliseconds
+                && nowMilliseconds - $0.atMilliseconds <= windowMilliseconds
+        }
+        guard !active.isEmpty else { return nil }
+        let totalBytes = active.reduce(0) { $0 + $1.bytes }
+        let totalDuration = active.reduce(0) { $0 + $1.durationMilliseconds }
+        let totalRetransmits = active.reduce(0) { $0 + $1.retransmits }
+        let totalChunks = active.reduce(0) { $0 + $1.chunks }
+        let sentUnits = totalChunks + totalRetransmits
+        let seconds = Double(windowMilliseconds) / 1000
+        return NiuBLETransferStatsSnapshot(
+            confirmedFrames: active.count,
+            fps: Double(active.count) / seconds,
+            confirmMilliseconds: Double(totalDuration) / Double(active.count),
+            effectiveKiBPerSecond: Double(totalBytes) / 1024 / seconds,
+            retransmitPercent: sentUnits > 0 ? Double(totalRetransmits) * 100 / Double(sentUnits) : 0,
+            targetBytes: active.last?.targetBytes ?? 0)
+    }
+
+    mutating func reset() {
+        samples.removeAll()
+    }
+
+    private mutating func prune(nowMilliseconds: Int) {
+        while let first = samples.first,
+              first.atMilliseconds > nowMilliseconds
+                || nowMilliseconds - first.atMilliseconds > windowMilliseconds {
+            samples.removeFirst()
+        }
     }
 }
 

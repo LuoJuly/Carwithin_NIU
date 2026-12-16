@@ -100,13 +100,19 @@ Wi-Fi Direct is a separate mode. Android can connect to a group owner. On iOS us
 
 ### BLE provisioning and Wi-Fi transport
 
-1. Skip provisioning if the dashboard is already online. Otherwise sign in, select the vehicle, connect over BLE, enable notifications and authorize it. Open Wi-Fi 输出设置 → 车辆 Wi-Fi 配网.
+1. Skip provisioning if the dashboard is online. You can fill in the hotspot or network details before connecting over BLE. Sign in, select the vehicle and choose its Bluetooth preset. Confirm in Wi-Fi 输出设置 → 车辆 Wi-Fi 配网. The app reuses a matching authorized session or attempts to connect, enable notifications and authorize the selected dashboard. It withholds credentials if verification fails.
 2. The built-in adapter checks protocol 20 or 21, current authorization, Wi-Fi navigation and a known vehicle network flag. It stops on a busy or changed session and avoids overwriting an active or pending connection.
 3. Dashboard AP requests use mode 0 without credentials. A regular phone hotspot uses mode 1. Vehicles advertising feature 52 use mode 4 for network setup, including phone hotspots. Each confirmation submits at most once. The app checks association, TCP readiness and the address after the reply. If the channel is occupied, stop any other projection before retrying.
 4. The vehicle setup form does not store passwords. The wire format has no additional application-layer encryption. Prefer a temporary password. Saving a phone Wi-Fi preset is a separate action and does not submit it to the vehicle.
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
 When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS tap 读取当前 NIU Link+ 热点. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
+
+Saved presets and network history belong to the phone. Check the vehicle status and address over an authorized connection. Disconnect the vehicle from its previous network before sending a different configuration.
+
+If an FX Pro dashboard stays blank while the preview works, park first and check for competing projection sessions. Use 黑屏恢复 to request a keyframe with decoder configuration. If the screen stays blank, use it again to reconnect. A successful TCP write does not confirm a visible image.
+
+After confirming a stable image, stop projection and select 保存实测参数 in the output settings. Restore or clear the local settings for that model at any time while stopped. Wi-Fi records also distinguish connection modes. The records exclude credentials.
 
 **Start after setup** is off by default. Select 配网后启动投屏（仅本次） for this attempt. The app checks the current authorization, a positive setup reply, fresh TCP status, address and phone network before starting. An unknown reply or a pending connection allows status checks only. The list of previous networks comes from the phone.
 
@@ -161,7 +167,8 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 - In 蓝牙预设, NIU Link devices appear first. Verify the device identifier before saving a preset. The app can try to connect before Bluetooth projection. The preset remains accessible with Wi-Fi output selected.
 - In 蓝牙输出设置, adjust dimensions, the image limit (1024–9216 bytes), first and subsequent JPEG quality, pacing, fragment size and acknowledgment groups. Duplicate frames can be skipped. The negotiated MTU and dashboard replies affect throughput.
 - Width and height each range from 64 to 1024 pixels. Quality ranges from 1% to 100%. The default interval is 300 ms and the setting accepts 0–60000 ms. A zero interval still waits for a full acknowledgment. The maximum fragment size is 64–501 bytes and each group has 1–30 fragments. 按片数调整间隔 adds 100 ms for 7–8 fragments or 200 ms for more than 8.
-- 自适应传输 is off by default. A retransmission or a confirmation taking at least 900 ms reduces subsequent JPEG quality and adds a delay. Three consecutive replies within 500 ms without retransmission start gradual recovery. First frames, forced refreshes and single images retain the configured starting quality.
+- 自适应传输 is off by default. A retransmission or a confirmation taking at least 900 ms reduces the subsequent JPEG byte budget and quality and adds a delay. Three consecutive replies within 500 ms without retransmission start gradual recovery. First frames, forced refreshes and single images retain the configured starting quality. The app uses confirmed bytes and transfer time to adjust the budget within your limit.
+- The Bluetooth card reports confirmed FPS, average confirmation latency, effective KiB/s, fragment retry percentage and target size. The display refresh rate can differ. After a failed speed transition the app limits the verification retry to one, continuing at the original speed only if confirmed.
 - 有限自动重连 is off by default. After an unexpected disconnect during continuous transfer, the app can retry the bound dashboard up to three times and renew authorization. Stopping manually, changing profiles or denying authorization ends recovery. Android screen capture needs fresh user consent.
 - Use 测试发送一张图片 to encode the NXT Hyper sample with the current settings without starting CarPlay or CarLife. Review the preview before sending. Actual transfer requires an authorized image channel. Continuous projection converts local frames to JPEG, checks transfer replies and retransmits missing fragments.
 - Open 诊断与实验 → 蓝牙连接与调试 for connection and authorization details. The app recognizes protocols 10, 20 and 21. Image transfer needs a compatible business module. Protocol 21 network setup alone does not enable image transfer. Automatic speed changes require status reads, switching and verification support.

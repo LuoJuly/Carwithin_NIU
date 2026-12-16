@@ -154,6 +154,12 @@ final class NativeReceiver {
         niu.requestDeepRefresh()
     }
 
+    /// FX Pro 黑屏恢复：按序补关键帧/参数组，再由用户点击进行有界深度重连。
+    @discardableResult
+    func recoverNiuBlackScreen() -> NiuBlackScreenRecoveryDecision {
+        niu.requestBlackScreenRecovery(isFXPro: NiuVideoSettings.load().model == .fxPro2025)
+    }
+
     private func watchVideoAfterReconnect(_ instrument: ReconnectingInstrument, address: String, run: UUID) {
         queue.async { [weak self] in
             guard let self, self.generation == run else { return }

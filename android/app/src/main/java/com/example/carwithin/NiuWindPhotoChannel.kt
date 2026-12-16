@@ -132,3 +132,9 @@ internal data class NiuPhotoOptions(
 
 internal val NiuBleSettings.photoMaxBytes: Int
     get() = photoOptions?.get(NiuPhotoField.LIMIT) ?: NiuBleAdaptiveMaxImageBytes
+
+internal fun NiuBleSettings.withPhotoLimit(limit: Int): NiuBleSettings {
+    val options = photoOptions ?: return this
+    val clamped = limit.coerceIn(NiuPhotoField.LIMIT.range.first, NiuPhotoField.LIMIT.range.last)
+    return copy(photoOptions = options.copy(values = options.values + (NiuPhotoField.LIMIT to clamped)))
+}

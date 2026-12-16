@@ -54,6 +54,7 @@ struct NiuDisplaySmoke {
         wifiProjectionGate()
         projectionSessionCoordinator()
         provisioningStartGate()
+        provisioningAssist()
         outputRetryPolicy()
         localDashboardProfile()
         spsEditing()
@@ -1694,6 +1695,263 @@ struct NiuDisplaySmoke {
             "system join confirmation of a local IPv4 is required")
     }
 
+    /// No-session prefill plus explicit selected-device connection, notification,
+    /// authorization and one-shot continuation guards (cancel/change/timeout/duplicates).
+    private static func provisioningAssist() {
+        let dashboardDraft = NiuProvisioningDraft.prefill(
+            mode: .instrumentWiFi, boundSSID: "NIU Link+ AP", boundPassword: "test-only")
+        precondition(dashboardDraft.ssid.isEmpty && dashboardDraft.password.isEmpty)
+        precondition(!dashboardDraft.prefilledFromSavedPreset)
+        let joinedDraft = NiuProvisioningDraft.prefill(
+            mode: .joinedNetwork, boundSSID: "home", boundPassword: "bound-only")
+        precondition(joinedDraft.ssid == "home" && joinedDraft.password == "bound-only")
+        precondition(joinedDraft.prefilledFromSavedPreset)
+        precondition(!String(describing: joinedDraft).contains("bound-only"))
+        let hotspotDraft = NiuProvisioningDraft.prefill(
+            mode: .phoneHotspot, boundSSID: nil, boundPassword: nil)
+        precondition(hotspotDraft.ssid.isEmpty && hotspotDraft.password.isEmpty,
+                     "phone hotspot must not auto-fill an unrelated saved Wi-Fi password")
+        precondition(!hotspotDraft.prefilledFromSavedPreset)
+        let unboundJoinedDraft = NiuProvisioningDraft.prefill(
+            mode: .joinedNetwork, boundSSID: nil, boundPassword: nil)
+        precondition(unboundJoinedDraft.ssid.isEmpty && unboundJoinedDraft.password.isEmpty,
+                     "unbound mode must wait for explicit local preset fill")
+
+        let messages: [NiuProvisioningHelpState] = [
+            .notSignedIn, .noBluetoothSelected, .bluetoothUnavailable, .connecting,
+            .enablingNotifications, .authorizing, .unsupportedVehicle, .busy,
+            .waitingForNetwork, .failed("test failure"), .ready, .cancelled, .timedOut
+        ]
+        precondition(Set(messages.map(\.message)).count == messages.count,
+                     "each provisioning help state must be distinguishable")
+        precondition(!NiuProvisioningHelpState.notSignedIn.isActive)
+        precondition(NiuProvisioningHelpState.connecting.isActive)
+        precondition(NiuProvisioningHelpState.timedOut.isTerminalFailure)
+
+        func makeGate(account: String = "vehicle-A", digest: String = "digest-1") -> NiuProvisioningAssistGate {
+            NiuProvisioningAssistGate(
+                mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,
+                accountVehicle: account, presetDigest: digest, presetName: "NIU Link+ TEST",
+                wifiBinding: nil)
+        }
+
+        let busy = makeGate()
+        precondition(busy.start(hasExistingAuthorizedSession: false, busy: true) == .stop(.busy))
+        precondition(!busy.canSubmit)
+        let unsigned = makeGate(account: "   ")
+        precondition(unsigned.start(hasExistingAuthorizedSession: false, busy: false) == .stop(.notSignedIn))
+        let noPreset = makeGate(digest: "")
+        precondition(noPreset.start(hasExistingAuthorizedSession: false, busy: false) == .stop(.noBluetoothSelected))
+        let noPresetName = NiuProvisioningAssistGate(
+            mode: .joinedNetwork, vehicleTitle: "model-A", importedVehicleID: nil,
+            accountVehicle: "vehicle-A", presetDigest: "digest-1", presetName: "", wifiBinding: nil)
+        precondition(noPresetName.start(hasExistingAuthorizedSession: false, busy: false) == .stop(.noBluetoothSelected))
+        let changedPreset = makeGate()
+        precondition(changedPreset.start(hasExistingAuthorizedSession: false, busy: false,
+                                         selectedPresetDigest: "digest-2") == .stop(.noBluetoothSelected))
+        let existing = makeGate()
+        precondition(existing.start(hasExistingAuthorizedSession: true, busy: false) == .useExistingAuthorization)
+        let busyAfterAuth = makeGate()
+        precondition(busyAfterAuth.start(hasExistingAuthorizedSession: false, busy: false,
+                                         hasExistingConnection: true) == .stop(.busy))
+
+        let gate = makeGate()
+        precondition(gate.start(hasExistingAuthorizedSession: false, busy: false,
+                                selectedPresetDigest: "digest-1") ==
+                     .connectSelectedDevice(peerDigest: "digest-1", presetName: "NIU Link+ TEST"))
+        precondition(!gate.targetDiscovered(peerDigest: "digest-other", selectedPresetDigest: "digest-1"),
+                     "only the selected preset may connect")
+        precondition(gate.targetDiscovered(peerDigest: "digest-1", selectedPresetDigest: "digest-1"))
+        precondition(!gate.connected(peerDigest: "digest-other", credentialLabel: "vehicle-A",
+                                     selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(gate.state.isTerminalFailure, "wrong peer must stop before notifications/auth")
+        precondition(!gate.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                selectedPresetDigest: "digest-1",
+                                                accountVehicle: "vehicle-A",
+                                                environmentCurrent: true))
+
+        let wrongAccount = makeGate()
+        precondition(wrongAccount.start(hasExistingAuthorizedSession: false, busy: false) ==
+                     .connectSelectedDevice(peerDigest: "digest-1", presetName: "NIU Link+ TEST"))
+        precondition(!wrongAccount.connected(peerDigest: "digest-1", credentialLabel: "vehicle-B",
+                                             selectedPresetDigest: "digest-1", environmentCurrent: true),
+                     "credential mismatch must be caught right after connecting")
+        precondition(wrongAccount.state.isTerminalFailure)
+
+        let happy = makeGate()
+        _ = happy.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(happy.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                     selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(happy.serviceMatched(true))
+        precondition(happy.state == .enablingNotifications)
+        precondition(!happy.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                 selectedPresetDigest: "digest-2",
+                                                 accountVehicle: "vehicle-A",
+                                                 environmentCurrent: true),
+                     "preset change before authorization must stop the flow")
+        precondition(happy.state.isTerminalFailure)
+
+        let mismatch = makeGate()
+        _ = mismatch.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(mismatch.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                        selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(!mismatch.serviceMatched(false))
+        precondition(mismatch.state == .unsupportedVehicle)
+
+        let auth = makeGate()
+        _ = auth.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(auth.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                    selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(auth.serviceMatched(true))
+        precondition(!auth.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                selectedPresetDigest: "digest-1",
+                                                accountVehicle: "vehicle-A",
+                                                environmentCurrent: false),
+                     "mode/vehicle/UI change must stop before authorization")
+        precondition(auth.state.isTerminalFailure)
+
+        let notify = makeGate()
+        _ = notify.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(notify.isAwaitingConnection)
+        precondition(notify.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                      selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(notify.isAwaitingConnection)
+        precondition(notify.serviceMatched(true))
+        precondition(notify.state == .enablingNotifications && notify.isAwaitingConnection)
+        precondition(notify.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                 selectedPresetDigest: "digest-1",
+                                                 accountVehicle: "vehicle-A",
+                                                 environmentCurrent: true))
+        precondition(notify.state == .authorizing && notify.isAwaitingConnection)
+        precondition(!notify.authorizationSucceeded(credentialLabel: "vehicle-A",
+                                                    selectedPresetDigest: "digest-2",
+                                                    accountVehicle: "vehicle-A",
+                                                    environmentCurrent: true),
+                     "late authorization callback after preset change is rejected")
+        precondition(!notify.canSubmit && !notify.consumeContinuation(environmentCurrent: true))
+
+        let ready = makeGate()
+        _ = ready.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(ready.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                     selectedPresetDigest: "digest-1", environmentCurrent: true))
+        precondition(ready.serviceMatched(true))
+        precondition(ready.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                selectedPresetDigest: "digest-1",
+                                                accountVehicle: "vehicle-A",
+                                                environmentCurrent: true))
+        precondition(ready.authorizationSucceeded(credentialLabel: "vehicle-A",
+                                                  selectedPresetDigest: "digest-1",
+                                                  accountVehicle: "vehicle-A",
+                                                  environmentCurrent: true))
+        precondition(ready.state == .ready && ready.canSubmit)
+        precondition(!ready.isAwaitingConnection,
+                     "authorization success must stop the connect/notification/auth timeout window")
+        ready.expire()
+        precondition(ready.state == .ready && ready.canSubmit,
+                     "late connection timeout must not cut an authorized session")
+        precondition(ready.consumeContinuation(environmentCurrent: true),
+                     "first authorization continuation proceeds")
+        precondition(!ready.consumeContinuation(environmentCurrent: true),
+                     "duplicate authorization callback cannot submit again")
+        ready.markWaitingForNetwork()
+        precondition(ready.state == .waitingForNetwork && ready.canSubmit,
+                     "progress to waiting-for-network keeps the already-authorized path alive")
+        precondition(!ready.isAwaitingConnection && ready.isActive)
+        ready.expire()
+        precondition(ready.state == .waitingForNetwork && ready.canSubmit,
+                     "waiting-for-network relies on existing provisioning timeouts, not auth timeout")
+        precondition(!ready.authorizationSucceeded(credentialLabel: "vehicle-A",
+                                                   selectedPresetDigest: "digest-1",
+                                                   accountVehicle: "vehicle-A",
+                                                   environmentCurrent: true),
+                     "duplicate authorization callback cannot re-arm submission")
+        precondition(ready.state == .waitingForNetwork && ready.canSubmit,
+                     "a duplicate late callback must not invalidate the already authorized submission")
+        precondition(!ready.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-B",
+                                               selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                               importedVehicleID: nil, wifiBinding: nil),
+                     "account/vehicle change after authorization blocks continuation")
+
+        let cancelled = makeGate()
+        _ = cancelled.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(cancelled.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                         selectedPresetDigest: "digest-1", environmentCurrent: true))
+        cancelled.cancel()
+        precondition(cancelled.state == .cancelled && !cancelled.isActive && !cancelled.canSubmit)
+        precondition(!cancelled.serviceMatched(true))
+        precondition(!cancelled.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                     selectedPresetDigest: "digest-1",
+                                                     accountVehicle: "vehicle-A",
+                                                     environmentCurrent: true))
+        precondition(!cancelled.authorizationSucceeded(credentialLabel: "vehicle-A",
+                                                       selectedPresetDigest: "digest-1",
+                                                       accountVehicle: "vehicle-A",
+                                                       environmentCurrent: true))
+        precondition(!cancelled.consumeContinuation(environmentCurrent: true))
+
+        let expired = makeGate()
+        _ = expired.start(hasExistingAuthorizedSession: false, busy: false)
+        expired.expire()
+        precondition(expired.state == .timedOut && !expired.isActive && !expired.canSubmit)
+        precondition(!expired.targetDiscovered(peerDigest: "digest-1", selectedPresetDigest: "digest-1"))
+        precondition(!expired.consumeContinuation(environmentCurrent: true))
+        do {
+            let late = makeGate()
+            _ = late.start(hasExistingAuthorizedSession: false, busy: false)
+            precondition(late.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                        selectedPresetDigest: "digest-1", environmentCurrent: true))
+            precondition(late.serviceMatched(true))
+            precondition(late.notificationsEnabled(credentialLabel: "vehicle-A",
+                                                   selectedPresetDigest: "digest-1",
+                                                   accountVehicle: "vehicle-A",
+                                                   environmentCurrent: true))
+            precondition(late.authorizationSucceeded(credentialLabel: "vehicle-A",
+                                                     selectedPresetDigest: "digest-1",
+                                                     accountVehicle: "vehicle-A",
+                                                     environmentCurrent: true))
+            late.expire()
+            precondition(late.state == .ready && late.canSubmit,
+                         "late timeout after authorization must not expire the gate")
+            precondition(late.consumeContinuation(environmentCurrent: true))
+        }
+
+        // A new provisioning request after a completed authorization gets a fresh gate.
+        let next = makeGate()
+        precondition(next.start(hasExistingAuthorizedSession: false, busy: false) ==
+                     .connectSelectedDevice(peerDigest: "digest-1", presetName: "NIU Link+ TEST"),
+                     "a completed authorization must not block a later provisioning request")
+
+        let env = makeGate()
+        _ = env.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
+                                            selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                            importedVehicleID: nil, wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .joinedNetwork, accountVehicle: "vehicle-A",
+                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                             importedVehicleID: nil, wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-B",
+                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                             importedVehicleID: nil, wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
+                                             selectedPresetDigest: "digest-2", vehicleTitle: "model-A",
+                                             importedVehicleID: nil, wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
+                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-B",
+                                             importedVehicleID: nil, wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
+                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                             importedVehicleID: "preset-other", wifiBinding: nil))
+        precondition(!env.environmentMatches(mode: .phoneHotspot, accountVehicle: "vehicle-A",
+                                             selectedPresetDigest: "digest-1", vehicleTitle: "model-A",
+                                             importedVehicleID: nil, wifiBinding: "other"))
+        let unavailable = makeGate()
+        _ = unavailable.start(hasExistingAuthorizedSession: false, busy: false)
+        precondition(unavailable.bluetoothUnavailable() == .bluetoothUnavailable)
+        precondition(unavailable.state.isTerminalFailure)
+        precondition(!unavailable.connected(peerDigest: "digest-1", credentialLabel: "vehicle-A",
+                                            selectedPresetDigest: "digest-1", environmentCurrent: true))
+    }
+
     private static func outputRetryPolicy() {
         // START refusal stops retries even during a manual refresh; a failure before
         // the first frame stops automatic retries; a drop after frames is retried.
@@ -1831,6 +2089,10 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("iOS 不能"),
                      "iOS must clearly say the system manual hotspot is required")
         precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("手动"), "hotspot hint must stay manual")
+        precondition(NiuWifiLinkMode.instrumentWiFi.guidance.contains("扫码"),
+                     "instrument Wi-Fi hint must mention first-time scan or manual setup")
+        precondition(NiuWifiLinkMode.joinedNetwork.guidance.contains("手机预设"),
+                     "joined-network hint must distinguish local phone presets from vehicle state")
         NiuWiFiJoin.forget("test-ap", defaults: defaults)
         precondition(NiuWiFiJoin.name(.instrumentWiFi, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.joinedNetwork, defaults: defaults) == "test-lan")
@@ -2409,5 +2671,88 @@ struct NiuDisplaySmoke {
         DisplayViewArea(top: 30).save(output: 67, instrument: "nwt150", defaults: defaults)
         precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
         precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
+
+        // Refusal/occupancy messaging must ask to stop other projections; it is not inferred from silence.
+        precondition(NiuDashboardRefusal.message(status: 3).contains("占用"))
+        precondition(NiuDashboardRefusal.message(status: 3).contains("停止其它投屏"))
+        precondition(NiuDashboardRefusal.message(status: 3).contains("若提示通道占用"))
+        precondition(!NiuDashboardRefusal.message(status: 9).contains("通道可能被占用"))
+
+        // FX Pro configuration dedupe: resend on new TCP connection/refresh, dedupe again after.
+        var configTracker = NiuSentConfigurationTracker()
+        let configA = Data([0, 0, 0, 1, 0x67, 1])
+        let configB = Data([0, 0, 0, 1, 0x67, 2])
+        precondition(!configTracker.shouldSkip(configA))
+        precondition(configTracker.shouldSkip(configA))
+        precondition(!configTracker.shouldSkip(configB))
+        configTracker.reset()
+        precondition(!configTracker.shouldSkip(configB))
+        precondition(configTracker.shouldSkip(configB))
+
+        // FX Pro black-screen recovery is bounded, debounced, and user-driven only.
+        var recovery = NiuBlackScreenRecoveryState()
+        if case .rejected = recovery.request(at: 1, running: true, isFXPro: false) {} else { preconditionFailure("non-FX must be rejected") }
+        if case .rejected = recovery.request(at: 1, running: false, isFXPro: true) {} else { preconditionFailure("not running must be rejected") }
+        precondition(recovery.request(at: 10, running: true, isFXPro: true) == .softKeyframe)
+        if case .rejected = recovery.request(at: 11, running: true, isFXPro: true) {} else { preconditionFailure("rapid second click must be debounced") }
+        precondition(recovery.request(at: 13, running: true, isFXPro: true) == .deepReconnect)
+        if case .rejected = recovery.request(at: 20, running: true, isFXPro: true) {} else { preconditionFailure("bounded recovery must end") }
+        recovery.reset()
+        precondition(recovery.request(at: 30, running: true, isFXPro: true) == .softKeyframe)
+
+        // Measured Wi-Fi snapshot: isolated by model + link mode, rejects corrupt/version/bounds.
+        let wifi = NiuWifiSnapshot(width: 800, height: 260, frameRate: 15, quality: 2, bitrateLimit: 1,
+                                   sourceFrameRate: 30, fragmentedWrite: true, fragmentDelayMs: 2,
+                                   autoRefresh: 3000, refreshAfterMotion: true, keyframeInterval: 1,
+                                   spsLevel: 31, format: 2, checksum: 1, strictStart: true,
+                                   periodicHeartbeat: false, heartbeatInterval: 3, heartbeatTimeout: 15,
+                                   responseLogging: true)
+        guard let wifiData = NiuSnapshotCodec.encodeWifi(wifi, model: "fx.pro-2025", mode: "3") else {
+            preconditionFailure("valid wifi snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeWifi(wifiData, model: "fx.pro-2025", mode: "3")) == wifi)
+        precondition((try? NiuSnapshotCodec.decodeWifi(wifiData, model: "nx.pro-2025.5", mode: "3")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeWifi(wifiData, model: "fx.pro-2025", mode: "2")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeWifi(Data("not-json".utf8), model: "fx.pro-2025", mode: "3")) == nil)
+        if var object = try? JSONSerialization.jsonObject(with: wifiData) as? [String: Any] {
+            object["v"] = 99
+            let wrongVersion = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeWifi(wrongVersion ?? Data(), model: "fx.pro-2025", mode: "3")) == nil)
+            object["v"] = 1
+            object["width"] = 9999
+            let badWidth = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeWifi(badWidth ?? Data(), model: "fx.pro-2025", mode: "3")) == nil)
+        } else { preconditionFailure("snapshot must be JSON object") }
+        NiuSnapshotCodec.saveWifi(wifiData, model: "fx.pro-2025", mode: "3", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == wifi)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "nx.pro-2025.5", mode: "3", defaults: defaults)) == nil)
+        NiuSnapshotCodec.clearWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == nil)
+
+        // Measured BLE snapshot: per model, rejects invalid fields and cross-model decode.
+        let ble = NiuBleSnapshot(fields: ["width": 345, "height": 255, "limit": 9216, "first": 40,
+                                          "next": 30, "interval": 300, "payload": 501, "group": 30],
+                                 adaptive: true, adaptiveTransfer: true, autoReconnect: false, skipSame: true)
+        guard let bleData = NiuSnapshotCodec.encodeBle(ble, model: "wind") else {
+            preconditionFailure("valid ble snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "wind")) == ble)
+        precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "play")) == nil)
+        let badBle = NiuBleSnapshot(fields: ["width": 1], adaptive: false, adaptiveTransfer: false,
+                                    autoReconnect: false, skipSame: false)
+        precondition(NiuSnapshotCodec.encodeBle(badBle, model: "wind") == nil)
+        // A snapshot missing one valid field must be rejected (no partial restore).
+        if var object = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any],
+           var fields = object["fields"] as? [String: Any] {
+            _ = fields.removeValue(forKey: "group")
+            object["fields"] = fields
+            let partial = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeBle(partial ?? Data(), model: "wind")) == nil,
+                         "BLE snapshot with a missing valid field must be rejected")
+        } else { preconditionFailure("ble snapshot must be JSON object") }
+        NiuSnapshotCodec.saveBle(bleData, model: "wind", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == ble)
+        NiuSnapshotCodec.clearBle(model: "wind", defaults: defaults)
+        precondition((try? NiuSnapshotCodec.loadBle(model: "wind", defaults: defaults)) == nil)
     }
 }

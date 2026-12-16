@@ -356,6 +356,11 @@ internal fun NiuVideoSettingsPage(
     var sourceExpanded by remember { mutableStateOf(false) }
     var heartbeatExpanded by remember { mutableStateOf(false) }
     var timeoutExpanded by remember { mutableStateOf(false) }
+    val snapshotContext = LocalContext.current
+    val snapshotPrefs = remember(snapshotContext) { NiuProfileSnapshotCodec.prefs(snapshotContext) }
+    var snapshotGeneration by remember(model) { mutableStateOf(0) }
+    var snapshotNotice by remember(model) { mutableStateOf<String?>(null) }
+    var snapshotConfirm by remember(model) { mutableStateOf<String?>(null) }
 
     val locked = state.carLifeRunning || state.outputRunning || state.connecting
     val parsedWidth = widthText.toIntOrNull()
@@ -464,6 +469,92 @@ internal fun NiuVideoSettingsPage(
         }
     }
 
+    val wifiSnapshotSaved = remember(model, snapshotGeneration, draft.connectionMode) {
+        NiuProfileSnapshotCodec.loadWifi(snapshotPrefs, model, draft.connectionMode) != null
+    }
+    Group("实测参数快照") {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("仅确认当前车型已在实车正常出图后保存本机快照；不含 IP、SSID、密码或设备标识，不跨车型/连接方式覆盖。恢复时保留当前网络与车辆身份，运行中不可修改。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            snapshotNotice?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = !locked && validation == null,
+                    onClick = { snapshotConfirm = "save" },
+                ) { Text("保存实测参数") }
+                TextButton(
+                    enabled = !locked && validation == null && wifiSnapshotSaved,
+                    onClick = { snapshotConfirm = "restore" },
+                ) { Text("恢复实测参数") }
+                TextButton(
+                    enabled = !locked && wifiSnapshotSaved,
+                    onClick = { snapshotConfirm = "clear" },
+                ) { Text("清除实测参数") }
+            }
+        }
+    }
+    snapshotConfirm?.let { action ->
+        val title = when (action) {
+            "save" -> "保存实测参数"
+            "restore" -> "恢复实测参数"
+            else -> "清除实测参数"
+        }
+        val message = when (action) {
+            "save" -> "确认当前车型已在实车正常出图后再保存本机快照？仅保存发送参数，不包含网络、身份或凭据。"
+            "restore" -> "将用本机快照替换当前车型的发送参数，保留当前网络与车辆身份。"
+            else -> "仅删除当前车型与连接方式的本机快照，不影响当前设置与恢复默认。"
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { snapshotConfirm = null },
+            title = { Text(title) },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    snapshotConfirm = null
+                    val current = service.niuSettings(model)
+                    val mode = current.connectionMode
+                    when (action) {
+                        "save" -> {
+                            val ok = NiuProfileSnapshotCodec.saveWifi(
+                                snapshotPrefs, model, mode, NiuProfileSnapshotCodec.snapshot(current),
+                            )
+                            snapshotNotice = if (ok) "已保存当前车型与连接方式的实测参数快照" else "保存失败：参数超出边界"
+                            snapshotGeneration++
+                        }
+                        "restore" -> {
+                            val restored = NiuProfileSnapshotCodec.loadWifi(snapshotPrefs, model, mode)
+                                ?.let { NiuProfileSnapshotCodec.applyWifi(it, current) }
+                            when {
+                                restored == null -> snapshotNotice = "恢复失败：快照不存在、已损坏或不属于当前车型/连接方式"
+                                service.applyNiuSettings(model, restored, resetDisplayArea = false) -> {
+                                    draft = restored
+                                    widthText = restored.width.toString()
+                                    heightText = restored.height.toString()
+                                    resetArea = false
+                                    error = null
+                                    snapshotNotice = "已恢复实测参数，保留当前网络与车辆身份"
+                                }
+                                else -> snapshotNotice = "当前无法恢复，请先停止投屏和 CarLife"
+                            }
+                        }
+                        else -> {
+                            NiuProfileSnapshotCodec.clearWifi(snapshotPrefs, model, mode)
+                            snapshotNotice = "已清除当前车型与连接方式的实测参数快照"
+                            snapshotGeneration++
+                        }
+                    }
+                }) { Text("确认") }
+            },
+            dismissButton = {
+                TextButton(onClick = { snapshotConfirm = null }) { Text("取消") }
+            },
+        )
+    }
     Group("发送帧率") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {

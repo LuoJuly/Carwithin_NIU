@@ -73,7 +73,11 @@ internal fun NiuLivePhotos(
         capture.value = screen
         reconnect?.arm(options.model, session, options.autoReconnect && !once && screen == null)
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val adaptive = NiuBleAdaptiveTransfer(settings.subsequentQuality.coerceIn(1, 100))
+            val adaptive = NiuBleAdaptiveTransfer(
+                settings.subsequentQuality.coerceIn(1, 100),
+                upperBytes = settings.photoMaxBytes,
+            )
+            if (!once) NiuBleTransferStatsStore.reset()
             var previous: ByteArray? = null
             var count = 0
             var serial: Long? = null
@@ -84,6 +88,7 @@ internal fun NiuLivePhotos(
 
             suspend fun recoverAfterUnexpectedDisconnect(): Boolean {
                 reconnectAttempted = false
+                if (!once) NiuBleTransferStatsStore.reset()
                 val bridge = reconnect ?: return false
                 if (once || stopping || screen != null || !options.autoReconnect) return false
                 if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false)) {
@@ -137,7 +142,8 @@ internal fun NiuLivePhotos(
                             serial = null
                             missingSince = SystemClock.elapsedRealtime()
                             refreshPending = false
-                            adaptive.reset(settings.subsequentQuality)
+                            adaptive.reset(settings.subsequentQuality, settings.photoMaxBytes)
+                            if (!once) NiuBleTransferStatsStore.reset()
                             status = "蓝牙已恢复并重新授权，从首图继续…"
                             onLog("自动重连恢复 · 已重新授权，从首图继续")
                             return true
@@ -199,21 +205,46 @@ internal fun NiuLivePhotos(
                     }
                     serial = frame.first
                     adaptive.updateUpperQuality(settings.subsequentQuality)
-                    val qualityOverride = if (options.adaptiveTransfer && count > 0 && !force && !once) {
+                    adaptive.updateUpperBytes(settings.photoMaxBytes)
+                    val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
+                    val qualityOverride = if (adaptiveFrame) {
                         adaptive.qualityForNextFrame()
                     } else {
                         null
                     }
-                    val image = withContext(Dispatchers.Default) {
+                    var usedAdaptiveLimit = false
+                    var prepareSettings = settings
+                    if (adaptiveFrame) {
+                        val target = adaptive.byteTargetForNextFrame()
+                        if (target < settings.photoMaxBytes) {
+                            prepareSettings = settings.withPhotoLimit(target)
+                            usedAdaptiveLimit = true
+                        }
+                    }
+                    var prepared = withContext(Dispatchers.Default) {
                         niuBlePrepareNavigationImage(
                             frame.second,
-                            settings,
+                            prepareSettings,
                             subsequent = count > 0,
                             qualityOverride = qualityOverride,
                         )
                     }
-                    if (image !is NiuBleImagePreparation.Ready) {
-                        status = "图片准备失败，已停止"
+                    if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
+                        adaptive.fallbackToUpperBytes()
+                        onLog("自适应单图目标过低，已回退用户上限 ${settings.photoMaxBytes} 字节")
+                        prepared = withContext(Dispatchers.Default) {
+                            niuBlePrepareNavigationImage(
+                                frame.second,
+                                settings,
+                                subsequent = count > 0,
+                                qualityOverride = qualityOverride,
+                            )
+                        }
+                    }
+                    val image = prepared as? NiuBleImagePreparation.Ready
+                    if (image == null) {
+                        val reason = (prepared as? NiuBleImagePreparation.Failed)?.reason
+                        status = "图片准备失败" + (reason?.let { "：$it" } ?: "") + "，已停止"
                         break
                     }
                     val jpeg = image.image.jpeg
@@ -271,9 +302,24 @@ internal fun NiuLivePhotos(
                     previous = jpeg
                     count++
                     val elapsed = SystemClock.elapsedRealtime() - start
+                    val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
                     if (options.adaptiveTransfer && !once) {
-                        val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
-                        adaptive.record(confirmDuration, result.retransmits)
+                        adaptive.record(confirmDuration, result.retransmits, jpeg.size)
+                    }
+                    if (!once) {
+                        val nextTarget = if (options.adaptiveTransfer) {
+                            adaptive.byteTargetForNextFrame()
+                        } else {
+                            settings.photoMaxBytes
+                        }
+                        NiuBleTransferStatsStore.record(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            bytes = jpeg.size,
+                            durationMs = confirmDuration,
+                            retransmits = result.retransmits,
+                            chunks = result.chunks,
+                            targetBytes = nextTarget,
+                        )
                     }
                     status = "已确认 $count 张 · ${jpeg.size} 字节 · $elapsed ms · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
                     val baseInterval = options.intervalMs(result.chunks)
@@ -284,7 +330,7 @@ internal fun NiuLivePhotos(
                     }
                     if (count == 1 || count % 10 == 0) {
                         val adaptiveNote = if (options.adaptiveTransfer) {
-                            " · 自适应 Q${adaptive.quality} · 退避 ${adaptive.backoffMs} ms"
+                            " · 自适应 Q${adaptive.quality} · 目标 ${adaptive.byteTargetForNextFrame()} 字节 · 退避 ${adaptive.backoffMs} ms"
                         } else {
                             ""
                         }
@@ -311,6 +357,7 @@ internal fun NiuLivePhotos(
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                if (!once) NiuBleTransferStatsStore.reset()
                 reconnect?.cancel("连续发送结束")
                 screen?.stop(context)
                 capture.value = null

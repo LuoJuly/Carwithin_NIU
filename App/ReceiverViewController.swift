@@ -115,6 +115,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let binding: String?
     }
     private var niuProvisioningStartTarget: ProvisioningStartTarget?
+    private struct NiuProvisioningConfirmedAction {
+        let profile: NiuNetworkProfile?
+        let autoJoinPreset: Bool
+        let joinSSID: String?
+        let startAfterProvisioning: Bool
+    }
+    private struct NiuProvisioningEnvironmentSnapshot {
+        let mode: NiuWifiLinkMode
+        let modelSnapshot: String
+        let importedVehicleSnapshot: String?
+        let bindingSnapshot: String?
+        let startAfterProvisioning: Bool
+    }
+    private struct PendingNiuProvisioning {
+        let gate: NiuProvisioningAssistGate
+        let action: NiuProvisioningConfirmedAction
+        let environment: NiuProvisioningEnvironmentSnapshot
+        let token: UUID
+    }
+    private var pendingNiuProvisioning: PendingNiuProvisioning?
     private var continuingNiuJoin = false
     private var networkRestartCount = 0
     private var localStartupID: UUID?
@@ -362,6 +382,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let bleRefreshButton = UIButton(type: .system)
     private let bleOutputPreview = UIImageView()
     private let blePreviewCaption = UILabel()
+    private let bleStatsLabel = UILabel()
+    private var bleStatsTimer: Timer?
     private var blePreviewRatio: NSLayoutConstraint?
     private let blePresetButton = UIButton(type: .system)
     private weak var projectionBluetooth: NiuBluetoothViewController?
@@ -520,6 +542,243 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(save)
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+    }
+
+    // MARK: - 实测参数快照（按车型/模式隔离，仅本机；不含网络与身份）
+
+    private func confirmNiuSnapshot(title: String, message: String, action: String,
+                                    destructive: Bool = false, run: @escaping () -> Void) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: action, style: destructive ? .destructive : .default) { _ in run() })
+        (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+    }
+
+    private func niuWifiSnapshotRows(settings: NiuVideoSettings, mode: NiuWifiLinkMode) -> [SettingsRow] {
+        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        let modeKey = String(mode.rawValue)
+        let saved = (try? NiuSnapshotCodec.loadWifi(model: modelKey, mode: modeKey)) != nil
+        return [
+            .action(CWL("保存实测参数"), icon: ("square.and.arrow.down", .systemBlue), detail: { [unowned self] in
+                self.running ? CWL("运行中不可修改") : (saved ? CWL("已保存 · 当前车型与连接方式") : CWL("确认实车正常出图后保存"))
+            }) { [weak self] in self?.saveNiuWifiMeasuredSnapshot() },
+            .action(CWL("恢复实测参数"), icon: ("square.and.arrow.up.on.square", .systemBlue), detail: { [unowned self] in
+                self.running ? CWL("运行中不可修改") : (saved ? CWL("保留当前网络与车辆身份") : CWL("无快照"))
+            }) { [weak self] in self?.restoreNiuWifiMeasuredSnapshot() },
+            .action(CWL("清除实测参数"), icon: ("trash", .systemRed), destructive: true, detail: {
+                saved ? CWL("删除本机快照") : CWL("无快照")
+            }) { [weak self] in self?.clearNiuWifiMeasuredSnapshot() }
+        ]
+    }
+
+    private func niuFXRecoveryRows(settings: NiuVideoSettings) -> [SettingsRow] {
+        guard settings.model == .fxPro2025 else { return [] }
+        return [.action(CWL("黑屏恢复（FX Pro）"), icon: ("exclamationmark.triangle", .systemRed), detail: { [unowned self] in
+            self.running ? CWL("先补关键帧带 SPS/PPS；仍黑屏再点有界深度重连") : CWL("投屏未运行，无法执行")
+        }) { [unowned self] in
+            guard self.running else { self.log("小牛投屏：黑屏恢复未执行，投屏未运行"); return }
+            switch self.receiver.recoverNiuBlackScreen() {
+            case .softKeyframe:
+                self.log("小牛投屏：FX Pro 黑屏恢复 1/2，已请求补关键帧带 SPS/PPS（已写入不代表已显示）")
+            case .deepReconnect:
+                self.log("小牛投屏：FX Pro 黑屏恢复 2/2，开始有界深度重连，不自动续传")
+            case .rejected(let message):
+                self.log("小牛投屏：黑屏恢复未执行：\(message)")
+            }
+        }]
+    }
+
+    private func niuWifiSnapshot(from s: NiuVideoSettings) -> NiuWifiSnapshot {
+        NiuWifiSnapshot(width: s.resolution.width, height: s.resolution.height,
+                        frameRate: s.frameRate.rawValue, quality: s.quality.rawValue,
+                        bitrateLimit: s.bitrateLimit.rawValue, sourceFrameRate: s.sourceFrameRate.rawValue,
+                        fragmentedWrite: s.fragmentedWrite, fragmentDelayMs: s.fragmentDelayMs,
+                        autoRefresh: s.autoRefresh.rawValue, refreshAfterMotion: s.refreshAfterMotion,
+                        keyframeInterval: s.keyframeInterval.rawValue, spsLevel: s.spsLevel.rawValue,
+                        format: s.format.rawValue, checksum: s.checksum.rawValue,
+                        strictStart: s.strictStart, periodicHeartbeat: s.periodicHeartbeat,
+                        heartbeatInterval: s.heartbeatInterval.rawValue,
+                        heartbeatTimeout: s.heartbeatTimeout.rawValue,
+                        responseLogging: s.responseLogging)
+    }
+
+    private func applyNiuWifiSnapshot(_ snap: NiuWifiSnapshot, to current: NiuVideoSettings) -> NiuVideoSettings? {
+        guard let frameRate = NiuFrameRate(rawValue: snap.frameRate),
+              let quality = NiuQuality(rawValue: snap.quality),
+              let bitrate = NiuBitrate(rawValue: snap.bitrateLimit),
+              let source = NiuSourceFrameRate(rawValue: snap.sourceFrameRate),
+              let refresh = NiuAutoRefresh(rawValue: snap.autoRefresh),
+              let keyframe = NiuKeyframeInterval(rawValue: snap.keyframeInterval),
+              let sps = NiuSPSLevel(rawValue: snap.spsLevel),
+              let format = NiuFragmentFormat(rawValue: snap.format),
+              let checksum = NiuFragmentChecksum(rawValue: snap.checksum),
+              let interval = NiuHeartbeatInterval(rawValue: snap.heartbeatInterval),
+              let timeout = NiuHeartbeatTimeout(rawValue: snap.heartbeatTimeout),
+              NiuResolution.valid(width: snap.width, height: snap.height) else { return nil }
+        var next = current // 保留当前 model 身份与连接方式/IP（IP 不在视频设置中）
+        next.preset = .custom // 避免固定预设尺寸覆盖恢复后的尺寸
+        next.resolution = NiuResolution(width: snap.width, height: snap.height)
+        next.frameRate = frameRate
+        next.quality = quality
+        next.bitrateLimit = bitrate
+        next.sourceFrameRate = source
+        next.fragmentedWrite = snap.fragmentedWrite
+        next.fragmentDelayMs = snap.fragmentDelayMs
+        next.autoRefresh = refresh
+        next.refreshAfterMotion = snap.refreshAfterMotion
+        next.keyframeInterval = keyframe
+        next.spsLevel = sps
+        next.format = format
+        next.checksum = checksum
+        next.strictStart = snap.strictStart
+        next.periodicHeartbeat = snap.periodicHeartbeat
+        next.heartbeatInterval = interval
+        next.heartbeatTimeout = timeout
+        next.responseLogging = snap.responseLogging
+        return next
+    }
+
+    private func saveNiuWifiMeasuredSnapshot() {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        confirmNiuSnapshot(title: CWL("保存实测参数"),
+                           message: CWL("仅确认当前车型已在实车正常出图后再保存本机实测参数快照。不包含 IP、SSID、密码或设备标识，也不会跨车型或连接方式覆盖。"),
+                           action: CWL("确认保存")) { [weak self] in
+            guard let self, !self.running,
+                  let data = NiuSnapshotCodec.encodeWifi(self.niuWifiSnapshot(from: settings),
+                                                         model: modelKey, mode: String(mode.rawValue)) else { return }
+            NiuSnapshotCodec.saveWifi(data, model: modelKey, mode: String(mode.rawValue))
+            self.log("小牛投屏：已保存当前车型与连接方式的实测参数快照")
+            self.reloadVisibleSettings()
+        }
+    }
+
+    private func restoreNiuWifiMeasuredSnapshot() {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        guard let snap = try? NiuSnapshotCodec.loadWifi(model: modelKey, mode: String(mode.rawValue)) else {
+            log("小牛投屏：无法恢复实测参数（无快照、损坏、版本不符或不属于当前车型/连接方式）")
+            return
+        }
+        confirmNiuSnapshot(title: CWL("恢复实测参数"),
+                           message: CWL("将用本机保存的实测参数替换当前发送参数，保留当前网络与车辆身份。"),
+                           action: CWL("确认恢复")) { [weak self] in
+            guard let self, !self.running, let next = self.applyNiuWifiSnapshot(snap, to: NiuVideoSettings.load()) else {
+                self?.log("小牛投屏：实测参数恢复失败，数据超出边界")
+                return
+            }
+            next.save()
+            self.log("小牛投屏：已恢复当前车型与连接方式的实测参数")
+            self.reloadVisibleSettings()
+        }
+    }
+
+    private func clearNiuWifiMeasuredSnapshot() {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        confirmNiuSnapshot(title: CWL("清除实测参数"),
+                           message: CWL("仅删除当前车型与连接方式的本机快照，不影响当前设置与恢复默认。"),
+                           action: CWL("确认清除"), destructive: true) { [weak self] in
+            NiuSnapshotCodec.clearWifi(model: modelKey, mode: String(mode.rawValue))
+            self?.log("小牛投屏：已清除当前车型与连接方式的实测参数快照")
+            self?.reloadVisibleSettings()
+        }
+    }
+
+    private func niuBleSnapshotRows(model: NiuPhotoModel) -> [SettingsRow] {
+        let saved = (try? NiuSnapshotCodec.loadBle(model: model.rawValue)) != nil
+        return [
+            .action(CWL("保存实测参数"), icon: ("square.and.arrow.down", .systemBlue), detail: { [unowned self] in
+                self.running ? CWL("运行中不可修改") : (saved ? CWL("已保存 · 当前车型") : CWL("确认实车正常出图后保存"))
+            }) { [weak self] in self?.saveNiuBleMeasuredSnapshot(model) },
+            .action(CWL("恢复实测参数"), icon: ("square.and.arrow.up.on.square", .systemBlue), detail: { [unowned self] in
+                self.running ? CWL("运行中不可修改") : (saved ? CWL("仅替换图片与自适应参数") : CWL("无快照"))
+            }) { [weak self] in self?.restoreNiuBleMeasuredSnapshot(model) },
+            .action(CWL("清除实测参数"), icon: ("trash", .systemRed), destructive: true, detail: {
+                saved ? CWL("删除本机快照") : CWL("无快照")
+            }) { [weak self] in self?.clearNiuBleMeasuredSnapshot(model) }
+        ]
+    }
+
+    private func niuBleSnapshot(model: NiuPhotoModel) -> NiuBleSnapshot {
+        let defaults = UserDefaults.standard
+        let prefix = "niu.photo." + model.rawValue + "."
+        var fields: [String: Int] = [:]
+        for field in NiuPhotoField.allCases { fields[field.rawValue] = field.read(for: model, defaults: defaults) }
+        let adaptive = (defaults.object(forKey: prefix + "adaptive") as? Bool) ?? false
+        let adaptiveTransfer = (defaults.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false
+        let autoReconnect = (defaults.object(forKey: prefix + "autoReconnect") as? Bool) ?? false
+        let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? (model == .play))
+        return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
+                              autoReconnect: autoReconnect, skipSame: skipSame)
+    }
+
+    private func saveNiuBleMeasuredSnapshot(_ model: NiuPhotoModel) {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        confirmNiuSnapshot(title: CWL("保存实测参数"),
+                           message: CWL("仅确认当前车型已在实车正常出图后再保存本机蓝牙图片发送与自适应参数快照。不包含设备标识或凭据，也不会跨车型覆盖。"),
+                           action: CWL("确认保存")) { [weak self] in
+            guard let self, !self.running,
+                  let data = NiuSnapshotCodec.encodeBle(self.niuBleSnapshot(model: model), model: model.rawValue) else { return }
+            NiuSnapshotCodec.saveBle(data, model: model.rawValue)
+            self.log("小牛投屏：已保存当前车型的蓝牙实测参数快照")
+            self.reloadVisibleSettings()
+        }
+    }
+
+    private func restoreNiuBleMeasuredSnapshot(_ model: NiuPhotoModel) {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        guard let snap = try? NiuSnapshotCodec.loadBle(model: model.rawValue) else {
+            log("小牛投屏：无法恢复蓝牙实测参数（无快照、损坏、版本不符或不属于当前车型）")
+            return
+        }
+        confirmNiuSnapshot(title: CWL("恢复实测参数"),
+                           message: CWL("将用本机保存的实测值替换当前车型的蓝牙图片发送与自适应参数，保留当前连接与设备。"),
+                           action: CWL("确认恢复")) { [weak self] in
+            guard let self, !self.running else { return }
+            let defaults = UserDefaults.standard
+            let prefix = "niu.photo." + model.rawValue + "."
+            // 先完整校验键集合、字段存在与范围，全部通过后再写入，避免只写一半。
+            let expectedKeys = Set(NiuPhotoField.allCases.map(\.rawValue))
+            guard Set(snap.fields.keys) == expectedKeys else {
+                self.log("小牛投屏：蓝牙实测参数恢复失败，快照字段不完整或含未知字段")
+                return
+            }
+            var validated: [(String, Int)] = []
+            for field in NiuPhotoField.allCases {
+                guard let value = snap.fields[field.rawValue], field.spec.range.contains(value) else {
+                    self.log("小牛投屏：蓝牙实测参数恢复失败，数据超出边界或缺少字段")
+                    return
+                }
+                validated.append((field.rawValue, value))
+            }
+            for (name, value) in validated {
+                defaults.set(value, forKey: "niu.photo." + model.rawValue + "." + name)
+            }
+            defaults.set(snap.adaptive, forKey: prefix + "adaptive")
+            defaults.set(snap.adaptiveTransfer, forKey: prefix + "adaptiveTransfer")
+            defaults.set(snap.autoReconnect, forKey: prefix + "autoReconnect")
+            defaults.set(!snap.skipSame, forKey: prefix + "repeat")
+            self.log("小牛投屏：已恢复当前车型的蓝牙实测参数")
+            self.reloadVisibleSettings()
+        }
+    }
+
+    private func clearNiuBleMeasuredSnapshot(_ model: NiuPhotoModel) {
+        guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
+        confirmNiuSnapshot(title: CWL("清除实测参数"),
+                           message: CWL("仅删除当前车型的本机蓝牙实测参数快照，不影响当前设置与恢复默认。"),
+                           action: CWL("确认清除"), destructive: true) { [weak self] in
+            NiuSnapshotCodec.clearBle(model: model.rawValue)
+            self?.log("小牛投屏：已清除当前车型的蓝牙实测参数快照")
+            self?.reloadVisibleSettings()
+        }
     }
 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
@@ -1352,6 +1611,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         niuBLECard.addArrangedSubview(actions)
         niuBLECard.addArrangedSubview(bleRefreshButton)
+        bleStatsLabel.font = .preferredFont(forTextStyle: .caption1)
+        bleStatsLabel.textColor = .secondaryLabel
+        bleStatsLabel.numberOfLines = 0
+        bleStatsLabel.text = bleTransferStatsText(nil)
+        niuBLECard.addArrangedSubview(bleStatsLabel)
         blePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
         blePreviewCaption.textColor = .secondaryLabel
         blePreviewCaption.numberOfLines = 0
@@ -1727,6 +1991,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ae6MemoryTimer?.invalidate()
         updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
+        bleStatsTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -2451,6 +2716,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func removeBLEConnection() {
+        stopBLEStatsTimer()
+        bleStatsLabel.text = bleTransferStatsText(nil)
         guard let controller = projectionBluetooth else { return }
         projectionBluetooth = nil
         controller.onProjectionChange = nil
@@ -2463,12 +2730,53 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleRefreshButton.isEnabled = false
     }
 
+    private func bleTransferStatsText(_ snapshot: NiuBLETransferStatsSnapshot?) -> String {
+        guard let snapshot else { return CWL("传输统计 · 等待确认真实回执") }
+        return CWL("确认帧 {1} FPS · 确认耗时 {2} ms · 有效 {3} KiB/s · 重传 {4}% · 当前目标 {5} KiB", [
+            String(format: "%.1f", snapshot.fps),
+            String(format: "%.0f", snapshot.confirmMilliseconds),
+            String(format: "%.1f", snapshot.effectiveKiBPerSecond),
+            String(format: "%.1f", snapshot.retransmitPercent),
+            String(format: "%.1f", Double(snapshot.targetBytes) / 1024.0),
+        ])
+    }
+
+    private func refreshBLEStats() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.refreshBLEStats() }
+            return
+        }
+        guard modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE,
+              let controller = projectionBluetooth else {
+            bleStatsLabel.text = bleTransferStatsText(nil)
+            return
+        }
+        let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
+        bleStatsLabel.text = bleTransferStatsText(controller.transferStatsSnapshot(nowMilliseconds: now))
+    }
+
+    private func startBLEStatsTimer() {
+        guard bleStatsTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.refreshBLEStats() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        bleStatsTimer = timer
+    }
+
+    private func stopBLEStatsTimer() {
+        bleStatsTimer?.invalidate()
+        bleStatsTimer = nil
+    }
+
     private func refreshNiuBLECard() {
         let visible = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
         niuBLECard.isHidden = !visible
         let selection = NiuBLEPreset.selected.map { $0.name + (visible ? CWL(" · 自动连接") : "") } ?? CWL("未选择")
         blePresetButton.setTitle(CWL("蓝牙预设：") + selection + "  ›", for: .normal)
         guard visible else { removeBLEConnection(); return }
+        startBLEStatsTimer()
+        refreshBLEStats()
         bleRefreshButton.isEnabled = running && displayedVideo && projectionBluetooth?.canRefreshOutput == true
         let source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
         let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
@@ -3273,7 +3581,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func configureNiuNetwork(scanned: NiuNetworkProfile? = nil) {
+    private func configureNiuNetwork(scanned: NiuNetworkProfile? = nil,
+                                     confirmedAction: NiuProvisioningConfirmedAction? = nil) {
         guard !running, !waitingForNetwork else { return }
         let mode = selectedNiuLinkMode
         guard mode != .wifiDirectP2P else {
@@ -3286,32 +3595,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
         if let adapter = setup as? NiuHotspotAdapter, adapter.isNavigationBusy {
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：未发起（车辆忙碌）")
-            niuSetupNote(CWL("车辆导航或投屏正忙，未发送配网信息，也不会自动重发。请先结束其他投屏或导航后手动重试。"))
+            niuSetupNote(NiuProvisioningHelpState.busy.message)
             return
         }
-        guard let source, let setup,
-              source.projectionConnectionGeneration > 0, setup.supportsSetup(mode),
-              !setup.setupVehicleName.isEmpty else {
-            ReceiverViewController.logNiuNetworkSetup("蓝牙配网：未发起（会话或参数不可用）")
-            if mode == .phoneHotspot || mode == .joinedNetwork {
-                let prompt = UIAlertController(title: mode.shortTitle,
-                    message: mode == .phoneHotspot
-                        ? CWL("当前蓝牙会话无法下发热点，未发送密码。请先连接并授权车辆。若仍不可用，可用小牛电动让仪表入网，保持它在后台，避免同时开启两路投屏。")
-                        : CWL("当前会话无法向仪表发送配网信息。若仪表已加入网络，可直接查找地址。"), preferredStyle: .alert)
-                prompt.addAction(UIAlertAction(title: CWL("关闭"), style: .cancel))
-                prompt.addAction(UIAlertAction(title: CWL("已配网，查找仪表"), style: .default) { [weak self] _ in
-                    guard let self, self.selectedNiuLinkMode == mode else { return }
-                    self.discoverNiuDashboard(start: false)
-                })
-                (settingsNavigation?.topViewController ?? self).present(prompt, animated: true)
-            } else {
-                chooseNiuNetwork()
-            }
+        let hasAuthorizedSession: Bool = {
+            guard let source, let setup, source.projectionConnectionGeneration > 0,
+                  setup.supportsSetup(mode), !setup.setupVehicleName.isEmpty else { return false }
+            return true
+        }()
+        if confirmedAction != nil && !hasAuthorizedSession {
+            niuSetupNote(NiuProvisioningHelpState.unsupportedVehicle.message)
             return
         }
-        let attempt = NiuNetworkSetupAttempt(mode: mode, generation: source.projectionConnectionGeneration)
+        let attempt: NiuNetworkSetupAttempt? = hasAuthorizedSession && source != nil && setup != nil
+            ? NiuNetworkSetupAttempt(mode: mode, generation: source!.projectionConnectionGeneration) : nil
         let dashboard = mode == .instrumentWiFi
-        let vehicle = setup.setupVehicleName
+        let prefill: NiuProvisioningDraft = {
+            guard !dashboard else {
+                return NiuProvisioningDraft.prefill(mode: mode, boundSSID: nil, boundPassword: nil)
+            }
+            let bound = NiuWiFiJoin.name(mode)
+            let boundPassword = bound.flatMap { try? WiFiCredentials.password(for: $0) }
+            return NiuProvisioningDraft.prefill(mode: mode, boundSSID: bound, boundPassword: boundPassword)
+        }()
+        let vehicle = setup?.setupVehicleName ?? NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("未登录小牛车辆")
         let instruction = mode == .phoneHotspot ? CWL("停车后开启手机热点，核对车辆与热点名称。")
             : CWL("请先让手机加入目标 Wi-Fi，并核对车辆与网络名称。")
         let dashboardBound = dashboard ? niuDashboardPresetSnapshot(for: mode)
@@ -3331,22 +3638,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 dashboardNotice = CWL("尚未绑定此车型的仪表热点预设。首次使用可先扫码或手填绑定/配置 Wi-Fi 预设，或仅请求热点。") + "\n" + startOptionNotice
             }
         } else {
-            dashboardNotice = instruction + CWL("确认后仅提交一次，不保存密码。配网数据未做应用层加密，建议使用临时密码。") + "\n" + startOptionNotice
+            let prefillNote = prefill.prefilledFromSavedPreset
+                ? CWL("已从本机保存的 Wi-Fi 预设预填名称和密码；仅在本次界面临时使用，不新建或改写预设、不写日志。")
+                : CWL("可直接手填、扫码或从本机预设填入；表单内容仅本次界面临时使用，不写入预设、不写日志。")
+            dashboardNotice = instruction + "\n" + prefillNote + "\n" +
+                CWL("确认后仅提交一次，不保存密码。配网数据未做应用层加密，建议使用临时密码。") + "\n" + startOptionNotice
         }
-        let dialog = UIAlertController(title: mode.shortTitle + " · " + vehicle, message: dashboardNotice, preferredStyle: .alert)
+        let helpNote: String
+        if hasAuthorizedSession {
+            helpNote = CWL("当前车辆已授权，确认后直接沿用现有配网路径。")
+        } else if source != nil && source?.projectionConnectionGeneration ?? 0 > 0 {
+            helpNote = NiuProvisioningHelpState.unsupportedVehicle.message
+        } else if (NiuKqiCredentialVault.shared.selectedVehicle() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            helpNote = NiuProvisioningHelpState.notSignedIn.message
+        } else if let preset = NiuBLEPreset.selected {
+            helpNote = CWL("确认后只连接已选择的蓝牙仪表「{1}」，完成服务匹配、开启通知和车辆授权后继续本次配网；不会连接附近其他设备。", [preset.name])
+        } else {
+            helpNote = NiuProvisioningHelpState.noBluetoothSelected.message
+        }
+        let fullNotice = helpNote + "\n" + dashboardNotice
+        let dialog = UIAlertController(title: mode.shortTitle + " · " + vehicle, message: fullNotice, preferredStyle: .alert)
         if !dashboard {
             dialog.addTextField { field in
                 field.placeholder = CWL("网络名称")
                 field.autocorrectionType = .no
                 field.autocapitalizationType = .none
-                field.text = scanned?.ssid ?? NiuWiFiJoin.name(mode)
+                field.text = scanned?.ssid ?? prefill.ssid
             }
             dialog.addTextField { field in
                 field.placeholder = CWL("WPA2 密码")
                 field.isSecureTextEntry = true
-                field.text = scanned?.password
+                field.text = scanned?.password ?? prefill.password
             }
-            let initialSSID = scanned?.ssid ?? NiuWiFiJoin.name(mode) ?? ""
+            let initialSSID = scanned?.ssid ?? prefill.ssid
             if let ssidField = dialog.textFields?.first, let passwordField = dialog.textFields?.last {
                 ssidField.addAction(UIAction { [weak ssidField, weak passwordField] _ in
                     guard (ssidField?.text ?? "") != initialSSID else { return }
@@ -3357,16 +3681,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if DataScannerViewController.isSupported {
                 dialog.addAction(UIAlertAction(title: CWL("从 Wi-Fi 二维码填入"), style: .default) { [weak self] _ in
                     self?.scanNiuNetwork(mode) { [weak self] profile in
-                        guard let self, self.selectedNiuLinkMode == mode,
-                              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
-                              source.projectionConnectionGeneration == attempt.generation,
-                              setup.setupVehicleName == vehicle, setup.supportsSetup(mode) else { return }
+                        guard let self, self.selectedNiuLinkMode == mode else { return }
+                        if let source, let setup, let attempt {
+                            guard NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
+                                  source.projectionConnectionGeneration == attempt.generation,
+                                  setup.setupVehicleName == vehicle, setup.supportsSetup(mode) else { return }
+                        }
                         self.configureNiuNetwork(scanned: profile)
                     }
                 })
             }
             #endif
-            if mode == .joinedNetwork {
+            if mode == .joinedNetwork || mode == .phoneHotspot {
                 if !WiFiPresetStore.presets().filter({ !$0.isOpen }).isEmpty {
                     dialog.addAction(UIAlertAction(title: CWL("从本机预设填入…"), style: .default) { [weak self] _ in
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -3374,6 +3700,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                     })
                 }
+            }
+            if mode == .joinedNetwork {
                 dialog.addAction(UIAlertAction(title: CWL("读取当前 Wi-Fi 名称"), style: .default) { [weak self] _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                         self?.fillCurrentNiuWiFiName(mode)
@@ -3384,14 +3712,53 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         dialog.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：取消（未发起）")
         })
-        func submit(autoJoinPreset: Bool, joinSsid: String?, startAfterProvisioning: Bool = false, dialog: UIAlertController) {
-            let profile = dashboard ? nil : NiuNetworkProfile(ssid: dialog.textFields?.first?.text ?? "",
-                                                              password: dialog.textFields?.last?.text ?? "")
+        func submit(profileOverride: NiuNetworkProfile? = nil, autoJoinPreset: Bool, joinSsid: String?,
+                    startAfterProvisioning: Bool = false, dialog: UIAlertController) {
+            let profile = dashboard ? nil : (profileOverride ?? NiuNetworkProfile(ssid: dialog.textFields?.first?.text ?? "",
+                                                                                  password: dialog.textFields?.last?.text ?? ""))
             dialog.textFields?.last?.text = ""
             let presenter = settingsNavigation?.topViewController ?? self
             let bindingSnapshot = NiuWiFiJoin.name(mode)
             let modelSnapshot = headUnitOutput.selectedTitle
             let importedVehicleSnapshot = importedVehicle?.id
+            guard let source, let setup, let attempt else {
+                guard confirmedAction == nil else {
+                    niuSetupNote(NiuProvisioningHelpState.unsupportedVehicle.message)
+                    return
+                }
+                if !dashboard, profile?.valid != true {
+                    ReceiverViewController.logNiuNetworkSetup("蓝牙配网：未发起（参数无效）")
+                    self.niuSetupNote(CWL("名称需 1–32 字节，WPA2 密码需 8–63 个可打印 ASCII 字符。"))
+                    return
+                }
+                if dashboard, autoJoinPreset, let joinSsid {
+                    let current = niuDashboardPresetSnapshot(for: mode)
+                    if case .ready(let bound) = current.0, bound.utf8.elementsEqual(joinSsid.utf8),
+                       current.1 != nil,
+                       NiuWiFiJoin.automaticJoinAllowed(
+                        requested: true, requestedSSID: joinSsid,
+                        currentBinding: NiuWiFiJoin.name(mode), boundSSID: bound,
+                        presetExists: true, isOpen: false, passwordValid: true,
+                        requestConfirmed: true, tcpReady: true, live: true
+                       ) {
+                        // valid dashboard preset for later request-and-join
+                    } else {
+                        self.niuSetupNote(CWL("绑定的仪表热点预设已变更或缺少可用密码，未请求加入。"))
+                        return
+                    }
+                }
+                let action = NiuProvisioningConfirmedAction(profile: profile,
+                                                           autoJoinPreset: autoJoinPreset,
+                                                           joinSSID: joinSsid,
+                                                           startAfterProvisioning: startAfterProvisioning)
+                self.runAfterNiuAlertDismiss(attempts: 24) { [weak self] in
+                    self?.beginNiuProvisioningAutoAuth(action: action, mode: mode,
+                                                       bindingSnapshot: bindingSnapshot,
+                                                       modelSnapshot: modelSnapshot,
+                                                       importedVehicleSnapshot: importedVehicleSnapshot)
+                }
+                return
+            }
             @MainActor func live(_ owner: ReceiverViewController) -> Bool {
                 let current = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
                 return owner.outputMode == .niu && !owner.running && !owner.waitingForNetwork &&
@@ -3867,6 +4234,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
             }
         }
+        if let confirmedAction {
+            submit(profileOverride: confirmedAction.profile,
+                   autoJoinPreset: confirmedAction.autoJoinPreset,
+                   joinSsid: confirmedAction.joinSSID,
+                   startAfterProvisioning: confirmedAction.startAfterProvisioning,
+                   dialog: dialog)
+            return
+        }
+        if !dashboard {
+            let lookupTitle = hasAuthorizedSession
+                ? CWL("查询车辆当前网络状态 / 查找仪表 IP")
+                : CWL("已配网，查找仪表 IP")
+            dialog.addAction(UIAlertAction(title: lookupTitle, style: .default) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.discoverNiuDashboard(start: false)
+                }
+            })
+        }
         if dashboard {
             switch dashboardAvailability {
             case .ready(let ssid):
@@ -3917,10 +4302,285 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         (settingsNavigation?.topViewController ?? self).present(dialog, animated: true)
     }
 
+    private func runAfterNiuAlertDismiss(attempts: Int = 24,
+                                         _ action: @escaping () -> Void) {
+        let host = settingsNavigation?.topViewController ?? self
+        if host.presentedViewController == nil && settingsNavigation?.presentedViewController == nil {
+            DispatchQueue.main.async { action() }
+            return
+        }
+        guard attempts > 0 else { action(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.runAfterNiuAlertDismiss(attempts: attempts - 1, action)
+        }
+    }
+
+    private func niuProvisioningEnvironmentMatches(gate: NiuProvisioningAssistGate,
+                                                   environment: NiuProvisioningEnvironmentSnapshot,
+                                                   token: UUID) -> Bool {
+        guard self.niuProvisioningGate === gate,
+              self.pendingNiuProvisioning?.token == token else { return false }
+        let currentBinding = NiuWiFiJoin.name(environment.mode)
+        let currentModel = headUnitOutput.selectedTitle
+        let currentImported = importedVehicle?.id
+        return outputMode == .niu && !running && !waitingForNetwork &&
+            selectedNiuLinkMode == environment.mode &&
+            (!environment.startAfterProvisioning || modeControl.selectedSegmentIndex == 1) &&
+            settingsNavigation != nil &&
+            currentModel == environment.modelSnapshot &&
+            currentImported == environment.importedVehicleSnapshot &&
+            currentBinding == environment.bindingSnapshot &&
+            gate.environmentMatches(
+                mode: selectedNiuLinkMode,
+                accountVehicle: NiuKqiCredentialVault.shared.selectedVehicle() ?? "",
+                selectedPresetDigest: NiuBLEPreset.selected?.digest,
+                vehicleTitle: currentModel,
+                importedVehicleID: currentImported,
+                wifiBinding: currentBinding)
+    }
+
+    private func beginNiuProvisioningAutoAuth(action: NiuProvisioningConfirmedAction,
+                                              mode: NiuWifiLinkMode,
+                                              bindingSnapshot: String?,
+                                              modelSnapshot: String,
+                                              importedVehicleSnapshot: String?) {
+        guard !running, !waitingForNetwork, outputMode == .niu,
+              UIApplication.shared.applicationState == .active,
+              selectedNiuLinkMode == mode, settingsNavigation != nil else { return }
+        if let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource,
+           source.projectionConnectionGeneration > 0 {
+            niuSetupNote(NiuProvisioningHelpState.unsupportedVehicle.message)
+            return
+        }
+        let existingConnection: Bool
+        if let existing = networkBluetooth {
+            if existing.ownsNetworkSession {
+                existingConnection = true
+            } else {
+                self.networkBluetooth = nil
+                existing.releaseNetworkSession()
+                existingConnection = false
+            }
+        } else {
+            existingConnection = false
+        }
+        let preset = NiuBLEPreset.selected
+        let account = NiuKqiCredentialVault.shared.selectedVehicle() ?? ""
+        let gate = NiuProvisioningAssistGate(
+            mode: mode, vehicleTitle: modelSnapshot,
+            importedVehicleID: importedVehicleSnapshot,
+            accountVehicle: account,
+            presetDigest: preset?.digest ?? "",
+            presetName: preset?.name ?? "",
+            wifiBinding: bindingSnapshot)
+        let decision = gate.start(hasExistingAuthorizedSession: false, busy: false,
+                                  hasExistingConnection: existingConnection,
+                                  selectedPresetDigest: preset?.digest)
+        switch decision {
+        case .connectSelectedDevice(_, _):
+            break
+        case .useExistingAuthorization:
+            return
+        case .stop(let state):
+            presentNiuProvisioningStop(state, mode: mode)
+            return
+        }
+        let environment = NiuProvisioningEnvironmentSnapshot(
+            mode: mode, modelSnapshot: modelSnapshot,
+            importedVehicleSnapshot: importedVehicleSnapshot,
+            bindingSnapshot: bindingSnapshot,
+            startAfterProvisioning: action.startAfterProvisioning)
+        let pendingToken = UUID()
+        let pending = PendingNiuProvisioning(
+            gate: gate, action: action, environment: environment, token: pendingToken)
+        self.niuProvisioningGate = gate
+        self.pendingNiuProvisioning = pending
+        let controller = makeNiuBluetoothController(.networkProvisioning)
+        controller.provisioningGate = gate
+        controller.provisioningEnvironmentCurrent = { [weak self, weak gate] in
+            guard let self, let gate else { return false }
+            return self.niuProvisioningEnvironmentMatches(
+                gate: gate, environment: environment, token: pendingToken)
+        }
+        let gateID = gate.id
+        controller.onProvisioningState = { [weak self, weak controller] state in
+            guard let self, let controller else { return }
+            self.handleNiuProvisioningState(state, controller: controller, gateID: gateID)
+        }
+        controller.onProvisioningAuthorized = { [weak self, weak gate] in
+            DispatchQueue.main.async { [weak self] in
+                self?.completeNiuProvisioningAutoAuth(gateID: gate?.id)
+            }
+        }
+        self.networkBluetooth = controller
+        settingsNavigation?.pushViewController(controller, animated: true)
+    }
+
+    private func handleNiuProvisioningState(_ state: NiuProvisioningHelpState,
+                                            controller: NiuBluetoothViewController,
+                                            gateID: UUID) {
+        guard let pending = pendingNiuProvisioning, pending.gate.id == gateID else { return }
+        guard state.isTerminalFailure else { return }
+        if self.pendingNiuProvisioning?.token == pending.token {
+            self.pendingNiuProvisioning = nil
+        }
+        if self.niuProvisioningGate?.id == gateID {
+            self.niuProvisioningGate = nil
+        }
+        controller.provisioningEnvironmentCurrent = nil
+        controller.onProvisioningAuthorized = nil
+        controller.onProvisioningState = nil
+        controller.provisioningGate = nil
+        if self.networkBluetooth === controller {
+            self.networkBluetooth = nil
+        }
+    }
+
+    private func abortPendingNiuProvisioning(gateID: UUID, message: String?, releaseSession: Bool) {
+        guard let pending = pendingNiuProvisioning, pending.gate.id == gateID else { return }
+        let controller = networkBluetooth
+        let ownedController: NiuBluetoothViewController?
+        if let controller, controller.presentationMode == .networkProvisioning,
+           controller.provisioningGate?.id == gateID {
+            ownedController = controller
+        } else {
+            ownedController = nil
+        }
+        pending.gate.cancel()
+        self.pendingNiuProvisioning = nil
+        if self.niuProvisioningGate?.id == gateID {
+            self.niuProvisioningGate = nil
+        }
+        if let ownedController {
+            ownedController.provisioningEnvironmentCurrent = nil
+            ownedController.onProvisioningAuthorized = nil
+            ownedController.onProvisioningState = nil
+            ownedController.provisioningGate = nil
+            if self.networkBluetooth === ownedController {
+                self.networkBluetooth = nil
+            }
+        }
+        if releaseSession {
+            ownedController?.releaseNetworkSession()
+        }
+        if let message {
+            niuSetupNote(message)
+        }
+    }
+
+    private func completeNiuProvisioningAutoAuth(gateID: UUID?) {
+        guard let gateID, let pending = pendingNiuProvisioning,
+              pending.gate.id == gateID else { return }
+        guard pending.environment.mode == selectedNiuLinkMode else {
+            abortPendingNiuProvisioning(
+                gateID: gateID,
+                message: CWL("连接方式已变化，未发送配网信息，也不会自动重试。"),
+                releaseSession: true)
+            return
+        }
+        guard niuProvisioningEnvironmentMatches(gate: pending.gate,
+                                                environment: pending.environment,
+                                                token: pending.token) else {
+            abortPendingNiuProvisioning(
+                gateID: gateID,
+                message: CWL("账户、车辆、连接方式或蓝牙预设已变化，未发送配网信息。"),
+                releaseSession: true)
+            return
+        }
+        guard pending.gate.consumeContinuation(environmentCurrent: true) else { return }
+        let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource
+        let setup = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
+        guard let source, let setup, source.projectionConnectionGeneration > 0,
+              setup.supportsSetup(pending.environment.mode), !setup.setupVehicleName.isEmpty else {
+            abortPendingNiuProvisioning(
+                gateID: gateID,
+                message: NiuProvisioningHelpState.unsupportedVehicle.message,
+                releaseSession: true)
+            return
+        }
+        guard UIApplication.shared.applicationState == .active,
+              let nav = settingsNavigation,
+              let controller = networkBluetooth,
+              controller.presentationMode == .networkProvisioning,
+              controller.parent === nav,
+              nav.topViewController === controller,
+              controller.isViewLoaded,
+              controller.view.window != nil,
+              !controller.isMovingFromParent,
+              !controller.isBeingDismissed,
+              controller.ownsNetworkSession else {
+            abortPendingNiuProvisioning(
+                gateID: gateID,
+                message: CWL("已离开配网自动授权页或应用不在前台，未发送配网信息，也不会自动重试。"),
+                releaseSession: true)
+            return
+        }
+        let confirmedAction = pending.action
+        self.networkBluetooth = controller
+        nav.popViewController(animated: false)
+        let presenter: UIViewController = nav.topViewController ?? (self as UIViewController)
+        guard nav.topViewController !== controller,
+              nav.topViewController === presenter,
+              presenter.isViewLoaded,
+              presenter.view.window != nil,
+              UIApplication.shared.applicationState == .active else {
+            abortPendingNiuProvisioning(
+                gateID: gateID,
+                message: CWL("未返回可用的配网页面，未发送配网信息，也不会自动重试。"),
+                releaseSession: true)
+            return
+        }
+        pending.gate.markWaitingForNetwork()
+        self.pendingNiuProvisioning = nil
+        self.niuProvisioningGate = nil
+        controller.provisioningEnvironmentCurrent = nil
+        controller.onProvisioningAuthorized = nil
+        controller.onProvisioningState = nil
+        self.configureNiuNetwork(scanned: confirmedAction.profile, confirmedAction: confirmedAction)
+    }
+
+    private func presentNiuProvisioningStop(_ state: NiuProvisioningHelpState, mode: NiuWifiLinkMode) {
+        let host = settingsNavigation?.topViewController ?? self
+        let alert = UIAlertController(title: CWL("车辆 Wi-Fi 配网"), message: state.message, preferredStyle: .alert)
+        switch state {
+        case .notSignedIn:
+            alert.addAction(UIAlertAction(title: CWL("打开小牛账户登录"), style: .default) { [weak self] _ in
+                guard let self else { return }
+                let page = NiuAccountController()
+                page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
+                page.onChange = { [weak self] in self?.reloadVisibleSettings() }
+                self.settingsNavigation?.pushViewController(page, animated: true)
+            })
+        case .noBluetoothSelected:
+            alert.addAction(UIAlertAction(title: CWL("选择蓝牙预设"), style: .default) { [weak self] _ in
+                guard let self else { return }
+                let controller = self.makeNiuBluetoothController(.presets)
+                self.settingsNavigation?.pushViewController(controller, animated: true)
+            })
+        case .bluetoothUnavailable:
+            alert.addAction(UIAlertAction(title: CWL("打开系统设置"), style: .default) { _ in
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            })
+        default:
+            break
+        }
+        if mode == .phoneHotspot || mode == .joinedNetwork {
+            alert.addAction(UIAlertAction(title: CWL("查找已联网仪表 IP"), style: .default) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.discoverNiuDashboard(start: false)
+                }
+            })
+        }
+        alert.addAction(UIAlertAction(title: CWL("关闭"), style: .cancel))
+        DispatchQueue.main.async { host.present(alert, animated: true) }
+    }
+
     /// Explicit opt-in local preset fill for vehicle provisioning. It never
     /// sends or persists anything; the user still edits/confirms the form.
     private func chooseNiuLocalPresetFill(_ mode: NiuWifiLinkMode) {
-        guard mode == .joinedNetwork, !running, !waitingForNetwork, outputMode == .niu,
+        guard mode == .joinedNetwork || mode == .phoneHotspot, !running, !waitingForNetwork, outputMode == .niu,
               selectedNiuLinkMode == mode else { return }
         let host = settingsNavigation?.topViewController ?? self
         let presets = WiFiPresetStore.presets().filter { !$0.isOpen }
@@ -7447,10 +8107,13 @@ extension ReceiverViewController {
         }
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
-        if mode == .diagnostics && outputMode == .niu {
+        if (mode == .diagnostics || mode == .networkProvisioning) && outputMode == .niu {
             controller.allowNetworkSubmission = { [weak self, weak controller] in
-                guard let self, let controller, self.networkBluetooth === controller,
-                      let attempt = self.niuSetup, !attempt.acknowledged else { return false }
+                guard let self, let controller, self.networkBluetooth === controller else { return false }
+                if controller.presentationMode == .networkProvisioning {
+                    guard let gate = controller.provisioningGate, gate.canSubmit else { return false }
+                }
+                guard let attempt = self.niuSetup, !attempt.acknowledged else { return false }
                 return self.outputMode == .niu && !self.running && !self.waitingForNetwork &&
                     self.settingsNavigation != nil && self.selectedNiuLinkMode == attempt.mode &&
                     (attempt.mode == .phoneHotspot || attempt.mode == .joinedNetwork || attempt.mode == .instrumentWiFi)
@@ -7813,7 +8476,7 @@ extension ReceiverViewController {
                         NiuPhotoField.reset()
                         self?.reloadVisibleSettings()
                     }
-                ]),
+                ] + niuBleSnapshotRows(model: model)),
                 SettingsSection(footer: CWL("使用 NXT Hyper 侧面图和当前首图参数，确认后仅发送一次。"), [
                     .action(CWL("测试发送一张图片"), icon: ("photo", .systemBlue)) { [weak self] in
                         self?.openNiuBluetooth(.singleImageTest)
@@ -7840,7 +8503,7 @@ extension ReceiverViewController {
                         : (selectedNiuLinkMode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1")
                             : CWL("留空自动发现")), icon: ("network", .systemBlue)),
                     .action(CWL("车辆 Wi-Fi 配网"), icon: ("wifi.router", .systemTeal), detail: { [unowned self] in
-                        self.selectedNiuLinkMode == .instrumentWiFi ? CWL("请求开启热点（实验）或扫码设置") : CWL("需已授权的蓝牙会话")
+                        self.selectedNiuLinkMode == .instrumentWiFi ? CWL("预填/扫码，确认后自动连接授权") : CWL("可预填，确认后自动连接所选蓝牙并授权")
                     }) { [unowned self] in
                         self.configureNiuNetwork()
                     },
@@ -7896,7 +8559,9 @@ extension ReceiverViewController {
                     .action(CWL("小牛蓝牙连接"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { CWL("连接、开启通知并授权，再返回配网") }) { [unowned self] in
                         let controller = self.makeNiuBluetoothController(.diagnostics)
                         self.settingsNavigation?.pushViewController(controller, animated: true)
-                    },
+                    }
+                ] + niuWifiSnapshotRows(settings: niuSettings, mode: niuLink.mode)
+                  + niuFXRecoveryRows(settings: niuSettings) + [
                     .info(CWL("传输"), "TCP 11119 · 4096 字节分片", icon: ("wifi", .systemBlue)),
                     .note(niuStatus, icon: ("info.circle.fill", .systemGray))
                 ]),

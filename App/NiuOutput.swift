@@ -266,6 +266,13 @@ final class NiuOutput: @unchecked Sendable {
         session?.requestDeepRefresh()
     }
 
+    /// FX Pro 黑屏恢复：仅由用户点击推进，有界（补关键帧带 SPS/PPS → 深度重连 → 停止建议）。
+    @discardableResult
+    func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
+        guard let session else { return .rejected("投屏未运行，无法执行黑屏恢复。") }
+        return session.requestBlackScreenRecovery(isFXPro: isFXPro)
+    }
+
     func stop() {
         guard let previous = session else { return }
         session = nil
@@ -311,6 +318,9 @@ final class NiuOutput: @unchecked Sendable {
         private var heartbeat = NiuHeartbeatState()
         private var connectionStartedAt = 0.0
 
+        private var blackScreenRecovery = NiuBlackScreenRecoveryState()
+        /// FX Pro 每条 TCP 连接只发送一次相同解码配置；新连接与刷新时在锁内清空。
+        private var sentConfiguration = NiuSentConfigurationTracker()
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
@@ -452,7 +462,7 @@ final class NiuOutput: @unchecked Sendable {
                                                            sentAnyFrame: framesSent > previousFrames,
                                                            refused: refused != nil) {
                             finishNavigation()
-                            let detail = refused.map { CWL("仪表拒绝导航启动（状态 {1}）", [String($0)]) }
+                            let detail = refused.map { NiuDashboardRefusal.message(status: $0) }
                                 ?? error.localizedDescription
                             let reason = "导航启动或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
                             report(reason)
@@ -679,7 +689,7 @@ final class NiuOutput: @unchecked Sendable {
                     let outcome = startGate.outcome(at: now)
                     switch outcome {
                     case .refused(let status):
-                        failure = CWL("仪表拒绝导航启动（状态 {1}）", [String(status)])
+                        failure = NiuDashboardRefusal.message(status: status)
                     case .timedOut:
                         failure = CWL("仪表未在 {1} 秒内确认导航启动",
                                       [String(Int(NiuResponseFrameDecoder.acknowledgementDeadline))])
@@ -749,7 +759,8 @@ final class NiuOutput: @unchecked Sendable {
 
         private func pump(_ link: NiuOutboundLink, first: H264EncodedFrame) throws {
             let generation = link.generation
-            var lastConfiguration: Data?
+            // 每条新 TCP 连接必须重新发送 SPS/PPS，不能沿用旧连接的配置去重状态。
+            lock.withLock { sentConfiguration.reset() }
             var pending: H264EncodedFrame? = first
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
@@ -812,8 +823,8 @@ final class NiuOutput: @unchecked Sendable {
                                                            separateParameterSets: separate)
                     // FX experiment: send each distinct decoder configuration once per TCP session.
                     if settings.model == .fxPro2025, units.count == 2 {
-                        if lastConfiguration == units[0] { units.removeFirst() }
-                        else { lastConfiguration = units[0] }
+                        let skip = lock.withLock { sentConfiguration.shouldSkip(units[0]) }
+                        if skip { units.removeFirst() }
                     }
                     let packets: [Data]
                     switch settings.format {
@@ -844,7 +855,7 @@ final class NiuOutput: @unchecked Sendable {
                             if settings.responseLogging {
                                 onLog("小牛首帧 · 分片 \(packets.count) · 独立参数组 \(units.count == 2 ? units[0].count : 0) B")
                             }
-                            onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节，等待仪表显示")
+                            onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
                         }
                         framesSent += 1
                         maxFrameBytes = max(maxFrameBytes, frame.data.count)
@@ -1207,7 +1218,7 @@ final class NiuOutput: @unchecked Sendable {
         func requestSoftRefresh(pause: TimeInterval = 1.0, resetSource: Bool = true, quiet: Bool = false) {
             if !quiet { report("正在刷新画面…") }
             let now = ProcessInfo.processInfo.systemUptime
-            lock.withLock { pausedUntil = max(pausedUntil, now + pause) }
+            lock.withLock { pausedUntil = max(pausedUntil, now + pause); sentConfiguration.reset() }
             // 自动刷新最高 5 次/秒，向 CarPlay 请求关键帧保持 1 秒节流，避免请求风暴和日志刷屏。
             requestKeyframeThrottled(force: !quiet)
             queue.async { [self] in
@@ -1232,10 +1243,31 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
+            let decision = lock.withLock {
+                blackScreenRecovery.request(at: ProcessInfo.processInfo.systemUptime,
+                                            running: !cancelled, isFXPro: isFXPro)
+            }
+            switch decision {
+            case .softKeyframe:
+                report("黑屏恢复 1/2：补发关键帧与 SPS/PPS…")
+                requestSoftRefresh(pause: 0.2, resetSource: true, quiet: true)
+                requestKeyframeThrottled(force: true)
+                onLog("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS，不重连 TCP；已写入不代表已显示）")
+            case .deepReconnect:
+                report("黑屏恢复 2/2：有界深度重连仪表…")
+                requestDeepRefresh()
+                onLog("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
+            case .rejected(let message):
+                report(message)
+            }
+            return decision
+        }
+
         /// 深度刷新：内部刷新 + 重连 NIU TCP。
         func requestDeepRefresh() {
             report("正在重连仪表…")
-            lock.withLock { refreshing = true }
+            lock.withLock { refreshing = true; sentConfiguration.reset() }
             requestKeyframeThrottled(force: true)
             queue.async { [self] in
                 guard active else { return }
@@ -1269,6 +1301,7 @@ final class NiuOutput: @unchecked Sendable {
                 cancelled = true
                 acceptingFrames = false
                 startGate.cancel()
+                blackScreenRecovery.reset()
             }
             // 结束旧连接不占用编码队列：超时关闭与 STOP 只在后台线程等待旧写。
             finishNavigation(asynchronously: true)

@@ -123,14 +123,111 @@ class NiuBleAdaptiveTransferTest {
     @Test fun resetClearsDegradationForNewSessionAndManualSpeedIsNotClampedTo300() {
         val adaptive = transfer()
         adaptive.record(2000, 3)
-        adaptive.reset(25)
+        adaptive.reset(25, 4096)
         assertEquals(25, adaptive.quality)
         assertEquals(0L, adaptive.backoffMs)
         assertEquals(0, adaptive.healthyStreak)
+        assertEquals(4096, adaptive.targetBytes)
+        assertEquals(4096, adaptive.byteTargetForNextFrame(forceFull = true))
         val manual = NiuPhotoOptions(values = mapOf(NiuPhotoField.INTERVAL to 0))
         assertEquals(0L, manual.intervalMs(10))
         assertFalse(manual.adaptiveTransfer)
         assertFalse(manual.autoReconnect)
+    }
+
+    @Test fun dynamicByteTargetUsesRealBytesAndStaysWithinUserAndHardLimits() {
+        val adaptive = NiuBleAdaptiveTransfer(
+            upperQuality = 60,
+            upperBytes = 3500,
+        )
+        assertEquals(3500, adaptive.upperBytes)
+        assertEquals(3500, adaptive.byteTargetForNextFrame())
+        assertTrue(adaptive.record(durationMs = 1500, retransmits = 0, bytes = 3000))
+        assertEquals(1600, adaptive.targetBytes)
+        assertEquals(1600, adaptive.byteTargetForNextFrame())
+        assertEquals(3500, adaptive.byteTargetForNextFrame(forceFull = true))
+        adaptive.record(durationMs = 1200, retransmits = 1, bytes = 1800)
+        assertEquals(1024, adaptive.targetBytes)
+        repeat(10) { adaptive.record(durationMs = 1200, retransmits = 1, bytes = 900) }
+        assertEquals(1024, adaptive.targetBytes)
+        repeat(20) { adaptive.record(durationMs = 100, retransmits = 0, bytes = 1024) }
+        assertEquals(3500, adaptive.targetBytes)
+        adaptive.updateUpperBytes(99999)
+        assertEquals(9216, adaptive.upperBytes)
+        adaptive.updateUpperBytes(1024)
+        assertEquals(1024, adaptive.upperBytes)
+        assertEquals(1024, adaptive.byteTargetForNextFrame())
+        adaptive.updateUpperBytes(6144)
+        adaptive.record(durationMs = 1500, retransmits = 0, bytes = 5000)
+        val lowered = adaptive.targetBytes
+        assertTrue(lowered < 6144)
+        assertTrue(adaptive.fallbackToUpperBytes())
+        assertEquals(6144, adaptive.targetBytes)
+        assertFalse(adaptive.fallbackToUpperBytes())
+    }
+
+    @Test fun throughputBudgetDistinguishesSlowConfirmDurationsAndRecoversGradually() {
+        val fastSlow = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)
+        val verySlow = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 9216)
+        assertTrue(fastSlow.record(durationMs = 950, retransmits = 0, bytes = 5000))
+        assertTrue(verySlow.record(durationMs = 3000, retransmits = 0, bytes = 5000))
+        assertEquals(3976, fastSlow.targetBytes)
+        assertEquals(1333, verySlow.targetBytes)
+        assertTrue(verySlow.targetBytes < fastSlow.targetBytes)
+        val floor = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 5000)
+        assertTrue(floor.record(durationMs = 5000, retransmits = 0, bytes = 5000))
+        assertEquals(1024, floor.targetBytes)
+        val ceiling = NiuBleAdaptiveTransfer(upperQuality = 60, upperBytes = 3500)
+        assertTrue(ceiling.record(durationMs = 950, retransmits = 0, bytes = 9000))
+        assertEquals(2476, ceiling.targetBytes)
+        assertTrue(ceiling.targetBytes <= ceiling.upperBytes)
+        repeat(20) { fastSlow.record(durationMs = 200, retransmits = 0, bytes = 1000) }
+        assertEquals(9216, fastSlow.targetBytes)
+        assertEquals(9216, fastSlow.byteTargetForNextFrame(forceFull = true))
+    }
+
+    @Test fun statsRetransmitRateCountsMultipleMissingChunksInOneFrame() {
+        val stats = NiuBleTransferStats(windowMs = 3_000L)
+        stats.record(completedAtMs = 1_000L, bytes = 4_096, durationMs = 300L,
+            retransmits = 3, chunks = 30, targetBytes = 6_144)
+        val snapshot = stats.snapshot(1_000L)!!
+        assertEquals(300.0 / 33.0, snapshot.retransmitPercent, 0.0001)
+    }
+
+    @Test fun slidingStatsUseConfirmedWindowIncludingIdleGapsAndResetOnDisconnect() {
+        val stats = NiuBleTransferStats(windowMs = 3_000L)
+        assertNull(stats.snapshot(0))
+        stats.record(completedAtMs = 1_000L, bytes = 3_000, durationMs = 200L,
+            retransmits = 1, chunks = 10, targetBytes = 4_096)
+        val first = stats.snapshot(1_000L)!!
+        assertEquals(1, first.confirmedFrames)
+        assertEquals(1.0 / 3.0, first.fps, 0.0001)
+        assertEquals(200.0, first.confirmMs, 0.0001)
+        assertEquals(3_000.0 / 1024.0 / 3.0, first.effectiveKiBPerSecond, 0.0001)
+        assertEquals(100.0 / 11.0, first.retransmitPercent, 0.0001)
+        assertEquals(4_096, first.targetBytes)
+        stats.record(completedAtMs = 2_000L, bytes = 4_096, durationMs = 100L,
+            retransmits = 0, chunks = 12, targetBytes = 5_120)
+        val second = stats.snapshot(2_000L)!!
+        assertEquals(2, second.confirmedFrames)
+        assertEquals(2.0 / 3.0, second.fps, 0.0001)
+        assertEquals(150.0, second.confirmMs, 0.0001)
+        assertEquals(7_096.0 / 1024.0 / 3.0, second.effectiveKiBPerSecond, 0.0001)
+        assertEquals(100.0 / 23.0, second.retransmitPercent, 0.0001)
+        assertEquals(5_120, second.targetBytes)
+        assertEquals(2, stats.snapshot(4_000L)!!.confirmedFrames)
+        assertEquals(1, stats.snapshot(4_001L)!!.confirmedFrames)
+        assertNull(stats.snapshot(5_001L))
+        stats.reset()
+        assertNull(stats.snapshot(2_000L))
+        assertTrue(formatNiuBleTransferStats(null).contains("等待"))
+        assertTrue(formatNiuBleTransferStats(second).contains("FPS"))
+        assertTrue(formatNiuBleTransferStats(second).contains("KiB/s"))
+        NiuBleTransferStatsStore.reset()
+        NiuBleTransferStatsStore.record(1_000L, 3_000, 200L, 1, 10, 6_144)
+        assertNotNull(NiuBleTransferStatsStore.snapshot.value)
+        NiuBleTransferStatsStore.tick(5_000L)
+        assertNull(NiuBleTransferStatsStore.snapshot.value)
     }
 
     @Test fun reconnectRequiresExplicitOptInAndUsesBoundIdentity() {

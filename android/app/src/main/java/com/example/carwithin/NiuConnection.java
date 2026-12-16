@@ -40,6 +40,9 @@ final class NiuConnection implements AutoCloseable {
     private final boolean sendParameterSetsOnChange;
     // Owned by the video writer for this socket only. A reconnect must send fresh SPS/PPS.
     private byte[] lastConfiguration;
+    /** 恢复触发同步帧时允许下一份相同参数集再发送一次；仅对启用去重的车型生效。 */
+    private final java.util.concurrent.atomic.AtomicBoolean resendParameterSetsOnNextIdr =
+        new java.util.concurrent.atomic.AtomicBoolean();
     private final boolean fragmentedWrite;
     /** Test-only override so loopback tests can force packet-by-packet writes. */
     private volatile Boolean fragmentedWriteForTest;
@@ -195,6 +198,11 @@ final class NiuConnection implements AutoCloseable {
         lastHeartbeatSentNanos = System.nanoTime();
     }
 
+    /** 下一次带 IDR 的帧允许重发相同的独立参数集一次，随后恢复去重。 */
+    void resendParameterSetsOnNextIdr() {
+        resendParameterSetsOnNextIdr.set(true);
+    }
+
     void send(byte[] accessUnit) throws IOException {
         checkHealth();
         byte[] configuration = null;
@@ -206,9 +214,23 @@ final class NiuConnection implements AutoCloseable {
                 packets = new java.util.ArrayList<>();
                 List<byte[]> units = NiuProtocol.separateParameterSets(framed);
                 if (units.size() == 2) configuration = units.get(0);
+                boolean idr = configuration != null && Avc.hasNal(framed, 5);
                 for (byte[] unit : units) {
-                    if (unit == configuration && sendParameterSetsOnChange
-                            && java.util.Arrays.equals(configuration, lastConfiguration)) continue;
+                    if (unit == configuration && sendParameterSetsOnChange) {
+                        boolean skip;
+                        synchronized (writeLock) {
+                            skip = java.util.Arrays.equals(configuration, lastConfiguration);
+                            if (idr) {
+                                if (!skip) {
+                                    // 配置已变化并会随帧发出，本次一次性重发机会清除。
+                                    resendParameterSetsOnNextIdr.set(false);
+                                } else if (resendParameterSetsOnNextIdr.getAndSet(false)) {
+                                    skip = false;
+                                }
+                            }
+                        }
+                        if (skip) continue;
+                    }
                     packets.addAll(NiuProtocol.timestampCountdownPackets(unit, timestamp));
                 }
             } else {
@@ -448,7 +470,7 @@ final class NiuConnection implements AutoCloseable {
             if (status != 0) {
                 logReply(reply, "确认拒绝，状态 " + status, lastStartSentNanos);
                 startRejected = true;
-                failure = new IOException("小牛仪表拒绝导航启动，状态 " + status);
+                failure = new IOException(NiuOccupancyMessages.refusalMessage(status));
                 ack.countDown();
                 stopAndClose();
                 return;

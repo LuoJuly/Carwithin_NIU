@@ -25,7 +25,15 @@ internal class NiuBleAdaptiveTransfer(
     private val initialBackoffMs: Long = 100L,
     private val maxBackoffMs: Long = 1500L,
     private val backoffRecoverStepMs: Long = 100L,
+    upperBytes: Int = NiuBleAdaptiveMaxImageBytes,
+    minimumBytes: Int = 1024,
+    private val byteDegradeStep: Int = 1024,
+    private val byteRecoverStep: Int = 512,
+    throughputBudgetMs: Long = 800L,
 ) {
+    private val minTargetBytes = minimumBytes.coerceIn(1, NiuBleAdaptiveMaxImageBytes)
+    private val budgetTargetMs = throughputBudgetMs.coerceAtLeast(1L)
+
     var upperQuality: Int = upperQuality.coerceIn(1, 100)
         private set
 
@@ -35,8 +43,17 @@ internal class NiuBleAdaptiveTransfer(
     var backoffMs: Long = 0L
         private set
 
+    var upperBytes: Int = upperBytes.coerceIn(minTargetBytes, NiuBleAdaptiveMaxImageBytes)
+        private set
+
+    var targetBytes: Int = this.upperBytes
+        private set
+
     var healthyStreak: Int = 0
         private set
+
+    private val byteDegrade = byteDegradeStep.coerceAtLeast(1)
+    private val byteRecover = byteRecoverStep.coerceAtLeast(0)
 
     private val highMs = latencyHighMs.coerceAtLeast(0L)
     private val healthyMs = latencyHealthyMs.coerceIn(0L, highMs)
@@ -52,9 +69,18 @@ internal class NiuBleAdaptiveTransfer(
         quality = quality.coerceIn(1, upperQuality)
     }
 
-    fun reset(newUpperQuality: Int) {
+    fun updateUpperBytes(value: Int) {
+        upperBytes = value.coerceIn(minTargetBytes, NiuBleAdaptiveMaxImageBytes)
+        targetBytes = targetBytes.coerceIn(minTargetBytes, upperBytes)
+    }
+
+    fun reset(newUpperQuality: Int) = reset(newUpperQuality, upperBytes)
+
+    fun reset(newUpperQuality: Int, newUpperBytes: Int) {
         upperQuality = newUpperQuality.coerceIn(1, 100)
         quality = upperQuality
+        upperBytes = newUpperBytes.coerceIn(minTargetBytes, NiuBleAdaptiveMaxImageBytes)
+        targetBytes = upperBytes
         backoffMs = 0L
         healthyStreak = 0
     }
@@ -62,10 +88,22 @@ internal class NiuBleAdaptiveTransfer(
     fun qualityForNextFrame(forceFull: Boolean = false): Int =
         if (forceFull) upperQuality else quality.coerceIn(1, upperQuality)
 
+    fun byteTargetForNextFrame(forceFull: Boolean = false): Int =
+        if (forceFull) upperBytes else targetBytes.coerceIn(minTargetBytes, upperBytes)
+
+    /** Restores the user's untouched per-image limit after a too-low dynamic target stalls encoding. */
+    fun fallbackToUpperBytes(): Boolean {
+        val changed = targetBytes < upperBytes
+        targetBytes = upperBytes
+        healthyStreak = 0
+        return changed
+    }
+
     /** Returns true when the feedback was treated as stress. */
-    fun record(durationMs: Long, retransmits: Int): Boolean {
+    fun record(durationMs: Long, retransmits: Int, bytes: Int = 0): Boolean {
         val duration = durationMs.coerceAtLeast(0L)
         val retry = retransmits.coerceAtLeast(0)
+        val actualBytes = bytes.coerceAtLeast(0)
         val stressed = retry > 0 || duration >= highMs
         val healthy = retry == 0 && duration <= healthyMs
         when {
@@ -76,6 +114,15 @@ internal class NiuBleAdaptiveTransfer(
                     backoffMs >= backoffCap -> backoffCap
                     else -> (backoffMs * 2).coerceAtMost(backoffCap)
                 }
+                val basis = if (actualBytes > 0) minOf(targetBytes, actualBytes) else targetBytes
+                val slowTarget = (basis - byteDegrade).coerceIn(minTargetBytes, upperBytes)
+                val throughputTarget = if (actualBytes > 0 && duration > 0L) {
+                    ((actualBytes.toLong() * budgetTargetMs) / duration)
+                        .coerceIn(minTargetBytes.toLong(), upperBytes.toLong()).toInt()
+                } else {
+                    slowTarget
+                }
+                targetBytes = minOf(slowTarget, throughputTarget).coerceIn(minTargetBytes, upperBytes)
                 healthyStreak = 0
             }
             healthy -> {
@@ -83,6 +130,7 @@ internal class NiuBleAdaptiveTransfer(
                 if (healthyStreak >= recoverFrames) {
                     quality = (quality + recoverStep).coerceAtMost(upperQuality)
                     backoffMs = (backoffMs - backoffRecoverStep).coerceAtLeast(0L)
+                    targetBytes = (targetBytes + byteRecover).coerceAtMost(upperBytes)
                 }
             }
             else -> healthyStreak = 0
@@ -96,6 +144,132 @@ internal class NiuBleAdaptiveTransfer(
     /** Elapsed time of the current cycle is always deducted from the target interval. */
     fun remainingDelayMs(baseIntervalMs: Long, elapsedMs: Long, forceFull: Boolean = false): Long =
         (intervalMs(baseIntervalMs, forceFull) - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+}
+
+internal data class NiuBleTransferStatsSnapshot(
+    val confirmedFrames: Int,
+    val fps: Double,
+    val confirmMs: Double,
+    val effectiveKiBPerSecond: Double,
+    val retransmitPercent: Double,
+    val targetBytes: Int,
+)
+
+/**
+ * Bounded sliding window over real completion receipts. Frames stay in the window for a
+ * fixed wall-clock span, so idle gaps lower FPS and throughput instead of keeping stale
+ * peaks, and resolution drops to null (waiting) when the link is idle or reset.
+ */
+internal class NiuBleTransferStats(
+    windowMs: Long = 3_000L,
+    capacity: Int = 32,
+) {
+    private data class Sample(
+        val atMs: Long,
+        val bytes: Int,
+        val durationMs: Long,
+        val retransmits: Int,
+        val chunks: Int,
+        val targetBytes: Int,
+    )
+
+    private val spanMs = windowMs.coerceAtLeast(1L)
+    private val maxSamples = capacity.coerceAtLeast(1)
+    private val samples = ArrayDeque<Sample>()
+
+    @Synchronized fun record(
+        completedAtMs: Long,
+        bytes: Int,
+        durationMs: Long,
+        retransmits: Int,
+        chunks: Int,
+        targetBytes: Int,
+    ) {
+        samples.addLast(
+            Sample(
+                atMs = completedAtMs,
+                bytes = bytes.coerceAtLeast(0),
+                durationMs = durationMs.coerceAtLeast(0L),
+                retransmits = retransmits.coerceAtLeast(0),
+                chunks = chunks.coerceAtLeast(0),
+                targetBytes = targetBytes.coerceAtLeast(0),
+            ),
+        )
+        while (samples.size > maxSamples) samples.removeFirst()
+        prune(completedAtMs)
+    }
+
+    @Synchronized fun snapshot(nowMs: Long): NiuBleTransferStatsSnapshot? {
+        prune(nowMs)
+        if (samples.isEmpty()) return null
+        val totalBytes = samples.sumOf { it.bytes.toLong() }
+        val totalDuration = samples.sumOf { it.durationMs }
+        val totalRetransmits = samples.sumOf { it.retransmits }
+        val totalChunks = samples.sumOf { it.chunks }
+        val sentUnits = totalChunks + totalRetransmits
+        val seconds = spanMs / 1000.0
+        return NiuBleTransferStatsSnapshot(
+            confirmedFrames = samples.size,
+            fps = samples.size / seconds,
+            confirmMs = totalDuration.toDouble() / samples.size,
+            effectiveKiBPerSecond = totalBytes / 1024.0 / seconds,
+            retransmitPercent = if (sentUnits > 0) totalRetransmits * 100.0 / sentUnits else 0.0,
+            targetBytes = samples.last().targetBytes,
+        )
+    }
+
+    @Synchronized fun reset() {
+        samples.clear()
+    }
+
+    private fun prune(nowMs: Long) {
+        while (samples.isNotEmpty()) {
+            val oldest = samples.first()
+            if (oldest.atMs > nowMs || nowMs - oldest.atMs > spanMs) samples.removeFirst() else break
+        }
+    }
+}
+
+/** Process-local live stats for the home BLE card; reset on disconnect or stop. */
+internal object NiuBleTransferStatsStore {
+    private val stats = NiuBleTransferStats()
+    private val _snapshot = MutableStateFlow<NiuBleTransferStatsSnapshot?>(null)
+    val snapshot: StateFlow<NiuBleTransferStatsSnapshot?> = _snapshot.asStateFlow()
+
+    @Synchronized fun record(
+        nowMs: Long,
+        bytes: Int,
+        durationMs: Long,
+        retransmits: Int,
+        chunks: Int,
+        targetBytes: Int,
+    ) {
+        stats.record(nowMs, bytes, durationMs, retransmits, chunks, targetBytes)
+        _snapshot.value = stats.snapshot(nowMs)
+    }
+
+    @Synchronized fun tick(nowMs: Long) {
+        val next = stats.snapshot(nowMs)
+        if (next != _snapshot.value) _snapshot.value = next
+    }
+
+    @Synchronized fun reset() {
+        stats.reset()
+        if (_snapshot.value != null) _snapshot.value = null
+    }
+}
+
+internal fun formatNiuBleTransferStats(snapshot: NiuBleTransferStatsSnapshot?): String {
+    if (snapshot == null) return "传输统计 · 等待确认真实回执"
+    return String.format(
+        java.util.Locale.ROOT,
+        "确认帧 %.1f FPS · 确认耗时 %.0f ms · 有效 %.1f KiB/s · 重传 %.1f%% · 当前目标 %.1f KiB",
+        snapshot.fps,
+        snapshot.confirmMs,
+        snapshot.effectiveKiBPerSecond,
+        snapshot.retransmitPercent,
+        snapshot.targetBytes / 1024.0,
+    )
 }
 
 internal enum class NiuBleAutoReconnectPhase {

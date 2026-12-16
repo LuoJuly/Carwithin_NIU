@@ -779,7 +779,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     openNiuNetwork = { page = Page.NIU_NETWORK },
                                     openNiuVideo = { page = Page.NIU_VIDEO },
-                                    openDisplayArea = { editingArea = true })
+                                    openDisplayArea = { editingArea = true },
+                                    onOpenBle = { presetPicker = true })
                                 Page.NIU_NETWORK -> if (service != null) {
                                     NiuNetworkSettingsPage(service, state, niuPageActions) { page = Page.OUTPUT }
                                 }
@@ -1372,6 +1373,13 @@ class MainActivity : ComponentActivity() {
         }
         if (state.model == InstrumentModel.NIU_BLE) {
             val options = remember(service, showLiveSurface, photoSelection) { currentPhotoOptions(service) }
+            val bleStats by NiuBleTransferStatsStore.snapshot.collectAsState()
+            LaunchedEffect(Unit) {
+                while (true) {
+                    NiuBleTransferStatsStore.tick(android.os.SystemClock.elapsedRealtime())
+                    kotlinx.coroutines.delay(1_000L)
+                }
+            }
             Group {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1380,6 +1388,8 @@ class MainActivity : ComponentActivity() {
                     }
                     Text(options.model.title, style = MaterialTheme.typography.bodyMedium)
                     Text("${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · JPEG ≤ ${options[NiuPhotoField.LIMIT]} 字节 · 最短间隔 ${options[NiuPhotoField.INTERVAL]} ms",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(formatNiuBleTransferStats(bleStats),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Text(when {
                         !state.carLifeRunning -> "等待启动 CarLife"
@@ -1698,7 +1708,7 @@ class MainActivity : ComponentActivity() {
     private fun Output(
         service: ProjectionService, state: ProjectionState,
         openNiuPresets: () -> Unit = {}, openNiuNetwork: () -> Unit = {}, openNiuVideo: () -> Unit = {},
-        openDisplayArea: () -> Unit = {},
+        openDisplayArea: () -> Unit = {}, onOpenBle: () -> Unit = {},
     ) {
         if (state.model == InstrumentModel.NIU_BLE) {
             val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
@@ -1708,6 +1718,14 @@ class MainActivity : ComponentActivity() {
             var options by remember(prefs, model) {
                 mutableStateOf(loadPhotoOptions(prefs, model))
             }
+            val snapshotPrefs = remember(service) { NiuProfileSnapshotCodec.prefs(service) }
+            var snapshotGeneration by remember(model) { mutableStateOf(0) }
+            var snapshotNotice by remember(model) { mutableStateOf<String?>(null) }
+            var snapshotConfirm by remember(model) { mutableStateOf<String?>(null) }
+            val snapshotSaved = remember(model, snapshotGeneration) {
+                NiuProfileSnapshotCodec.loadPhoto(snapshotPrefs, model) != null
+            }
+            val snapshotLocked = state.outputRunning || state.carLifeRunning || state.connecting
             if (modelOpen) AlertDialog(onDismissRequest = { modelOpen = false }, title = { Text("蓝牙车型预设") },
                 text = { Column {
                     NiuPhotoModel.entries.forEach { item ->
@@ -1730,7 +1748,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Rule()
                 Setting(SettingsSymbols.Speedometer, Green, "自适应传输", if (options.adaptiveTransfer) "开" else "关",
-                    subtitle = "按确认耗时与补发动态降低后续质量和提高间隔，连续健康后逐步恢复；首图、单图和强制刷新保持原质量。", chevron = false) {
+                    subtitle = "按确认耗时、补发与实际字节动态调整后续质量、间隔和单图目标（1024 字节至用户上限），连续健康后逐步恢复；首图、单图和强制刷新保持原设。", chevron = false) {
                     options = options.copy(adaptiveTransfer = !options.adaptiveTransfer)
                     prefs.edit().putBoolean(prefix + "adaptiveTransfer", options.adaptiveTransfer).apply()
                 }
@@ -1773,6 +1791,77 @@ class MainActivity : ComponentActivity() {
                     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
                     edit.apply()
                 }
+            }
+            Group("实测参数快照") {
+                Text(
+                    "仅确认当前车型已在实车正常出图后保存本机蓝牙图片发送与自适应参数快照；不含设备标识或凭据，不跨车型覆盖。恢复时保留当前连接与设备，运行中不可修改。",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                snapshotNotice?.let {
+                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+                Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = !snapshotLocked, onClick = { snapshotConfirm = "save" }) { Text("保存实测参数") }
+                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "restore" }) { Text("恢复实测参数") }
+                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "clear" }) { Text("清除实测参数") }
+                }
+            }
+            snapshotConfirm?.let { action ->
+                val title = when (action) {
+                    "save" -> "保存蓝牙实测参数"
+                    "restore" -> "恢复蓝牙实测参数"
+                    else -> "清除蓝牙实测参数"
+                }
+                val message = when (action) {
+                    "save" -> "确认当前车型已在实车正常出图后再保存？不包含设备标识或凭据。"
+                    "restore" -> "将用本机快照替换当前车型的蓝牙图片发送与自适应参数，保留当前连接与设备。"
+                    else -> "仅删除当前车型的本机蓝牙实测参数快照，不影响当前设置与恢复默认。"
+                }
+                AlertDialog(
+                    onDismissRequest = { snapshotConfirm = null },
+                    title = { Text(title) },
+                    text = { Text(message) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            snapshotConfirm = null
+                            when (action) {
+                                "save" -> {
+                                    val ok = NiuProfileSnapshotCodec.savePhoto(snapshotPrefs, model, options)
+                                    snapshotNotice = if (ok) "已保存当前车型的蓝牙实测参数快照" else "保存失败：参数超出边界"
+                                    snapshotGeneration++
+                                }
+                                "restore" -> {
+                                    val restored = NiuProfileSnapshotCodec.loadPhoto(snapshotPrefs, model)
+                                    if (restored == null) {
+                                        snapshotNotice = "恢复失败：快照不存在、已损坏或不属于当前车型"
+                                    } else {
+                                        options = restored
+                                        val edit = prefs.edit()
+                                        NiuPhotoField.entries.forEach { edit.putInt(prefix + it.name, restored[it]) }
+                                        edit.putBoolean(prefix + "skipSame", restored.skipSame)
+                                            .putBoolean(prefix + "adaptive", restored.adaptive)
+                                            .putBoolean(prefix + "adaptiveTransfer", restored.adaptiveTransfer)
+                                            .putBoolean(prefix + "autoReconnect", restored.autoReconnect)
+                                            .apply()
+                                        snapshotNotice = "已恢复当前车型的蓝牙实测参数，保留当前连接与设备"
+                                    }
+                                }
+                                else -> {
+                                    NiuProfileSnapshotCodec.clearPhoto(snapshotPrefs, model)
+                                    snapshotNotice = "已清除当前车型的蓝牙实测参数快照"
+                                    snapshotGeneration++
+                                }
+                            }
+                        }) { Text("确认") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { snapshotConfirm = null }) { Text("取消") }
+                    },
+                )
             }
             var testing by remember { mutableStateOf(false) }
             Group {
@@ -1840,7 +1929,8 @@ class MainActivity : ComponentActivity() {
         if (configureVehicle && niu != null && !state.connected && !state.connecting) {
             NiuNetworkSetupDialog(service, state.model, niu.connectionMode,
                 dismiss = { configureVehicle = false },
-                onStartProjection = { startLocalCarLife(service, resumeExisting = true) })
+                onStartProjection = { startLocalCarLife(service, resumeExisting = true) },
+                onOpenBle = onOpenBle)
         }
         var editJoin by remember(joinId) { mutableStateOf(false) }
         if (editJoin && joinId != null && !state.connected && !state.connecting) {
@@ -1865,7 +1955,7 @@ class MainActivity : ComponentActivity() {
                         Rule()
                         Setting(SettingsSymbols.Router, IconTeal, "车辆 Wi-Fi 配网",
                             if (niu.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) "请求开启热点（实验）或扫码设置"
-                            else "需已授权的蓝牙会话") { configureVehicle = true }
+                            else "可先预填，确认后自动连接并授权") { configureVehicle = true }
                     }
                 }
                 Rule()
@@ -1874,9 +1964,9 @@ class MainActivity : ComponentActivity() {
                     if (!niuP2p) {
                         val modeHint = when (niu.connectionMode) {
                             NiuConnectionMode.PHONE_HOTSPOT ->
-                                "开启手机热点，在下方连接蓝牙、开启通知并授权，再返回「车辆 Wi-Fi 配网」。已入网的仪表可直接查找 IP。"
+                                "无蓝牙会话也可先预填热点信息（仅本次界面内存），确认后使用已选蓝牙设备自动连接、开启通知并授权，再发送；也可创建临时热点、手填或扫码。已入网仪表可直接查找 IP。"
                             NiuConnectionMode.CONFIGURED_NETWORK ->
-                                "手机先加入目标 Wi-Fi。支持车辆网络配置的仪表可通过蓝牙配网。仪表已在同一局域网时可直接查找 IP。"
+                                "手机先加入目标 Wi-Fi。无蓝牙会话也可预填并确认后自动连接已选蓝牙设备授权。已授权时可查询车辆当前网络状态（只读）；本机历史仅保存在手机，无法读取车端列表。已入网仪表可直接查找 IP。"
                             else ->
                                 "仪表 Wi-Fi（原有）：可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接；留空目标时使用当前网关。"
                         }
@@ -2072,6 +2162,12 @@ class MainActivity : ComponentActivity() {
                     "重新查找当前 Wi-Fi、重新绑定 TCP，保留 CarLife 或测试图",
                     enabled = state.outputRunning) { service.reconnectNiuOutput() }
                 Rule()
+                if (state.model == InstrumentModel.NIU_FX_PRO_2025) {
+                    Setting(SettingsSymbols.Bolt, Red, "黑屏恢复（FX Pro）",
+                        "先补关键帧带 SPS/PPS；仍黑屏再点一次进行有界深度重连，不自动续传",
+                        enabled = state.outputRunning) { service.recoverNiuBlackScreen() }
+                    Rule()
+                }
                 NiuBleSection(
                     wifiOwner = service.niuWifiOwner,
                     showConnection = true,

@@ -188,6 +188,56 @@ class ProjectionService : Service() {
     internal val niuWifiOwner = NiuWifiBleOwner {
         state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
     }
+    private var setupBleLink: NiuSetupBleLink? = null
+    private var setupBleUntil = 0L
+    private val setupBleWatch = object : Runnable {
+        override fun run() {
+            val link = setupBleLink ?: return
+            if (link.isReleased) {
+                setupBleLink = null
+                main.removeCallbacks(this)
+                return
+            }
+            val active = state.value.let { it.connecting || it.connected || it.outputRunning }
+            if (!active && SystemClock.elapsedRealtime() >= setupBleUntil) {
+                releaseNiuSetupBleLink(link)
+            } else {
+                main.postDelayed(this, 500L)
+            }
+        }
+    }
+
+    /** Keeps the one-shot setup BLE link alive across the launch transition; never holds a password or Activity. */
+    internal fun retainNiuSetupBleLink(link: NiuSetupBleLink) {
+        if (setupBleLink === link) return
+        releaseNiuSetupBleLink()
+        val model = state.value.model
+        val mode = runCatching { niuSettings(model).connectionMode }.getOrNull() ?: return
+        val provider = niuSetupProvider
+        val generation = niuSetupGeneration
+        val setupStillValid = serviceValid@{
+            if (state.value.model != model) return@serviceValid false
+            if (runCatching { niuSettings(model).connectionMode }.getOrNull() != mode) return@serviceValid false
+            if (provider != null) {
+                if (niuSetupProvider !== provider || niuSetupGeneration != generation) return@serviceValid false
+                if (niuValidatedProvider() !== provider) return@serviceValid false
+                if (runCatching { provider.generation() }.getOrNull() != generation) return@serviceValid false
+            }
+            true
+        }
+        link.detachUi(setupStillValid)
+        setupBleLink = link
+        setupBleUntil = SystemClock.elapsedRealtime() + 120_000L
+        main.postDelayed(setupBleWatch, 500L)
+    }
+
+    internal fun releaseNiuSetupBleLink(expected: NiuSetupBleLink? = null) {
+        val link = setupBleLink ?: return
+        if (expected != null && link !== expected) return
+        setupBleLink = null
+        main.removeCallbacks(setupBleWatch)
+        link.cancel("本次配网与启动结束，已释放自动蓝牙连接，未发送新的网络信息。")
+    }
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
@@ -444,6 +494,7 @@ class ProjectionService : Service() {
     }
     private var niuReconnectToken = 0
     private var niuReconnectAttempts = 0
+    private val niuRecoveryState = NiuBlackScreenRecoveryState()
     private var niuWheelIntegration: NiuWheelIntegration? = null
     private val niuWheelState = MutableStateFlow(NiuWheelStatus())
     internal val niuWheelStatus get() = niuWheelState.asStateFlow()
@@ -700,6 +751,7 @@ class ProjectionService : Service() {
     internal fun disconnect() {
         niuReconnectToken++
         niuWifiOwner.stop()
+        releaseNiuSetupBleLink()
         releaseNiuTempHotspotOnLifecycle()
         if (niuJoin.pending || niuJoin.network != null) {
             endNiuJoin("仪表未连接")
@@ -1782,6 +1834,7 @@ class ProjectionService : Service() {
         if (current.connectionRouteChanged(saved)) {
             niuReconnectToken++
             releaseNiuJoin()
+            releaseNiuSetupBleLink()
             releaseNiuTempHotspotOnLifecycle()
             clearLearnedNiuTarget()
             if (route != null) {
@@ -1802,6 +1855,31 @@ class ProjectionService : Service() {
 
     internal fun requestNiuRefresh() {
         if (state.value.model.usesNiu) output?.requestNiuRefresh()
+    }
+
+    /** FX Pro 黑屏恢复：用户点击推进，先补关键帧带 SPS/PPS，再有界深度重连，不自动续传。 */
+    internal fun recoverNiuBlackScreen(): Boolean {
+        val current = state.value
+        val result = niuRecoveryState.request(
+            SystemClock.elapsedRealtime(),
+            running = output != null,
+            isFxPro = current.model == InstrumentModel.NIU_FX_PRO_2025,
+        )
+        when (result.action) {
+            NiuRecoveryAction.KEYFRAME -> {
+                requestNiuRefresh()
+                record("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS；已写入不代表已显示）")
+            }
+            NiuRecoveryAction.DEEP_RECONNECT -> {
+                reconnectNiuOutput()
+                record("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
+            }
+            NiuRecoveryAction.REJECTED -> record("小牛投屏：黑屏恢复未执行：${result.message}")
+        }
+        if (result.action != NiuRecoveryAction.KEYFRAME) {
+            mutableState.update { it.copy(output = result.message) }
+        }
+        return result.action != NiuRecoveryAction.REJECTED
     }
 
     /**
@@ -2189,6 +2267,7 @@ class ProjectionService : Service() {
 
     internal fun stopCarLife() {
         niuWifiOwner.stop()
+        releaseNiuSetupBleLink()
         source?.let { finishSource(it, "CarLife 已停止") }
     }
 
@@ -2301,8 +2380,10 @@ class ProjectionService : Service() {
                 main.post {
                     if (output === session) {
                         val raw = reason ?: failed ?: "仪表投屏会话已结束"
-                        val message = if (model.usesNiu && (raw.contains("失败") || raw.contains("拒绝")))
-                            "$raw；未确认仪表已退出导航或恢复，请检查连接后手动重试"
+                        val message = if (model.usesNiu && (raw.contains("失败") || raw.contains("拒绝") || raw.contains("占用")))
+                            if (raw.contains("拒绝") || raw.contains("占用"))
+                                "$raw；未确认仪表已恢复，已停止自动重试；若提示通道占用，请先停止其它投屏或蓝牙连接后手动重试"
+                            else "$raw；未确认仪表已退出导航或恢复，请检查连接后手动重试"
                         else raw
                         stopOutput(message)
                         if (needsVehicleNavigation) {
@@ -2411,6 +2492,7 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
         niuReconnectToken++
+        if (!retainNiuNetwork) niuRecoveryState.reset()
         val niu = state.value.model.usesNiu
         if (niu) {
             if (!retainNiuNetwork) releaseNiuTempHotspotOnLifecycle()
@@ -2618,6 +2700,7 @@ class ProjectionService : Service() {
 
     override fun onDestroy() {
         niuWifiOwner.stop()
+        releaseNiuSetupBleLink()
         endWidgetSession()
         main.removeCallbacks(retryAntBattery)
         main.removeCallbacks(stopBatteryDiscoveryTask)

@@ -428,6 +428,82 @@ class NiuNavigationSessionTest {
         }
     }
 
+    @Test fun timeoutFailureUsesOneBoundedRereadThenFallsBackOnlyToConfirmedOriginalRate() {
+        val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED; autoRead = false }
+        val startup = NiuPhotoStartup(42) { link.now }
+        fun poll() = startup.blocked(link.navigationModule, true)
+        assertNotNull(poll())
+        link.probes.single().complete(42, 0)
+        assertNotNull(poll())
+        assertEquals(listOf("baud"), link.steps)
+        link.baud = NiuPhotoPreparation.FAILED
+        link.replyTimeout = true
+        assertNotNull(poll())
+        link.now = 1199L
+        assertNotNull(poll())
+        assertEquals(1, link.probes.size)
+        link.now = 1200L
+        assertNotNull(poll())
+        assertEquals(2, link.probes.size)
+        link.probes.last()!!.complete(42, 0)
+        assertNotNull(poll())
+        link.now = 1499L
+        assertNotNull(poll())
+        assertEquals(2, link.probes.size)
+        link.now = 1500L
+        assertNotNull(poll())
+        assertEquals(3, link.probes.size)
+        link.probes.last()!!.complete(42, 0)
+        assertNull(poll())
+        assertNull(poll())
+        assertEquals(listOf("baud"), link.steps)
+        assertTrue(startup.baudNote.contains("回退原速"))
+        assertEquals(3, link.probes.size)
+    }
+
+    @Test fun timeoutWithoutFreshOriginalReadbackFailsClosedAndCancellationStopsReads() {
+        val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED; autoRead = false }
+        val startup = NiuPhotoStartup(42) { link.now }
+        fun poll() = startup.blocked(link.navigationModule, true)
+        assertNotNull(poll())
+        link.probes.single().complete(42, 0)
+        assertNotNull(poll())
+        link.baud = NiuPhotoPreparation.FAILED
+        link.replyTimeout = true
+        assertNotNull(poll())
+        link.now = 1200L
+        assertNotNull(poll())
+        assertEquals(2, link.probes.size)
+        startup.cancelBaud()
+        val cancelled = poll()
+        assertNotNull(cancelled)
+        assertTrue(cancelled!!.contains("重新连接"))
+        link.probes.last()!!.complete(42, 0)
+        assertNotNull(poll())
+        assertEquals(listOf("baud"), link.steps)
+        assertEquals(2, link.probes.size)
+    }
+
+    @Test fun inconsistentReadbackWithoutFailureEvidenceStopsWithoutBlindWrite() {
+        val link = Link(20).apply { baud = NiuPhotoPreparation.REQUIRED; autoRead = false }
+        val startup = NiuPhotoStartup(42) { link.now }
+        fun poll() = startup.blocked(link.navigationModule, true)
+        assertNotNull(poll())
+        link.probes.single().complete(42, 0)
+        assertNotNull(poll())
+        link.baud = NiuPhotoPreparation.READY
+        assertNotNull(poll())
+        link.now = 2000L
+        assertNotNull(poll())
+        assertEquals(2, link.probes.size)
+        link.probes.last()!!.complete(42, 0)
+        val stopped = poll()
+        assertNotNull(stopped)
+        assertTrue(stopped!!.contains("重新连接"))
+        assertEquals(listOf("baud"), link.steps)
+        assertEquals(2, link.probes.size)
+    }
+
     @Test fun disconnectDuringInfoDoesNotSendJpeg() {
         val link = Link(21).apply { failInfo = true }
         assertFalse(NiuBleFileTransfer.transfer(ByteArray(3000), NiuBleSettings(), link.session).success)
