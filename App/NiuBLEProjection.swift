@@ -3965,7 +3965,7 @@ public enum NiuBLEProjectionTransferDiagnostics {
                 parts.append("失败 @\(ms(event.elapsed))ms")
                 finalEvent = event
             case .cancelled:
-                parts.append("已取消 @\(ms(event.elapsed))ms")
+                parts.append("已取消 \(ms(event.elapsed))ms")
                 finalEvent = event
             case .staleReplyRejected:
                 let index = event.index.map { String($0) } ?? "-"
