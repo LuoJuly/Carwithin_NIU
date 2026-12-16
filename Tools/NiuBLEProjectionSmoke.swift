@@ -5825,7 +5825,9 @@ struct NiuBLEProjectionSmoke {
                     peerIdentifier: v21Peer, connectionGeneration: 0, protocolVersion: 21),
                                   mtu: 512, key: "") == nil,
               "unbound v21 channel context is rejected")
-        check(NiuWindPhotoChannel(context: wind, mtu: 512, key: "") == nil,
+        check(NiuWindPhotoChannel(context: NiuLiveVehicleConnectionContext(
+                    peerIdentifier: v21Peer, connectionGeneration: 11, protocolVersion: 20),
+                                  mtu: 512, key: "") == nil,
               "v20 channel still requires its negotiated legacy key")
         check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509,
                                                userLimit: 501, protocolVersion: 21) == 494
@@ -5975,48 +5977,48 @@ struct NiuBLEProjectionSmoke {
 
         // Explicit cancel drops queued/in-flight writes and releases the photo
         // without pretending the transfer completed; stale completions are ignored.
-        let cancelChannel = MockMixedChannel()
-        cancelChannel.protocolVersion = 21
-        cancelChannel.mtu = 512
-        cancelChannel.maximumWriteLength = 509
-        cancelChannel.supportsWriteWithoutResponse = false
-        cancelChannel.autoComplete = false
-        let cancelTransport = NiuBLEProjectionNavigationTransport(channel: cancelChannel,
-                                                                   timeout: 2,
-                                                                   now: { 0 })
-        let cancelSender = try! NiuBLEProjectionSender(
-            transport: cancelTransport,
+        let v21CancelChannel = MockMixedChannel()
+        v21CancelChannel.protocolVersion = 21
+        v21CancelChannel.mtu = 512
+        v21CancelChannel.maximumWriteLength = 509
+        v21CancelChannel.supportsWriteWithoutResponse = false
+        v21CancelChannel.autoComplete = false
+        let v21CancelTransport = NiuBLEProjectionNavigationTransport(channel: v21CancelChannel,
+                                                                      timeout: 2,
+                                                                      now: { 0 })
+        let v21CancelSender = try! NiuBLEProjectionSender(
+            transport: v21CancelTransport,
             configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
                                                          maximumFileBytes: 65535,
                                                          chunkGroupSize: 30,
                                                          acknowledgementTimeout: 0.5)
         )
-        try! cancelSender.begin(fileData: syntheticPayload(count: 1200),
-                                width: 345,
-                                height: 255,
-                                speedKmh: nil,
-                                now: 0)
-        check(cancelSender.isActive && cancelTransport.pendingWriteCount > 0,
+        try! v21CancelSender.begin(fileData: syntheticPayload(count: 1200),
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 0)
+        check(v21CancelSender.isActive && v21CancelTransport.pendingWriteCount > 0,
               "v21 sender queues control/data writes before cancel")
-        cancelSender.cancel()
-        check(!cancelSender.isActive && cancelTransport.pendingWriteCount == 0
-                && cancelTransport.state == .idle && cancelSender.state == .idle,
+        v21CancelSender.cancel()
+        check(!v21CancelSender.isActive && v21CancelTransport.pendingWriteCount == 0
+                && v21CancelTransport.state == .idle && v21CancelSender.state == .idle,
               "cancel drops queued writes and releases the photo")
-        let writesAfterCancel = cancelChannel.writes.count
-        if !cancelChannel.completions.isEmpty {
-            cancelChannel.finishNext(.success(()))
+        let v21WritesAfterCancel = v21CancelChannel.writes.count
+        if !v21CancelChannel.completions.isEmpty {
+            v21CancelChannel.finishNext(.success(()))
         }
-        check(cancelChannel.writes.count == writesAfterCancel,
+        check(v21CancelChannel.writes.count == v21WritesAfterCancel,
               "stale canceled write completion cannot trigger another write")
-        try! cancelSender.begin(fileData: syntheticPayload(count: 400),
-                                width: 345,
-                                height: 255,
-                                speedKmh: nil,
-                                now: 1)
-        check(cancelChannel.writes.count == writesAfterCancel + 1,
+        try! v21CancelSender.begin(fileData: syntheticPayload(count: 400),
+                                   width: 345,
+                                   height: 255,
+                                   speedKmh: nil,
+                                   now: 1)
+        check(v21CancelChannel.writes.count == v21WritesAfterCancel + 1,
               "canceled queued metadata/chunks are not replayed by the next transfer")
-        cancelSender.cancel()
-        cancelTransport.invalidate()
+        v21CancelSender.cancel()
+        v21CancelTransport.invalidate()
 
         // Stage timing/retransmit diagnostics from the real trace vocabulary.
         let diagnosticTrace = [
