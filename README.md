@@ -2,13 +2,24 @@
 
 [English](README.en.md) · **简体中文** · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8)
 
 CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和蓝牙图片投屏。小牛仪表只接收画面，操作仍在手机上完成。
 
 > 本修改版由 ChatGPT 6.3 Astra 辅助开发（协议分析整理、代码实现与文档编写）；实车测试、参数取舍与发布由项目维护者完成。
 
 ![CarWithin 连接示意图，展示手机、浏览器、无线 CarLife 与兼容仪表的连接方式](docs/images/carwithin-connections-zh.png)
+
+**快速入口**　[下载与安装](#下载与安装) · [车型参数](#支持的设备) · [三种 Wi-Fi](#三种-wi-fi-怎么选) · [蓝牙调节](#蓝牙参数怎么调) · [投屏排查](#投屏排查) · [日志导出](#调试日志)
+
+## 本次更新
+
+Android 1.1.5 niu.8 相比 niu.7 增加了以下功能。iOS 的新改动已加入源码，已发布的 IPA 仍沿用上一版。
+
+- **配网后启动投屏**　可为本次连接勾选自动启动。每次换车或切换网络后重新核对连接，避免复用旧仪表的地址。
+- **Android 临时热点**　可在 App 中创建仅供本地通信的热点。核对资料后，再通过已授权的蓝牙连接发给车辆。
+- **蓝牙连续画面**　按车型分别开启「自适应传输」和「有限自动重连」。原有手动参数继续生效。
+- **车型与诊断**　更新 FX Pro、NX 风速和 NXT Play 的车型线稿与屏幕尺寸。关闭蓝牙调试页后仍保留本次运行的蓝牙诊断记录。
 
 ## 支持的设备
 
@@ -54,8 +65,8 @@ Wi-Fi 投屏要求仪表支持 TCP 11119 视频接收。详见[小牛连接方�
 
 | 平台 | 本分支发布包 | 选择文件 |
 | --- | --- | --- |
-| iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
-| Android | [Android 1.1.5（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
+| iPhone | [iOS 1.2.0 niu.8](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) | `unsigned.ipa` 需自行签名。使用本机 CarPlay 还需要合法授权的 MFi 身份，构建包不含身份文件 |
+| Android | [Android 1.1.5 niu.8（11）](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) | `release-test-signed.apk` 可试装，`release-unsigned.apk` 供自行签名 |
 
 > **首次设置**　全新安装默认选择小牛 Wi-Fi 投屏。升级会保留已选输出和已有设置。
 
@@ -65,13 +76,13 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 ## Android 使用方法
 
-1. 退出占用投屏的其他应用，手机加入仪表 Wi-Fi。也可选用「[启动时加入 Wi-Fi](docs/小牛GO投屏与仪表适配.md#启动时加入-wi-fi)」请求系统加入已开放的网络。iOS 重签需保留热点配置和 Wi-Fi 信息权限。
-2. 在 [Android 端](android/README.md) 选择小牛和对应仪表，使用当前 Wi-Fi 热点（AP），启动本机 CarLife 投屏。通过仪表网关连接 TCP 11119。
-3. 在「Wi-Fi 输出设置」调整分辨率和帧率。输出帧率与 CarLife 源帧率分开设置。要试 60 FPS，请把源帧率也设为 60 FPS。
+1. 先确认本机 CarLife 能显示画面。打开「设置 → 当前输出 → 小牛」，选择 Wi-Fi 或蓝牙投屏，再到「车型预设」选择实际仪表。
+2. **Wi-Fi 投屏**　打开「Wi-Fi 输出设置」，选择[连接方式](#三种-wi-fi-怎么选)并保存。仪表已联网时，可直接返回首页启动本机 CarLife。若车辆需要入网，先打开「车辆 Wi-Fi 配网」。
+3. **蓝牙投屏**　在「蓝牙预设」保存仪表，登录并选择对应车辆。先在「蓝牙输出设置」测试发送一张图片，确认仪表出图后再启动本机 CarLife。
 
 使用手机热点或已配置网络时，手填仪表 IPv4 优先。留空时优先读取已授权车辆会话的地址。没有地址服务时会尝试自动发现，核对候选 IP 后仅本次使用。未发现时请手填。地图节拍（2–6 FPS）仅在前台使用已授权的定位速度，缺少有效速度时按 500 ms 调度。
 
-以上是仪表热点的连接步骤。手机热点、已配置网络和直连的使用条件见[连接方式](docs/小牛GO投屏与仪表适配.md#连接方式)。两端都需要仪表提供兼容的视频接收服务。仅支持蓝牙导航的仪表尚不能使用此功能。蓝牙图片投屏另有[离线验证](docs/小牛蓝牙图片本地验证.md)和授权后的实车测试入口。
+CarLife 源帧率和 Wi-Fi 视频输出帧率分开设置。要试 60 FPS，请同时检查两项。蓝牙图片输出按每张图片的回执调度，调高视频帧率不会直接加快蓝牙传输。另见 [Android 端说明](android/README.md)和[蓝牙图片本地验证](docs/小牛蓝牙图片本地验证.md)。
 
 ## 小牛投屏功能
 
@@ -85,9 +96,9 @@ Android 试装包每次使用新生成的临时密钥，无法直接覆盖使用
 
 | 方式 | 连接步骤 | 仪表地址 |
 | --- | --- | --- |
-| 仪表 Wi-Fi | 手机加入仪表开放的热点，如 NIU Link+。可在「启动时加入 Wi-Fi」扫码或绑定预设。连接并授权后，在「车辆 Wi-Fi 配网」按提示使用「仅请求」或「请求并加入」；「请求并加入」需当前车型已绑定可用预设，并在新回执和新 TCP 状态确认后才加入，不会自动获取密码或自动发起投屏 | 留空使用网关或推测的网关地址，也可手填 |
-| 手机热点 | 在手机系统开启个人热点。车辆连接并授权且适配器支持配网时，在「车辆 Wi-Fi 配网」填入手机热点名称和密码并点「确认发送」；能力不支持时需先在仪表或官方应用完成车端设置 | 留空尝试读取车辆上报的 IP 或自动发现，可手填 |
-| 已配置网络 | 手机先连接目标 Wi-Fi。车辆连接并授权且支持车辆网络配置时，可在「车辆 Wi-Fi 配网」扫码或填写网络信息并点「确认发送」经蓝牙下发；首次没有可用预设时需扫码或手工配置，不会自动获取密码或发起投屏 | 与手机在同一局域网，手填地址优先 |
+| 仪表 Wi-Fi | 手机加入仪表热点，如 NIU Link+。首次使用请在「启动时加入 Wi-Fi」扫码或手填并绑定。完成蓝牙授权后，可仅请求仪表开启热点，或使用已绑定的预设请求并加入 | 手动投屏可填 IP。配网后自动启动只使用本次确认的网络和地址 |
+| 手机热点 | 在系统中开启个人热点，或在 Android 上选择「创建临时热点」。车辆已连接、授权且支持配网时，在「车辆 Wi-Fi 配网」核对网络后确认发送。若车辆不支持，需先在仪表或官方应用完成车端设置 | 留空尝试读取车辆上报的 IP 或自动发现，可手填 |
+| 已配置网络 | 手机先连接目标 Wi-Fi。车辆已授权且支持网络配置时，可选本机预设、扫码或手填，核对后经蓝牙发送给车辆 | 手机和仪表需在同一局域网。手动投屏可指定地址 |
 
 Wi-Fi Direct 是独立选项。Android 可扫描并连接组主，iPhone 需要已有的兼容网络。不同模式各自保存地址。Android 10 起可请求系统加入热点。iOS 重签需保留热点配置和 Wi-Fi 信息权限。手机不能加入自己的热点。
 
@@ -96,10 +107,16 @@ Wi-Fi Direct 是独立选项。Android 可扫描并连接组主，iPhone 需要�
 1. 如果仪表已联网，可直接试投屏。需要配网时，先登录并选择车辆，再连接对应仪表、开启通知并完成车辆授权。两端从「Wi-Fi 输出设置 → 车辆 Wi-Fi 配网」发起请求。
 2. 内置配网适配器检查协议 20 或 21、当前授权会话、Wi-Fi 导航能力和车辆网络配置标志。未知能力、会话变化、忙碌或写入长度超限时停止。仪表已连接或正在入网时不会覆盖网络。
 3. 仪表热点请求使用模式 0，不带名称和密码。普通手机热点使用模式 1。支持车辆网络配置（能力 52）时使用模式 4，包括该类车辆的手机热点。每次确认只提交一次，配网回执后继续查入网状态、TCP 和地址。通道占用时先停止其他投屏，再手动重试。
-4. 车辆配网表单不保存密码。配网报文没有额外的应用层加密，建议使用临时密码。手机侧「启动时加入 Wi-Fi」单独保存预设，不会主动发给车辆。
+4. 车辆配网表单不会自动保存密码。配网报文没有额外的应用层加密，建议使用临时密码。手机侧「启动时加入 Wi-Fi」单独保存预设，不会主动发给车辆。
 5. 视频通过 TCP 11119 发送。先准备含 SPS/PPS 的 IDR 首帧，再请求导航启动。兼容模式允许无回包的仪表继续，两个模式收到有效的启动拒绝都会停止。支持周期心跳、超时检测和有限次数重连。正常停止时尝试写入结束帧。
 
-已连接 NIU Link+ 时，Android 可在新建仪表 Wi-Fi 预设时填入当前名称。iOS 可点「读取当前 NIU Link+ 热点」。读取需要系统许可。密码只能复用本机已有的同名预设，首次使用请扫码或手填。
+**配网后启动投屏（仅本次）**　默认关闭。停车后在「车辆 Wi-Fi 配网」中勾选此项或选择带此说明的确认按钮。三种方式均需核对车辆授权会话、配网结果、最新 TCP 状态和本机网络。若仪表忙碌、状态码未知、预设已变更或地址未确认，请按提示检查后手动重试。不会接管已有投屏。请以仪表实际出画为准，各车型仍需实测。
+
+**Android 临时热点（实验）**　先保存「手机热点」连接方式，再在「车辆 Wi-Fi 配网」点「创建临时热点」，按系统提示授予权限。该热点只用于本地通信，不提供互联网共享。App 只在内存中使用系统本次提供的 WPA2 资料，需手动确认后才会发给车辆。未使用的热点约 2 分钟后释放。车辆入网确认后可关闭配网页继续使用，结束时点「关闭临时热点」。若系统不支持、热点冲突或无法确认网络，请用系统个人热点。iOS 仍需手动开启「个人热点」。
+
+**首次加入仪表热点**　App 不能自动获取仪表密码。已连接 NIU Link+ 时，Android 可在新建仪表 Wi-Fi 预设时填入当前名称，iOS 可点「读取当前 NIU Link+ 热点」。读取名称需要系统许可。首次绑定加密网络请手填或使用已有的标准 Wi-Fi 分享码，后续可复用本机已保存的预设。
+
+**选择已配置网络**　Android 可显示手机最近扫描到的 Wi-Fi 和本机加密保存的历史预设，iOS 可读取当前 Wi-Fi 名称或选择本机预设。这些列表来自手机，无法据此判断仪表保存过哪些网络。切换前请核对网络名和车辆。
 
 **验证范围**　蓝牙请求开启仪表热点、独立下发手机热点和已配置网络仍需实车验证。仪表报告 TCP 就绪、手机写入首帧、仪表实际出图要分别核对。物理断线后无法保证车端立即退出投屏。
 
@@ -107,9 +124,27 @@ Wi-Fi Direct 是独立选项。Android 可扫描并连接组主，iPhone 需要�
 
 - 在「蓝牙预设」里优先查找 NIU Link，核对设备标识后保存。选定预设可在蓝牙投屏前尝试自动连接。Wi-Fi 输出也保留预设入口。
 - 在「蓝牙输出设置」调节图片尺寸、单图上限（1024–9216 字节）、首图和后续 JPEG 质量、发送间隔、分片与确认节奏。可跳过相同画面。实际速度受协商 MTU、写入和仪表回执限制。
+- 「自适应传输」默认关闭。打开后，连续投屏根据每张图片的确认耗时和补发情况调低后续画质、延长间隔，连续稳定后逐步恢复。手动设置的后续质量是上限，最短发送间隔仍可设为 0。首图和单图测试沿用原参数。
+- 「有限自动重连」默认关闭。仅在已绑定仪表的连续投屏意外断开时，最多尝试 3 次连接原设备，重新授权并确认图片通道可用后从首图恢复。主动停止、切换预设或授权被拒绝时请手动重启。Android 手机屏幕采集需重新确认，无法自动恢复录屏。
 - 「测试发送一张图片」按当前参数编码红底 NXT Hyper 样图，无需先启动 CarPlay 或 CarLife。先核对预览、字节数和质量，再确认真实发送。发送需要可用的已授权图片通道。连续投屏会将本机画面转成 JPEG，等待分片和文件回执，按需补发丢片。
 - 通过「诊断与实验 → 蓝牙连接与调试」查看协议、通知、授权和传输状态。协议 10、20、21 可识别，图片发送依赖对应业务模块。协议 21 的配网支持不代表图片通道也已适配。速率自动切换需要模块支持查询、切换和回读。
 - 排查卡顿先降低单图上限或后续 JPEG 质量，每次只调一项。若静态图片都无法显示，先检查车辆授权、图片通道和首图回执。
+
+### 蓝牙参数怎么调
+
+先用车型默认值测试，再一次只改一项。仪表的英寸数是屏幕对角线尺寸，345×255 是发送的图片尺寸，二者不能互相换算。
+
+| 设置 | 范围与影响 |
+| --- | --- |
+| 图片宽度、高度 | 各 64–1024 px。仪表只能显示部分画面时，先恢复当前车型默认值 |
+| 图片大小上限 | 1024–9216 字节。9 KiB 是硬上限，NXT Play 默认使用更小的 3500 字节 |
+| 首图、后续 JPEG 质量 | 各 1%–100%。画面越复杂，同一质量下的文件通常越大。仍超限时不发送 |
+| 最短发送间隔 | 0–60000 ms。300 ms 是车型默认值。设为 0 仍需等待上一张的完整回执 |
+| 分片载荷上限、每组确认片数 | 64–501 字节、1–30 片。默认 501 字节、30 片，实际载荷受连接协商结果限制 |
+| 按片数调整间隔 | 7–8 片额外等待 100 ms，超过 8 片额外等待 200 ms |
+| 自适应传输 | 单帧确认耗时达到 900 ms 或发生补发时，后续质量下调 8 个百分点，额外等待从 100 ms 逐步增加，最多 1500 ms。连续 3 帧无补发且每帧不超过 500 ms 后逐步恢复 |
+
+出现卡顿时可先打开「自适应传输」，保留原来的后续质量上限。遇到偶发掉线再打开「有限自动重连」。首图、单图测试和强制刷新沿用设定的起始质量，仍受单图大小上限约束。
 
 ## 两端的小牛投屏设置
 
@@ -151,6 +186,7 @@ NXT Ultra 2025 和 U3 Pro 2026 的试用预设参考 [riczs2022 的 U3 适配](h
 ## iOS 功能
 
 - 本机 CarPlay 画面可投到兼容的小牛 Wi-Fi 仪表。U MAX 换装 NXT Hyper 2024 五寸仪表已验证 iPhone 出图。[查看各车型的实测平台](#支持的设备)
+- 选「小牛 → 蓝牙投屏（实验）」时，App 将本机 CarPlay 画面转换成 JPEG。仅测试一张图片无需启动 CarPlay。选择蓝牙输出不会取消本机 CarPlay 的身份和网络要求。
 - TCP 11119 协议：`05 09/07/08` 控制帧、4096 字节分片、H.264 Annex-B
 - H.264 High，无 B 帧，关键帧携带 SPS/PPS
 - 四个标准尺寸和 2024 NXT Hyper 的 800×260 均可一键套用
@@ -168,9 +204,10 @@ NXT Ultra 2025 和 U3 Pro 2026 的试用预设参考 [riczs2022 的 U3 适配](h
 | 项 | 要求 |
 |---|---|
 | iPhone | iOS 16.0 及以上（实车验证 iPhone 16 Pro / iOS 27） |
-| 仪表 | 提供与 NX 风速 Pro 相同的 TCP 11119 视频接收服务。仅支持蓝牙导航的仪表无法使用此模式 |
-| 网络 | 仪表热点、手机热点或已配置网络。常见仪表热点地址为 `192.168.1.1`，请按实际网段核对 |
-| 构建 | macOS + Xcode 16.2 + iOS 18.2 SDK（当前工程配置） |
+| Wi-Fi 仪表 | 需要兼容的 TCP 11119 视频接收服务。按实际仪表选择对应预设 |
+| 蓝牙仪表 | 需支持蓝牙图片导航，完成车辆授权并建立图片通道。仅支持文字导航提示的仪表无法接收 JPEG |
+| Wi-Fi 投屏网络 | 仪表热点、手机热点或已配置网络。常见仪表热点地址为 `192.168.1.1`，请按实际网段核对 |
+| 构建 | 本地使用 macOS 和 Xcode。仓库的 [IPA 构建流程](.github/workflows/build-ipa.yml) 使用 `macos-26-intel`，实际 Xcode 版本见对应 Actions 记录 |
 
 > 本项目的小牛输出仅传画面，导航操作在 iPhone 上完成。
 
@@ -180,7 +217,7 @@ NXT Ultra 2025 和 U3 Pro 2026 的试用预设参考 [riczs2022 的 U3 适配](h
 
 1. 签名安装 IPA。首次使用本机 CarPlay 时，在「设置 → MFi 身份」导入自己获授权使用的三件套。
 2. 仪表通电。以下以仪表热点为例，其他方式见[三种 Wi-Fi 怎么选](#三种-wi-fi-怎么选)。
-3. 打开 CarWithin，点右上角设置，选择「当前输出 → 小牛 → Wi-Fi 投屏」。在「输出设置」填写仪表 IP。仅「仪表 Wi-Fi」模式会在地址留空时尝试手机所在网段的 `.1` 地址。
+3. 打开 CarWithin，点右上角设置，选择「当前输出 → 小牛 → Wi-Fi 投屏」。在「车型预设」选仪表，在「Wi-Fi 输出设置」确认连接方式和仪表地址。仪表 Wi-Fi 模式下可将地址留空，优先使用网关。
 4. 停止 CarPlay 后在「仪表与分辨率」中选择尺寸，再调整上表的选项。短边不足 320 像素时，应用会放大源画布，再按选定尺寸缩小编码。
 5. 返回首页点击「启动本机 CarPlay」。查看仪表是否出画，按实际遮挡调整「CarPlay 显示区域」。边距以源画布像素为单位，重新启动 CarPlay 后生效。
 
@@ -230,33 +267,29 @@ NXT Ultra 2025 和 U3 Pro 2026 的试用预设参考 [riczs2022 的 U3 适配](h
 
 ## 从源码构建
 
-```bash
-python3 Tools/generate_project.py
+| 平台 | 工作流 | 检查内容与产物 |
+| --- | --- | --- |
+| Android | [Build release APK](.github/workflows/build-apk.yml) | JDK 21，运行 Debug 单元测试并构建优化的 Release。产物包含临时签名 APK、未签名 APK 和 SHA-256 校验文件 |
+| iOS | [Build unsigned IPA](.github/workflows/build-ipa.yml) | 运行显示、更新、蓝牙图片分帧和投屏测试，再用 Xcode 生成未签名安装包 |
 
-xcodebuild -project TDSCarKit.xcodeproj \
-  -target TDSCarKit -configuration Release -sdk iphoneos18.2 \
-  CODE_SIGNING_ALLOWED=NO \
-  SYMROOT=/tmp/cw/products OBJROOT=/tmp/cw/obj build
-```
+两个工作流按变更路径触发，也可以在 Actions 中单独运行。构建成功后可从该次运行的 Artifacts 下载文件。正式发布的安装包见[下载与安装](#下载与安装)。
 
-打包未签名 IPA：
+### Android 本地构建
 
-```bash
-cd /tmp/cw/products/Release-iphoneos
-xattr -cr TDSCarKit.app
-find TDSCarKit.app -name "._*" -delete
-mkdir Payload && cp -R TDSCarKit.app Payload/
-xattr -cr Payload
-zip -qry -X CarWithin-1.5.32-niu-unsigned.ipa Payload
-```
+配置 Android SDK 和 JDK 后，进入 `android` 目录。在 Windows PowerShell 运行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease`，macOS 或 Linux 运行 `bash ./gradlew :app:testDebugUnitTest :app:assembleRelease`。未签名 APK 位于 `android/app/build/outputs/apk/release/`。
 
-首次使用 Xcode 16.2 可能需要：
+### iOS 本地构建
+
+用 Xcode 打开 `TDSCarKit.xcodeproj`，选择 `TDSCarKit` 方案。也可在仓库根目录使用当前 Xcode 的 iPhoneOS SDK 进行无签名编译。
 
 ```bash
-sudo xcodebuild -license accept
-sudo xcodebuild -runFirstLaunch
-xcodebuild -downloadPlatform iOS -buildVersion 18.2
+xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath /tmp/cw/Derived CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 ```
+
+生成的应用位于 `/tmp/cw/Derived/Build/Products/Release-iphoneos/TDSCarKit.app`。如需安装包，建议使用上方 IPA 工作流生成经过文件检查的未签名 IPA，签名安装后再导入自己的授权身份。
 
 ---
 
@@ -301,6 +334,16 @@ private.x963
 则无论签多少次都会安装失败，需换证书或改用个人 Apple ID。
 
 ---
+
+## 投屏排查
+
+| 现象 | 建议按顺序检查 |
+| --- | --- |
+| 找不到仪表热点或首次连接缺少密码 | 确认仪表已开启热点。读取当前名称只会填入 SSID。使用标准 Wi-Fi 分享码或手填资料，保存并绑定到当前车型 |
+| 车辆收到配网请求，但没有自动启动 | 核对本次是否勾选启动、回执是否明确接受、仪表是否已入网、TCP 是否就绪。仅请求热点、正在入网、未知状态或通道占用时，先查状态，避免重复提交 |
+| 手机预览正常，仪表提示 TCP 已连接却黑屏 | 核对车型、视频尺寸和连接方式，检查其他应用是否占用投屏。若手机热点依赖其他应用维持，先确认仪表仍在线。尝试刷新画面，再查看导航启动回执和首帧日志。FX Pro 2025 的恢复效果仍需实车复测 |
+| 蓝牙单图只能预览 | 检查选中的仪表与账户车辆是否一致，再看授权、图片通道和首图回执。车辆授权成功后仍需仪表支持蓝牙图片导航 |
+| 断开后没有恢复 | 检查是否主动停止、切换了车型或授权失败。蓝牙有限自动重连只尝试原绑定设备。超过重试次数后，请重新连接并手动启动 |
 
 ## 调试日志
 

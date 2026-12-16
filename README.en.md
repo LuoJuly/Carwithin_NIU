@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Supported devices](#supported-devices) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
-[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6)
+[![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8)
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
@@ -23,7 +23,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. Android defaults to Wi-Fi Direct |
 | 小牛 NX Pro 2025 5 寸 | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 | 800×480 | 10 FPS · 1 Mbps | Phone hotspot, 30 FPS source. Awaiting vehicle testing |
+| 小牛 FX Pro 2025 5 寸 | 800×480 | 10 FPS · 1 Mbps | Phone hotspot, 30 FPS source. Awaiting vehicle testing |
 | 小牛 NXT Ultra 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 | 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 
@@ -35,8 +35,8 @@ Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Sett
 
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality |
 | --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2025 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
-| 小牛 NXT Play 2024 | 345×255 | 300 ms | 3500 bytes | 50% / 30% |
+| 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
+| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% |
 
 An NX Wind rider has confirmed that images appeared on the dashboard. NXT Play and the new pacing and quality settings still need vehicle testing. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
 
@@ -52,14 +52,18 @@ Some profiles are experimental. See the [iOS dashboard guide](docs/dashboards/RE
 
 | Platform | Release | Which file to use |
 | --- | --- | --- |
-| iPhone | [iOS Releases](https://github.com/LuoJuly/Carwithin_NIU/releases) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
-| Android | [Android 1.1.5 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.6) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
+| iPhone | [iOS 1.2.0 niu.8](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
+| Android | [Android 1.1.5 niu.8 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key.
 
 In-app update checks and version history use this repository’s published releases for each platform. Releases without an update manifest remain available for manual download on GitHub and do not trigger automatic upgrade prompts.
 
 New installations default to NIU Wi-Fi projection. Upgrades keep the saved output and settings.
+
+## What changed in Android 1.1.5 niu.8
+
+This Android release adds a local-only hotspot, optional projection after setup, adaptive Bluetooth image transfer and limited reconnection. It also updates dashboard artwork and screen sizes. The iOS source includes the shared changes. The published iOS package is unchanged.
 
 ## Quick start
 
@@ -88,8 +92,8 @@ These instructions describe the current source tree. Published builds may have f
 
 | Mode | Setup | Dashboard address |
 | --- | --- | --- |
-| Dashboard Wi-Fi | Join the dashboard AP, such as NIU Link+. Scan a QR code or bind a saved profile under 启动时加入 Wi-Fi. An authorized session can request AP activation using 请求热点. | Use the gateway or gateway estimate, or enter an IPv4 address. |
-| Phone hotspot | Enable tethering in system settings. If needed, authorize the vehicle and submit the phone hotspot name and password in 车辆 Wi-Fi 配网. | Read the vehicle address, discover it locally or enter it manually. |
+| Dashboard Wi-Fi | Bind a standard Wi-Fi QR code or enter the credentials in 启动时加入 Wi-Fi. After BLE authorization, 仅请求 asks the dashboard to enable its hotspot. 请求并加入 also requests that the phone join using the bound preset. | For manual projection use the gateway or enter the dashboard IPv4 address. |
+| Phone hotspot | Enable tethering in system settings or create a temporary local-only hotspot on Android. Authorize the vehicle and confirm the network in 车辆 Wi-Fi 配网. | Read the vehicle address, discover it locally or enter it manually. |
 | Configured network | Connect the phone to the target Wi-Fi. With vehicle network support, scan or enter its details and confirm the BLE submission. Skip setup if both devices already share the LAN. | Use a reachable address on the same LAN. Manual entries take priority. |
 
 Wi-Fi Direct is a separate mode. Android can connect to a group owner. On iOS use a compatible existing connection. Network settings are separate for each mode.
@@ -103,6 +107,10 @@ Wi-Fi Direct is a separate mode. Android can connect to a group owner. On iOS us
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
 When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS tap 读取当前 NIU Link+ 热点. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
+
+**Start after setup** is off by default. Select 配网后启动投屏（仅本次） for this attempt. The app checks the current authorization, a positive setup reply, fresh TCP status, address and phone network before starting. An unknown reply or a pending connection allows status checks only. The list of previous networks comes from the phone.
+
+**Android local-only hotspot** is experimental. Save 手机热点 as the connection mode. Open 车辆 Wi-Fi 配网 → 创建临时热点, allow the required permissions, check the vehicle and tap 确认发送. The app keeps the temporary WPA2 details in memory. This hotspot provides local connectivity only. An unused hotspot expires after about two minutes. Once the vehicle has joined, you may close the setup page. Tap 关闭临时热点 when finished. On iOS enable Personal Hotspot manually.
 
 **Vehicle testing is still needed** for BLE activation of the dashboard AP and standalone provisioning of phone and shared networks. TCP readiness and a successful write cannot confirm a visible image. A lost link can prevent the dashboard from receiving the stop request.
 
@@ -152,6 +160,9 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 - In 蓝牙预设, NIU Link devices appear first. Verify the device identifier before saving a preset. The app can try to connect before Bluetooth projection. The preset remains accessible with Wi-Fi output selected.
 - In 蓝牙输出设置, adjust dimensions, the image limit (1024–9216 bytes), first and subsequent JPEG quality, pacing, fragment size and acknowledgment groups. Duplicate frames can be skipped. The negotiated MTU and dashboard replies affect throughput.
+- Width and height each range from 64 to 1024 pixels. Quality ranges from 1% to 100%. The default interval is 300 ms and the setting accepts 0–60000 ms. A zero interval still waits for a full acknowledgment. The maximum fragment size is 64–501 bytes and each group has 1–30 fragments. 按片数调整间隔 adds 100 ms for 7–8 fragments or 200 ms for more than 8.
+- 自适应传输 is off by default. A retransmission or a confirmation taking at least 900 ms reduces subsequent JPEG quality and adds a delay. Three consecutive replies within 500 ms without retransmission start gradual recovery. First frames, forced refreshes and single images retain the configured starting quality.
+- 有限自动重连 is off by default. After an unexpected disconnect during continuous transfer, the app can retry the bound dashboard up to three times and renew authorization. Stopping manually, changing profiles or denying authorization ends recovery. Android screen capture needs fresh user consent.
 - Use 测试发送一张图片 to encode the NXT Hyper sample with the current settings without starting CarPlay or CarLife. Review the preview before sending. Actual transfer requires an authorized image channel. Continuous projection converts local frames to JPEG, checks transfer replies and retransmits missing fragments.
 - Open 诊断与实验 → 蓝牙连接与调试 for connection and authorization details. The app recognizes protocols 10, 20 and 21. Image transfer needs a compatible business module. Protocol 21 network setup alone does not enable image transfer. Automatic speed changes require status reads, switching and verification support.
 - For stutter, reduce the byte limit or subsequent JPEG quality one at a time. If the sample fails, check authorization, image channel readiness and the first transfer acknowledgment.
@@ -159,6 +170,7 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 ## Diagnostics
 
 - Open Settings → 诊断与实验 → 日志 → 导出完整日志 on either platform. The export includes app and Bluetooth diagnostics. Check it for private information before sharing.
+- Both apps keep up to 16,384 Bluetooth diagnostic entries in process memory even after leaving the diagnostics screen. Export before restarting the app. For a blank screen, record the selected profile, network mode, navigation reply and first video frame status. A successful TCP write alone cannot confirm a visible picture.
 - Record the time, dashboard firmware, output size, packet format and checksum. Keep private vehicle identifiers and keys out of reports.
 
 ## Build from source
