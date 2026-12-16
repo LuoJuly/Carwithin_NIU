@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
     <queries>
@@ -54,6 +55,12 @@
         <service android:name=".NiuScreenCaptureService"
             android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="mediaProjection" />
+        <service android:name=".NiuWifiProjectionService"
+            android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="mediaProjection" />
+        <service android:name=".NiuRideLocationService"
+            android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="location" />
         <service
             android:name=".ProjectionService"
             android:exported="false"

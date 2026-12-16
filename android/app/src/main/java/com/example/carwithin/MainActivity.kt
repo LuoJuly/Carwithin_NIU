@@ -794,6 +794,11 @@ class MainActivity : ComponentActivity() {
                                         onSavedEditArea = {
                                             editingArea = true
                                             page = Page.OUTPUT
+                                        },
+                                        onStartCarLife = {
+                                            if (startLocalCarLife(service, resumeExisting = true)) {
+                                                page = Page.HOME
+                                            }
                                         })
                                 }
                                 Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = niuPresetParent }
@@ -1926,18 +1931,20 @@ class MainActivity : ComponentActivity() {
             return
         }
         var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
+        val independent by service.niuIndependentState.collectAsState()
         val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
         val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
         var configureVehicle by remember(state.model, niu?.connectionMode) { mutableStateOf(false) }
-        if (configureVehicle && niu != null && !state.connected && !state.connecting) {
+        val independentActive = independent.running || independent.pending
+        if (configureVehicle && niu != null && !state.connected && !state.connecting && !independentActive) {
             NiuNetworkSetupDialog(service, state.model, niu.connectionMode,
                 dismiss = { configureVehicle = false },
                 onStartProjection = { startLocalCarLife(service, resumeExisting = true) },
                 onOpenBle = onOpenBle)
         }
         var editJoin by remember(joinId) { mutableStateOf(false) }
-        if (editJoin && joinId != null && !state.connected && !state.connecting) {
+        if (editJoin && joinId != null && !state.connected && !state.connecting && !independentActive) {
             NiuWifiJoinDialog(service, joinId) { editJoin = false }
         }
         if (readingInstrumentQr) InstrumentQrDialog { readingInstrumentQr = false }
@@ -1946,10 +1953,10 @@ class MainActivity : ComponentActivity() {
             if (state.model.usesNiu && niu != null) {
                 Rule()
                 Setting(SettingsSymbols.Router, IconGreen, "连接方式", niu.connectionMode.title,
-                    enabled = !state.connecting) {
+                    enabled = !state.connecting && !independentActive) {
                     openNiuNetwork()
                 }
-                if (!state.connected && !state.connecting && !niuP2p) {
+                if (!state.connected && !state.connecting && !niuP2p && !independentActive) {
                     if (joinId != null && Build.VERSION.SDK_INT >= 29) {
                         Rule()
                         Setting(SettingsSymbols.Wifi, IconGreen, "启动时加入 Wi-Fi",
@@ -2128,13 +2135,24 @@ class MainActivity : ComponentActivity() {
             }
             Group {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", niuPresetLabel(state.model),
-                    enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting) {
+                    enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting && !independentActive) {
                     openNiuPresets()
                 }
                 Rule()
+                Setting(
+                    SettingsSymbols.Monitor,
+                    if (independentActive) Orange else IconTeal,
+                    "独立输出源",
+                    "${independent.mode.title} · " + when {
+                        independent.pending -> "等待 Wi-Fi 入网/路由"
+                        independent.running -> "运行中"
+                        else -> independent.status.take(28)
+                    },
+                ) { openNiuVideo() }
+                Rule()
                 Setting(SettingsSymbols.Sliders, Gray, "Wi-Fi 输出设置",
                     niu.shortSummary(state.model),
-                    enabled = !state.connecting) {
+                    enabled = !state.connecting || independentActive) {
                     openNiuVideo()
                 }
                 Rule()
@@ -2144,16 +2162,37 @@ class MainActivity : ComponentActivity() {
         if (state.model.usesThinkerRide) ThinkerRideDashboard(service, state)
         if (state.model.usesEasyConnBle) EasyConnBleDashboard(service, state)
         Group("投屏") {
-            Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            Rule()
-            if (state.outputRunning) {
-                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
-            } else {
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
-                    service.startOutput(false)
+            if (independent.running || independent.pending) {
+                Text(
+                    "小牛独立源：${independent.mode.title} · ${independent.status}",
+                    Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (independent.detail.isNotBlank()) {
+                    Text(independent.detail, Modifier.padding(horizontal = 16.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Rule()
-                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
+                Setting(
+                    ImageVector.vectorResource(R.drawable.ic_stop_screen),
+                    Red,
+                    if (independent.pending) "取消等待独立源 Wi-Fi/路由" else "停止小牛独立源",
+                ) { service.stopIndependentNiuSource() }
+                Rule()
+                Setting(SettingsSymbols.Sliders, Gray, "打开独立源与导航设置",
+                    "切换来源、手机预览、导航/GPX 与重连说明") { openNiuVideo() }
+            } else {
+                Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                Rule()
+                if (state.outputRunning) {
+                    Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
+                } else {
+                    Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
+                        service.startOutput(false)
+                    }
+                    Rule()
+                    Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
+                }
             }
         }
         if (state.model.usesNiu) {

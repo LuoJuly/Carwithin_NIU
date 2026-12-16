@@ -336,6 +336,7 @@ internal fun NiuVideoSettingsPage(
     actions: NiuSettingsPageActions,
     onSaved: () -> Unit,
     onSavedEditArea: () -> Unit,
+    onStartCarLife: () -> Unit = {},
 ) {
     val model = state.model
     val initial = remember(model) { service.niuSettings(model) }
@@ -438,6 +439,11 @@ internal fun NiuVideoSettingsPage(
         actions.save = { if (commit()) onSaved() }
     }
 
+    Group {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+            NiuWifiSourceSection(service, state, onStartCarLife)
+        }
+    }
     Group {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
