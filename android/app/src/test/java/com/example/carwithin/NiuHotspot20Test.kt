@@ -233,7 +233,9 @@ class NiuHotspot20Test {
             }
             val adapter = NiuHotspotAdapter(link)
             fun submit() = adapter.submitNetwork(NiuNetworkRequest.PrepareDashboard, 7, 5000)
-            assertSame(NiuNetworkReply.Rejected, submit())
+            // Existing/ready service is handled read-only, never re-sent or called accepted.
+            assertSame(NiuNetworkReply.Observing, submit())
+            assertEquals(0, count)
             current = idle
             assertSame(NiuNetworkReply.DashboardRequested, submit())
             assertFalse(adapter.dashboardTcpReady(500))
@@ -327,6 +329,8 @@ class NiuHotspot20Test {
                 state === idle -> NiuNetworkReply.Accepted
                 state === ready -> NiuNetworkReply.Reusing
                 state[6].toInt() == 1 -> NiuNetworkReply.Observing
+                // TCP raw 2 without failure is read-only verification, never a silent switch.
+                state[4].toInt() == 2 && state[6].toInt() != 2 -> NiuNetworkReply.Observing
                 else -> NiuNetworkReply.Rejected
             }
             assertSame(expected, link.startHotConfig(profile, 1, 7, 5000))
@@ -440,6 +444,139 @@ class NiuHotspot20Test {
                 }
             }
         }
+    }
+
+    @Test fun preflightNeverWritesOnFailureConflictUnknownOrMalformedStructure() {
+        fun status20(tcp: Int?, hotspot: Int?, vararg extra: Pair<Int, ByteArray>): ByteArray {
+            var data = byteArrayOf(78, 87, 0)
+            if (tcp != null) data += byteArrayOf(2, tcp.toByte())
+            if (hotspot != null) data += byteArrayOf(3, hotspot.toByte())
+            for ((tag, value) in extra) data += byteArrayOf(tag.toByte()) + value
+            return data.copyOf(40)
+        }
+        val cases = listOf(
+            // Hotspot FAILED is never explicit idle, even with TCP 0; TCP=2+FAILED is conflict.
+            status20(0, 2) to NiuNetworkReply.Rejected,
+            status20(2, 2) to NiuNetworkReply.Rejected,
+            // Missing status / unknown / conflicting values never write.
+            ByteArray(40) to NiuNetworkReply.Rejected,
+            status20(null, 0) to NiuNetworkReply.Rejected,
+            status20(0, null) to NiuNetworkReply.Rejected,
+            status20(1, 0) to NiuNetworkReply.Rejected,
+            status20(9, 0) to NiuNetworkReply.Rejected,
+            status20(0, 9) to NiuNetworkReply.Rejected,
+            // Structurally valid explicit idle even without IPv4 may submit once.
+            status20(0, 0) to NiuNetworkReply.Accepted,
+            // AP-only TCP=2 without failure is read-only verification for every mode.
+            status20(2, null) to NiuNetworkReply.Observing,
+            status20(2, 0) to NiuNetworkReply.Observing,
+        )
+        for (version in listOf(20, 21)) {
+            for ((state, expected) in cases) {
+                var writes = 0
+                val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, version,
+                    supportsVehicleNetwork = true) { op, _ ->
+                    if (op.isQuery) {
+                        if (version == 20) op.receive(replies(state).reduce { a, b -> a + b })
+                        else {
+                            val body = byteArrayOf(0x5a, 0xa5.toByte(), 0, 43, 0x81.toByte()) +
+                                ByteArray(40) { (state[it] + 0x33).toByte() }
+                            op.receive(body + body.sum().toByte() + byteArrayOf(0x96.toByte()))
+                        }
+                        if (state[0] == 78.toByte() && state[1] == 87.toByte()) state.copyOf(40) else byteArrayOf()
+                    } else {
+                        writes++
+                        if (version == 20) op.receive(packet(0xb3, 0))
+                        else op.receive(hex("5aa500049333c996"))
+                    }
+                }
+                assertSame("v$version state=${state.joinToString()}", expected,
+                    link.startVehicleNetwork(profile, 7, 5000))
+                assertEquals("v$version state=${state.joinToString()}", if (expected == NiuNetworkReply.Accepted) 1 else 0, writes)
+                // Dashboard AP preflight uses the same gate; Observing/Rejected never write.
+                val adapter = NiuHotspotAdapter(link)
+                val dashboard = adapter.submitNetwork(NiuNetworkRequest.PrepareDashboard, 7, 5000)
+                val expectedDashboard = if (expected == NiuNetworkReply.Accepted)
+                    NiuNetworkReply.DashboardRequested else expected
+                assertSame("v$version dashboard state=${state.joinToString()}", expectedDashboard, dashboard)
+                assertEquals("dashboard writes only on explicit idle",
+                    if (expected == NiuNetworkReply.Accepted) 2 else 0, writes)
+            }
+        }
+        // Malformed structure with idle-looking bytes (nonzero padding / duplicate tags) never writes.
+        for (bad in listOf(
+            status20(0, 0).also { it[39] = 2 },
+            status20(0, 0, 2 to byteArrayOf(1), 2 to byteArrayOf(0)),
+            status20(0, 0, 9 to byteArrayOf(1)),
+            status20(0, 0).also { it[2] = 1 },
+        )) {
+            var writes = 0
+            val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, 20) { op, _ ->
+                if (op.isQuery) op.receive(replies(bad).reduce { a, b -> a + b })
+                else { writes++; op.receive(packet(0xb3, 0)) }
+            }
+            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+            assertEquals(0, writes)
+            val adapter = NiuHotspotAdapter(link)
+            assertSame(NiuNetworkReply.Rejected, adapter.submitNetwork(NiuNetworkRequest.PrepareDashboard, 7, 5000))
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test fun explicitIdleAcceptsMissingOrAllZeroAddressButRejectsIllegalIpv4() {
+        fun idleWithIp(vararg octets: Int): ByteArray {
+            var data = byteArrayOf(78, 87, 0, 1)
+            for (o in octets) data += o.toByte()
+            data += byteArrayOf(2, 0, 3, 0)
+            return data.copyOf(40)
+        }
+        val acceptedIdle = listOf(
+            "no-address" to idle,
+            "0.0.0.0" to idleWithIp(0, 0, 0, 0),
+            "192.168.43.2" to idleWithIp(192, 168, 43, 2),
+        )
+        val rejectedIdle = listOf(
+            "127.0.0.1" to idleWithIp(127, 0, 0, 1),
+            "224.0.0.1" to idleWithIp(224, 0, 0, 1),
+            "169.254.1.1" to idleWithIp(169, 254, 1, 1),
+            "255.255.255.255" to idleWithIp(255, 255, 255, 255),
+            "0.1.2.3" to idleWithIp(0, 1, 2, 3),
+        )
+        for ((label, state) in acceptedIdle + rejectedIdle) {
+            var writes = 0
+            val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, 20) { op, _ ->
+                if (op.isQuery) op.receive(replies(state).reduce { a, b -> a + b })
+                else { writes++; op.receive(packet(0xb3, 0)) }
+            }
+            val expected = if (acceptedIdle.any { it.first == label }) NiuNetworkReply.Accepted
+            else NiuNetworkReply.Rejected
+            assertSame(label, expected, link.startHotConfig(profile, 1, 7, 5000))
+            assertEquals(label, if (expected == NiuNetworkReply.Accepted) 1 else 0, writes)
+            // Dashboard AP uses the same idle address validation; illegal idle IP never writes.
+            val adapter = NiuHotspotAdapter(link)
+            val dashboard = adapter.submitNetwork(NiuNetworkRequest.PrepareDashboard, 7, 5000)
+            assertSame(label + " dashboard",
+                if (expected == NiuNetworkReply.Accepted) NiuNetworkReply.DashboardRequested else NiuNetworkReply.Rejected,
+                dashboard)
+            assertEquals(label, if (expected == NiuNetworkReply.Accepted) 2 else 0, writes)
+        }
+        // A ready snapshot with unassigned all-zero IP is never reusable for a new projection.
+        val zeroReady = byteArrayOf(78, 87, 0, 1, 0, 0, 0, 0, 2, 2, 3, 3).copyOf(40)
+        var writes = 0
+        val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, 20) { op, _ ->
+            if (op.isQuery) op.receive(replies(zeroReady).reduce { a, b -> a + b })
+            else { writes++; op.receive(packet(0xb3, 0)) }
+        }
+        assertSame(NiuNetworkReply.Observing, link.startHotConfig(profile, 1, 7, 5000))
+        assertEquals(0, writes)
+        assertEquals(NiuProjectionPreflightVerdict.REUSABLE,
+            niuProjectionPreflight(idleWithIp(192, 168, 43, 2).also { it[9] = 2; it[11] = 3 }))
+        assertEquals(NiuProjectionPreflightVerdict.OBSERVING,
+            niuProjectionPreflight(zeroReady))
+        assertEquals(NiuProjectionPreflightVerdict.EXPLICIT_IDLE,
+            niuProjectionPreflight(idleWithIp(0, 0, 0, 0)))
+        assertEquals(NiuProjectionPreflightVerdict.REJECTED,
+            niuProjectionPreflight(idleWithIp(127, 0, 0, 1)))
     }
 
     @Test fun dashboardTcpReadyUsesTcpQueryAndRequiresConnectedHotspotNotFailureState() {

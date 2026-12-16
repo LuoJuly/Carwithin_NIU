@@ -2476,6 +2476,24 @@ class ProjectionService : Service() {
         }
     }
 
+    /** Immutable identity captured when the owning MirrorSession is created, never at failure time. */
+    private data class NiuRetryLaunchIdentity(
+        val provider: NiuAuthorizedVehicleProjectionSession?,
+        val generation: Long,
+        val vehicleDigest: String?,
+    )
+
+    private var activeNiuLaunchIdentity: NiuRetryLaunchIdentity? = null
+
+    private fun captureNiuRetryLaunchIdentity(): NiuRetryLaunchIdentity {
+        val provider = niuValidatedProvider()
+        return NiuRetryLaunchIdentity(
+            provider = provider,
+            generation = provider?.let { runCatching { it.generation() }.getOrNull() } ?: -1L,
+            vehicleDigest = runCatching { currentNiuVehicleDigest() }.getOrNull(),
+        )
+    }
+
     private data class NiuRetryContext(
         val token: Int,
         val model: InstrumentModel,
@@ -2487,12 +2505,17 @@ class ProjectionService : Service() {
         val setupTarget: NiuIpv4?,
         val setupProvider: NiuAuthorizedVehicleProjectionSession?,
         val setupGeneration: Long,
+        /** Provider/generation/vehicle identity bound when the launch started, even without setup. */
+        val launchProvider: NiuAuthorizedVehicleProjectionSession?,
+        val launchGeneration: Long,
+        val launchVehicleDigest: String?,
     )
 
     private fun captureNiuRetryContext(
         model: InstrumentModel,
         testPattern: Boolean,
         activeSource: CarLifeSession?,
+        launchIdentity: NiuRetryLaunchIdentity,
     ): NiuRetryContext {
         val niu = niuSettings(model)
         val mode = niu.connectionMode
@@ -2507,6 +2530,9 @@ class ProjectionService : Service() {
             setupTarget = niuSetupTarget,
             setupProvider = niuSetupProvider,
             setupGeneration = niuSetupGeneration,
+            launchProvider = launchIdentity.provider,
+            launchGeneration = launchIdentity.generation,
+            launchVehicleDigest = launchIdentity.vehicleDigest,
         )
     }
 
@@ -2525,8 +2551,18 @@ class ProjectionService : Service() {
         val targetMatches = modelAndModeMatch &&
             niu?.targetOverride(context.mode) == context.manualTarget &&
             niuSetupMode == context.setupMode && niuSetupTarget == context.setupTarget
-        val setupSessionMatches = if (context.setupMode == null) true else {
-            val provider = niuValidatedProvider()
+        val provider = niuValidatedProvider()
+        val launchIdentityMatches = niuRetryLaunchIdentityMatches(
+            launchProviderBound = context.launchProvider != null,
+            currentProviderBound = provider != null,
+            sameProvider = provider != null && provider === context.launchProvider,
+            providerReady = provider != null && runCatching { provider.isReady() }.getOrDefault(false),
+            launchGeneration = context.launchGeneration,
+            currentGeneration = provider?.let { runCatching { it.generation() }.getOrNull() ?: -1L } ?: -1L,
+            launchVehicleDigest = context.launchVehicleDigest,
+            currentVehicleDigest = runCatching { currentNiuVehicleDigest() }.getOrNull(),
+        )
+        val setupSessionMatches = launchIdentityMatches && if (context.setupMode == null) true else {
             niuSetupProvider === context.setupProvider && provider === context.setupProvider &&
                 context.setupGeneration > 0L &&
                 runCatching { provider?.generation() }.getOrNull() == context.setupGeneration &&
@@ -2551,7 +2587,7 @@ class ProjectionService : Service() {
             record("小牛重连已取消：小牛独立源正在启动或运行，未接管或释放独立源网络")
             return
         }
-        record("小牛重连已取消：车型、连接方式、仪表地址、车辆会话已变化或车辆导航忙")
+        record("小牛重连已取消：车型、连接方式、仪表地址、车辆身份、授权会话或车辆导航状态已变化")
         releaseNiuJoin()
         clearNiuSetupTarget()
         releaseNiuTempHotspotOnLifecycle()
@@ -2572,10 +2608,11 @@ class ProjectionService : Service() {
         }
         val wasTest = state.value.testPattern
         val activeSource = source
+        val launchIdentity = activeNiuLaunchIdentity ?: captureNiuRetryLaunchIdentity()
         niuReconnectAttempts = 0
         stopOutput("正在重连小牛仪表…", retainNiuNetwork = true)
         if (!wasTest && source !== activeSource) return
-        val context = captureNiuRetryContext(model, wasTest, activeSource)
+        val context = captureNiuRetryContext(model, wasTest, activeSource, launchIdentity)
         if (!connectNiuAp(wasTest)) scheduleNiuRetry(context)
     }
 
@@ -2590,7 +2627,7 @@ class ProjectionService : Service() {
             cancelNiuRetryForChangedContext(
                 context,
                 if (busy) "车辆导航忙，已取消自动重连，未影响其他会话；请稍后手动重试"
-                else "连接方式、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
+                else "连接方式、仪表地址、车辆身份或授权会话已变化，已取消自动重连，请手动重试",
             )
             return
         }
@@ -2601,13 +2638,17 @@ class ProjectionService : Service() {
             releaseNiuTempHotspotOnLifecycle()
             mutableState.update {
                 it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连",
-                    niuRecoveryStatus = "自动重连次数已用完，请手动重试")
+                    niuRecoveryStatus = "自动重连次数已用完（5/5，剩余 0 次），请手动重试")
             }
             return
         }
         val delay = (500L shl niuReconnectAttempts).coerceAtMost(8000L)
         niuReconnectAttempts++
-        record("小牛 TCP 重连 $niuReconnectAttempts/5，等待 $delay ms")
+        val remainingAttempts = (5 - niuReconnectAttempts).coerceAtLeast(0)
+        record("小牛 TCP 重连 $niuReconnectAttempts/5（剩余 $remainingAttempts 次），等待 $delay ms")
+        mutableState.update {
+            it.copy(niuRecoveryStatus = "自动重连 $niuReconnectAttempts/5 · 剩余 $remainingAttempts 次；画面待核实")
+        }
         clearNiuRetryTimer()
         val retry = Runnable {
             niuRetryRunnable = null
@@ -2616,7 +2657,7 @@ class ProjectionService : Service() {
                 cancelNiuRetryForChangedContext(
                     context,
                     if (busy) "车辆导航忙，已取消自动重连，未影响其他会话；请稍后手动重试"
-                    else "连接状态、仪表地址或车辆会话已变化，已取消自动重连，请手动重试",
+                    else "连接状态、仪表地址、车辆身份或授权会话已变化，已取消自动重连，请手动重试",
                 )
                 return@Runnable
             }
@@ -2960,6 +3001,9 @@ class ProjectionService : Service() {
             }
         }
         var failed: String? = null
+        // Capture the owning session identity before MirrorSession starts; late callbacks
+        // must never re-read a newer vehicle/authorization session as their launch identity.
+        val niuLaunchIdentity = if (model.usesNiu) captureNiuRetryLaunchIdentity() else null
         session = InstrumentOutput(
             this, target, profile, if (testPattern) null else preview, displayArea(model),
             thinkerRideBle = thinkerRideBle,
@@ -3009,7 +3053,8 @@ class ProjectionService : Service() {
                         stopOutput(reason, retainNiuNetwork = true)
                         record("小牛投屏中断，仅按现有策略有限重连；未确认仪表已恢复")
                         if (!testPattern && source !== activeSource) return@post
-                        scheduleNiuRetry(captureNiuRetryContext(model, testPattern, activeSource))
+                        val launchIdentity = niuLaunchIdentity ?: captureNiuRetryLaunchIdentity()
+                        scheduleNiuRetry(captureNiuRetryContext(model, testPattern, activeSource, launchIdentity))
                         return@post
                     }
                     val sameRouteRetry = model == InstrumentModel.VOGE_SR250GT || model.is500rr
@@ -3081,6 +3126,7 @@ class ProjectionService : Service() {
         )
         recovery.beginTransport()
         output = session
+        activeNiuLaunchIdentity = niuLaunchIdentity
         if (wheelIntegration != null) {
             niuWheelIntegration = wheelIntegration
             NiuAuthorizedIntegration.attachWheelSink(wheelIntegration)
@@ -3148,6 +3194,7 @@ class ProjectionService : Service() {
         }
         val session = output ?: return
         output = null
+        activeNiuLaunchIdentity = null
         session.stop()
         val wheel = niuWheelIntegration
         niuWheelIntegration = null

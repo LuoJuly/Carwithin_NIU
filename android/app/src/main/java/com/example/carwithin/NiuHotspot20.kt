@@ -255,20 +255,19 @@ internal class NiuPhoneHotspot20(
         if (profile != null && (!profile.valid() || profile.password.isEmpty())) return rejected
         val start = System.nanoTime()
         val prior = readTcpStatus(1, generation, minOf(2000L, timeoutMs)) ?: return rejected
-        var idle = false
-        var joining = false
-        val state = niuDecodeProjectionStatus(prior.data, onIdle = { idle = true }, onJoining = { joining = true })
+        // Decide only after the complete structural check inside niuProjectionPreflight.
+        val preflight = niuProjectionPreflight(prior.data)
         val left = timeoutMs - (System.nanoTime() - start) / 1_000_000
         if (left <= 0 || !current(generation)) return rejected
-        // Never switch away from an active connection or a pending join.
-        if (profile == null && !idle) return rejected
-        if (state is NiuProjectionStatusDecode.Decoded && state.snapshot.reportsTcpReady) {
-            val ip = state.snapshot.serverAddress.value
-            val first = ip ushr 24
-            if (first in 1..223 && first != 127 && ip ushr 16 != 0xa9fe) return NiuNetworkReply.Reusing
+        when (preflight) {
+            NiuProjectionPreflightVerdict.EXPLICIT_IDLE -> Unit
+            NiuProjectionPreflightVerdict.REUSABLE ->
+                // Configured/phone profiles may reuse a verified ready service read-only;
+                // dashboard AP never switches networks or projects from TCP=2 alone.
+                return if (profile == null) NiuNetworkReply.Observing else NiuNetworkReply.Reusing
+            NiuProjectionPreflightVerdict.OBSERVING -> return NiuNetworkReply.Observing
+            NiuProjectionPreflightVerdict.REJECTED -> return rejected
         }
-        if (joining) return NiuNetworkReply.Observing
-        if (!idle) return rejected
         val operation = if (profile == null) NiuHotspot20.prepareDashboard(protocolVersion)
             else NiuHotspot20.configure(profile, protocolVersion, supportsVehicleNetwork)
         return try {

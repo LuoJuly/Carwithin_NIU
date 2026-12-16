@@ -308,6 +308,7 @@ internal fun niuDecodeProjectionStatus(
     onJoining: () -> Unit = {},
     onTcpStatus: (Int) -> Unit = {},
     onFieldsValid: (NiuVehicleHotspotState, Int?) -> Unit = { _, _ -> },
+    onRawStatus: (Int?, Int?) -> Unit = { _, _ -> },
     onProgress: (NiuVehicleHotspotState) -> Unit = {},
 ): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
@@ -359,11 +360,14 @@ internal fun niuDecodeProjectionStatus(
             }
         }
     }
-    // Structurally valid partial fields are progress only, never an address.
+    // Callbacks are emitted only after the complete structural check (including zero padding)
+    // above. A structurally valid partial snapshot is progress only, never an address; an
+    // explicit idle is exactly TCP=0 with hotspot=0, never the FAILED hotspot state 2.
     val reportedHotspot = hotspot?.let(::niuVehicleHotspotState) ?: NiuVehicleHotspotState.UNKNOWN
+    onRawStatus(hotspot, tcpStatus)
     onFieldsValid(reportedHotspot, tcpStatus)
     tcpStatus?.let(onTcpStatus)
-    if (tcpStatus == 0 && (hotspot == 0 || hotspot == 2)) onIdle()
+    if (tcpStatus == 0 && hotspot == 0) onIdle()
     if ((hotspot == 1 || hotspot == 3) && (tcpStatus == null || tcpStatus in 0..2)) onJoining()
     hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
@@ -375,6 +379,87 @@ internal fun niuDecodeProjectionStatus(
     return NiuProjectionStatusDecode.Decoded(
         NiuProjectionStatusSnapshot(parsedAddress, parsedTcp, parsedHotspot),
     )
+}
+
+/**
+ * Complete preflight verdict for the single authorized projection status read before any
+ * Wi-Fi AP/hotspot write. It is decided only after the full structure check inside
+ * [niuDecodeProjectionStatus], so malformed frames can never fall through as idle.
+ */
+internal enum class NiuProjectionPreflightVerdict {
+    /** Structure valid and explicit TCP=0 + hotspot=0; no address is required. */
+    EXPLICIT_IDLE,
+    /** Connected hotspot with TCP ready and a usable unicast IPv4. */
+    REUSABLE,
+    /** Existing service or in-progress join: read-only verification only, never write. */
+    OBSERVING,
+    /** Failure, conflict, unknown or missing status: never write. */
+    REJECTED,
+}
+
+/** Usable unicast IPv4 for an actual instrument target; 0.0.0.0 is never usable. */
+internal fun niuInstrumentIpv4Usable(ip: Int): Boolean {
+    val first = ip ushr 24
+    return first in 1..223 && first != 127 && (ip ushr 16) != 0xa9fe
+}
+
+/**
+ * Idle snapshots may carry no address at all, an unassigned all-zero address, or an
+ * already-valid unicast address. Loopback, multicast, link-local, broadcast and other
+ * malformed non-zero addresses are never accepted for a first write.
+ */
+internal fun niuIdleIpv4Acceptable(ip: Int): Boolean = ip == 0 || niuInstrumentIpv4Usable(ip)
+
+internal fun niuProjectionPreflight(data: ByteArray): NiuProjectionPreflightVerdict {
+    var structureValid = false
+    var hotspotRaw: Int? = null
+    var tcpRaw: Int? = null
+    val decoded = niuDecodeProjectionStatus(
+        data,
+        onRawStatus = { hotspot, tcp ->
+            structureValid = true
+            hotspotRaw = hotspot
+            tcpRaw = tcp
+        },
+    )
+    if (!structureValid) return NiuProjectionPreflightVerdict.REJECTED
+    val tcp = tcpRaw
+    val hotspot = hotspotRaw
+    if (tcp != null && tcp !in 0..2) return NiuProjectionPreflightVerdict.REJECTED
+    if (hotspot != null && hotspot !in 0..3) return NiuProjectionPreflightVerdict.REJECTED
+    // Explicit hotspot failure is never idle and never reusable, even with TCP raw 2.
+    if (hotspot == 2) return NiuProjectionPreflightVerdict.REJECTED
+    if (decoded is NiuProjectionStatusDecode.Decoded) {
+        val snapshot = decoded.snapshot
+        if (snapshot.tcpRawStatus == 2) {
+            if (snapshot.hotspotState == NiuVehicleHotspotState.CONNECTED) {
+                return if (niuInstrumentIpv4Usable(snapshot.serverAddress.value))
+                    NiuProjectionPreflightVerdict.REUSABLE
+                else NiuProjectionPreflightVerdict.OBSERVING
+            }
+            // AP-only or disconnected TCP=2 without failure is at most further read-only
+            // verification; never a reason to switch networks or launch projection from it.
+            return NiuProjectionPreflightVerdict.OBSERVING
+        }
+        if (snapshot.tcpRawStatus == 0 && snapshot.hotspotState == NiuVehicleHotspotState.DISCONNECTED) {
+            return if (niuIdleIpv4Acceptable(snapshot.serverAddress.value))
+                NiuProjectionPreflightVerdict.EXPLICIT_IDLE
+            else NiuProjectionPreflightVerdict.REJECTED
+        }
+        if (snapshot.hotspotState == NiuVehicleHotspotState.CONNECTING ||
+            snapshot.hotspotState == NiuVehicleHotspotState.CONNECTED) {
+            return NiuProjectionPreflightVerdict.OBSERVING
+        }
+        return NiuProjectionPreflightVerdict.REJECTED
+    }
+    // Structurally valid partial snapshot (for example no IPv4 yet): explicit idle still
+    // allows the first submission; missing/unknown/conflicting fields never do.
+    if (tcp == 0 && hotspot == 0) return NiuProjectionPreflightVerdict.EXPLICIT_IDLE
+    if (tcp == 2) return NiuProjectionPreflightVerdict.OBSERVING
+    if ((hotspot == 1 || hotspot == 3) && (tcp == null || tcp in 0..1)) {
+        return NiuProjectionPreflightVerdict.OBSERVING
+    }
+    return NiuProjectionPreflightVerdict.REJECTED
 }
 
 /** Read-only snapshot decoded by an authorized adapter from db_wifi_projection_info. */

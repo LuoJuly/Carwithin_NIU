@@ -426,6 +426,7 @@ internal fun NiuVideoSettingsPage(
             heartbeatIntervalSeconds = draft.heartbeatIntervalSeconds,
             heartbeatTimeoutSeconds = draft.heartbeatTimeoutSeconds,
             idleHeartbeatEnabled = draft.idleHeartbeatEnabled,
+            keyframeMergeEnabled = draft.effectiveKeyframeMerge,
             replyLogging = draft.replyLogging,
             sourceFrameRate = draft.sourceFrameRate,
             aspectCompensation = draft.aspectCompensation,
@@ -798,6 +799,24 @@ internal fun NiuVideoSettingsPage(
             Text("手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (model == InstrumentModel.NIU_FX_PRO_2025) {
+                NiuSwitchRow(
+                    "关键帧合并发送（实验）",
+                    "仅 FX Pro 2025 显示；默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
+                    icon = SettingsSymbols.Film,
+                    accent = IconPurple,
+                    checked = draft.keyframeMergeEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(keyframeMergeEnabled = it)
+                    touched()
+                }
+                Text(
+                    "本次策略：${if (draft.effectiveKeyframeMerge) "关键帧合并开启（SPS/PPS+IDR 同一访问单元，不拆分/不去重）" else "关键帧合并关闭（保持原参数集处理）"}；仅在下次投屏生效，写入不等于画面。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 

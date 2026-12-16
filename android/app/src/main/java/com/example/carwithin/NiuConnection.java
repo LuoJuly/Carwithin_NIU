@@ -38,6 +38,7 @@ final class NiuConnection implements AutoCloseable {
     private final int spsLevel;
     private final boolean separateParameterSets;
     private final boolean sendParameterSetsOnChange;
+    private final boolean keyframeMergeEnabled;
     // Owned by the video writer for this socket only. A reconnect must send fresh SPS/PPS.
     private byte[] lastConfiguration;
     /** 恢复触发同步帧时允许下一份相同参数集再发送一次；仅对启用去重的车型生效。 */
@@ -114,6 +115,7 @@ final class NiuConnection implements AutoCloseable {
         this.spsLevel = settings.spsLevel();
         this.separateParameterSets = settings.separateParameterSets();
         this.sendParameterSetsOnChange = settings.sendParameterSetsOnChange();
+        this.keyframeMergeEnabled = settings.keyframeMergeEnabled();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
@@ -158,6 +160,11 @@ final class NiuConnection implements AutoCloseable {
         return idleHeartbeatEnabled;
     }
 
+    /** Test-only visibility that the FX Pro 2025 merge strategy reached this connection. */
+    boolean keyframeMergeConfigured() {
+        return keyframeMergeEnabled;
+    }
+
     // Delay even the TCP handshake until the encoder has produced a self-contained picture.
     boolean startWithFirstFrame(byte[] frame) throws IOException {
         checkHealth();
@@ -165,9 +172,10 @@ final class NiuConnection implements AutoCloseable {
         start();
         send(frame);
         if (replyLogger != null && replyLogging) {
-            replyLogger.accept("小牛首帧 IDR · 启动确认=" + ackReceived + " · SPS/PPS "
-                + (lastConfiguration == null ? "随帧" : "独立 " + lastConfiguration.length + " B")
-                + " · 仪表显示待核实");
+            replyLogger.accept("小牛首帧 IDR · 启动确认=" + ackReceived + " · 策略="
+                + (keyframeMergeEnabled ? "关键帧合并开启" : "关键帧合并关闭") + " · SPS/PPS "
+                + (lastConfiguration == null ? "随帧/合并" : "独立 " + lastConfiguration.length + " B")
+                + " · 写入不等于画面，仪表显示待核实");
         }
         return true;
     }
@@ -190,7 +198,13 @@ final class NiuConnection implements AutoCloseable {
             OutputStreamWrapper wrapper = outputStreamWrapperForTest;
             out = wrapper == null ? rawOut : wrapper.wrap(rawOut);
             Consumer<String> logger = replyLogger;
-            if (logger != null && replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
+            if (logger != null) {
+                if (replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
+                // The session strategy is visible in logs; set>=1 write never proves a picture.
+                logger.accept("小牛发送策略：关键帧合并发送="
+                    + (keyframeMergeEnabled ? "开启（SPS/PPS+IDR 同一访问单元，不拆分/不去重）" : "关闭（原参数集处理）")
+                    + "；写入不等于仪表画面已显示");
+            }
             long started = System.nanoTime();
             lastValidActivityNanos = started;
             lastSuccessfulWriteNanos = started;
@@ -245,10 +259,16 @@ final class NiuConnection implements AutoCloseable {
         checkHealth();
         byte[] configuration = null;
         byte[] framed = NiuProtocol.patchSpsLevel(accessUnit, spsLevel);
+        boolean idrFrame = Avc.hasNal(framed, 5);
+        boolean mergedIdr = keyframeMergeEnabled && idrFrame;
+        if (mergedIdr && (!Avc.hasNal(framed, 7) || !Avc.hasNal(framed, 8))) {
+            // Merged IDR must be self-contained; never write picture data without SPS/PPS.
+            throw new IOException("关键帧合并发送缺少 SPS/PPS");
+        }
         List<byte[]> packets;
         if (format == NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN) {
             long timestamp = System.currentTimeMillis() / 1000L;
-            if (separateParameterSets) {
+            if (separateParameterSets && !mergedIdr) {
                 packets = new java.util.ArrayList<>();
                 List<byte[]> units = NiuProtocol.separateParameterSets(framed);
                 if (units.size() == 2) configuration = units.get(0);

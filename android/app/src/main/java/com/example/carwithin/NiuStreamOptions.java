@@ -29,7 +29,8 @@ public record NiuStreamOptions(
     int sourceFps,
     boolean separateParameterSets,
     boolean sendParameterSetsOnChange,
-    boolean idleHeartbeatEnabled
+    boolean idleHeartbeatEnabled,
+    boolean keyframeMergeEnabled
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -49,6 +50,20 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds = 0;
         }
         sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+    }
+
+    /** Previous 17-argument canonical constructor retained; experimental keyframe merge defaults off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, false);
     }
 
     /** Old canonical constructor retained for existing callers; idle compatibility defaults off. */

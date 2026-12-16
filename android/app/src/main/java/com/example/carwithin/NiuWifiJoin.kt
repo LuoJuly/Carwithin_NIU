@@ -534,6 +534,28 @@ internal fun niuReconnectAllowed(
     independentBusy: Boolean = false,
 ): Boolean = tokenMatches && modelAndModeMatch && targetMatches && setupSessionMatches && outputIdle && sourceMatches && !independentBusy
 
+/**
+ * Launch identity gate for automatic NIU TCP retries. A retry started with a bound
+ * authorized provider/generation/vehicle identity may only continue while that exact
+ * identity is still current and ready. A launch that never had a bound provider may
+ * continue only while it remains unbound with the same (usually absent) vehicle identity.
+ */
+internal fun niuRetryLaunchIdentityMatches(
+    launchProviderBound: Boolean,
+    currentProviderBound: Boolean,
+    sameProvider: Boolean,
+    providerReady: Boolean,
+    launchGeneration: Long,
+    currentGeneration: Long,
+    launchVehicleDigest: String?,
+    currentVehicleDigest: String?,
+): Boolean {
+    if (launchVehicleDigest != currentVehicleDigest) return false
+    if (launchProviderBound != currentProviderBound) return false
+    if (!launchProviderBound) return true
+    return sameProvider && providerReady && launchGeneration > 0L && currentGeneration == launchGeneration
+}
+
 internal const val NIU_TEMP_HOTSPOT_UNUSED_TIMEOUT_MS = 120_000L
 
 internal enum class NiuLocalHotspotPreflight(val message: String) {
@@ -1350,6 +1372,7 @@ internal fun niuReplyClass(mode: NiuConnectionMode, reply: NiuNetworkReply): Niu
     NiuConnectionMode.DASHBOARD_WIFI -> when (reply) {
         NiuNetworkReply.DashboardRequested -> NiuReplyClass.ACCEPTED
         is NiuNetworkReply.DashboardReady -> NiuReplyClass.ACCEPTED
+        NiuNetworkReply.Observing, NiuNetworkReply.Reusing -> NiuReplyClass.PREFLIGHT_ONLY
         is NiuNetworkReply.StatusCode -> NiuReplyClass.UNKNOWN
         NiuNetworkReply.ChannelOccupied, NiuNetworkReply.BluetoothOccupied -> NiuReplyClass.BUSY
         is NiuNetworkReply.Abnormal -> NiuReplyClass.ABNORMAL
@@ -1559,7 +1582,10 @@ internal class NiuNetworkSetupAttempt(
                 reply === NiuNetworkReply.Observing || reply === NiuNetworkReply.Reusing
             NiuConnectionMode.WIFI_DIRECT_P2P -> false
         }
-        return accepted
+        // Dashboard read-only verification is handled by the flow but never marks the
+        // attempt as vehicle-accepted; it can never join/auto-start from that path.
+        return accepted || (mode == NiuConnectionMode.DASHBOARD_WIFI &&
+            (reply === NiuNetworkReply.Observing || reply === NiuNetworkReply.Reusing))
     }
 }
 
@@ -2221,7 +2247,54 @@ internal fun NiuNetworkSetupDialog(
                         }
                     }
                     if (dashboard) {
-                        if (reply === NiuNetworkReply.DashboardRequested) {
+                        if (reply === NiuNetworkReply.Observing || reply === NiuNetworkReply.Reusing) {
+                            // Existing service or pending join: read-only verification only.
+                            // Never resend, never claim the hotspot was accepted/opened.
+                            service.niuBleLog.record(
+                                "蓝牙配网：未重复请求，正在只读核实仪表 Wi-Fi（" +
+                                    niuNetworkReplyLogLabel(reply) + "）",
+                            )
+                            diag.detail("仪表已有服务或正在入网：未重复请求，仅只读复核仪表 Wi-Fi/TCP 状态")
+                            status = "未重复请求，正在核实仪表 Wi-Fi…（只读复核，不重新下发）"
+                            val adapter = setup.setup as? NiuHotspotAdapter
+                            if (adapter == null) {
+                                service.niuBleLog.record("蓝牙配网：失败（配网适配器不可用）")
+                                diag.fail("配网适配器不可用，无法只读核实仪表 Wi-Fi")
+                                status = "配网适配器不可用，未确认仪表 Wi-Fi；未重复请求，未启动投屏。"
+                                return@setup
+                            }
+                            var tcpReady = false
+                            withTimeoutOrNull(NiuNetworkWaitRoute.TCP.budgetMs) readOnly@{
+                                var first = true
+                                while (setup.live(service.setupSession(setup)) && pageActive && lifecycleResumed) {
+                                    delay(NiuNetworkWaitRoute.TCP.delayMs(first))
+                                    first = false
+                                    if (!setup.live(service.setupSession(setup)) || !pageActive ||
+                                        !lifecycleResumed) break
+                                    if (runInterruptible(Dispatchers.IO) { adapter.dashboardTcpReady(1500L) }) {
+                                        tcpReady = true
+                                        return@readOnly
+                                    }
+                                    status = "未重复请求，正在核实仪表 Wi-Fi…（只读复核，不重新下发）"
+                                }
+                            }
+                            if (!setup.live(service.setupSession(setup)) || !pageActive || !lifecycleResumed) {
+                                service.niuBleLog.record("蓝牙配网：取消（只读复核期间会话或页面变化）")
+                                diag.cancel("只读复核期间会话或页面已变化")
+                                status = if (!pageActive || !lifecycleResumed)
+                                    "应用不在前台或已离开配网页，停止只读核实；未重复请求，未启动投屏。"
+                                else "车辆会话已变化，停止只读核实；未重复请求，未启动投屏。"
+                            } else if (tcpReady) {
+                                service.niuBleLog.record("蓝牙配网：未重复请求，只读核实到 TCP 服务状态（未视为开启热点成功）")
+                                diag.finish("未重复请求；只读核实到仪表 Wi-Fi/TCP 服务可进一步确认，未视为成功，未自动加入或启动投屏")
+                                status = "未重复请求。只读核实到仪表 Wi-Fi/TCP 服务就绪；未自动加入热点或启动投屏，请按需手动确认。"
+                            } else {
+                                service.niuBleLog.record("蓝牙配网：未重复请求，只读复核结束（未确认 TCP 就绪，未自动重发）")
+                                diag.finish("未重复请求；只读复核结束，未确认 TCP 就绪，未自动重发，未启动投屏")
+                                status = "未重复请求；只读核实未确认 TCP 就绪。请检查仪表热点后手动重试，未自动重发，未启动投屏。"
+                            }
+                            return@setup
+                        } else if (reply === NiuNetworkReply.DashboardRequested) {
                             status = "仪表已明确接受热点请求，正在检查新 TCP 状态…"
                             diag.once(NiuWifiDiagnosticStage.TCP, "等待仪表新 TCP 服务状态")
                             val adapter = setup.setup as? NiuHotspotAdapter

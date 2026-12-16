@@ -366,6 +366,41 @@ class NiuTempHotspotTest {
             NiuNetworkReply.Accepted
     }
 
+    @Test fun retryLaunchIdentityRejectsVehicleProviderOrGenerationChanges() {
+        val digestA = "a".repeat(64)
+        val digestB = "b".repeat(64)
+        // Bound launch stays valid only for the exact same ready provider/generation/vehicle.
+        assertTrue(niuRetryLaunchIdentityMatches(
+            launchProviderBound = true, currentProviderBound = true, sameProvider = true,
+            providerReady = true, launchGeneration = 3, currentGeneration = 3,
+            launchVehicleDigest = digestA, currentVehicleDigest = digestA,
+        ))
+        val rejected = listOf(
+            // Same model but another provider instance (another vehicle/session).
+            niuRetryLaunchIdentityMatches(true, true, false, true, 3, 3, digestA, digestA),
+            // Authorization generation changed.
+            niuRetryLaunchIdentityMatches(true, true, true, true, 3, 4, digestA, digestA),
+            // Authorization/provider disappeared or became not ready.
+            niuRetryLaunchIdentityMatches(true, false, false, false, 3, -1, digestA, digestA),
+            niuRetryLaunchIdentityMatches(true, true, true, false, 3, 3, digestA, digestA),
+            // Same installed profile but different vehicle credential.
+            niuRetryLaunchIdentityMatches(true, true, true, true, 3, 3, digestA, digestB),
+            niuRetryLaunchIdentityMatches(true, true, true, true, 3, 3, digestA, null),
+            // A launch that was bound must not fall back to unbound retry.
+            niuRetryLaunchIdentityMatches(false, true, false, false, -1, 3, null, null),
+            niuRetryLaunchIdentityMatches(false, true, false, false, -1, 3, null, digestA),
+        )
+        assertTrue(rejected.none { it })
+        // Unbound manual projection still works while it stays unbound with unchanged identity.
+        assertTrue(niuRetryLaunchIdentityMatches(false, false, false, false, -1, -1, null, null))
+        // If a provider or vehicle identity appears mid-retry, the old timer must stop.
+        assertFalse(niuRetryLaunchIdentityMatches(false, true, false, false, -1, 3, null, null))
+        assertFalse(niuRetryLaunchIdentityMatches(false, false, false, false, -1, -1, null, digestA))
+        assertFalse(niuRetryLaunchIdentityMatches(false, false, false, false, -1, -1, digestA, digestB))
+        // An unbound manual launch with a known unchanged vehicle identity stays allowed.
+        assertTrue(niuRetryLaunchIdentityMatches(false, false, false, false, -1, -1, digestA, digestA))
+    }
+
     @Test fun reconnectGuardRequiresAllIdentitySessionAndStopConditions() {
         assertTrue(niuReconnectAllowed(true, true, true, true, true, true))
         val flags = listOf(

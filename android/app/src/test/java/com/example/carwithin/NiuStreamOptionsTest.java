@@ -79,6 +79,33 @@ public class NiuStreamOptionsTest {
         assertFalse(legacy.dynamicFps());
     }
 
+    @Test public void keyframeMergeIsIndependentDefaultsOffAndLegacyConstructorsStayCompatible() {
+        NiuStreamOptions legacy17 = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            true, true, 3, 10, true, false, 30, true, true, false);
+        assertFalse(legacy17.keyframeMergeEnabled());
+        assertTrue(legacy17.separateParameterSets());
+        assertTrue(legacy17.sendParameterSetsOnChange());
+        assertFalse(legacy17.idleHeartbeatEnabled());
+        NiuStreamOptions legacy16 = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, false, 5, 15, false, false, 30, false, true);
+        assertFalse(legacy16.keyframeMergeEnabled());
+        assertFalse(legacy16.idleHeartbeatEnabled());
+        NiuStreamOptions merged = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            true, true, 3, 10, true, false, 30, true, true, false, true);
+        assertTrue(merged.keyframeMergeEnabled());
+        assertFalse(merged.idleHeartbeatEnabled());
+        assertEquals(merged.spsLevel(), legacy17.spsLevel());
+        assertEquals(merged.keyframeSeconds(), legacy17.keyframeSeconds());
+        assertEquals(merged.heartbeatIntervalSeconds(), legacy17.heartbeatIntervalSeconds());
+        assertEquals(merged.heartbeatTimeoutSeconds(), legacy17.heartbeatTimeoutSeconds());
+        assertEquals(merged.separateParameterSets(), legacy17.separateParameterSets());
+        assertEquals(merged.sendParameterSetsOnChange(), legacy17.sendParameterSetsOnChange());
+        assertFalse(NiuStreamOptions.defaults().keyframeMergeEnabled());
+    }
+
     @Test public void unsafeHeartbeatAndSourceValuesAreBounded() {
         NiuStreamOptions options = new NiuStreamOptions(
             true, false, 0, 0, false, 1, 0,

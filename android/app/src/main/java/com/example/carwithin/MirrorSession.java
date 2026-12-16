@@ -250,6 +250,13 @@ public final class MirrorSession {
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
             listener.log("编码器 "+name+"，"+width+"×"+height+(niuLink!=null?" High / ":kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；约每"+(niuLink!=null?String.valueOf(niuGopSeconds):"0.5")+"秒请求关键帧");
+            if (niuLink != null) {
+                boolean merge = niuOptions != null && niuOptions.keyframeMergeEnabled();
+                listener.log("小牛本次会话发送策略：关键帧合并发送=" + (merge
+                    ? "开启（SPS/PPS+IDR 同一访问单元，仍分片，不拆分/不去重）"
+                    : "关闭（保持原参数集处理）")
+                    + "；仅影响本次投屏，修改设置下次投屏生效；写入不等于仪表画面已显示");
+            }
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
@@ -430,7 +437,10 @@ public final class MirrorSession {
                     Pending pending=inFlight.remove(info.presentationTimeUs);
                     if(pending!=null){codecNs+=SystemClock.elapsedRealtimeNanos()-pending.queued();codecCount++;}
                     data=Avc.annexB(partial.toByteArray());partial.reset();key=partialKey||Avc.hasNal(data,5);partialKey=false;
-                    if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))data=Avc.join(csd,data);
+                    if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8))) {
+                        boolean keyframeMerge = niuLink != null && niuOptions != null && niuOptions.keyframeMergeEnabled();
+                        data = keyframeMerge ? Avc.ensureParameterSets(data, csd) : Avc.join(csd, data);
+                    }
                     if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))throw new IllegalStateException("关键帧缺少 SPS/PPS");
                     if ((thinker != null || zx != null) && firstPts < 0 && !key) continue;
                     if(firstPts<0)firstPts=info.presentationTimeUs;

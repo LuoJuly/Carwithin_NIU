@@ -218,7 +218,8 @@ internal class NiuIndependentSession(
                     var key = partialKey || Avc.hasNal(frame, 5)
                     partialKey = false
                     if (key && (!Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8))) {
-                        frame = Avc.join(csd, frame)
+                        frame = if (options.keyframeMergeEnabled()) Avc.ensureParameterSets(frame, csd)
+                        else Avc.join(csd, frame)
                     }
                     if (key && (!Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8))) {
                         throw IllegalStateException("关键帧缺少 SPS/PPS")
@@ -232,7 +233,10 @@ internal class NiuIndependentSession(
                             SystemClock.elapsedRealtime() + beatMs
                         } else Long.MAX_VALUE
                         framesSent++
-                        state(true, "已连接小牛仪表，正在发送 H.264 画面", "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS")
+                        state(true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +
+                            (if (options.keyframeMergeEnabled()) "开启" else "关闭") + "）",
+                            "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS · 关键帧合并=" +
+                                if (options.keyframeMergeEnabled()) "开启" else "关闭")
                     } else {
                         conn.send(frame)
                         framesSent++
@@ -346,7 +350,8 @@ internal class NiuIndependentSession(
                         val detail = "已发送 $framesSent 帧 · ${settings.width}×${settings.height} · ${fps} FPS"
                         if (lastStatus != detail) {
                             lastStatus = detail
-                            onState(true, true, "已连接小牛仪表，正在发送 H.264 画面", detail)
+                            onState(true, true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +
+                                (if (options.keyframeMergeEnabled()) "开启" else "关闭") + "）", detail)
                         }
                     }
                 }
@@ -361,11 +366,11 @@ internal class NiuIndependentSession(
             val raw = error.message ?: error.javaClass.simpleName
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"
-                error is IOException -> "连接中断或发送失败：$raw。请检查仪表 Wi-Fi/热点、仪表 IP 与占用的其它投屏后手动重试。"
-                else -> "独立发送失败：$raw"
+                error is IOException -> "连接中断或发送失败：$raw。未自动重试，请检查仪表 Wi-Fi/热点、仪表 IP 与占用的其它投屏后手动重新启动独立源。"
+                else -> "独立发送失败：$raw。未自动重试，须手动重新启动独立源。"
             }
             finalStatus = reason
-            finalDetail = "未确认仪表已恢复；已停止自动尝试"
+            finalDetail = "未确认仪表已恢复；未自动重试，须手动重新启动"
         } finally {
             running.set(false)
             connection = null

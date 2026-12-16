@@ -693,6 +693,66 @@ class NiuSettingsTest {
     }
 
     @Test
+    fun fxProKeyframeMergeIsOptInPersistentResetOffAndNeverTouchesOtherModelsOrCodecDefaults() {
+        val fx = InstrumentModel.NIU_FX_PRO_2025
+        val other = InstrumentModel.NIU_NXT_HYPER
+        for (candidate in InstrumentModel.entries.filter { it.usesNiu }) {
+            val defaults = NiuSettings.defaultFor(candidate)
+            assertFalse("$candidate merge must default off", defaults.keyframeMergeEnabled)
+            assertFalse("$candidate effective merge must default off", defaults.effectiveKeyframeMerge)
+            assertFalse(defaults.toStreamOptions().keyframeMergeEnabled())
+        }
+        val base = NiuSettings.defaultFor(fx)
+        val before = base.toStreamOptions()
+        val enabled = base.copy(keyframeMergeEnabled = true)
+        assertTrue(enabled.effectiveKeyframeMerge)
+        val options = enabled.toStreamOptions()
+        assertTrue(options.keyframeMergeEnabled())
+        // Existing protocol/codec defaults and parameter-set fields stay exactly unchanged.
+        assertTrue(options.strictNavigation())
+        assertTrue(options.separateParameterSets())
+        assertTrue(options.sendParameterSetsOnChange())
+        assertEquals(before.spsLevel(), options.spsLevel())
+        assertEquals(before.keyframeSeconds(), options.keyframeSeconds())
+        assertEquals(before.heartbeatEnabled(), options.heartbeatEnabled())
+        assertEquals(before.heartbeatIntervalSeconds(), options.heartbeatIntervalSeconds())
+        assertEquals(before.heartbeatTimeoutSeconds(), options.heartbeatTimeoutSeconds())
+        assertEquals(before.fragmentDelayMs(), options.fragmentDelayMs())
+        assertEquals(before.replyLogging(), options.replyLogging())
+
+        // Persisted for FX Pro 2025 only; legacy JSON defaults off.
+        val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(enabled), base, fx)
+        assertTrue(decoded.keyframeMergeEnabled)
+        assertTrue(decoded.toStreamOptions().keyframeMergeEnabled())
+        val legacy = NiuSettingsCodec.decode(
+            """{"v":2,"preset":"STANDARD","w":800,"h":480,"mode":"PHONE_HOTSPOT"}""",
+            base, fx,
+        )
+        assertFalse(legacy.keyframeMergeEnabled)
+        // Standard/reset defaults turn it off.
+        assertFalse(NiuSettings.standardFor(fx, enabled).keyframeMergeEnabled)
+        assertFalse(NiuSettings.standardFor(fx, enabled).toStreamOptions().keyframeMergeEnabled())
+
+        // Other models never gain the switch, even from persisted or copied settings.
+        val otherEnabled = NiuSettings.defaultFor(other).copy(keyframeMergeEnabled = true)
+        assertFalse(otherEnabled.effectiveKeyframeMerge)
+        assertFalse(otherEnabled.sanitizedFor(other).keyframeMergeEnabled)
+        assertFalse(otherEnabled.toStreamOptions().keyframeMergeEnabled())
+        val otherDecoded = NiuSettingsCodec.decode(
+            NiuSettingsCodec.encode(otherEnabled), NiuSettings.defaultFor(other), other,
+        )
+        assertFalse(otherDecoded.keyframeMergeEnabled)
+        assertFalse(otherDecoded.toStreamOptions().keyframeMergeEnabled())
+        val injected = NiuSettingsCodec.decode(
+            NiuSettingsCodec.encode(enabled), NiuSettings.defaultFor(other), other,
+        )
+        assertFalse(injected.keyframeMergeEnabled)
+        assertFalse(injected.toStreamOptions().keyframeMergeEnabled())
+        // Sanitizing FX settings for another model keeps its switch off.
+        assertFalse(enabled.sanitizedFor(other).keyframeMergeEnabled)
+    }
+
+    @Test
     fun modelsWithTimestampFormatStillResolveTheSameDimensions() {
         for (candidate in models) {
             val settings = NiuSettings.defaultFor(candidate)

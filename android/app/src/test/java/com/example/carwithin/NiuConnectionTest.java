@@ -155,6 +155,177 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void mergedKeyframeSendsSpsPpsIdrAsOneFragmentedAccessUnitWithoutDedup() throws Exception {
+        byte[] config = {0,0,0,1,0x67,1,0,0,0,1,0x68,2};
+        byte[] idrPayload = new byte[9_000];
+        Arrays.fill(idrPayload, (byte) 0x33);
+        byte[] idr = Avc.join(new byte[]{0,0,0,1,0x65}, idrPayload);
+        byte[] merged = Avc.join(config, idr);
+        assertTrue("merged access unit must span multiple fragments",
+            NiuProtocol.timestampCountdownPackets(merged, 0).size() >= 3);
+        NiuStreamOptions options = new NiuStreamOptions(true, false, 0, 0, false, 1, 0,
+            true, false, 2, 0, true, false, 30, true, true, false, true);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            // First IDR via startWithFirstFrame and a duplicate IDR are each sent whole:
+            // SPS+PPS+IDR in one access unit, fragmented normally, no session dedup.
+            for (int unit = 0; unit < 2; unit++) readMergedAccessUnit(in, merged);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 2_000)) {
+                assertTrue(connection.keyframeMergeConfigured());
+                assertTrue(connection.startWithFirstFrame(merged));
+                connection.send(merged);
+            }
+        });
+        // Normal mode keeps the existing split + dedup behavior (config sent once).
+        NiuStreamOptions legacy = new NiuStreamOptions(true, false, 0, 0, false, 1, 0,
+            true, false, 2, 0, true, false, 30, true, true, false, false);
+        assertFalse(new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, legacy)
+            .keyframeMergeConfigured());
+    }
+
+    private static void readMergedAccessUnit(DataInputStream in, byte[] unit) throws IOException {
+        List<byte[]> shape = NiuProtocol.timestampCountdownPackets(unit, 0);
+        List<byte[]> expected = null;
+        for (int packetIndex = 0; packetIndex < shape.size(); packetIndex++) {
+            byte[] packet = new byte[shape.get(packetIndex).length];
+            in.readFully(packet);
+            if (expected == null) {
+                int time = java.nio.ByteBuffer.wrap(packet).getInt(7);
+                expected = NiuProtocol.timestampCountdownPackets(unit, time);
+            }
+            assertArrayEquals(expected.get(packetIndex), packet);
+        }
+    }
+
+    @Test public void mergedKeyframeRejectsMissingParameterSetsBeforeWrite() {
+        NiuStreamOptions options = new NiuStreamOptions(true, false, 0, 0, false, 1, 0,
+            true, false, 2, 0, true, false, 30, true, true, false, true);
+        NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options);
+        try {
+            connection.send(new byte[]{0,0,0,1,0x65,3});
+            fail("merged IDR without SPS/PPS must be refused");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("SPS/PPS"));
+        }
+    }
+
+    @Test public void ensureParameterSetsNeverDuplicatesExistingAutoInsertedSets() {
+        byte[] sps = {0,0,0,1,0x67,1};
+        byte[] pps = {0,0,0,1,0x68,2};
+        byte[] sei = {0,0,0,1,0x06,9};
+        byte[] idr = {0,0,0,1,0x65,3};
+        byte[] csd = Avc.join(sps, pps);
+        byte[] complete = Avc.join(csd, idr);
+        // Encoder already auto-inserted SPS/PPS in order: unchanged, no duplicate front-loading.
+        assertArrayEquals(complete, Avc.ensureParameterSets(complete, csd));
+        assertArrayEquals(complete, Avc.ensureParameterSets(complete, null));
+        assertNalOrder(Avc.ensureParameterSets(complete, csd), 7, 8, 5);
+        // Missing both: only SPS/PPS NALs from csd (not any extra csd NAL) precede the IDR.
+        byte[] noisyCsd = Avc.join(csd, sei);
+        byte[] bare = Avc.ensureParameterSets(idr, noisyCsd);
+        assertArrayEquals(complete, bare);
+        assertNalOrder(bare, 7, 8, 5);
+        assertEquals(0, countNal(bare, 6));
+        // Only PPS missing: the existing SPS stays first, only PPS is inserted before IDR.
+        byte[] spsAndSeiAndIdr = Avc.join(Avc.join(sps, sei), idr);
+        byte[] withPps = Avc.ensureParameterSets(spsAndSeiAndIdr, csd);
+        assertEquals(1, countNal(withPps, 7));
+        assertEquals(1, countNal(withPps, 8));
+        assertEquals(1, countNal(withPps, 5));
+        assertEquals(1, countNal(withPps, 6));
+        assertNalOrder(withPps, 7, 8, 5);
+        int seiAt = indexOfNal(withPps, 6);
+        int idrAt = indexOfNal(withPps, 5);
+        assertTrue("non-parameter NAL order preserved", seiAt >= 0 && seiAt < idrAt);
+        // Only SPS missing: SPS from csd is inserted before existing PPS and IDR.
+        byte[] ppsAndIdr = Avc.join(pps, idr);
+        byte[] withSps = Avc.ensureParameterSets(ppsAndIdr, csd);
+        assertEquals(1, countNal(withSps, 7));
+        assertEquals(1, countNal(withSps, 8));
+        assertEquals(1, countNal(withSps, 5));
+        assertNalOrder(withSps, 7, 8, 5);
+        assertArrayEquals(complete, withSps);
+        // Existing complete sets in reversed order are reordered once each; IDR bytes stay intact.
+        byte[] reversed = Avc.join(Avc.join(pps, sps), idr);
+        byte[] reordered = Avc.ensureParameterSets(reversed, csd);
+        assertNalOrder(reordered, 7, 8, 5);
+        assertEquals(1, countNal(reordered, 7));
+        assertEquals(1, countNal(reordered, 8));
+        assertEquals(1, countNal(reordered, 5));
+        assertArrayEquals(complete, reordered);
+        // Missing configuration stays missing rather than inventing parameters.
+        assertArrayEquals(idr, Avc.ensureParameterSets(idr, new byte[0]));
+        assertArrayEquals(Avc.join(sps, idr), Avc.ensureParameterSets(Avc.join(sps, idr), new byte[0]));
+    }
+
+    private static void assertNalOrder(byte[] data, int... expectedTypes) {
+        int[] types = new int[countAllNal(data)];
+        int index = 0;
+        for (int i = 0; i < data.length - 3; ) {
+            int prefix = Avc.startLength(data, i);
+            if (prefix > 0) {
+                if (i + prefix < data.length) types[index++] = data[i + prefix] & 31;
+                i += prefix + 1;
+            } else {
+                i++;
+            }
+        }
+        for (int expected : expectedTypes) {
+            boolean found = false;
+            for (int type : types) if (type == expected) { found = true; break; }
+            assertTrue("missing NAL " + expected, found);
+        }
+        int previous = -1;
+        for (int expected : expectedTypes) {
+            int at = -1;
+            for (int i = 0; i < types.length; i++) if (types[i] == expected && i > previous) { at = i; break; }
+            assertTrue("NAL " + expected + " out of order", at > previous);
+            previous = at;
+        }
+    }
+
+    private static int indexOfNal(byte[] data, int type) {
+        int index = 0;
+        for (int i = 0; i < data.length - 3; ) {
+            int prefix = Avc.startLength(data, i);
+            if (prefix > 0) {
+                if (i + prefix < data.length && (data[i + prefix] & 31) == type) return index;
+                i += prefix + 1;
+                index++;
+            } else i++;
+        }
+        return -1;
+    }
+
+    private static int countAllNal(byte[] data) {
+        int count = 0;
+        for (int i = 0; i < data.length - 3; ) {
+            int prefix = Avc.startLength(data, i);
+            if (prefix > 0) { count++; i += prefix + 1; } else i++;
+        }
+        return count;
+    }
+
+    private static int countNal(byte[] data, int type) {
+        int count = 0;
+        for (int i = 0; i < data.length - 3; ) {
+            int prefix = Avc.startLength(data, i);
+            if (prefix > 0) {
+                if (i + prefix < data.length && (data[i + prefix] & 31) == type) count++;
+                i += prefix + 1;
+            } else {
+                i++;
+            }
+        }
+        return count;
+    }
+
     @Test public void strictStartTimesOutWithoutAck() throws Exception {
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);

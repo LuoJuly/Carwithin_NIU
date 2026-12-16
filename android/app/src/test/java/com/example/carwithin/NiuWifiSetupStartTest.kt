@@ -80,6 +80,11 @@ class NiuWifiSetupStartTest {
         }
         assertEquals(NiuReplyClass.ACCEPTED,
             niuReplyClass(NiuConnectionMode.DASHBOARD_WIFI, NiuNetworkReply.DashboardRequested))
+        // Existing services or in-progress joins are read-only verification, never accepted.
+        assertEquals(NiuReplyClass.PREFLIGHT_ONLY,
+            niuReplyClass(NiuConnectionMode.DASHBOARD_WIFI, NiuNetworkReply.Observing))
+        assertEquals(NiuReplyClass.PREFLIGHT_ONLY,
+            niuReplyClass(NiuConnectionMode.DASHBOARD_WIFI, NiuNetworkReply.Reusing))
         assertEquals(NiuReplyClass.UNKNOWN,
             niuReplyClass(NiuConnectionMode.DASHBOARD_WIFI, NiuNetworkReply.StatusCode(5)))
         assertEquals(NiuReplyClass.REJECTED,
@@ -145,6 +150,18 @@ class NiuWifiSetupStartTest {
         assertTrue(dashboardUnknown.request(vehicle, null) === NiuNetworkRequest.PrepareDashboard)
         assertFalse(dashboardUnknown.accept(vehicle, NiuNetworkReply.StatusCode(4)))
         assertFalse(dashboardUnknown.accepted)
+        // Dashboard graceful read-only handling processes the flow without faking acceptance.
+        val dashboardObserving = vehicle.attempt(NiuConnectionMode.DASHBOARD_WIFI)
+        assertTrue(dashboardObserving.request(vehicle, null) === NiuNetworkRequest.PrepareDashboard)
+        assertTrue(dashboardObserving.accept(vehicle, NiuNetworkReply.Observing))
+        assertFalse(dashboardObserving.accepted)
+        assertFalse(dashboardObserving.confirmDashboardJoined(vehicle))
+        assertFalse(dashboardObserving.accept(vehicle, NiuNetworkReply.DashboardRequested))
+        val dashboardReusing = vehicle.attempt(NiuConnectionMode.DASHBOARD_WIFI)
+        assertTrue(dashboardReusing.request(vehicle, null) === NiuNetworkRequest.PrepareDashboard)
+        assertTrue(dashboardReusing.accept(vehicle, NiuNetworkReply.Reusing))
+        assertFalse(dashboardReusing.accepted)
+        assertFalse(dashboardReusing.confirmDashboardJoined(vehicle))
         val reused = vehicle.attempt(NiuConnectionMode.CONFIGURED_NETWORK)
         assertTrue(reused.request(vehicle, profile) is NiuNetworkRequest.JoinConfiguredNetwork)
         assertTrue(reused.accept(vehicle, NiuNetworkReply.Reusing))

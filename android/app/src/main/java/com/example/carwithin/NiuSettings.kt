@@ -215,6 +215,8 @@ internal data class NiuSettings(
     val heartbeatTimeoutSeconds: Int = 0,
     /** Independent opt-in Android NIO compatibility policy; defaults off for every model. */
     val idleHeartbeatEnabled: Boolean = false,
+    /** FX Pro 2025 only experimental strategy: SPS/PPS+IDR in one access unit; defaults off. */
+    val keyframeMergeEnabled: Boolean = false,
     val replyLogging: Boolean = false,
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
     /** Wi-Fi-only pixel aspect compensation; encoded output size never changes. */
@@ -397,8 +399,13 @@ internal data class NiuSettings(
             nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
             nxPro2025 = model == InstrumentModel.NIU_NX_PRO_2025,
             fxPro2025 = model == InstrumentModel.NIU_FX_PRO_2025,
+            keyframeMergeEnabled = model == InstrumentModel.NIU_FX_PRO_2025 && next.keyframeMergeEnabled,
         )
     }
+
+    /** Effective merge switch: only FX Pro 2025 may ever enable the experimental strategy. */
+    val effectiveKeyframeMerge: Boolean
+        get() = fxPro2025 && keyframeMergeEnabled
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
         // NX 风速 Pro 2026 over Wi-Fi Direct uses fixed framing; other models and routes keep
@@ -434,6 +441,7 @@ internal data class NiuSettings(
         nxPro2025 || fxPro2025,
         fxPro2025,
         idleHeartbeatEnabled,
+        effectiveKeyframeMerge,
     )
 
     companion object {
@@ -534,6 +542,7 @@ internal object NiuSettingsCodec {
         put("beatInt", settings.heartbeatIntervalSeconds)
         put("beatTimeout", settings.heartbeatTimeoutSeconds)
         put("idleBeat", settings.idleHeartbeatEnabled)
+        put("keyframeMerge", settings.keyframeMergeEnabled)
         put("replyLog", settings.replyLogging)
         put("source", settings.sourceFrameRate.name)
         put("aspect", settings.aspectCompensation.enabled)
@@ -607,6 +616,8 @@ internal object NiuSettingsCodec {
             heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),
             // Legacy JSON without idleBeat always stays off; old snapshots never gain heartbeats.
             idleHeartbeatEnabled = json.optBoolean("idleBeat", false),
+            // Legacy/other-model JSON never enables the FX Pro 2025 experimental strategy.
+            keyframeMergeEnabled = json.optBoolean("keyframeMerge", false),
             replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
             aspectCompensation = NiuAspectCompensation.NONE,
