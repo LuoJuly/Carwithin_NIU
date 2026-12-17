@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -142,4 +143,119 @@ final class BackgroundKeepAlive {
     }()
 
     deinit { stop() }
+}
+
+/// 可选后台定位保活：仅当用户主动开启对应选项后才申请权限（先“使用期间”，再按系统允许
+/// 分步申请“始终”），仅在小牛 P2P 兼容投屏会话运行中更新定位以维持后台存活；
+/// 停止/关闭/失权立即释放。不保存、不记录、不上传任何坐标或轨迹，不改变原自动后台逻辑。
+final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var isRequesting = false
+    private var didEscalateToAlways = false
+    private(set) var active = false
+    var onDenied: ((String) -> Void)?
+    var onAuthorizedAlways: (() -> Void)?
+
+    var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
+    var hasAlwaysAuthorization: Bool { manager.authorizationStatus == .authorizedAlways }
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 100
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    /// 必须由用户主动点击开关触发；按系统状态分步申请，不隐式授权。
+    func requestAuthorization() {
+        isRequesting = true
+        didEscalateToAlways = false
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse:
+            didEscalateToAlways = true
+            manager.requestAlwaysAuthorization()
+        case .authorizedAlways:
+            isRequesting = false
+            didEscalateToAlways = false
+            onAuthorizedAlways?()
+        case .denied, .restricted:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            onDenied?(CWL("系统定位权限已被拒绝或受限；请到系统设置允许“始终”定位，或保持此选项关闭。"))
+        @unknown default:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            onDenied?(CWL("当前系统不允许后台定位保活。"))
+        }
+    }
+
+    func cancelAuthorizationEscalation() {
+        isRequesting = false
+        didEscalateToAlways = false
+    }
+
+    func start() {
+        guard hasAlwaysAuthorization else { return }
+        manager.allowsBackgroundLocationUpdates = true
+        manager.startUpdatingLocation()
+        active = true
+    }
+
+    func stop() {
+        manager.stopUpdatingLocation()
+        active = false
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            stop()
+        case .authorizedWhenInUse:
+            if isRequesting && !didEscalateToAlways {
+                // 用户主动首次开启：按系统允许分步从“使用期间”申请一次“始终”，
+                // 若仍停留在使用期间则不再自动二次申请。
+                didEscalateToAlways = true
+                manager.requestAlwaysAuthorization()
+            } else {
+                // 运行中从“始终”降级、或主动申请“始终”未获允许：立即停止，不自动二次申请。
+                let wasRequesting = isRequesting
+                let wasActive = active
+                isRequesting = false
+                didEscalateToAlways = false
+                stop()
+                if wasActive {
+                    onDenied?(CWL("后台定位权限已降为“使用期间”，已停止后台定位保活；需要时请到系统设置重新允许“始终”。"))
+                } else if wasRequesting {
+                    onDenied?(CWL("未获得“始终”定位权限，后台定位保活未开启。请在系统设置允许“始终”定位后重试。"))
+                }
+            }
+        case .authorizedAlways:
+            isRequesting = false
+            didEscalateToAlways = false
+            onAuthorizedAlways?()
+        case .denied, .restricted:
+            let wasRequesting = isRequesting
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            if wasRequesting {
+                onDenied?(CWL("未获得“始终”定位权限，后台定位保活未开启。请在系统设置允许“始终”定位后重试。"))
+            } else {
+                onDenied?(CWL("定位权限已被拒绝或撤销，已立即停止后台定位保活。"))
+            }
+        @unknown default:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+        }
+    }
+
+    /// 只用于保活；不读取/保存坐标，不上传，也不建立轨迹。
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {}
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }

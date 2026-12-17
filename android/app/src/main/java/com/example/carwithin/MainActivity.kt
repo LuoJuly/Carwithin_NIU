@@ -139,7 +139,8 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "小牛" to listOf(
-        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_HYPER,
+        InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
@@ -294,6 +295,17 @@ class MainActivity : ComponentActivity() {
             performBatteryScan()
     }
 
+    private var backgroundLocationNotice by mutableStateOf<String?>(null)
+    private val backgroundLocationPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (NiuRideTracker.hasPermission(this)) {
+            projection?.setBackgroundLocationKeepAlive(true)
+            backgroundLocationNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
+        } else {
+            projection?.setBackgroundLocationKeepAlive(false)
+            backgroundLocationNotice = "未授予定位权限，后台定位保活未开启。"
+        }
+    }
+
     private fun requestBatteryScan(restore: Boolean = false) {
         restoreBatteryAfterPermission = restore
         val missing = NinebotVehicleBle.permissions(true).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -349,6 +361,7 @@ class MainActivity : ComponentActivity() {
         NiuMapSpeed.foreground(true)
         resumed = true
         projection?.resumeAntBattery()
+        projection?.syncBackgroundLocationKeepAlive()
         unrestricted = isUnrestricted()
         installedHosts = LocalCarLifeHost.installed(this)
         honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
@@ -964,8 +977,10 @@ class MainActivity : ComponentActivity() {
                                         Setting(SettingsSymbols.Book, Orange, "使用说明") {
                                             result = UpdateResult("使用说明", if (state.model.usesNiu) {
                                                 "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
-                                                    "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表。\n\n" +
-                                                    "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。"
+                                                    "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表；网络页可保存或使用当前 Wi-Fi 的已存预设（不会读取系统密码）。\n\n" +
+                                                    "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。\n\n" +
+                                                    "4. 小牛仪表热点兼容会话（NX Hyper / U3 Pro）可在输出设置的「高级投屏选项」中按需开启：主动延迟、逐片自适应、静止刷新（呼吸/水波/暗场/黑场，白圈默认关）、1.5.44 编码策略和链路卡顿重连；新功能默认关闭，修改下次启动生效，运行中不可改。\n\n" +
+                                                    "5. 后台定位保活与默认日志导出目录均为可选项，默认关闭；后台定位保活需主动开启并授权，不保存或上传坐标。日志默认目录仅在「设置-诊断与实验」手动导出时写入，目录失效会回退系统文件选择。"
                                             } else state.model.usage)
                                         }
                                         Rule()
@@ -1102,6 +1117,52 @@ class MainActivity : ComponentActivity() {
                                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    if (state.model.usesNiu) {
+                                        Group("后台定位保活") {
+                                            Column(
+                                                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text("后台定位保活")
+                                                        Text(
+                                                            "默认关闭。仅主动开启后，在本机小牛投屏会话期间使用现有前台服务可见通知和低精度定位保活；不保存或上传坐标，停止投屏或权限被撤销立即释放。",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    Switch(
+                                                        checked = state.backgroundLocationKeepAlive,
+                                                        enabled = service != null,
+                                                        onCheckedChange = { enabled ->
+                                                            if (enabled) {
+                                                                if (NiuRideTracker.hasPermission(this@MainActivity)) {
+                                                                    service?.setBackgroundLocationKeepAlive(true)
+                                                                    backgroundLocationNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
+                                                                } else {
+                                                                    backgroundLocationPermissions.launch(arrayOf(
+                                                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                                                    ))
+                                                                }
+                                                            } else {
+                                                                service?.setBackgroundLocationKeepAlive(false)
+                                                                backgroundLocationNotice = null
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                backgroundLocationNotice?.let {
+                                                    Text(
+                                                        it,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     Group("电池") {
@@ -1921,6 +1982,7 @@ class MainActivity : ComponentActivity() {
 
     private fun niuPresetIcon(model: InstrumentModel): Int = when (model) {
         InstrumentModel.NIU_NXT_HYPER -> R.drawable.niu_nxt_hyper
+        InstrumentModel.NIU_NX_HYPER -> R.drawable.niu_nx_hyper
         InstrumentModel.NIU_OS_FIVE -> R.drawable.niu_nx_wind_pro
         InstrumentModel.NIU_NX_PRO_2025 -> R.drawable.niu_nx_pro
         InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_fx_pro

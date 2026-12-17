@@ -76,7 +76,7 @@ internal data class NiuProjectionRecommendation(
             }
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 return NiuProjectionRecommendation("手机热点",
-                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 默认使用手机热点兼容配网流程，推荐预设 800×336 · 15 FPS · 1 Mbps；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
+                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 默认使用手机热点兼容配网流程，推荐预设 800×336 · 60 FPS · 6 Mbps（源 30 FPS）；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
                     candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {
@@ -96,6 +96,7 @@ internal data class NiuProjectionRecommendation(
             val sku = parts[1].uppercase().replace(Regex("[\\s_-]+"), "").removePrefix("小牛")
             return when {
                 sku.matches(Regex("NX(2026款?风速PRO|风速PRO2026款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_OS_FIVE
+                sku.matches(Regex("NX(?:2026款?)?(?:HYPER|赛道版)(?:5寸)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_HYPER
                 sku.matches(Regex("NX(2025款?PRO|PRO2025款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_PRO_2025
                 sku.matches(Regex("FX(2025款?)?(顶配版|PRO)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_FX_PRO_2025
                 sku.matches(Regex("NXT(2024款?)?HYPER(2024款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_HYPER

@@ -71,6 +71,7 @@ internal class NiuIndependentSession(
         var bitmap: Bitmap? = null
         var localConnection: NiuConnection? = null
         var projectionThread: android.os.HandlerThread? = null
+        var delayQueue: NiuFrameDelayQueue? = null
         try {
             if (mode == NiuWifiSourceMode.DASHBOARD) {
                 NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
@@ -107,7 +108,7 @@ internal class NiuIndependentSession(
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, gopSeconds)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (options.encodingStrategy()) 60 else gopSeconds)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setInteger(MediaFormat.KEY_LATENCY, 1)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
@@ -181,6 +182,54 @@ internal class NiuIndependentSession(
             var projectionToken = 0L
             var waitLogged = false
             val codecStallMs = 5_000L
+            delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
+            val delayedQueue = delayQueue
+            val staticRefresh = NiuStaticRefresh().also {
+                it.configure(began, options.staticFlashSeconds(), options.staticFlashStyle(),
+                    options.staticFlashGlow(), options.activeDelayMs())
+            }
+            val staticMotionDetector = if (options.staticFlashSeconds() > 0 && options.activeDelayMs() <= 0) {
+                NiuMotionDetector()
+            } else null
+            val staticSamples = if (staticMotionDetector != null) {
+                IntArray(NiuMotionDetector.COLUMNS * NiuMotionDetector.ROWS)
+            } else null
+            var staticPictureSeen = false
+
+            fun requestSyncNow(nowMs: Long) {
+                val params = android.os.Bundle()
+                params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                runCatching { encoder.setParameters(params) }
+                nextSync = nowMs + gopMs
+            }
+
+            fun deliverFrame(frame: ByteArray, key: Boolean, nowMs: Long) {
+                if (!firstSent) {
+                    if (!key) return
+                    if (!conn.startWithFirstFrame(frame)) return
+                    firstSent = true
+                    connected = true
+                    nextBeat = if (NiuIdleHeartbeatPolicy.periodicModeActive(beatEnabled, idleBeatEnabled)) {
+                        nowMs + beatMs
+                    } else Long.MAX_VALUE
+                    framesSent++
+                    state(true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +
+                        (if (options.keyframeMergeEnabled()) "开启" else "关闭") + "）",
+                        "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS · 关键帧合并=" +
+                            (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
+                            (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
+                } else {
+                    conn.send(frame)
+                    framesSent++
+                }
+            }
+
+            fun drainDelayed(nowMs: Long) {
+                val queue = delayedQueue ?: return
+                val due = queue.drainDue(SystemClock.elapsedRealtimeNanos())
+                for (frame in due) deliverFrame(frame.data, frame.keyframe, nowMs)
+                if (queue.resyncRequested()) requestSyncNow(nowMs)
+            }
 
             fun drainOutputs() {
                 while (true) {
@@ -236,23 +285,13 @@ internal class NiuIndependentSession(
                     if (key && (!Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8))) {
                         throw IllegalStateException("关键帧缺少 SPS/PPS")
                     }
-                    if (!firstSent) {
-                        if (!key) continue
-                        if (!conn.startWithFirstFrame(frame)) continue
-                        firstSent = true
-                        connected = true
-                        nextBeat = if (NiuIdleHeartbeatPolicy.periodicModeActive(beatEnabled, idleBeatEnabled)) {
-                            SystemClock.elapsedRealtime() + beatMs
-                        } else Long.MAX_VALUE
-                        framesSent++
-                        state(true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +
-                            (if (options.keyframeMergeEnabled()) "开启" else "关闭") + "）",
-                            "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS · 关键帧合并=" +
-                                (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
-                                (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
+                    val outNow = SystemClock.elapsedRealtime()
+                    if (delayedQueue != null) {
+                        val add = delayedQueue.add(frame, key, SystemClock.elapsedRealtimeNanos())
+                        if (add != NiuFrameDelayQueue.AddResult.ACCEPTED) requestSyncNow(outNow)
+                        drainDelayed(outNow)
                     } else {
-                        conn.send(frame)
-                        framesSent++
+                        deliverFrame(frame, key, outNow)
                     }
                 }
             }
@@ -337,14 +376,32 @@ internal class NiuIndependentSession(
                         else -> ready = false
                     }
                     if (ready) {
-                        if (now >= nextSync) {
-                            val params = android.os.Bundle()
-                            params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                            runCatching { encoder.setParameters(params) }
-                            nextSync = now + gopMs
+                        val frameNow = SystemClock.elapsedRealtime()
+                        var staticAnimation = false
+                        if (staticMotionDetector != null && staticSamples != null) {
+                            sampleNiuIndependentMotion(frameBitmap, width, height, staticSamples)
+                            val changed = staticMotionDetector.observe(staticSamples)
+                            if (!staticPictureSeen) {
+                                staticPictureSeen = true
+                                staticRefresh.noteFirstPicture(frameNow)
+                            }
+                            if (changed) staticRefresh.noteActivity(frameNow)
+                        }
+                        staticAnimation = staticRefresh.update(frameNow, true)
+                        val staticEffect = staticRefresh.beginFrame(frameNow, staticAnimation)
+                        if (staticEffect != NiuStaticRefresh.Effect.NONE) {
+                            NiuStaticOverlay.draw(canvas, width, height, frameNow, staticEffect,
+                                staticRefresh.glowEnabled())
+                        }
+                        val staticKey = staticRefresh.isKeyframeRequested()
+                        val periodicAllowed = !(options.encodingStrategy() && staticAnimation)
+                        if (staticKey || (periodicAllowed && now >= nextSync)) {
+                            requestSyncNow(frameNow)
+                            if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }
                         val ptsUs = (now - began) * 1000L
                         gpu!!.submit(frameBitmap, ptsUs, true)
+                        conn.noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
                         nextFrame = now + 1000L / fps
@@ -352,6 +409,7 @@ internal class NiuIndependentSession(
                 }
                 drainOutputs()
                 val afterDrain = SystemClock.elapsedRealtime()
+                drainDelayed(afterDrain)
                 if (inFlight > 0 && afterDrain - lastEncoderActivity > codecStallMs) {
                     throw IOException("H.264 编码器输出停顿超时，已停止发送并释放资源")
                 }
@@ -403,6 +461,7 @@ internal class NiuIndependentSession(
             finalStatus = reason
             finalDetail = "未确认仪表已恢复；未自动重试，须手动重新启动"
         } finally {
+            runCatching { delayQueue?.clear() }
             running.set(false)
             connection = null
             runCatching { localConnection?.cancel() }
@@ -423,6 +482,17 @@ internal class NiuIndependentSession(
             }
             NiuNavigationStore.onIndependentProjectionStopped()
             onState(false, false, finalStatus, finalDetail)
+        }
+    }
+
+    private fun sampleNiuIndependentMotion(bitmap: Bitmap, width: Int, height: Int, samples: IntArray) {
+        var index = 0
+        for (row in 0 until NiuMotionDetector.ROWS) {
+            val y = minOf(height - 1, (row.toLong() * height / NiuMotionDetector.ROWS).toInt())
+            for (column in 0 until NiuMotionDetector.COLUMNS) {
+                val x = minOf(width - 1, (column.toLong() * width / NiuMotionDetector.COLUMNS).toInt())
+                samples[index++] = bitmap.getPixel(x, y)
+            }
         }
     }
 

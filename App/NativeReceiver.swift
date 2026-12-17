@@ -138,6 +138,7 @@ final class NativeReceiver {
             self.ninebot.setBMSOverlay(image, configuration: configuration)
             self.zeeho.setBMSOverlay(image, configuration: configuration)
             self.zeeho62.setBMSOverlay(image, configuration: configuration)
+            self.niu.setBMSOverlay(image, configuration: configuration)
         }
     }
 
@@ -411,11 +412,21 @@ final class NativeReceiver {
                 requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
             }
             if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
-                // 原有「仪表 Wi-Fi」模式留空时沿用网关回退；其他方式保留空串，
-                // 由 NiuOutput 给出可执行提示，不会悄悄回退到仪表 Wi-Fi。
-                let target = targetText.isEmpty && configuration.niuLinkMode == .instrumentWiFi
-                    ? (PxcConnection.gateway(for: configuration.address) ?? "192.168.1.1")
-                    : targetText
+                // 原有「仪表 Wi-Fi」模式留空时沿用网关回退；P2P 兼容连接手填优先，
+                // 留空优先当前 Wi-Fi 网关，无可用网关才用 192.168.1.1；旧 P2P 仍用 192.168.1.1。
+                let target: String
+                if !targetText.isEmpty {
+                    target = targetText
+                } else if configuration.niuLinkMode == .instrumentWiFi {
+                    target = PxcConnection.gateway(for: configuration.address) ?? "192.168.1.1"
+                } else if configuration.niuLinkMode == .wifiDirectP2P {
+                    let settings = NiuVideoSettings.load()
+                    target = settings.usesP2PCompatibility(for: .wifiDirectP2P)
+                        ? (PxcConnection.gateway(for: configuration.address) ?? NiuLinkTargetResolver.p2pFallback)
+                        : NiuLinkTargetResolver.p2pFallback
+                } else {
+                    target = targetText
+                }
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
                     linkMode: configuration.niuLinkMode,
                     onState: { [weak self] in

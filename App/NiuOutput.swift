@@ -2,6 +2,7 @@ import CoreImage
 import Foundation
 import VideoToolbox
 import CoreLocation
+import CoreImage
 import UIKit
 
 /// Read only speed from an existing foreground grant. No coordinate history or permission prompt.
@@ -146,7 +147,10 @@ private final class NiuOutboundLink: @unchecked Sendable {
     }
 
     /// 一次完整视频帧（所有分片）在同一把写锁内写完；停止只禁止下一帧，不截断当前帧。
-    func writeFrame(_ packets: [Data], fragmented: Bool, delayMs: Int, timeout: TimeInterval) throws {
+    /// `adaptivePacing` 仅由仪表热点兼容模式开启：按整帧体积自适应间隔，用户 ms 为下限。
+    func writeFrame(_ packets: [Data], fragmented: Bool, delayMs: Int,
+                    timeout: TimeInterval, adaptivePacing: Bool = false,
+                    frameBytes: Int? = nil) throws {
         guard !packets.isEmpty else { return }
         writeLock.lock()
         defer { writeLock.unlock() }
@@ -155,10 +159,18 @@ private final class NiuOutboundLink: @unchecked Sendable {
             if fragmented {
                 // 逐片 write 并留间隔：部分仪表固件对整帧大突发会丢尾部，
                 // 表现为彩色噪点/半帧花屏。整帧都在同一把写锁内，STOP 不会插进中间。
+                let delay: TimeInterval
+                if adaptivePacing {
+                    let bytes = frameBytes ?? packets.reduce(0) { $0 + $1.count }
+                    delay = NiuCompatibilityFragmentPacing.seconds(frameBytes: bytes,
+                                                                   userDelayMilliseconds: delayMs)
+                } else {
+                    delay = Double(delayMs) / 1000
+                }
                 for packet in packets {
                     try socket.write(packet, timeout: timeout)
-                    if delayMs > 0 {
-                        Thread.sleep(forTimeInterval: Double(delayMs) / 1000)
+                    if delay > 0 {
+                        Thread.sleep(forTimeInterval: delay)
                     }
                 }
             } else {
@@ -279,9 +291,21 @@ final class NiuOutput: @unchecked Sendable {
     /// 解码队列上限；超过后丢弃到下一个关键帧并重连解码器，保证不破坏参考链。
     static let maximumQueuedFrames = 10
     private let queue = DispatchQueue(label: "CarWithin.niu", qos: .userInitiated)
+    private let overlayLock = NSLock()
+    private var storedBMSOverlay: CGImage?
+    private var storedBMSConfiguration = ANTBMSCardConfiguration()
     private var session: Session?
 
     deinit { stop() }
+
+    /// 把 BMS 悬浮窗合成进真正发给仪表的编码流；暂停/后台/独立来源均复用同一张真实卡片。
+    func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
+        overlayLock.withLock {
+            storedBMSOverlay = image
+            storedBMSConfiguration = configuration
+        }
+        session?.setBMSOverlay(image, configuration: configuration)
+    }
 
     func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
                onState: @escaping (String) -> Void,
@@ -315,6 +339,8 @@ final class NiuOutput: @unchecked Sendable {
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)
         session = next
+        let overlay = overlayLock.withLock { (storedBMSOverlay, storedBMSConfiguration) }
+        next.setBMSOverlay(overlay.0, configuration: overlay.1)
         next.start()
     }
 
@@ -364,6 +390,12 @@ final class NiuOutput: @unchecked Sendable {
         let independentSource: Bool
         /// True only for NX 风速 Pro 2026 + Wi-Fi 直连 + 兼容启动策略。
         let nxDirectCompatibility: Bool
+        /// True only for Wi-Fi 直连（P2P）兼容连接（不含手机热点）。
+        let p2pCompatibilityActive: Bool
+        let p2pAdaptivePacingActive: Bool
+        let p2pWatchdogActive: Bool
+        let advanceDelayActive: Bool
+        let advanced: NiuAdvancedProjectionSettings
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let onStatus: ((NiuOutputRuntimeStatus) -> Void)?
@@ -387,6 +419,12 @@ final class NiuOutput: @unchecked Sendable {
         private var previousSample: [UInt8]?
         /// 动态帧率调度状态；只在编码队列（`queue`）上访问，避免锁竞争和额外同步。
         private var autoSchedule = NiuAutoFrameRateSchedule()
+        /// BMS 悬浮窗：只在编码队列上合成，避免手机预览层重复绘制。
+        private var bmsOverlay: CIImage?
+        private var bmsConfiguration = ANTBMSCardConfiguration()
+        /// 兼容模式链路看门狗：仅当前连接、首帧成功后武装，随会话/连接复位。
+        private var watchdog = NiuCompatibilityWatchdog()
+        private var lastBacklogProbe = -Double.infinity
 
         private var link: NiuOutboundLink?
         private var socketGeneration = 0
@@ -462,12 +500,25 @@ final class NiuOutput: @unchecked Sendable {
             self.settings = adaptedSettings
             self.nxDirectCompatibility = adaptedSettings.usesNXDirectP2PProfile(for: linkMode) &&
                 adaptedSettings.transport.nxDirectStartupPolicy == .compatible
+            let p2pActive = adaptedSettings.usesP2PCompatibility(for: linkMode)
+            self.p2pCompatibilityActive = p2pActive
+            self.advanced = adaptedSettings.advanced
+            self.p2pAdaptivePacingActive = p2pActive && adaptedSettings.advanced.adaptiveFragmentPacing
+            self.p2pWatchdogActive = p2pActive && adaptedSettings.advanced.linkWatchdogReconnect
+            self.advanceDelayActive = p2pActive && adaptedSettings.advanced.activeDelayEnabled
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
                                               compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
             self.onLog = onLog
             self.onStatus = onStatus
             self.requestKeyframe = requestKeyframe
+        }
+
+        func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
+            queue.async { [self] in
+                bmsOverlay = image.map { CIImage(cgImage: $0) }
+                bmsConfiguration = configuration
+            }
         }
 
         private func emitRuntimeStatus() {
@@ -479,7 +530,11 @@ final class NiuOutput: @unchecked Sendable {
                 let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
                                                           isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
-                if settings.periodicHeartbeat {
+                if p2pCompatibilityActive {
+                    heartbeatSummary = p2pWatchdogActive
+                        ? CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗 20/4/3 秒）")
+                        : CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗关闭）")
+                } else if settings.periodicHeartbeat {
                     if settings.idleHeartbeatCompat {
                         heartbeatSummary = CWL("心跳：空闲兼容（写空闲>{1}s / 读空闲>10s）",
                             [String(Int(settings.transport.idleHeartbeatWriteInterval))])
@@ -735,6 +790,20 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        private struct PendingNiuFrame {
+            var body: H264EncodedFrame
+            let isFirstFrame: Bool
+        }
+        /// 活跃延迟队列：只缓冲压缩后的访问单元，容量有界，满时由发送循环等待。
+        private var delayQueue = NiuActiveDelayQueue<PendingNiuFrame>(
+            maximumFrames: NiuActiveDelayQueue<PendingNiuFrame>.capacity(frameRate: 60))
+        private var activeDelayTimeoutAllowance: TimeInterval {
+            advanceDelayActive ? advanced.activeDelaySeconds : 0
+        }
+        private var staticRefreshState = NiuStaticRefreshState()
+        private var staticEffectFrameIndex = 0
+        private var pendingForcedRecoveryKeyframe = false
+
         private let mapSpeed = NiuMapSpeed()
         private var active: Bool { lock.withLock { !cancelled } }
 
@@ -775,6 +844,7 @@ final class NiuOutput: @unchecked Sendable {
                 responseLog = NiuResponseLogTracker()
                 didLogRuntimeHeartbeat = false
                 firstFrameWritten = false
+                watchdog.reset()
                 return installed
             }
             emitRuntimeStatus()
@@ -787,6 +857,14 @@ final class NiuOutput: @unchecked Sendable {
             lock.withLock {
                 guard generation == socketGeneration, !cancelled else { return }
                 heartbeat.recordSuccessfulWrite(at: now)
+                watchdog.successfulWrite(at: now)
+            }
+        }
+
+        private func noteSourceFrame(at now: TimeInterval) {
+            lock.withLock {
+                guard !cancelled, socketGeneration != 0 else { return }
+                watchdog.sourceArrived(at: now)
             }
         }
 
@@ -970,11 +1048,12 @@ final class NiuOutput: @unchecked Sendable {
                     return
                 }
                 guard generation == socketGeneration, !cancelled else { return }
+                watchdog.responseReceived(at: now)
                 if linkMode == .phoneHotspot {
                     telemetry.record(kind, at: now)
                 }
                 startGate.record(kind, at: now,
-                                 deadline: nxDirectCompatibility ? .infinity
+                                 deadline: (nxDirectCompatibility || p2pCompatibilityActive) ? .infinity
                                      : NiuResponseFrameDecoder.acknowledgementDeadline)
                 if startGate.refusedStatus != nil {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
@@ -1088,6 +1167,44 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             return allowed
+        }
+
+        /// P2P 兼容连接的链路看门狗：只读查询内核发送队列，
+        /// 不写入、不插入整帧；停止/拒绝/换会话自动失效，关闭后不评估。
+        private func serviceCompatibilityWatchdog(_ link: NiuOutboundLink, at now: TimeInterval,
+                                                  timeoutAllowance: TimeInterval) throws {
+            guard p2pWatchdogActive else { return }
+            let generation = link.generation
+            var pendingBytes: Int?
+            var unavailable = false
+            if now - lastBacklogProbe >= 0.2 {
+                lastBacklogProbe = now
+                do {
+                    pendingBytes = try link.socket.pendingOutputBytes()
+                } catch {
+                    unavailable = true
+                }
+            }
+            let trigger = lock.withLock { () -> NiuCompatibilityWatchdog.Trigger? in
+                let current = !cancelled && generation == socketGeneration &&
+                    self.link != nil && closedGeneration != generation
+                let refused = startGate.refusedStatus != nil
+                if unavailable { watchdog.clearBacklog() }
+                return watchdog.evaluate(at: now, sessionCurrent: current, refused: refused,
+                                         pendingOutputBytes: pendingBytes,
+                                         timeoutAllowance: timeoutAllowance)
+            }
+            guard let trigger else { return }
+            switch trigger {
+            case .noResponse:
+                onLog("小牛投屏：P2P 兼容连接 20 秒未收到仪表数据，准备安全重连")
+            case .sourceWriteStall:
+                onLog("小牛投屏：P2P 兼容连接近 2 秒有新画面源但超过 4 秒未成功写入，准备安全重连")
+            case .outputBacklog(let bytes):
+                onLog("小牛投屏：P2P 兼容连接 TCP 待发送持续超过 96 KiB（\(bytes / 1024) KB）超过 3 秒，准备安全重连")
+            }
+            report("P2P 兼容连接链路卡顿，正在重连仪表…")
+            throw TailingError.timeout(CWL("P2P 兼容连接链路重连"))
         }
 
         private func finishNavigation(asynchronously: Bool = false) {
@@ -1206,6 +1323,10 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentHash = nil
                 lastSentAt = -.infinity
                 lastSentWasKeyframe = false
+                staticRefreshState.reset()
+                pendingForcedRecoveryKeyframe = false
+                staticEffectFrameIndex = 0
+                lock.withLock { skippedStatic = 0 }
             }
             var waitingReported = false
             while NiuFirstPicturePolicy.isWaiting(active: active,
@@ -1243,12 +1364,22 @@ final class NiuOutput: @unchecked Sendable {
             let generation = link.generation
             // 每条新 TCP 连接必须重新发送 SPS/PPS，不能沿用旧连接的配置去重状态。
             lock.withLock { sentConfiguration.reset() }
+            lastBacklogProbe = -.infinity
             let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                              format: settings.format,
                                                              mergeEnabled: settings.mergeKeyframeParameterSets)
             var pending: H264EncodedFrame? = first
+            var firstFrameQueued = false
             var next = ProcessInfo.processInfo.systemUptime
             let automatic = settings.frameRate == .automatic
+            let delayEnabled = advanceDelayActive
+            let deliveryDelay = delayEnabled ? advanced.activeDelaySeconds : 0
+            // 断连/切换/停止时清空延迟队列与动效状态，绝不把旧帧送入新连接。
+            delayQueue.clear()
+            defer {
+                delayQueue.clear()
+                staticRefreshState.reset()
+            }
             pumpLoop: while active {
                 if isClosed(generation) { throw TailingError.closed }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -1258,28 +1389,67 @@ final class NiuOutput: @unchecked Sendable {
                     Thread.sleep(forTimeInterval: 0.02)
                     continue
                 }
+                try serviceCompatibilityWatchdog(link, at: now, timeoutAllowance: activeDelayTimeoutAllowance)
                 let pausedUntil = lock.withLock { self.pausedUntil }
                 if now < pausedUntil {
                     Thread.sleep(forTimeInterval: min(pausedUntil - now, 0.02))
                     continue
                 }
-                if NiuAutoRefreshSchedule.isDue(rawMilliseconds: settings.autoRefresh.rawValue,
-                                                elapsed: now - lastAutoRefresh) {
-                    lastAutoRefresh = now
-                    // 自动计时刷新不主动停顿；手动刷新仍按原有 pause 行为。
-                    requestSoftRefresh(pause: 0, resetSource: false, quiet: true)
-                    continue
-                }
-                if settings.refreshAfterMotion {
-                    let (active, lastAt) = lock.withLock { (motionActive, lastMotionAt) }
-                    if active, now - lastAt >= 0.3, now - lastMotionRefreshAt >= 0.8 {
-                        lock.withLock { motionActive = false }
-                        lastMotionRefreshAt = now
-                        requestSoftRefresh(pause: 0.15, resetSource: false, quiet: true)
-                        continue
+                if delayEnabled, let firstPending = pending, !firstFrameQueued {
+                    if delayQueue.enqueue(PendingNiuFrame(body: firstPending, isFirstFrame: true),
+                                          bytes: firstPending.data.count, now: now,
+                                          delay: deliveryDelay) {
+                        firstFrameQueued = true
+                        pending = nil
                     }
                 }
-                if now < next {
+                let delayBusy = delayEnabled && !delayQueue.isEmpty
+                if !delayBusy {
+                    if NiuAutoRefreshSchedule.isDue(rawMilliseconds: settings.autoRefresh.rawValue,
+                                                    elapsed: now - lastAutoRefresh) {
+                        lastAutoRefresh = now
+                        // 自动计时刷新不主动停顿；手动刷新仍按原有 pause 行为。
+                        requestSoftRefresh(pause: 0, resetSource: false, quiet: true)
+                        continue
+                    }
+                    if settings.refreshAfterMotion {
+                        let (active, lastAt) = lock.withLock { (motionActive, lastMotionAt) }
+                        if active, now - lastAt >= 0.3, now - lastMotionRefreshAt >= 0.8 {
+                            lock.withLock { motionActive = false }
+                            lastMotionRefreshAt = now
+                            requestSoftRefresh(pause: 0.15, resetSource: false, quiet: true)
+                            continue
+                        }
+                    }
+                }
+                if delayEnabled {
+                    // 先发送已到期的队首压缩帧；严格 FIFO，后续帧不能越过队首。
+                    if let delayed = delayQueue.dequeueReady(at: now) {
+                        do {
+                            _ = try writeEncodedFrame(delayed.body, isFirstFrame: delayed.isFirstFrame,
+                                                      link: link, keyframePolicy: keyframePolicy)
+                        } catch {
+                            delayQueue.clear()
+                            throw error
+                        }
+                        if now - lastReport >= 5 {
+                            reportProgress(at: now, automatic: automatic,
+                                           target: queue.sync { scheduledFrameRate(at: now) })
+                        }
+                        continue pumpLoop
+                    }
+                    if delayQueue.isFull {
+                        let until = min(now + 0.02, delayQueue.nextDueAt ?? now + 0.02)
+                        Thread.sleep(forTimeInterval: max(0.004, until - now))
+                        continue pumpLoop
+                    }
+                    if now < next {
+                        let headDue = delayQueue.nextDueAt ?? now + 0.02
+                        let until = min(min(next, headDue), now + 0.02)
+                        Thread.sleep(forTimeInterval: max(0.004, until - now))
+                        continue pumpLoop
+                    }
+                } else if now < next {
                     Thread.sleep(forTimeInterval: min(next - now, 0.02))
                     continue
                 }
@@ -1297,83 +1467,29 @@ final class NiuOutput: @unchecked Sendable {
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
                 let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
                     autoreleasepool {
-                        let frame = pending ?? encode(at: now)
+                        let frame = pending ?? encode(at: now, pausedByDelay: delayBusy)
                         return (frame, scheduledFrameRate(at: now))
                     }
                 }
                 if let frame {
-                    var units = NiuSPSLevelEditor.prepare(frame.data, level: settings.spsLevel.levelIDC,
-                                                           separateParameterSets: keyframePolicy.separateParameterSets)
-                    // FX default: send each distinct decoder configuration once per TCP session.
-                    // Experimental merged mode skips both splitting and in-session dedupe.
-                    if keyframePolicy.deduplicateParameterSets, units.count == 2 {
-                        let skip = lock.withLock { sentConfiguration.shouldSkip(units[0]) }
-                        if skip { units.removeFirst() }
-                    }
-                    if frame.isKeyframe, keyframePolicy.mergesParameterSets {
-                        // H264Encoder already guarantees SPS/PPS on keyframes; check
-                        // the merged access unit order/completeness before writing.
-                        guard let merged = units.first,
-                              H264AnnexB.containsNAL(type: 7, in: merged),
-                              H264AnnexB.containsNAL(type: 8, in: merged),
-                              H264AnnexB.containsNAL(type: 5, in: merged) else {
-                            if pending != nil {
-                                throw TailingError.protocolFailure("首帧合并关键帧缺少 SPS/PPS/IDR")
-                            }
-                            onLog("小牛投屏：合并关键帧缺少 SPS/PPS/IDR，已跳过该帧等待下一个 IDR")
-                            continue pumpLoop
+                    if delayEnabled {
+                        let item = PendingNiuFrame(body: frame, isFirstFrame: pending != nil)
+                        var queued = delayQueue.enqueue(item, bytes: frame.data.count, now: now,
+                                                        delay: deliveryDelay)
+                        while !queued && active {
+                            // 队列满时只阻塞本发送线程的短睡眠；不阻塞源/停止线程，
+                            // 不丢压缩帧，保持参考帧依赖，到期后立即按序发送。
+                            Thread.sleep(forTimeInterval: 0.01)
+                            queued = delayQueue.enqueue(item, bytes: frame.data.count,
+                                                        now: ProcessInfo.processInfo.systemUptime,
+                                                        delay: deliveryDelay)
                         }
-                    }
-                    let packets: [Data]
-                    switch settings.format {
-                    case .timestampOffset:
-                        let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
-                        packets = NiuPacketBuilder.timestampOffsetPackets(for: units[0],
-                                                                           timestampMilliseconds: timestamp)
-                    case .timestampCountdown:
-                        // The configuration and picture share a clock sample but each has its own countdown.
-                        let timestamp = UInt64(Date().timeIntervalSince1970)
-                        packets = units.flatMap {
-                            NiuPacketBuilder.timestampCountdownPackets(for: $0, timestampSeconds: timestamp)
-                        }
-                    case .countdown:
-                        packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
-                    }
-                    if pending != nil && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
-                    if !packets.isEmpty {
-                        if let status = lock.withLock({ startGate.refusedStatus }) {
-                            throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
-                        }
-                        // 整帧（含所有分片）在同一条连接的写锁内一次串行写完；
-                        // 停止只禁止下一帧，已开始的整帧要么写完，要么等待超时后随原 socket 一起关闭。
-                        try link.writeFrame(packets,
-                                            fragmented: settings.fragmentedWrite,
-                                            delayMs: settings.fragmentDelayMs,
-                                            timeout: 2)
-                        if let status = lock.withLock({ startGate.refusedStatus }) {
-                            // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
-                            throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
-                        }
-                        recordSuccessfulWrite(generation: generation,
-                                              at: ProcessInfo.processInfo.systemUptime)
-                        bytesSent += packets.reduce(0) { $0 + $1.count }
-                        if pending != nil {
-                            pending = nil
-                            lock.withLock { firstFrameWritten = true }
-                            if settings.responseLogging {
-                                let policySummary = keyframePolicy.mergesParameterSets
-                                    ? CWL("合并 SPS/PPS+IDR 同一访问单元")
-                                    : (units.count == 2
-                                        ? CWL("独立参数组 {1} B", [String(units[0].count)])
-                                        : CWL("单访问单元"))
-                                onLog("小牛首帧 · 分片 \(packets.count) · \(policySummary)")
-                            }
-                            onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
-                            emitDiagnostic(.firstFrameWritten)
-                            emitRuntimeStatus()
-                        }
-                        framesSent += 1
-                        maxFrameBytes = max(maxFrameBytes, frame.data.count)
+                        pending = nil
+                    } else {
+                        let isFirst = pending != nil
+                        let sent = try writeEncodedFrame(frame, isFirstFrame: isFirst,
+                                                         link: link, keyframePolicy: keyframePolicy)
+                        if isFirst, sent { pending = nil }
                     }
                 }
                 if automatic {
@@ -1383,31 +1499,131 @@ final class NiuOutput: @unchecked Sendable {
                     next = max(updated, now + 1.0 / Double(target))
                 }
                 if now - lastReport >= 5 {
-                    lastReport = now
-                    let resolution = settings.resolution
-                    let sourceHint = geometry.sourceHint
-                    let compensationLog = geometry.usesCompensation ? geometry.sourceHint : ""
-                    let elapsed = now - lastReportAt
-                    let deltaFrames = framesSent - lastReportFrames
-                    let actualFPS = elapsed > 0 ? Double(deltaFrames) / elapsed : 0
-                    let actualText = elapsed >= 1 ? String(format: "%.1f", actualFPS) : "—"
-                    lastReportAt = now
-                    lastReportFrames = framesSent
-                    if automatic {
-                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · 动态 · 目标 \(target) FPS · 实际 \(actualText) FPS · 源上限 \(settings.effectiveFrameRate) FPS")
-                    } else {
-                        report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.summary)")
-                    }
-                    let (skipped, requests) = lock.withLock { (skippedStatic, keyframeRequests) }
-                    let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
-                    let sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
-                    if automatic {
-                        onLog("\(sentSummary)\(compensationLog)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
-                    } else {
-                        onLog("\(sentSummary)\(compensationLog)")
-                    }
+                    reportProgress(at: now, automatic: automatic, target: target)
                 }
             }
+            delayQueue.clear()
+        }
+
+        @discardableResult
+        private func writeEncodedFrame(_ frame: H264EncodedFrame, isFirstFrame: Bool,
+                                       link: NiuOutboundLink,
+                                       keyframePolicy: NiuKeyframeSendPolicy.Plan) throws -> Bool {
+            let generation = link.generation
+            let levelIDC = effectiveSPSLevelIDC
+            var units = NiuSPSLevelEditor.prepare(frame.data, level: levelIDC,
+                                                   separateParameterSets: keyframePolicy.separateParameterSets)
+            // FX default: send each distinct decoder configuration once per TCP session.
+            // Experimental merged mode skips both splitting and in-session dedupe.
+            if keyframePolicy.deduplicateParameterSets, units.count == 2 {
+                let skip = lock.withLock { sentConfiguration.shouldSkip(units[0]) }
+                if skip { units.removeFirst() }
+            }
+            if frame.isKeyframe, keyframePolicy.mergesParameterSets {
+                // H264Encoder already guarantees SPS/PPS on keyframes; check
+                // the merged access unit order/completeness before writing.
+                guard let merged = units.first,
+                      H264AnnexB.containsNAL(type: 7, in: merged),
+                      H264AnnexB.containsNAL(type: 8, in: merged),
+                      H264AnnexB.containsNAL(type: 5, in: merged) else {
+                    if isFirstFrame {
+                        throw TailingError.protocolFailure("首帧合并关键帧缺少 SPS/PPS/IDR")
+                    }
+                    onLog("小牛投屏：合并关键帧缺少 SPS/PPS/IDR，已跳过该帧等待下一个 IDR")
+                    return false
+                }
+            }
+            let packets: [Data]
+            switch settings.format {
+            case .timestampOffset:
+                let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
+                packets = NiuPacketBuilder.timestampOffsetPackets(for: units[0],
+                                                                   timestampMilliseconds: timestamp)
+            case .timestampCountdown:
+                // The configuration and picture share a clock sample but each has its own countdown.
+                let timestamp = UInt64(Date().timeIntervalSince1970)
+                packets = units.flatMap {
+                    NiuPacketBuilder.timestampCountdownPackets(for: $0, timestampSeconds: timestamp)
+                }
+            case .countdown:
+                packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
+            }
+            if isFirstFrame && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
+            guard !packets.isEmpty else { return false }
+            if let status = lock.withLock({ startGate.refusedStatus }) {
+                throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+            }
+            // 整帧（含所有分片）在同一条连接的写锁内一次串行写完；
+            // 停止只禁止下一帧，已开始的整帧要么写完，要么等待超时后随原 socket 一起关闭。
+            try link.writeFrame(packets,
+                                fragmented: settings.fragmentedWrite,
+                                delayMs: settings.fragmentDelayMs,
+                                timeout: 2,
+                                adaptivePacing: p2pAdaptivePacingActive,
+                                frameBytes: frame.data.count)
+            if let status = lock.withLock({ startGate.refusedStatus }) {
+                // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
+                throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+            }
+            let wroteAt = ProcessInfo.processInfo.systemUptime
+            recordSuccessfulWrite(generation: generation, at: wroteAt)
+            bytesSent += packets.reduce(0) { $0 + $1.count }
+            if isFirstFrame {
+                lock.withLock {
+                    firstFrameWritten = true
+                    watchdog.arm(at: wroteAt)
+                }
+                if settings.responseLogging {
+                    let policySummary = keyframePolicy.mergesParameterSets
+                        ? CWL("合并 SPS/PPS+IDR 同一访问单元")
+                        : (units.count == 2
+                            ? CWL("独立参数组 {1} B", [String(units[0].count)])
+                            : CWL("单访问单元"))
+                    onLog("小牛首帧 · 分片 \(packets.count) · \(policySummary)")
+                }
+                onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
+                emitDiagnostic(.firstFrameWritten)
+                emitRuntimeStatus()
+            }
+            framesSent += 1
+            maxFrameBytes = max(maxFrameBytes, frame.data.count)
+            return true
+        }
+
+        private func reportProgress(at now: TimeInterval, automatic: Bool, target: Int) {
+            lastReport = now
+            let resolution = settings.resolution
+            let sourceHint = geometry.sourceHint
+            let compensationLog = geometry.usesCompensation ? geometry.sourceHint : ""
+            let elapsed = now - lastReportAt
+            let deltaFrames = framesSent - lastReportFrames
+            let actualFPS = elapsed > 0 ? Double(deltaFrames) / elapsed : 0
+            let actualText = elapsed >= 1 ? String(format: "%.1f", actualFPS) : "—"
+            lastReportAt = now
+            lastReportFrames = framesSent
+            if automatic {
+                report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · 动态 · 目标 \(target) FPS · 实际 \(actualText) FPS · 源上限 \(settings.effectiveFrameRate) FPS")
+            } else {
+                report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.summary)")
+            }
+            let (skipped, requests) = lock.withLock { (skippedStatic, keyframeRequests) }
+            let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
+            let sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
+            if automatic {
+                onLog("\(sentSummary)\(compensationLog)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
+            } else {
+                onLog("\(sentSummary)\(compensationLog)")
+            }
+        }
+
+        /// 1.5.44 编码策略开启时按分辨率宏块数和帧率匹配 SPS level 22/30；否则保留用户设置。
+        private var effectiveSPSLevelIDC: UInt8? {
+            guard p2pCompatibilityActive, advanced.encodingStrategy1_5_44 else {
+                return settings.spsLevel.levelIDC
+            }
+            return NiuEncodingStrategyPolicy.levelIDC(width: settings.resolution.width,
+                                                      height: settings.resolution.height,
+                                                      frameRate: settings.effectiveFrameRate)
         }
 
         /// 只在编码队列上调用：返回下一次发送间隔对应的目标帧率。
@@ -1439,6 +1655,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 只在编码队列上调用；raw CVPixelBuffer 入口合并且只保留最新帧，避免排队旧帧。
         func ingest(_ image: CVPixelBuffer) {
             guard independentSource else { return }
+            noteSourceFrame(at: ProcessInfo.processInfo.systemUptime)
             let shouldSchedule: Bool = lock.withLock {
                 guard !cancelled, acceptingFrames else { return false }
                 incomingPixelBuffer = image
@@ -1470,6 +1687,7 @@ final class NiuOutput: @unchecked Sendable {
 
         func append(_ data: Data, keyframe: Bool) {
             guard !independentSource else { return }
+            if !data.isEmpty { noteSourceFrame(at: ProcessInfo.processInfo.systemUptime) }
             var resetDecoder = false
             var accepted = false
             lock.lock()
@@ -1576,19 +1794,53 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private func encode(at now: Double) -> H264EncodedFrame? {
+        private func encode(at now: Double, pausedByDelay: Bool = false) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
             let hash = Self.fingerprint(image)
+            let compatible = p2pCompatibilityActive
+            let staticInterval: NiuStaticRefreshInterval = compatible ? advanced.staticRefreshInterval : .off
+            let staticEnabled = staticInterval != .off
+            let strategy = compatible && advanced.encodingStrategy1_5_44
             if settings.frameRate == .automatic {
                 // 动态帧率只复用现有指纹判断画面是否变化；在编码队列上记录，避免额外拷贝和竞争。
-                // 刷新/重连后还没有基准帧（lastSentHash == nil）时不算变化，避免把每次刷新当成运动。
-                // 即使本帧因静止被跳过也要记录，目标才会随时间回落到静止帧率。
                 let changed = lastSentHash.map { hash != $0 } ?? false
                 _ = autoSchedule.record(changed: changed, at: now)
             }
+            let changed = lastSentHash != nil && hash != lastSentHash
+            let recoveredFromEffect = staticRefreshState.notePicture(changed: changed, at: now)
+            if changed {
+                if recoveredFromEffect {
+                    pendingForcedRecoveryKeyframe = true
+                    // 恢复运动时及时请求源关键帧，并强制正常图关键帧，避免停在暗场/动效残余。
+                    requestKeyframeThrottled(force: true)
+                }
+                if !staticEnabled { pendingForcedRecoveryKeyframe = false }
+            }
+            let action: NiuStaticRefreshAction = staticEnabled
+                ? staticRefreshState.nextAction(interval: staticInterval,
+                                                transient: advanced.staticRefreshEffect.isTransientDark,
+                                                paused: pausedByDelay || !active, at: now)
+                : .none
+            let effectForFrame: NiuStaticRefreshEffect? = action == .effect ? advanced.staticRefreshEffect : nil
+            let forceRestore = action == .restore || pendingForcedRecoveryKeyframe
+            if effectForFrame != nil { staticEffectFrameIndex &+= 1 }
+            if forceRestore, action == .restore { staticEffectFrameIndex = 0 }
+            // 兼容静止刷新：到间隔后不再插入旧的周期原图补帧，只由动效/恢复帧驱动；
+            // 关闭时完全保持原有去重与补帧行为，不产生额外帧或缓存。
+            let staticAnimating: Bool = {
+                guard staticEnabled, hash == lastSentHash else { return false }
+                if staticRefreshState.active || staticRefreshState.restoreScheduled { return true }
+                guard let seconds = staticInterval.seconds,
+                      let since = staticRefreshState.stillSince else { return false }
+                return now - since >= seconds
+            }()
+            if action == .none, !forceRestore, staticAnimating {
+                lock.withLock { skippedStatic += 1 }
+                return nil
+            }
             // 同一张画面不重复编码/发送；但拖动结束刚静止时先补一个 IDR，
             // 尽快清掉上一帧残留的块效应/马赛克，之后按关键帧间隔补一个 IDR。
-            if hash == lastSentHash, now - lastSentAt < keepAlive {
+            if action == .none, !forceRestore, hash == lastSentHash, now - lastSentAt < keepAlive {
                 if now - lastSentAt < 0.6 || lastSentWasKeyframe {
                     lock.withLock { skippedStatic += 1 }
                     return nil
@@ -1598,10 +1850,15 @@ final class NiuOutput: @unchecked Sendable {
                 if encoder == nil {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
                     let resolution = settings.resolution
+                    // 编码策略开启且配置静止动效时使用 60 秒长 GOP，由显式 forceKeyframe
+                    // 决定普通关键帧；不影响其它输出或关闭策略时的请求。
+                    let encoderGOP = strategy && staticEnabled
+                        ? NiuEncodingStrategyPolicy.longAnimationGOPSeconds
+                        : settings.keyframeInterval.rawValue
                     encoder = try H264Encoder(width: resolution.width, height: resolution.height,
                                               fps: settings.effectiveFrameRate, bitrate: settings.bitrate,
                                               profileLevel: encoderProfileLevel,
-                                              keyframeInterval: settings.keyframeInterval.rawValue) { [weak self] result in
+                                              keyframeInterval: encoderGOP) { [weak self] result in
                         guard let self else { return }
                         self.lock.withLock { self.encoded = result }
                     }
@@ -1609,9 +1866,21 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 guard let encoder else { return nil }
                 lock.withLock { encoded = nil }
-                try encoder.encode(try fittedImage(image),
+                var forceKeyframe = forceRestore || now - lastKeyframe >= keyframeInterval
+                if action == .effect {
+                    // 动画帧仅在长 GOP 策略开启时按 60 秒抑制大 IDR；恢复运动/恢复原图强制关键帧。
+                    forceKeyframe = now - lastKeyframe >= (strategy && staticEnabled
+                        ? TimeInterval(NiuEncodingStrategyPolicy.longAnimationGOPSeconds)
+                        : keyframeInterval)
+                } else if action == .none {
+                    forceKeyframe = hash == lastSentHash || now - lastKeyframe >= keyframeInterval
+                }
+                let frameImage = try fittedImage(image, effect: effectForFrame,
+                                                 phase: Double(staticEffectFrameIndex) * 0.85,
+                                                 showRing: effectForFrame != nil && advanced.showBreathingRing)
+                try encoder.encode(frameImage,
                     presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
-                    forceKeyframe: hash == lastSentHash || now - lastKeyframe >= keyframeInterval)
+                    forceKeyframe: forceKeyframe)
                 encoder.complete()
                 let result = lock.withLock {
                     defer { encoded = nil }
@@ -1622,9 +1891,12 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentHash = hash
                 lastSentAt = now
                 lastSentWasKeyframe = frame.isKeyframe
+                if forceRestore { pendingForcedRecoveryKeyframe = false }
                 return frame
             } catch H264EncoderError.frameDropped {
                 // 编码器丢帧会让仪表少一个参考帧；下一帧强制 IDR 立即恢复。
+                if action != .none { staticRefreshState.effectFailed() }
+                pendingForcedRecoveryKeyframe = true
                 lastKeyframe = -.infinity
                 lastSentHash = nil
                 lastSentWasKeyframe = false
@@ -1632,6 +1904,8 @@ final class NiuOutput: @unchecked Sendable {
             } catch {
                 encoder?.invalidate()
                 encoder = nil
+                if action != .none { staticRefreshState.effectFailed() }
+                pendingForcedRecoveryKeyframe = true
                 lastKeyframe = -.infinity
                 lastSentHash = nil
                 lastSentWasKeyframe = false
@@ -1677,11 +1951,16 @@ final class NiuOutput: @unchecked Sendable {
             return Double(changed) / Double(sample.count) > 0.08
         }
 
-        private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
+        private func fittedImage(_ image: CVPixelBuffer, effect: NiuStaticRefreshEffect? = nil,
+                                 phase: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
             let width = geometry.outputWidth, height = geometry.outputHeight
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
-            if geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight) { return image }
+            let overlay = bmsOverlay
+            if geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
+               overlay == nil, effect == nil {
+                return image
+            }
             var buffer: CVPixelBuffer?
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                              [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -1706,9 +1985,88 @@ final class NiuOutput: @unchecked Sendable {
                     y: (CGFloat(height) - scaled.extent.height) / 2))
             }
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
-                              to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+            var canvas = positioned.composited(over: CIImage(color: .black)).cropped(to: bounds)
+            // 动效只改亮度/水波光影，按原图方向与比例绘制在已适配画面上；
+            // BMS 悬浮窗在动效之后合成，始终保持可见。
+            if let effect {
+                canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phase: phase, bounds: bounds)
+                if showRing {
+                    canvas = Self.addingBreathingRing(to: canvas, bounds: bounds)
+                }
+            }
+            if let overlay {
+                canvas = BMSVideoCompositor.composite(overlay, configuration: bmsConfiguration,
+                                                      over: canvas, in: bounds)
+            }
+            compositor.render(canvas, to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
             return buffer
+        }
+
+        private static func scaledColor(_ image: CIImage, scale: CGFloat, bias: CGFloat = 0) -> CIImage {
+            guard let filter = CIFilter(name: "CIColorMatrix") else { return image }
+            filter.setValue(image, forKey: "inputImage")
+            let s = max(0, scale)
+            filter.setValue(CIVector(x: s, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            filter.setValue(CIVector(x: 0, y: s, z: 0, w: 0), forKey: "inputGVector")
+            filter.setValue(CIVector(x: 0, y: 0, z: s, w: 0), forKey: "inputBVector")
+            filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+            filter.setValue(CIVector(x: bias, y: bias, z: bias, w: 0), forKey: "inputBiasVector")
+            return (filter.outputImage ?? image).cropped(to: image.extent)
+        }
+
+        private static func applyingStaticRefreshEffect(_ effect: NiuStaticRefreshEffect, to image: CIImage,
+                                                        phase: Double, bounds: CGRect) -> CIImage {
+            switch effect {
+            case .black:
+                return CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
+            case .dim:
+                return scaledColor(image, scale: 0.35)
+            case .breathe:
+                let wave = sin(phase)
+                let scale = CGFloat(0.88 + 0.18 * wave)
+                return scaledColor(image, scale: min(1.08, max(0.65, scale)))
+            case .water:
+                let base = scaledColor(image, scale: 0.92)
+                let centerY = bounds.height * CGFloat(0.5 + 0.35 * sin(phase * 0.8))
+                let bumped: CIImage
+                if let bump = CIFilter(name: "CIBumpDistortion") {
+                    bump.setValue(base, forKey: "inputImage")
+                    bump.setValue(CIVector(x: bounds.midX, y: centerY), forKey: "inputCenter")
+                    bump.setValue(max(32, min(bounds.width, bounds.height) * 0.55), forKey: "inputRadius")
+                    bump.setValue(0.025, forKey: "inputScale")
+                    bumped = (bump.outputImage ?? base).cropped(to: bounds)
+                } else {
+                    bumped = base
+                }
+                // 柔和水波光影：移动的浅色亮带，仅改变亮度观感，不改变画面内容。
+                if let band = CIFilter(name: "CILinearGradient") {
+                    let half = max(12, bounds.height * 0.18)
+                    band.setValue(CIVector(x: bounds.midX, y: centerY - half), forKey: "inputPoint0")
+                    band.setValue(CIVector(x: bounds.midX, y: centerY + half), forKey: "inputPoint1")
+                    band.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 0), forKey: "inputColor0")
+                    band.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 0.16), forKey: "inputColor1")
+                    if let light = band.outputImage {
+                        return light.cropped(to: bounds).composited(over: bumped).cropped(to: bounds)
+                    }
+                }
+                return bumped
+            }
+        }
+
+        private static func addingBreathingRing(to image: CIImage, bounds: CGRect) -> CIImage {
+            let size = bounds.size
+            guard size.width >= 2, size.height >= 2 else { return image }
+            let rendered = UIGraphicsImageRenderer(size: size).image { context in
+                let cg = context.cgContext
+                let diameter = min(size.width, size.height) * 0.72
+                let rect = CGRect(x: (size.width - diameter) / 2, y: (size.height - diameter) / 2,
+                                  width: diameter, height: diameter)
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.85).cgColor)
+                cg.setLineWidth(max(2, diameter * 0.018))
+                cg.strokeEllipse(in: rect)
+            }
+            guard let ring = CIImage(image: rendered) else { return image }
+            return ring.cropped(to: bounds).composited(over: image).cropped(to: bounds)
         }
 
         /// 低成本的画面指纹：在亮度平面上等距采样。用于识别“CarPlay 没有更新画面”，
@@ -1791,6 +2149,9 @@ final class NiuOutput: @unchecked Sendable {
                 lastKeyframe = -.infinity
                 lastSentHash = nil
                 lastSentWasKeyframe = false
+                staticRefreshState.reset()
+                pendingForcedRecoveryKeyframe = false
+                staticEffectFrameIndex = 0
             }
             if !quiet {
                 onLog(pause > 0
@@ -1848,6 +2209,9 @@ final class NiuOutput: @unchecked Sendable {
                 lastKeyframe = -.infinity
                 lastSentHash = nil
                 lastSentWasKeyframe = false
+                staticRefreshState.reset()
+                pendingForcedRecoveryKeyframe = false
+                staticEffectFrameIndex = 0
                 decoder?.invalidate()
                 decoder = nil
                 waitingForIDR = !independentSource
@@ -2061,34 +2425,50 @@ struct NiuVideoSettings: Equatable {
     var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
+    /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选三款新预设才默认开启。
+    var p2pCompatibility = false
+    /// 1.5.44 高级投屏选项（仅 P2P 兼容会话生效，默认关闭）。
+    var advanced = NiuAdvancedProjectionSettings()
 
-    /// NX 风速 Pro 2026 5 寸 + Wi-Fi 直连（P2P）的会话固定项：
-    /// - 分片用时间戳＋倒计数＋CRC16（该格式固定 CRC16）；
-    /// - 启动策略独立保存：兼容启动（默认）复用旧 05/09→350ms→05/07 流程，不等 06/07
-    ///   即放行首帧，明确有效拒绝仍停发；写空闲严格超过 2 秒补心跳，10 秒无有效回包保护；
-    ///   严格确认保持旧路径：只发 05/07，收到有效 06/07 后才发视频，关闭主动心跳；
-    /// - SPS 等级保持用户选择（默认自动），不再按帧率强制 2.2/3.0。
-    ///
-    /// 手机热点会话始终要求严格有效 06/07 后才发视频（仅会话副本，不改保存设置或其他模式）。
+    /// P2P 兼容连接（仅 Wi-Fi 直连 P2P 分组）的会话临时策略：
+    /// - 关闭主动心跳，旧握手 05/09→350ms→05/07 不等待 ACK，明确有效拒绝仍立即停发；
+    /// - 强制标准倒计数 `03 05` + 6B 保留 + 3B 整帧大小 + 2B 倒计数 + 数据 + 00 00 96；
+    /// - 自适应分片、链路看门狗、静止动效、主动延迟与编码策略按高级选项独立开关；
+    /// - 其它连接方式（含旧仪表 Wi-Fi、手机热点和关闭兼容的旧 P2P）保持各自原行为。
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
+        if usesP2PCompatibility(for: linkMode) {
+            var copy = self
+            copy.transport = transport.adapted(for: linkMode, model: model, p2pCompatibility: true)
+            copy.format = NiuP2PCompatibility.effectiveFormat
+            copy.checksum = NiuP2PCompatibility.effectiveChecksum
+            return copy
+        }
         if usesNXDirectP2PProfile(for: linkMode) {
             var copy = self
-            copy.transport = transport.adapted(for: linkMode, model: model)
+            copy.transport = transport.adapted(for: linkMode, model: model, p2pCompatibility: false)
             copy.format = .timestampCountdown
             copy.checksum = .crc16
             return copy
         }
         if linkMode == .phoneHotspot {
             var copy = self
-            copy.transport = transport.adapted(for: linkMode, model: model)
+            copy.transport = transport.adapted(for: linkMode, model: model, p2pCompatibility: false)
             return copy
         }
         return self
     }
 
-    /// 设置摘要用它判断当前会话是否被 NX 直连临时覆盖（不写回存档）。
+    /// 当前会话是否启用 P2P 兼容连接（仅 Wi-Fi 直连 P2P 且该车型范围显式开启）。
+    func usesP2PCompatibility(for linkMode: NiuWifiLinkMode) -> Bool {
+        p2pCompatibility &&
+            NiuP2PCompatibility.applies(model: model, linkMode: linkMode)
+    }
+
+    /// 设置摘要用它判断当前会话是否被 NX 旧直连策略覆盖（不写回存档）；
+    /// P2P 兼容连接优先，不能再被 NX 时间戳/CRC 或旧策略覆盖。
     func usesNXDirectP2PProfile(for linkMode: NiuWifiLinkMode) -> Bool {
-        NiuTransportSettings.usesNXDirectP2PProfile(for: linkMode, model: model)
+        !usesP2PCompatibility(for: linkMode) &&
+            NiuTransportSettings.usesNXDirectP2PProfile(for: linkMode, model: model)
     }
 
     var strictStart: Bool {
@@ -2130,19 +2510,23 @@ struct NiuVideoSettings: Equatable {
     private static let spsLevelKey = "niuVideo.spsLevel"
     private static let checksumKey = "niuVideo.fragmentChecksum"
     private static let independentDefaultsKey = "niuVideo.independentDefaults.1_5_32"
+    private static let nx2025TransportMigrationKey = "niuVideo.nx2025TransportDefaults.1_5_44"
     private static let knownKeys = [
         NiuPresetStore.key, NiuModelStore.key, NiuModelStore.migrationKey,
         "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
-        NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
+        NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey,
+        nx2025TransportMigrationKey
     ] + NiuTransportSettings.keys
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
         guard knownKeys.contains(where: { defaults.object(forKey: $0) != nil })
-                || NiuAspectCompensationStore.hasAnyStoredValue(defaults: defaults) else {
+                || NiuAspectCompensationStore.hasAnyStoredValue(defaults: defaults)
+                || NiuP2PCompatibilityStore.hasAnyStoredValue(defaults: defaults)
+                || NiuAdvancedProjectionStore.hasAnyStoredValue(defaults: defaults) else {
             let settings = NiuVideoSettings()
             settings.save(defaults: defaults)
             return settings
@@ -2152,25 +2536,35 @@ struct NiuVideoSettings: Equatable {
         let hasStoredResolution = defaults.object(forKey: "niuVideo.width") != nil
         let presetLoad = NiuPresetStore.loadResult(defaults: defaults, resolution: storedResolution)
         settings.preset = presetLoad.preset
+        // 显式车型身份与分辨率分开；旧 800×480 + P2P 存档在缺失身份时迁移为 NX。
+        settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
+                                               linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
+        let keepsCustomResolution = settings.preset.isExperimentalModel ||
+            settings.model?.supportsP2PCompatibility == true
         if presetLoad.migratedFromTimestampExperimental {
             settings.resolution = .w800
-        } else if settings.preset.isExperimentalModel, hasStoredResolution {
-            // 试配车型的建议尺寸可编辑：已保存的尺寸优先，缺失时才用建议值。
+        } else if keepsCustomResolution, hasStoredResolution {
+            // 试配车型及兼容车型（NX 风速 Pro / NX Hyper / U3 Pro）可手调尺寸：
+            // 已保存的尺寸优先，不被预设尺寸覆盖；缺失时才用建议值。
             settings.resolution = storedResolution
         } else {
             settings.resolution = settings.preset.resolution ?? storedResolution
         }
-        // 显式车型身份与分辨率分开；旧 800×480 + P2P 存档在缺失身份时迁移为 NX。
-        settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
-                                               linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
         settings.mergeKeyframeParameterSets = NiuKeyframeSendPolicy.loadMergeEnabled(
             model: settings.model, defaults: defaults)
         settings.aspectCompensation = NiuAspectCompensationStore.load(
             preset: settings.preset, model: settings.model,
             resolution: settings.resolution, defaults: defaults)
-        // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型用 U3 参考，自定义沿用 60 FPS / 6 Mbps。
+        settings.p2pCompatibility = NiuP2PCompatibilityStore.load(
+            model: settings.model, preset: settings.preset, defaults: defaults)
+        settings.advanced = NiuAdvancedProjectionStore.load(
+            model: settings.model, preset: settings.preset, defaults: defaults)
+        // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型按各自 modelTransportDefaults，
+        // NX 风速 Pro / NX Hyper / U3 Pro 的仪表 Wi-Fi 兼容默认为 60 / 源60 / 6 Mbps / GOP 2 秒；
         // 已保存的显式选择随后覆盖。
-        if let modelDefaults = settings.preset.modelTransportDefaults {
+        let effectiveModelDefaults = settings.model?.modelTransportDefaults
+            ?? settings.preset.modelTransportDefaults
+        if let modelDefaults = effectiveModelDefaults {
             settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
             settings.bitrateLimit = NiuBitrate(rawValue: modelDefaults.bitrateMbps) ?? settings.bitrateLimit
             settings.sourceFrameRate = NiuSourceFrameRate(rawValue: modelDefaults.sourceFrameRate) ?? settings.sourceFrameRate
@@ -2196,7 +2590,8 @@ struct NiuVideoSettings: Equatable {
         }
         if defaults.object(forKey: sourceFrameRateKey) != nil,
            let source = NiuSourceFrameRate(rawValue: defaults.integer(forKey: sourceFrameRateKey)) { settings.sourceFrameRate = source }
-        settings.loadPacketPreferences(defaults: defaults)
+        let defaultChecksum: NiuFragmentChecksum = .crc16
+        settings.loadPacketPreferences(defaults: defaults, defaultChecksum: defaultChecksum)
         if defaults.object(forKey: refreshAfterMotionKey) != nil {
             settings.refreshAfterMotion = defaults.bool(forKey: refreshAfterMotionKey)
         }
@@ -2213,9 +2608,10 @@ struct NiuVideoSettings: Equatable {
            let interval = NiuKeyframeInterval(rawValue: defaults.integer(forKey: keyframeIntervalKey)) {
             settings.keyframeInterval = interval
         }
-        // 格式缺失时：试配车型默认时间戳＋倒计数，其余保持倒计数；显式存档优先。
+        // 格式缺失时：试配车型默认时间戳＋倒计数，兼容车型默认倒计数，其余保持倒计数；
+        // 显式存档优先。
         if defaults.object(forKey: NiuFragmentFormatStore.key) == nil,
-           let modelDefaults = settings.preset.modelTransportDefaults {
+           let modelDefaults = effectiveModelDefaults {
             settings.format = modelDefaults.format
         } else {
             settings.format = NiuFragmentFormatStore.load(defaults: defaults)
@@ -2223,8 +2619,12 @@ struct NiuVideoSettings: Equatable {
         // Shared 2025 profile: NX Pro 2025 and FX Pro 2025 keep separate packet
         // preference keys for user customizations, with the same auto SPS default.
         settings.transport = NiuTransportSettings.load(defaults: defaults)
-        if Self.migrateUnmodifiedNx2025OldStock(&settings, defaults: defaults) {
-            settings.save(defaults: defaults)
+        if defaults.object(forKey: Self.nx2025TransportMigrationKey) == nil {
+            let migrated = Self.migrateUnmodifiedNx2025OldStock(&settings, defaults: defaults)
+            defaults.set(true, forKey: Self.nx2025TransportMigrationKey)
+            if migrated {
+                settings.save(defaults: defaults)
+            }
         }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
@@ -2266,13 +2666,14 @@ struct NiuVideoSettings: Equatable {
         return model == .nxPro2025 ? key + ".nxPro2025" : key
     }
 
-    mutating func loadPacketPreferences(defaults: UserDefaults = .standard) {
+    mutating func loadPacketPreferences(defaults: UserDefaults = .standard,
+                                        defaultChecksum: NiuFragmentChecksum = .crc16) {
         fragmentedWrite = defaults.object(forKey: packetKey(Self.fragmentedWriteKey)) as? Bool ?? true
         fragmentDelayMs = max(0, defaults.object(forKey: packetKey(Self.fragmentDelayKey)) as? Int ?? 1)
         let level = defaults.object(forKey: packetKey(Self.spsLevelKey)) as? Int
         spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? .auto
         let savedChecksum = defaults.object(forKey: packetKey(Self.checksumKey)) as? Int
-        checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? .crc16
+        checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? defaultChecksum
     }
 
     /// Migrates only an exact unmodified stock NX Pro 2025 standard profile from
@@ -2300,8 +2701,8 @@ struct NiuVideoSettings: Equatable {
             settings.frameRate == .fps15 && settings.bitrateLimit == .mbps1
         guard previousRestoreStock || originalExperimentalStock else { return false }
         settings.resolution = .w336
-        settings.frameRate = .fps15
-        settings.bitrateLimit = .mbps1
+        settings.frameRate = .fps60
+        settings.bitrateLimit = .mbps6
         settings.sourceFrameRate = .fps30
         settings.keyframeInterval = .second1
         settings.spsLevel = .auto
@@ -2336,8 +2737,10 @@ struct NiuVideoSettings: Equatable {
         NiuModelStore.save(model, defaults: defaults)
         NiuModelStore.markMigrationComplete(defaults: defaults)
         defaults.set(frameRate.rawValue, forKey: Self.frameRateKey)
-        // 试配车型允许编辑建议尺寸，保存实际尺寸；固定预设仍以预设尺寸为准。
-        let storedResolution = preset.isExperimentalModel ? resolution : (preset.resolution ?? resolution)
+        // 试配车型与兼容车型允许编辑尺寸，保存实际尺寸；固定预设仍以预设尺寸为准。
+        let keepsEditableResolution = preset.isExperimentalModel ||
+            model?.supportsP2PCompatibility == true
+        let storedResolution = keepsEditableResolution ? resolution : (preset.resolution ?? resolution)
         storedResolution.save(defaults: defaults)
         defaults.set(quality.rawValue, forKey: Self.qualityKey)
         defaults.set(bitrateLimit.rawValue, forKey: Self.bitrateKey)
@@ -2354,6 +2757,8 @@ struct NiuVideoSettings: Equatable {
         NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,
                                         resolution: resolution, defaults: defaults)
         transport.save(defaults: defaults)
+        NiuP2PCompatibilityStore.save(p2pCompatibility, model: model, preset: preset, defaults: defaults)
+        NiuAdvancedProjectionStore.save(advanced, model: model, preset: preset, defaults: defaults)
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
     }

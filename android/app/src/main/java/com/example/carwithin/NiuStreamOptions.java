@@ -32,7 +32,23 @@ public record NiuStreamOptions(
     boolean idleHeartbeatEnabled,
     boolean keyframeMergeEnabled,
     /** NX direct compatible launch: 05/09 then 05/07 without waiting 06/07, 2s/10s idle policy. */
-    boolean nxCompatibleStartup
+    boolean nxCompatibleStartup,
+    /** NX Hyper / U3 Pro dashboard-hotspot compatibility chain. */
+    boolean dashboardHotspotCompat,
+    /** Adaptive fragment pacing: frame-size tiers with the user delay as a lower bound. */
+    boolean adaptiveFragmentPacing,
+    /** Compatibility link watchdog: 20 s reply / 4 s write stall / 96 KiB backlog 3 s. */
+    boolean autoReconnectOnStall,
+    /** Active delivery delay in milliseconds; 0 disables the bounded frame queue. */
+    int activeDelayMs,
+    /** Static refresh interval in seconds; 0 (default) keeps the legacy static path only. */
+    int staticFlashSeconds,
+    /** 0 breathe / 1 water / 2 dim / 3 black. */
+    int staticFlashStyle,
+    /** Optional moving white glow ring; only effective with breathe/water animation. */
+    boolean staticFlashGlow,
+    /** Optional 1.5.44 SPS level strategy and long-GOP suppression while animating. */
+    boolean encodingStrategy
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -52,6 +68,45 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds = 0;
         }
         sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+        activeDelayMs = Math.max(0, Math.min(2000, activeDelayMs));
+        if (staticFlashSeconds != 5 && staticFlashSeconds != 8 && staticFlashSeconds != 10
+            && staticFlashSeconds != 15 && staticFlashSeconds != 20 && staticFlashSeconds != 25
+            && staticFlashSeconds != 30) staticFlashSeconds = 0;
+        staticFlashStyle = staticFlashStyle >= 0 && staticFlashStyle <= 3 ? staticFlashStyle : 0;
+    }
+
+    /** Previous 22-argument canonical constructor retained; advanced options default off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
+                            boolean adaptiveFragmentPacing, boolean autoReconnectOnStall) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
+            0, 0, 0, false, false);
+    }
+
+    /** Previous 19-argument canonical constructor retained; new compatibility fields default off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, false, false, false);
     }
 
     /** Previous 18-argument canonical constructor retained; NX compatible launch defaults off. */

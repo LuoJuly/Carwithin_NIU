@@ -1,9 +1,12 @@
 package com.example.carwithin;
 
 import java.io.EOFException;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -54,10 +57,26 @@ final class NiuConnection implements AutoCloseable {
     private final boolean replyLogging;
     private final boolean idleHeartbeatEnabled;
     private final boolean nxCompatibleStartup;
+    private final boolean hotspotCompatibility;
+    private final boolean adaptiveFragmentPacing;
+    private final boolean autoReconnectOnStall;
+    private final int activeDelayMs;
     private final long compatibleReadIdleNanos;
     private final long heartbeatTimeoutMillis;
     private final int port;
     private final long ackTimeoutMillis;
+    private final NiuLinkWatchdog watchdog = new NiuLinkWatchdog();
+    private final Object watchdogLock = new Object();
+    private volatile Thread watchdogThread;
+    private volatile PendingOutputBytesProvider pendingOutputBytesProviderForTest;
+    private volatile boolean pendingOutputUnsupported;
+    private long lastPendingQueryNanos;
+    private long cachedPendingOutputBytes = -1L;
+    private static volatile boolean kernelProbeResolved;
+    private static Method kernelIoctlMethod;
+    private static java.lang.reflect.Constructor<?> kernelMutableIntCtor;
+    private static Field kernelMutableIntValueField;
+    private static Method kernelSocketFdMethod;
     private final Object writeLock = new Object();
     private final Object idleHeartbeatLock = new Object();
     private final Object logLock = new Object();
@@ -131,9 +150,13 @@ final class NiuConnection implements AutoCloseable {
                   int port, long ackTimeoutMillis, long heartbeatTimeoutOverrideMillis) {
         NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
-        this.format = format;
-        this.strict = settings.strictNavigation();
-        this.checksum = format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum();
+        this.hotspotCompatibility = settings.dashboardHotspotCompat();
+        // Compatibility mode always uses the standard countdown framing and zero checksum;
+        // it must never be overridden by a forced timestamp format or CRC option.
+        this.format = hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
+        this.strict = !hotspotCompatibility && settings.strictNavigation();
+        this.checksum = this.format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum()
+            && !hotspotCompatibility;
         this.spsLevel = settings.spsLevel();
         this.separateParameterSets = settings.separateParameterSets();
         this.sendParameterSetsOnChange = settings.sendParameterSetsOnChange();
@@ -142,9 +165,13 @@ final class NiuConnection implements AutoCloseable {
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
         this.nxCompatibleStartup = settings.nxCompatibleStartup();
-        this.idleHeartbeatEnabled = NiuIdleHeartbeatPolicy.idleModeActive(
+        this.adaptiveFragmentPacing = settings.adaptiveFragmentPacing();
+        this.autoReconnectOnStall = settings.autoReconnectOnStall();
+        this.activeDelayMs = Math.max(0, Math.min(2000, settings.activeDelayMs()));
+        this.watchdog.setWriteStallMarginNanos(this.activeDelayMs * 1_000_000L);
+        this.idleHeartbeatEnabled = !hotspotCompatibility && NiuIdleHeartbeatPolicy.idleModeActive(
             settings.heartbeatEnabled(), settings.idleHeartbeatEnabled());
-        this.heartbeatTimeoutMillis = heartbeatTimeoutOverrideMillis > 0
+        this.heartbeatTimeoutMillis = hotspotCompatibility ? 0L : heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
         this.compatibleReadIdleNanos = heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis * 1_000_000L
@@ -173,6 +200,48 @@ final class NiuConnection implements AutoCloseable {
 
     interface OutputStreamWrapper {
         OutputStream wrap(OutputStream raw) throws IOException;
+    }
+
+    /** Kernel send-queue probe; returning a negative value means unsupported and disables only backlog checks. */
+    interface PendingOutputBytesProvider {
+        long pendingOutputBytes() throws IOException;
+    }
+
+    /** Test-only seam for deterministic kernel send-queue readings. */
+    void setPendingOutputBytesProviderForTest(PendingOutputBytesProvider provider) {
+        pendingOutputBytesProviderForTest = provider;
+    }
+
+    NiuLinkWatchdog watchdogForTest() {
+        return watchdog;
+    }
+
+    boolean dashboardHotspotCompatConfigured() {
+        return hotspotCompatibility;
+    }
+
+    boolean adaptiveFragmentPacingConfigured() {
+        return adaptiveFragmentPacing;
+    }
+
+    boolean autoReconnectOnStallConfigured() {
+        return autoReconnectOnStall;
+    }
+
+    boolean checksumConfiguredForTest() {
+        return checksum;
+    }
+
+    void noteSourceActivity() {
+        watchdog.noteSourceActivity(System.nanoTime());
+    }
+
+    void noteSourceActivity(long nowNanos) {
+        watchdog.noteSourceActivity(nowNanos);
+    }
+
+    void checkWatchdogForTest(long nowNanos) {
+        evaluateWatchdog(nowNanos);
     }
 
     /** Structured, non-payload observations for the active session UI. */
@@ -263,6 +332,12 @@ final class NiuConnection implements AutoCloseable {
             firstOutboundHeartbeatLogged = false;
             idleHeartbeatActivityLogged = false;
             timeoutLogged = false;
+            watchdog.reset(started, hotspotCompatibility && autoReconnectOnStall);
+            watchdog.setWriteStallMarginNanos(activeDelayMs * 1_000_000L);
+            synchronized (watchdogLock) {
+                lastPendingQueryNanos = 0L;
+                cachedPendingOutputBytes = -1L;
+            }
             synchronized (logLock) {
                 lastReplyLogKey = "";
                 lastReplyLogNanos = 0;
@@ -282,19 +357,25 @@ final class NiuConnection implements AutoCloseable {
             } else {
                 write(NiuProtocol.handshake());
                 firstOutboundHeartbeatLogged = true;
-                logStage(nxCompatibleStartup
-                    ? "首次心跳 05/09 已写入（兼容启动握手，不等待回包）"
-                    : "首次心跳 05/09 已写入（旧版非严格启动握手，不等待回包）");
+                logStage(hotspotCompatibility
+                    ? "首次握手 05/09 已写入（仪表热点兼容，不等待回包）"
+                    : nxCompatibleStartup
+                        ? "首次心跳 05/09 已写入（兼容启动握手，不等待回包）"
+                        : "首次心跳 05/09 已写入（旧版非严格启动握手，不等待回包）");
                 pause(HANDSHAKE_GAP_MS);
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
                 writeStart();
-                logStage(nxCompatibleStartup
-                    ? "启动包 05/07 已写入（兼容启动，不等待 06/07，允许首帧）"
-                    : "启动包 05/07 已写入（旧版非严格启动）");
+                logStage(hotspotCompatibility
+                    ? "启动包 05/07 已写入（仪表热点兼容，不等待 06/07，允许首帧）"
+                    : nxCompatibleStartup
+                        ? "启动包 05/07 已写入（兼容启动，不等待 06/07，允许首帧）"
+                        : "启动包 05/07 已写入（旧版非严格启动）");
                 startReader();
             }
+            startWatchdog();
         } catch (IOException | RuntimeException error) {
+            watchdog.stop();
             if (startSent && !closed) stopAndClose();
             else closeSocket();
             throw error;
@@ -302,6 +383,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     void heartbeat() throws IOException {
+        if (hotspotCompatibility) return;
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
@@ -317,6 +399,7 @@ final class NiuConnection implements AutoCloseable {
      * lastSuccessfulWriteNanos and never add an extra heartbeat.
      */
     boolean heartbeatIfIdleDue() throws IOException {
+        if (hotspotCompatibility) return false;
         synchronized (idleHeartbeatLock) {
             if (closed || cancelled || awaitingAck) return false;
             if (nxCompatibleStartup) {
@@ -396,7 +479,12 @@ final class NiuConnection implements AutoCloseable {
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             if (!startCompleted) throw new IOException("小牛投屏尚未启动");
             try {
-                NiuPacketWriter.write(out, packets, fragmented, fragmentDelayMs, () -> closed);
+                if (adaptiveFragmentPacing) {
+                    long delayNanos = NiuAdaptiveFragmentPacing.delayNanos(framed.length, fragmentDelayMs);
+                    NiuPacketWriter.writeNanos(out, packets, fragmented, delayNanos, () -> closed);
+                } else {
+                    NiuPacketWriter.write(out, packets, fragmented, fragmentDelayMs, () -> closed);
+                }
             } catch (IOException error) {
                 // A failed or interrupted write may have left a partial fragment on the wire.
                 // STOP must never be appended to that damaged stream.
@@ -405,10 +493,12 @@ final class NiuConnection implements AutoCloseable {
             }
             if (configuration != null) lastConfiguration = configuration;
             lastSuccessfulWriteNanos = System.nanoTime();
+            watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);
             if (!runtimeStarted) {
                 runtimeStarted = true;
                 // NX compatible startup wait is excluded: runtime read protection starts at the first frame.
                 if (nxCompatibleStartup) lastValidActivityNanos = lastSuccessfulWriteNanos;
+                watchdog.markRuntimeStarted(lastSuccessfulWriteNanos);
             }
         }
     }
@@ -466,6 +556,8 @@ final class NiuConnection implements AutoCloseable {
     void checkHealth() throws IOException {
         if (failure != null) throw failure;
         if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+        if (hotspotCompatibility && autoReconnectOnStall) evaluateWatchdog(System.nanoTime());
+        if (failure != null) throw failure;
         if (heartbeatTimeoutExpired()) {
             // Silence is not EOF. Give the existing, bounded stop writer one
             // opportunity before closing a transport that may still work.
@@ -479,7 +571,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private boolean heartbeatTimeoutExpired() {
-        if (awaitingAck) return false;
+        if (awaitingAck || hotspotCompatibility) return false;
         long now = System.nanoTime();
         if (nxCompatibleStartup) {
             // Startup wait is not runtime: only a real video write starts the 10s read protection.
@@ -532,6 +624,7 @@ final class NiuConnection implements AutoCloseable {
                 throw error;
             }
             lastSuccessfulWriteNanos = System.nanoTime();
+            watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);
         }
     }
 
@@ -551,6 +644,7 @@ final class NiuConnection implements AutoCloseable {
                 throw error;
             }
             lastSuccessfulWriteNanos = System.nanoTime();
+            watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);
             startSent = true;
             startCompleted = true;
         }
@@ -613,6 +707,7 @@ final class NiuConnection implements AutoCloseable {
                     NiuProtocol.Reply reply = strict
                         ? NiuProtocol.readFrame(in)
                         : NiuProtocol.parseReply(NiuProtocol.readReply(in));
+                    watchdog.noteInboundData(System.nanoTime());
                     replies++;
                     handleReply(reply);
                 } catch (NiuProtocol.IncompleteFrameException incomplete) {
@@ -696,7 +791,8 @@ final class NiuConnection implements AutoCloseable {
             }
             // Strict/normal sessions keep their deadline window; NX compatible does not wait for ACK
             // but still treats a structurally valid refusal as terminal.
-            if ((strict && !awaitingAck) || (!nxCompatibleStartup && now - ackDeadlineNanos >= 0)) {
+            if ((strict && !awaitingAck)
+                || (!nxCompatibleStartup && !hotspotCompatibility && now - ackDeadlineNanos >= 0)) {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
             }
@@ -777,6 +873,9 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private String startupStrategyLabel() {
+        if (hotspotCompatibility) {
+            return "仪表热点兼容（05/09→350ms→05/07，不等待 06/07；标准倒计数 00 00；关闭主动心跳；自适应分片与链路看门狗）";
+        }
         if (nxCompatibleStartup) {
             return "兼容启动（05/09→05/07，不等待 06/07；写空闲>2秒补心跳，10秒无有效接收保护）";
         }
@@ -916,6 +1015,7 @@ final class NiuConnection implements AutoCloseable {
         // Publish cancellation first so no new video frame can start, then let a helper
         // wait (bounded) for the frame already inside writeLock to finish.
         cancelled = true;
+        watchdog.stop();
         ack.countDown();
         if (closed || closing.get()) return;
         Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
@@ -931,6 +1031,7 @@ final class NiuConnection implements AutoCloseable {
 
     private void stopAndClose() {
         cancelled = true;
+        watchdog.stop();
         ack.countDown();
         if (!closing.compareAndSet(false, true)) return;
         Thread end = new Thread(this::writeStop, "NIU dashboard stop");
@@ -994,14 +1095,134 @@ final class NiuConnection implements AutoCloseable {
 
     private void closeSocket() {
         closed = true;
+        watchdog.stop();
         awaitingAck = false;
         ack.countDown();
+        Thread monitor = watchdogThread;
+        watchdogThread = null;
+        if (monitor != null && monitor != Thread.currentThread()) monitor.interrupt();
         try { socket.close(); } catch (IOException ignored) { }
         Thread active = reader;
         if (active != null && active != Thread.currentThread()) {
             try { active.join(250); } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    private void startWatchdog() {
+        if (!hotspotCompatibility || !autoReconnectOnStall) return;
+        Thread monitor = new Thread(this::watchdogLoop, "NIU hotspot watchdog");
+        monitor.setDaemon(true);
+        watchdogThread = monitor;
+        monitor.start();
+    }
+
+    private void watchdogLoop() {
+        while (!closed && !cancelled && failure == null) {
+            try {
+                evaluateWatchdog(System.nanoTime());
+                Thread.sleep(100L);
+            } catch (InterruptedException interrupted) {
+                if (closed || cancelled) return;
+            } catch (Throwable ignored) {
+                // Watchdog failures must never crash the sender thread; unsupported probes degrade.
+            }
+        }
+    }
+
+    private void evaluateWatchdog(long nowNanos) {
+        if (!hotspotCompatibility || !autoReconnectOnStall) return;
+        if (closed || cancelled || startRejected || failure != null || !runtimeStarted) return;
+        NiuLinkWatchdog.Trigger trigger = watchdog.evaluate(nowNanos, cachedPendingOutputBytes(nowNanos));
+        if (trigger != NiuLinkWatchdog.Trigger.NONE) triggerWatchdog(trigger);
+    }
+
+    /** Query the kernel queue at most four times per second; never reflect on every video frame. */
+    private long cachedPendingOutputBytes(long nowNanos) {
+        synchronized (watchdogLock) {
+            if (lastPendingQueryNanos != 0L && nowNanos >= lastPendingQueryNanos
+                && nowNanos - lastPendingQueryNanos < 250_000_000L) {
+                return cachedPendingOutputBytes;
+            }
+            lastPendingQueryNanos = nowNanos;
+            cachedPendingOutputBytes = queryPendingOutputBytes();
+            return cachedPendingOutputBytes;
+        }
+    }
+
+    private void triggerWatchdog(NiuLinkWatchdog.Trigger trigger) {
+        if (trigger == NiuLinkWatchdog.Trigger.NONE) return;
+        synchronized (watchdogLock) {
+            if (closed || cancelled || startRejected || failure != null || !runtimeStarted) return;
+            String text = NiuLinkWatchdog.message(trigger);
+            failure = new IOException("小牛仪表连接中断：" + text);
+            logTimeout(text);
+        }
+        // Force-close only. Never write STOP or another frame here, so a stalled writer
+        // unblocks with EOF and the existing transport-lost recovery reconnects cleanly.
+        watchdog.stop();
+        closeSocket();
+    }
+
+    /**
+     * Reads the kernel TCP send queue via the hidden Os.ioctlInt(TIOCOUTQ) when available.
+     * A negative result means unsupported: backlog checks are skipped, never fabricated.
+     */
+    private long queryPendingOutputBytes() {
+        PendingOutputBytesProvider provider = pendingOutputBytesProviderForTest;
+        if (provider != null) {
+            try {
+                return provider.pendingOutputBytes();
+            } catch (Throwable unsupported) {
+                return -1L;
+            }
+        }
+        if (pendingOutputUnsupported) return -1L;
+        try {
+            if (!resolveKernelProbe()) {
+                pendingOutputUnsupported = true;
+                return -1L;
+            }
+            FileDescriptor descriptor = socketFileDescriptor(socket);
+            if (descriptor == null || !descriptor.valid()) return -1L;
+            Object value = kernelMutableIntCtor.newInstance(0);
+            kernelIoctlMethod.invoke(null, descriptor, 0x5411, value); // TIOCOUTQ on Linux/Android.
+            int pending = kernelMutableIntValueField.getInt(value);
+            return pending >= 0 ? pending : -1L;
+        } catch (Throwable unsupported) {
+            pendingOutputUnsupported = true;
+            return -1L;
+        }
+    }
+
+    private static synchronized boolean resolveKernelProbe() {
+        if (kernelProbeResolved) return kernelIoctlMethod != null;
+        kernelProbeResolved = true;
+        try {
+            Class<?> mutableIntClass = Class.forName("android.util.MutableInt");
+            Class<?> osClass = Class.forName("android.system.Os");
+            kernelMutableIntCtor = mutableIntClass.getConstructor(int.class);
+            kernelMutableIntValueField = mutableIntClass.getField("value");
+            kernelIoctlMethod = osClass.getMethod("ioctlInt", FileDescriptor.class, int.class, mutableIntClass);
+            kernelSocketFdMethod = Socket.class.getMethod("getFileDescriptor$");
+            return true;
+        } catch (Throwable unsupported) {
+            kernelIoctlMethod = null;
+            kernelMutableIntCtor = null;
+            kernelMutableIntValueField = null;
+            kernelSocketFdMethod = null;
+            return false;
+        }
+    }
+
+    private static FileDescriptor socketFileDescriptor(Socket socket) {
+        if (!resolveKernelProbe() || kernelSocketFdMethod == null) return null;
+        try {
+            Object fd = kernelSocketFdMethod.invoke(socket);
+            return fd instanceof FileDescriptor ? (FileDescriptor) fd : null;
+        } catch (Throwable unsupported) {
+            return null;
         }
     }
 }

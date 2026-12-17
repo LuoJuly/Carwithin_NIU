@@ -29,20 +29,38 @@ enum WiFiPresetStore {
         let values = presets()
         guard !values.isEmpty else { return nil }
         let selected = UserDefaults.standard.string(forKey: selectedKey)
+        if selected == "" { return nil }
         return values.first { $0.ssid == selected } ?? values.first
     }
 
-    static func upsert(ssid: String, channel: UInt8, isOpen: Bool) {
+    /// `selectAfterSave: false` 只更新/新增预设，不切换普通 Wi-Fi 的全局选择，
+    /// 也不改写旧 `wifiSSID`/`wifiChannel` 全局键；首次新增预设时保留“未选择”状态。
+    static func upsert(ssid: String, channel: UInt8, isOpen: Bool, selectAfterSave: Bool = true) {
+        let previousSelected = UserDefaults.standard.string(forKey: selectedKey)
         var values = presets()
+        let previousFirst = values.first?.ssid
         if let index = values.firstIndex(where: { $0.ssid == ssid }) {
             values[index].channel = channel; values[index].isOpen = isOpen
         } else {
             values.append(WiFiPreset(ssid: ssid, channel: channel, isOpen: isOpen))
         }
         persist(values)
-        UserDefaults.standard.set(ssid, forKey: "wifiSSID")
-        UserDefaults.standard.set(Int(channel), forKey: "wifiChannel")
-        UserDefaults.standard.set(ssid, forKey: selectedKey)
+        if selectAfterSave {
+            UserDefaults.standard.set(ssid, forKey: "wifiSSID")
+            UserDefaults.standard.set(Int(channel), forKey: "wifiChannel")
+            UserDefaults.standard.set(ssid, forKey: selectedKey)
+            return
+        }
+        // 保持普通 Wi-Fi 原有选择不变；若原先没有预设（或选中项已失效），
+        // 保留原先实际生效的选择，首次没有预设时用空串哨兵阻止回退到刚新增的 P2P 预设。
+        if let previousSelected, !previousSelected.isEmpty,
+           values.contains(where: { $0.ssid == previousSelected }) {
+            UserDefaults.standard.set(previousSelected, forKey: selectedKey)
+        } else if let previousFirst, values.contains(where: { $0.ssid == previousFirst }) {
+            UserDefaults.standard.set(previousFirst, forKey: selectedKey)
+        } else {
+            UserDefaults.standard.set("", forKey: selectedKey)
+        }
     }
 
     static func select(_ ssid: String) {

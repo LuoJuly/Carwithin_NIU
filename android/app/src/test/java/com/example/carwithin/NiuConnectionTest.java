@@ -825,6 +825,98 @@ public class NiuConnectionTest {
         assertTrue(logs.stream().noneMatch(line -> line.contains("SSID") || line.contains("password")));
     }
 
+    private static NiuStreamOptions hotspotCompat() {
+        return new NiuStreamOptions(
+            true, true, 1, 3000, true, 2, 0,
+            true, true, 3, 15, true, false, 60, false, false, true, false, false,
+            true, true, true);
+    }
+
+    @Test public void dashboardHotspotCompatForcesCountdownZeroChecksumAndDisablesActiveHeartbeat() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            assertFrame(in, NiuProtocol.videoPackets(PICTURE, false).get(0));
+            // No periodic heartbeat: heartbeat() and heartbeatIfIdleDue() must write nothing.
+            socket.setSoTimeout(180);
+            try {
+                int unexpected = in.read();
+                fail("compat mode wrote unexpected trailing byte: " + unexpected);
+            } catch (java.net.SocketTimeoutException expected) {
+                // Expected: active heartbeats stay off in this mode.
+            }
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals(-1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, hotspotCompat(), port, 2_000)) {
+                connection.setReplyLogger(logs::add);
+                assertTrue(connection.dashboardHotspotCompatConfigured());
+                assertTrue(connection.adaptiveFragmentPacingConfigured());
+                assertTrue(connection.autoReconnectOnStallConfigured());
+                assertFalse("compat must force zero checksum", connection.checksumConfiguredForTest());
+                assertTrue(connection.startWithFirstFrame(PICTURE));
+                assertTrue(connection.watchdogForTest().enabled());
+                assertTrue(connection.watchdogForTest().runtimeStarted());
+                assertTrue(logs.stream().anyMatch(line -> line.contains("仪表热点兼容")));
+                connection.heartbeat();
+                assertFalse(connection.heartbeatIfIdleDue());
+                sleep(260);
+            }
+        });
+    }
+
+    @Test public void dashboardHotspotCompatRefusalStopsImmediatelyWithoutVideo() throws Exception {
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0x00, new byte[]{0x03}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals("no video after explicit refusal", -1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_COUNTDOWN, hotspotCompat(), port, 2_000)) {
+                connection.start();
+                IOException failure = null;
+                long deadline = System.nanoTime() + 2_000_000_000L;
+                while (System.nanoTime() < deadline) {
+                    try {
+                        connection.checkHealth();
+                        sleep(10);
+                    } catch (IOException expected) {
+                        failure = expected;
+                        break;
+                    }
+                }
+                assertTrue("explicit refusal must fail the session", failure != null);
+                assertTrue(connection.startRejected());
+                try {
+                    connection.send(PICTURE);
+                    fail("no frame may be sent after explicit refusal");
+                } catch (IOException expected) {
+                    // Expected.
+                }
+            }
+        });
+    }
+
+    @Test public void dashboardHotspotCompatUnsupportedKernelProbeDegradesWithoutBacklogTimer() {
+        NiuLinkWatchdog watchdog = new NiuLinkWatchdog();
+        watchdog.reset(0L, true);
+        watchdog.markRuntimeStarted(0L);
+        watchdog.noteSourceActivity(0L);
+        watchdog.noteInboundData(0L);
+        assertEquals(NiuLinkWatchdog.Trigger.NONE, watchdog.evaluate(1_000_000_000L, 100L * 1024L));
+        // Unsupported sentinel (-1) clears the continuous backlog timer.
+        assertEquals(NiuLinkWatchdog.Trigger.NONE, watchdog.evaluate(2_000_000_000L, -1L));
+        assertEquals(NiuLinkWatchdog.Trigger.NONE, watchdog.evaluate(4_500_000_000L, 100L * 1024L));
+    }
+
     @Test public void unstartedConnectionCancelAndCloseWriteNothing() {
         NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);
         connection.cancel();

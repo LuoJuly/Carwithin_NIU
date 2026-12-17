@@ -33,6 +33,34 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+internal const val NIU_DEFAULT_TOP_MARGIN = 48
+internal const val NIU_DEFAULT_MIN_SIDE = 320
+
+/**
+ * Default NX Hyper margin: the 48 px top inset is applied only when the 320 px
+ * minimum-side rule still fits. U3 Pro keeps its 480×192 frame full so source scaling
+ * to the minimum short side never loses content. Other models stay full-frame.
+ */
+internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: Int): OutputDisplayArea {
+    if (model != InstrumentModel.NIU_NX_HYPER) return OutputDisplayArea()
+    val top = if (height >= NIU_DEFAULT_MIN_SIDE + NIU_DEFAULT_TOP_MARGIN) NIU_DEFAULT_TOP_MARGIN else 0
+    return OutputDisplayArea(top = top).bounded(width, height)
+}
+
+/** NX Hyper / U3 Pro margins are model-scoped; U3 keeps its legacy 480×192 key. */
+internal fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): String {
+    if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
+        if (model == InstrumentModel.NIU_U3_2026 && settings.width == 480 && settings.height == 192) {
+            return "output_area_${model.name}"
+        }
+        return "output_area_${model.name}_${settings.width}x${settings.height}"
+    }
+    val profile = model.profile
+    return if (profile != null && settings.width == profile.width() && settings.height == profile.height())
+        "output_area_${model.name}"
+    else "output_area_niu_${settings.width}x${settings.height}"
+}
+
 @Composable
 internal fun OutputDisplayAreaDialog(
     model: InstrumentModel,
@@ -82,7 +110,7 @@ internal fun OutputDisplayAreaDialog(
                 MarginControl("右", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }
                 MarginControl("上", area.top, height - area.bottom - OutputDisplayArea.MIN_SIZE) { area = area.copy(top = it) }
                 MarginControl("下", area.bottom, height - area.top - OutputDisplayArea.MIN_SIZE) { area = area.copy(bottom = it) }
-                TextButton(onClick = { area = OutputDisplayArea() }) { Text("恢复默认") }
+                TextButton(onClick = { area = niuDefaultDisplayArea(model, width, height) }) { Text("恢复默认") }
             }
         },
         confirmButton = { TextButton(onClick = { apply(area) }) { Text("应用") } },

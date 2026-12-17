@@ -11,6 +11,7 @@ class NiuSettingsTest {
     private val model = InstrumentModel.NIU_OS_FIVE
     private val models = listOf(
         InstrumentModel.NIU_NXT_HYPER,
+        InstrumentModel.NIU_NX_HYPER,
         InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_NXT_MASTER_2025,
         InstrumentModel.NIU_U3_2026,
@@ -69,8 +70,8 @@ class NiuSettingsTest {
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
         assertEquals(800, settings.width)
         assertEquals(336, settings.height)
-        assertEquals(15, settings.effectiveFps())
-        assertEquals(1_000_000, settings.effectiveBitrate)
+        assertEquals(60, settings.effectiveFps())
+        assertEquals(6_000_000, settings.effectiveBitrate)
         assertEquals(1, settings.gopSeconds)
         assertEquals(0, settings.spsLevel)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
@@ -111,8 +112,8 @@ class NiuSettingsTest {
         assertEquals(NiuPresetKind.STANDARD, reset.preset)
         assertEquals(800, reset.width)
         assertEquals(336, reset.height)
-        assertEquals(15, reset.fps)
-        assertEquals(1, reset.fixedMbps)
+        assertEquals(60, reset.fps)
+        assertEquals(6, reset.fixedMbps)
         assertEquals(0, reset.spsLevel)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, reset.packetFormat)
         assertEquals(NiuSourceFrameRate.FPS30, reset.sourceFrameRate)
@@ -176,15 +177,15 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun fxPro2025NewDefaultsUse800x33615Fps1MbpsAndPreserveOldOrCustomSettings() {
+    fun fxPro2025NewDefaultsUse800x33660Fps6MbpsAndPreserveOldOrCustomSettings() {
         val fx = InstrumentModel.NIU_FX_PRO_2025
         val defaults = NiuSettings.defaultFor(fx)
         assertEquals(800, defaults.width)
         assertEquals(336, defaults.height)
-        assertEquals(15, defaults.fps)
+        assertEquals(60, defaults.fps)
         assertFalse(defaults.autoBitrate)
-        assertEquals(1, defaults.fixedMbps)
-        assertEquals(1_000_000, defaults.effectiveBitrate)
+        assertEquals(6, defaults.fixedMbps)
+        assertEquals(6_000_000, defaults.effectiveBitrate)
         assertEquals(1, defaults.gopSeconds)
         assertEquals(NiuPresetKind.STANDARD, defaults.preset)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
@@ -197,10 +198,10 @@ class NiuSettingsTest {
         assertEquals(NiuPresetKind.STANDARD, roundTrip.preset)
         assertEquals(800, roundTrip.width)
         assertEquals(336, roundTrip.height)
-        assertEquals(15, roundTrip.fps)
-        assertEquals(1, roundTrip.fixedMbps)
+        assertEquals(60, roundTrip.fps)
+        assertEquals(6, roundTrip.fixedMbps)
 
-        // Reset/default restores 800×336 / 15 FPS / 1 Mbps while keeping manual network fields.
+        // Reset/default restores 800×336 / 60 FPS / 6 Mbps while keeping manual network fields.
         val custom = NiuSettings.customFor(fx, 640, 384, defaults.copy(
             connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             configuredIpOverride = "10.0.0.5", fps = 30, fixedMbps = 4,
@@ -209,8 +210,8 @@ class NiuSettingsTest {
         assertEquals(NiuPresetKind.STANDARD, reset.preset)
         assertEquals(800, reset.width)
         assertEquals(336, reset.height)
-        assertEquals(15, reset.fps)
-        assertEquals(1, reset.fixedMbps)
+        assertEquals(60, reset.fps)
+        assertEquals(6, reset.fixedMbps)
         assertNull(reset.validationMessage(fx))
         assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, reset.connectionMode)
         assertEquals("10.0.0.5", reset.configuredIpOverride)
@@ -252,7 +253,25 @@ class NiuSettingsTest {
         assertEquals(260, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
         assertEquals(800, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).width)
         assertEquals(336, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).height)
-        assertEquals(15, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).fps)
+        assertEquals(60, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).fps)
+        assertEquals(6, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).fixedMbps)
+        // Unmodified old FX 800×336 / 15 FPS / 1 Mbps saves are preserved until reset/reselect;
+        // old 15 FPS is never blindly rewritten for edited or snapshot settings.
+        val oldStock = """
+            {"v":2,"preset":"STANDARD","w":800,"h":336,"fps":15,"auto":false,"mbps":1,
+             "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+             "motion":true,"checksum":true,"level":0,"format":"TIMESTAMP_COUNTDOWN","ip":"",
+             "mode":"PHONE_HOTSPOT","hotspotIp":"","configuredIp":"","wheel":false,"wheelInvert":false,
+             "strict":true,"beat":true,"beatInt":3,"beatTimeout":15,"idleBeat":false,
+             "keyframeMerge":false,"replyLog":true,"source":"FPS30",
+             "aspect":false,"aspectH":100,"aspectV":100}
+        """.trimIndent()
+        val kept = NiuSettingsCodec.decode(oldStock, defaults, fx)
+        assertEquals(15, kept.fps)
+        assertEquals(1, kept.fixedMbps)
+        assertEquals(1_000_000, kept.effectiveBitrate)
+        assertEquals(NiuSourceFrameRate.FPS30, kept.sourceFrameRate)
+        assertEquals(NiuPresetKind.STANDARD, kept.preset)
     }
 
     @Test
@@ -352,40 +371,125 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun u3ReferenceModelsUseStrictTimestampCountdownSessionDefaults() {
-        val expected = mapOf(
-            InstrumentModel.NIU_NXT_MASTER_2025 to (800 to 336),
-            InstrumentModel.NIU_U3_2026 to (480 to 192),
+    fun nxtUltraUses800x33660Fps6MbpsWithStrictSource30AndHeartbeat() {
+        val candidate = InstrumentModel.NIU_NXT_MASTER_2025
+        val settings = NiuSettings.defaultFor(candidate)
+        assertEquals(800, settings.width)
+        assertEquals(336, settings.height)
+        assertEquals(60, settings.fps)
+        assertEquals(6, settings.fixedMbps)
+        assertEquals(6_000_000, settings.effectiveBitrate)
+        assertEquals(1, settings.gopSeconds)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.packetFormat)
+        assertTrue(settings.strictNavigation)
+        assertTrue(settings.heartbeatEnabled)
+        assertEquals(3, settings.heartbeatIntervalSeconds)
+        assertEquals(10, settings.heartbeatTimeoutSeconds)
+        assertFalse(settings.replyLogging)
+        assertEquals(NiuSourceFrameRate.FPS30, settings.sourceFrameRate)
+        assertEquals(30, settings.resolvedSourceFps())
+        assertEquals(60, settings.effectiveFps())
+        assertNull(settings.validationMessage(candidate))
+        val profile = settings.toStreamProfile(candidate)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+        assertEquals(60, profile.fps())
+        assertEquals(6_000_000, profile.bitrate())
+        val options = settings.toStreamOptions()
+        assertTrue(options.strictNavigation())
+        assertTrue(options.heartbeatEnabled())
+        assertEquals(3, options.heartbeatIntervalSeconds())
+        assertEquals(10, options.heartbeatTimeoutSeconds())
+        assertFalse(options.dynamicFps())
+        assertEquals(30, options.sourceFps())
+        // Saved old 15/1 settings stay until the user resets/reselects the standard preset.
+        val oldSaved = NiuSettingsCodec.decode(
+            """{"v":2,"preset":"STANDARD","w":800,"h":336,"fps":15,"mbps":1,"format":"TIMESTAMP_COUNTDOWN","source":"FPS30"}""",
+            settings, candidate,
         )
-        for ((candidate, size) in expected) {
-            val settings = NiuSettings.defaultFor(candidate)
-            assertEquals(size.first, settings.width)
-            assertEquals(size.second, settings.height)
-            assertEquals(15, settings.fps)
-            assertEquals(1_000_000, settings.effectiveBitrate)
-            assertEquals(1, settings.gopSeconds)
-            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.packetFormat)
-            assertTrue(settings.strictNavigation)
-            assertTrue(settings.heartbeatEnabled)
-            assertEquals(3, settings.heartbeatIntervalSeconds)
-            assertEquals(10, settings.heartbeatTimeoutSeconds)
-            assertFalse(settings.replyLogging)
-            assertEquals(NiuSourceFrameRate.FPS30, settings.sourceFrameRate)
-            assertEquals(30, settings.resolvedSourceFps())
-            assertEquals(15, settings.effectiveFps())
-            assertNull(settings.validationMessage(candidate))
-            val profile = settings.toStreamProfile(candidate)
-            assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
-            assertEquals(15, profile.fps())
-            assertEquals(1_000_000, profile.bitrate())
-            val options = settings.toStreamOptions()
-            assertTrue(options.strictNavigation())
-            assertTrue(options.heartbeatEnabled())
-            assertEquals(3, options.heartbeatIntervalSeconds())
-            assertEquals(10, options.heartbeatTimeoutSeconds())
-            assertFalse(options.dynamicFps())
-            assertEquals(30, options.sourceFps())
-        }
+        assertEquals(15, oldSaved.fps)
+        assertEquals(1, oldSaved.fixedMbps)
+        val reset = NiuSettings.standardFor(candidate, oldSaved)
+        assertEquals(60, reset.fps)
+        assertEquals(6, reset.fixedMbps)
+    }
+
+    @Test
+    fun u3ProDefaultsKeep480x192WithCompatibilityDefaultsAndGenericCustomSize() {
+        val candidate = InstrumentModel.NIU_U3_2026
+        val settings = NiuSettings.defaultFor(candidate)
+        assertEquals(480, settings.width)
+        assertEquals(192, settings.height)
+        assertEquals(NiuPresetKind.STANDARD, settings.preset)
+        assertEquals(60, settings.fps)
+        assertEquals(6, settings.fixedMbps)
+        assertEquals(6_000_000, settings.effectiveBitrate)
+        assertEquals(NiuQuality.EXTREME, settings.quality)
+        assertEquals(2, settings.gopSeconds)
+        assertEquals(1, settings.fragmentDelayMs)
+        assertEquals(3000, settings.autoRefreshMs)
+        assertTrue(settings.refreshAfterMotion)
+        assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertTrue(settings.u3Pro2026)
+        assertTrue(settings.dashboardHotspotCompatEnabled)
+        assertTrue(settings.dashboardHotspotCompatActive)
+        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
+        assertFalse(settings.effectiveChecksum)
+        assertFalse(settings.effectiveStrictNavigation)
+        assertFalse(settings.effectiveHeartbeatEnabled)
+        assertFalse(settings.effectiveIdleHeartbeatEnabled)
+        assertEquals(0, settings.effectiveHeartbeatTimeoutSeconds)
+        assertTrue(settings.effectiveAdaptiveFragmentPacing)
+        assertTrue(settings.effectiveAutoReconnectOnStall)
+        assertNull(settings.validationMessage(candidate))
+        assertEquals(StreamProfile.Transport.NIU_TCP, settings.toStreamProfile(candidate).transport())
+        assertEquals(480, settings.toStreamProfile(candidate).width())
+        assertEquals(192, settings.toStreamProfile(candidate).height())
+        val options = settings.toStreamOptions()
+        assertFalse(options.checksum())
+        assertEquals(1, options.fragmentDelayMs())
+        assertEquals(2, options.keyframeSeconds())
+        assertEquals(3000, options.autoRefreshMs())
+        assertTrue(options.dashboardHotspotCompat())
+        assertTrue(options.adaptiveFragmentPacing())
+        assertTrue(options.autoReconnectOnStall())
+        assertFalse(options.heartbeatEnabled())
+        assertFalse(options.strictNavigation())
+        assertEquals(60, options.sourceFps())
+        // The generic custom editor still accepts normal valid even sizes without
+        // changing U3 model identity or the compatibility chain.
+        assertEquals(listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600), niuOfficialSizes)
+        val custom = NiuSettings.customFor(candidate, 640, 384, settings)
+        assertEquals(NiuPresetKind.CUSTOM, custom.preset)
+        assertEquals(640, custom.width)
+        assertEquals(384, custom.height)
+        assertTrue(custom.u3Pro2026)
+        assertTrue(custom.dashboardHotspotCompatActive)
+        // Saved old U3 defaults/params are preserved rather than overwritten.
+        val oldSaved = NiuSettingsCodec.decode(
+            """{"v":2,"preset":"STANDARD","w":480,"h":192,"fps":15,"auto":false,"mbps":1,
+               "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+               "motion":true,"checksum":true,"level":0,"format":"TIMESTAMP_COUNTDOWN","ip":"",
+               "mode":"DASHBOARD_WIFI","strict":true,"beat":true,"beatInt":3,"beatTimeout":10,
+               "replyLog":false,"source":"FPS30","aspect":false,"aspectH":100,"aspectV":100}""",
+            settings, candidate,
+        )
+        assertEquals(480, oldSaved.width)
+        assertEquals(192, oldSaved.height)
+        assertEquals(15, oldSaved.fps)
+        assertEquals(1, oldSaved.fixedMbps)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, oldSaved.effectivePacketFormat)
+        assertTrue(oldSaved.effectiveStrictNavigation)
+        assertTrue(oldSaved.effectiveHeartbeatEnabled)
+        assertFalse(oldSaved.dashboardHotspotCompatActive)
+        // Reselect/reset restores the new 480×192 compatibility preset.
+        val reset = NiuSettings.standardFor(candidate, oldSaved)
+        assertEquals(NiuPresetKind.STANDARD, reset.preset)
+        assertEquals(480, reset.width)
+        assertEquals(192, reset.height)
+        assertEquals(60, reset.fps)
+        assertEquals(6, reset.fixedMbps)
+        assertTrue(reset.dashboardHotspotCompatActive)
     }
 
     @Test
@@ -899,21 +1003,42 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun u3P2pRetainsItsOwnSessionControls() {
-        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
+    fun u3P2pDisablesCompatAndKeepsExplicitSavedSessionControls() {
+        // Default U3 outside dashboard Wi-Fi: compatibility chain is inactive and the saved
+        // new defaults are used as-is (no forced old timestamp/heartbeat policy).
+        val defaultP2p = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
             .copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
-        assertFalse(settings.nxPro2026)
-        assertFalse(settings.p2pTransmitActive)
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
-        assertTrue(settings.effectiveChecksum)
-        assertTrue(settings.effectiveStrictNavigation)
-        assertTrue(settings.effectiveHeartbeatEnabled)
-        val options = settings.toStreamOptions()
+        assertFalse(defaultP2p.nxPro2026)
+        assertFalse(defaultP2p.p2pTransmitActive)
+        assertFalse(defaultP2p.dashboardHotspotCompatActive)
+        assertFalse(defaultP2p.effectiveAdaptiveFragmentPacing)
+        assertFalse(defaultP2p.effectiveAutoReconnectOnStall)
+        assertEquals(NiuPacketFormat.COUNTDOWN, defaultP2p.effectivePacketFormat)
+        assertFalse(defaultP2p.effectiveChecksum)
+        assertFalse(defaultP2p.effectiveStrictNavigation)
+        assertFalse(defaultP2p.effectiveHeartbeatEnabled)
+
+        // Explicit saved controls survive when switching away from dashboard Wi-Fi.
+        val saved = defaultP2p.copy(
+            packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
+            checksum = true,
+            strictNavigation = true,
+            heartbeatEnabled = true,
+            heartbeatIntervalSeconds = 3,
+            heartbeatTimeoutSeconds = 10,
+        )
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, saved.effectivePacketFormat)
+        assertTrue(saved.effectiveChecksum)
+        assertTrue(saved.effectiveStrictNavigation)
+        assertTrue(saved.effectiveHeartbeatEnabled)
+        val options = saved.toStreamOptions()
         assertTrue(options.checksum())
         assertTrue(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertEquals(3, options.heartbeatIntervalSeconds())
         assertEquals(10, options.heartbeatTimeoutSeconds())
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP,
+            saved.toStreamProfile(InstrumentModel.NIU_U3_2026).transport())
     }
 
     @Test
@@ -1075,10 +1200,23 @@ class NiuSettingsTest {
             val timestamp = settings.copy(
                 connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
                 packetFormat = NiuPacketFormat.TIMESTAMP,
+                dashboardHotspotCompatEnabled = false,
             )
             assertEquals(settings.width, timestamp.toStreamProfile(candidate).width())
             assertEquals(settings.height, timestamp.toStreamProfile(candidate).height())
             assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, timestamp.toStreamProfile(candidate).transport())
+            if (candidate == InstrumentModel.NIU_U3_2026) {
+                // The compat chain overrides saved timestamp/CRC choices while active.
+                val forced = settings.copy(
+                    connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+                    packetFormat = NiuPacketFormat.TIMESTAMP,
+                    checksum = true,
+                )
+                assertTrue(forced.dashboardHotspotCompatActive)
+                assertEquals(NiuPacketFormat.COUNTDOWN, forced.effectivePacketFormat)
+                assertFalse(forced.effectiveChecksum)
+                assertEquals(StreamProfile.Transport.NIU_TCP, forced.toStreamProfile(candidate).transport())
+            }
         }
     }
 

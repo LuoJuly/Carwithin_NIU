@@ -16,6 +16,7 @@ class NiuInstrumentTest {
     fun niuModelsExposeTheirSuggestedSizes() {
         val expected = mapOf(
             InstrumentModel.NIU_NXT_HYPER to (800 to 260),
+            InstrumentModel.NIU_NX_HYPER to (800 to 480),
             InstrumentModel.NIU_OS_FIVE to (800 to 480),
             InstrumentModel.NIU_NX_PRO_2025 to (800 to 480),
             InstrumentModel.NIU_FX_PRO_2025 to (800 to 480),
@@ -62,6 +63,27 @@ class NiuInstrumentTest {
             assertEquals(StreamProfile.Transport.NIU_NX2025_TCP, timestamp.toStreamProfile(model).transport())
             assertTrue(timestamp.toStreamOptions().checksum())
         }
+    }
+
+    @Test
+    fun nxtUltraAndU3DefaultsUseSixtyFpsSixMbps() {
+        val ultra = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025)
+        assertEquals(800, ultra.width)
+        assertEquals(336, ultra.height)
+        assertEquals(60, ultra.fps)
+        assertEquals(6_000_000, ultra.effectiveBitrate)
+        assertEquals(NiuSourceFrameRate.FPS30, ultra.sourceFrameRate)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, ultra.effectivePacketFormat)
+        assertTrue(ultra.strictNavigation)
+        assertTrue(ultra.heartbeatEnabled)
+
+        val u3 = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
+        assertEquals(480, u3.width)
+        assertEquals(192, u3.height)
+        assertEquals(60, u3.fps)
+        assertEquals(6_000_000, u3.effectiveBitrate)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, u3.connectionMode)
+        assertTrue(u3.dashboardHotspotCompatActive)
     }
 
     @Test

@@ -664,6 +664,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var transientNiuTarget: TransientNiuTarget?
     private weak var transientNiuSource: NiuWiFiProjectionInfoSource?
     private let niuMotionRefreshSwitch = UISwitch()
+    private lazy var niuLocationKeepAlive: NiuBackgroundLocationKeepAlive = {
+        let manager = NiuBackgroundLocationKeepAlive()
+        manager.onDenied = { [weak self] message in
+            DispatchQueue.main.async { self?.handleNiuLocationDenied(message) }
+        }
+        manager.onAuthorizedAlways = { [weak self] in
+            DispatchQueue.main.async { self?.syncNiuLocationKeepAlive() }
+        }
+        return manager
+    }()
+    private weak var logFolderPicker: UIDocumentPickerViewController?
+    private var skipAutoUseCurrentWiFiOnce = false
+    private var autoCurrentWiFiRequestToken: UUID?
+    private static let logExportFolderBookmarkKey = "logExportFolderBookmark"
+    private static let logExportFolderNameKey = "logExportFolderName"
     private let niuStatus = StatusLabel()
     private func updateNiuStatus(_ message: String) {
         niuStatus.text = message; niuCardStatus.text = message
@@ -674,7 +689,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let link = NiuWifiLinkSettings.load()
         let manual = link.target(for: link.mode)
         let transient = manual.isEmpty ? transientNiuAddress(for: link.mode) : nil
-        let resolved = link.resolution(for: link.mode, transient: transient)
+        let primaryGateway = niuCompatibleP2PPrimaryGateway(for: link.mode)
+        let resolved = link.resolution(for: link.mode, transient: transient,
+                                       compatibleP2PPrimaryGateway: primaryGateway)
         let autoDiscover = manual.isEmpty && transient == nil &&
             (link.mode == .phoneHotspot || link.mode == .joinedNetwork)
         let targetText: String
@@ -689,7 +706,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             niuSendSummary(settings), settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
         ])
-        if !autoDiscover, let problem = link.validation(for: link.mode, transient: transient).message {
+        if !autoDiscover, let problem = link.validation(for: link.mode, transient: transient,
+                                                        compatibleP2PPrimaryGateway: primaryGateway).message {
             status += " · " + problem
         }
         updateNiuStatus(status)
@@ -713,11 +731,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return settings.preset.viewAreaVariant(resolution: settings.resolution)
     }
     /// NIU 使用画面尺寸分组；上游仪表沿用 motoplay 的 SSID / 仪表 key。
+    /// 小牛顶部边距默认 48 px 且仅在原版 320 最小可用区域能容纳时生效（NX 5 寸）；
+    /// U3 Pro 默认全屏、原 320 规则自动限制顶部留白为 0；旧尺寸键与其它车型规则不动。
     private var viewAreaInstrumentKey: String? {
         outputMode == .niu ? niuViewAreaVariant : motoplaySettingsKey
     }
     private func loadViewArea(output: Int) -> DisplayViewArea {
-        DisplayViewArea.load(output: output, instrument: viewAreaInstrumentKey)
+        if output == HeadUnitOutput.niu.rawValue {
+            let settings = NiuVideoSettings.load()
+            return DisplayViewArea.loadNIU(model: settings.model,
+                                           resolution: settings.resolution)
+        }
+        return DisplayViewArea.load(output: output, instrument: viewAreaInstrumentKey)
+    }
+    private func saveViewArea(_ area: DisplayViewArea, output: Int) {
+        if output == HeadUnitOutput.niu.rawValue {
+            let settings = NiuVideoSettings.load()
+            DisplayViewArea.saveNIU(area, model: settings.model,
+                                    resolution: settings.resolution)
+        } else {
+            area.save(output: output, instrument: viewAreaInstrumentKey)
+        }
     }
     private let zxmotoAddressField = UITextField()
     private let zxmotoPortField = UITextField()
@@ -838,12 +872,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "ble|p:" + presetText
     }
 
+    private func niuWifiSnapshotModelKey(_ settings: NiuVideoSettings) -> String {
+        settings.model?.rawValue ?? settings.preset.rawValue
+    }
+
+    /// 老 U3 Pro 快照曾用预设原始键保存（车型身份新增前）；仅 U3 模型回退读取。
+    private func niuWifiLegacySnapshotModelKey(_ settings: NiuVideoSettings) -> String? {
+        settings.model == .u3Pro2026 ? NiuPreset.u3All2026.rawValue : nil
+    }
+
+    private func loadNiuWifiMeasuredSnapshot(settings: NiuVideoSettings, mode: NiuWifiLinkMode,
+                                             scope: String) -> NiuWifiSnapshot? {
+        if let snap = try? NiuSnapshotCodec.loadWifi(model: niuWifiSnapshotModelKey(settings),
+                                                       mode: String(mode.rawValue),
+                                                       deviceScope: scope) {
+            return snap
+        }
+        guard let legacy = niuWifiLegacySnapshotModelKey(settings) else { return nil }
+        return try? NiuSnapshotCodec.loadWifi(model: legacy, mode: String(mode.rawValue),
+                                               deviceScope: scope)
+    }
+
     private func niuWifiSnapshotRows(settings: NiuVideoSettings, mode: NiuWifiLinkMode) -> [SettingsRow] {
-        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
-        let modeKey = String(mode.rawValue)
         let scope = niuWifiMeasuredDeviceScope()
-        let saved = scope != nil && (try? NiuSnapshotCodec.loadWifi(model: modelKey, mode: modeKey,
-                                                                   deviceScope: scope)) != nil
+        let saved = scope.map { loadNiuWifiMeasuredSnapshot(settings: settings, mode: mode,
+                                                              scope: $0) != nil } ?? false
         return [
             .action(CWL("保存实测参数"), icon: ("square.and.arrow.down", .systemBlue), detail: { [unowned self] in
                 if self.running { return CWL("运行中不可修改") }
@@ -1137,7 +1190,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         heartbeatInterval: s.heartbeatInterval.rawValue,
                         heartbeatTimeout: s.heartbeatTimeout.rawValue,
                         responseLogging: s.responseLogging,
-                        idleHeartbeatCompat: s.idleHeartbeatCompat)
+                        idleHeartbeatCompat: s.idleHeartbeatCompat,
+                        p2pCompatibility: s.p2pCompatibility)
     }
 
     private func applyNiuWifiSnapshot(_ snap: NiuWifiSnapshot, to current: NiuVideoSettings) -> NiuVideoSettings? {
@@ -1156,7 +1210,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var next = current // 保留当前 model 身份与连接方式/IP（IP 不在视频设置中）
         let restoredResolution = NiuResolution(width: snap.width, height: snap.height)
         let keepsHyperScope = current.preset == .nxtHyper260 && restoredResolution == .w260
-        next.preset = keepsHyperScope ? .nxtHyper260 : .custom // 避免固定预设尺寸覆盖恢复后的尺寸
+        if current.model == .u3Pro2026 {
+            // U3 Pro 兼容 480×192 与自定义尺寸都保留车型身份和兼容链。
+            next.preset = .u3All2026
+        } else if current.model == .nxHyper2026 {
+            next.preset = .nxHyper2026
+        } else if current.model == .nxWindPro2026 {
+            next.preset = .niuOS800x480
+        } else {
+            next.preset = keepsHyperScope ? .nxtHyper260 : .custom // 避免固定预设尺寸覆盖恢复后的尺寸
+        }
         next.resolution = restoredResolution
         next.aspectCompensation = NiuAspectCompensationStore.load(
             preset: next.preset, model: next.model, resolution: next.resolution)
@@ -1178,6 +1241,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         next.heartbeatTimeout = timeout
         next.responseLogging = snap.responseLogging
         next.idleHeartbeatCompat = snap.idleHeartbeatCompat
+        if let p2pCompatibility = snap.p2pCompatibility {
+            next.p2pCompatibility = p2pCompatibility
+        }
+        // 快照只恢复发送参数；高级投屏选项保持当前车型独立保存，不被覆盖。
         return next
     }
 
@@ -1185,7 +1252,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
         let settings = NiuVideoSettings.load()
         let mode = NiuWifiLinkSettings.load().mode
-        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        let modelKey = niuWifiSnapshotModelKey(settings)
         guard let scope = niuWifiMeasuredDeviceScope() else {
             log("小牛投屏：无法保存实测参数（未绑定当前仪表或导入车辆身份，避免跨设备覆盖）")
             return
@@ -1209,13 +1276,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
         let settings = NiuVideoSettings.load()
         let mode = NiuWifiLinkSettings.load().mode
-        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
         guard let scope = niuWifiMeasuredDeviceScope() else {
             log("小牛投屏：无法恢复实测参数（未绑定当前仪表或导入车辆身份）")
             return
         }
-        guard let snap = try? NiuSnapshotCodec.loadWifi(model: modelKey, mode: String(mode.rawValue),
-                                                        deviceScope: scope) else {
+        guard let snap = loadNiuWifiMeasuredSnapshot(settings: settings, mode: mode, scope: scope) else {
             log("小牛投屏：无法恢复实测参数（无快照、损坏、版本不符或不属于当前车型/连接方式/设备）")
             return
         }
@@ -1236,7 +1301,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard !running else { log("小牛投屏：投屏运行中不可修改实测参数"); return }
         let settings = NiuVideoSettings.load()
         let mode = NiuWifiLinkSettings.load().mode
-        let modelKey = settings.model?.rawValue ?? settings.preset.rawValue
+        let modelKey = niuWifiSnapshotModelKey(settings)
         guard let scope = niuWifiMeasuredDeviceScope() else {
             log("小牛投屏：未绑定当前设备，未清除其他设备的实测参数")
             return
@@ -1245,6 +1310,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                            message: CWL("仅删除当前车型、连接方式与设备的本机快照，不影响当前设置与恢复默认。"),
                            action: CWL("确认清除"), destructive: true) { [weak self] in
             NiuSnapshotCodec.clearWifi(model: modelKey, mode: String(mode.rawValue), deviceScope: scope)
+            if let legacy = self?.niuWifiLegacySnapshotModelKey(settings) {
+                NiuSnapshotCodec.clearWifi(model: legacy, mode: String(mode.rawValue), deviceScope: scope)
+            }
             self?.log("小牛投屏：已清除当前车型、连接方式与设备的实测参数快照")
             self?.reloadVisibleSettings()
         }
@@ -2155,7 +2223,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(tailingCard)
 
         configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("iPhone 加入仪表热点（如 NIU Link+）或与仪表同一局域网，再启动本机 CarPlay。仪表 IP 填仪表地址；留空则尝试当前网关。此输出只推送画面、不转发触控，请在 iPhone 上操作；NX 风速 Pro 5 寸 800×480 是已验证尺寸。"),
+            instructions: CWL("小牛 NX 风速 Pro 2026、NX Hyper、U3 Pro 新选默认 Wi-Fi Direct（P2P）兼容连接，也可在 Wi-Fi 预设切回旧方式。iOS 不创建 P2P 组；可手动加入仪表网络，或编辑 P2P 分组中的 SSID 预设。IP 手填优先，兼容连接留空优先当前网关、无可用网关才用 192.168.1.1，TCP 11119。此输出只推送画面，请在 iPhone 上操作。"),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
         niuSettings.configuration = .tinted()
@@ -2610,8 +2678,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         loadWiFiPassword()
         refreshWiFiPresetMenu(); refreshNetworkSummary()
     }
-    private func saveCurrentWiFiPreset() -> Bool {
-        let ssid = ssidField.text ?? ""
+    private func saveCurrentWiFiPreset(selectAfterSave: Bool = true) -> Bool {
+        let ssid = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let channelText = channelField.text ?? ""
         let channel = channelText.isEmpty ? UInt8(36) : UInt8(channelText)
         guard ssid != niuExampleSSID, !ssid.isEmpty, ssid.utf8.count <= 32, let channel, (1...196).contains(channel) else {
@@ -2623,7 +2691,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         do {
             try WiFiCredentials.save(password, for: ssid)
-            WiFiPresetStore.upsert(ssid: ssid, channel: channel, isOpen: openNetworkSwitch.isOn)
+            WiFiPresetStore.upsert(ssid: ssid, channel: channel, isOpen: openNetworkSwitch.isOn,
+                                   selectAfterSave: selectAfterSave)
             NiuWLANHistory.invalidateConfirmed(ssid: ssid)
             passwordStatus.text = WiFiCredentials.isTemporary(for: ssid)
                 ? WiFiCredentials.temporaryNotice : CWL("已保存 Wi-Fi 预设“{1}”", [String(describing: ssid)])
@@ -3152,8 +3221,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // A one-shot post-provisioning start uses this session's fresh
             // verified address without rewriting or saving the manual field.
             let oneShot = niuProvisioningTarget(for: link.mode)
-            config.niuLinkTarget = oneShot ?? link.resolution(for: link.mode,
-                                                   transient: transientNiuAddress(for: link.mode))?.value ?? ""
+            config.niuLinkTarget = oneShot ?? link.resolution(
+                for: link.mode, transient: transientNiuAddress(for: link.mode),
+                compatibleP2PPrimaryGateway: niuCompatibleP2PPrimaryGateway(for: link.mode))?.value ?? ""
             // Kept for compatibility; the original dashboard target is never
             // overwritten by another mode.
             config.niuAddress = link.target(for: .instrumentWiFi)
@@ -3578,7 +3648,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .joinedNetwork:
                 connectionHelp.text = CWL("请先让手机加入目标 Wi-Fi，再在 CarWithin 选择对应预设。")
             case .wifiDirectP2P:
-                connectionHelp.text = CWL("请先在系统设置加入仪表直连网络，或在 Wi-Fi 预设中选择对应方式。")
+                let settings = NiuVideoSettings.load()
+                connectionHelp.text = settings.usesP2PCompatibility(for: .wifiDirectP2P)
+                    ? CWL("P2P 兼容连接：可手动加入仪表网络，或在「Wi-Fi 预设 → SSID」编辑独立预设。")
+                    : CWL("请先在系统设置加入仪表直连网络，或在 Wi-Fi 预设中选择对应方式。")
             }
         } else if !hideWiFi {
             connectionHelp.text = remote
@@ -3930,6 +4003,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             outputPort = nil
             httpsPort = nil
         }
+        if outputMode == .niu, modeControl.selectedSegmentIndex == 1, !continuingNiuJoin,
+           beginAutoUseCurrentNiuWiFiIfNeeded(onVerified: { [weak self] in self?.toggleReceiver() }) { return }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil, !continuingNiuJoin,
            beginNiuNetworkJoinIfNeeded() { return }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1,
@@ -3958,6 +4033,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard saveSettings(config) else { return }
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true); running = true; modeControl.isEnabled = false; setEditing(false)
+            syncNiuLocationKeepAlive()
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
             receiverPicker.isEnabled = false; receiverBrowser.stop()
@@ -4036,6 +4112,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true)
             running = true; modeControl.isEnabled = false; setEditing(false)
+            syncNiuLocationKeepAlive()
             if outputMode == .niu { activeNiuLocalAddress = localCarPlayAddress }
             startAE6MemoryMonitorIfNeeded()
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
@@ -4109,6 +4186,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if keepAliveSwitch.isOn { keepAlive.start() }
         view.endEditing(true)
         running = true; modeControl.isEnabled = false; setEditing(false)
+        syncNiuLocationKeepAlive()
         antBMS.recordingVehicleName = headUnitOutput.selectedTitle
         antBMS.setReceiving(true)
         startButton.setTitle(CWL("停止接收"), for: .normal)
@@ -4212,7 +4290,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let link = NiuWifiLinkSettings.load()
         let target = niuProvisioningTarget(for: link.mode) ??
             link.resolution(for: link.mode,
-                            transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                            transient: transientNiuAddress(for: link.mode),
+                            compatibleP2PPrimaryGateway: niuCompatibleP2PPrimaryGateway(for: link.mode))?.value ?? ""
         let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
             NiuLocalLinkCandidate(interface: $0.name,
                                   address: $0.address,
@@ -4225,8 +4304,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let link = NiuWifiLinkSettings.load()
         let target = niuProvisioningTarget(for: link.mode) ??
             link.resolution(for: link.mode,
-                            transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                            transient: transientNiuAddress(for: link.mode),
+                            compatibleP2PPrimaryGateway: niuCompatibleP2PPrimaryGateway(for: link.mode))?.value ?? ""
         return NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target)
+    }
+
+    /// P2P 兼容连接留空时的首选网关：取当前 Wi-Fi IPv4 对应的网关候选；
+    /// 无可用当前 Wi-Fi/网关时返回 nil，由解析器回退 192.168.1.1。旧 P2P 不走此回退。
+    private func niuCompatibleP2PPrimaryGateway(for mode: NiuWifiLinkMode) -> String? {
+        guard mode == .wifiDirectP2P,
+              NiuVideoSettings.load().usesP2PCompatibility(for: mode),
+              let local = ReceiverConfiguration.wifiIPv4Address(),
+              NiuIPv4.isValid(local) else { return nil }
+        return PxcConnection.gateway(for: local)
     }
 
     private func niuLocalCandidates(for mode: NiuWifiLinkMode) -> [NiuLocalLinkCandidate] {
@@ -4374,6 +4464,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 ? CWL("未获得已配置网络地址。请确认 iPhone 已加入该网络后重试。")
                 : CWL("正在等待已配置网络分配地址。")
         case .wifiDirectP2P:
+            if NiuVideoSettings.load().usesP2PCompatibility(for: .wifiDirectP2P) {
+                return timedOut
+                    ? CWL("未获得 P2P 兼容连接的本机地址。请确认当前 Wi-Fi 的 IPv4 与仪表地址同网段（IP 留空优先当前 Wi-Fi 网关，无可用网关才用 192.168.1.1）；可手动加入仪表网络或编辑 SSID 预设。")
+                    : CWL("正在校验 P2P 兼容连接的当前 Wi-Fi IPv4 与子网（TCP 11119）…")
+            }
             return timedOut
                 ? CWL("未获得直连网络地址。请先在系统设置连接仪表的直连网络后重试。")
                 : CWL("正在等待已连接的直连网络分配地址。")
@@ -4385,7 +4480,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var shouldRunNiuDirectBLEPreflight: Bool {
-        guard outputMode == .niu, NiuVideoSettings.load().model?.requiresDirectP2P == true else { return false }
+        guard outputMode == .niu else { return false }
+        let settings = NiuVideoSettings.load()
+        guard settings.model?.requiresDirectP2P == true,
+              !settings.usesP2PCompatibility(for: .wifiDirectP2P) else { return false }
         return NiuWifiLinkSettings.load().mode == .wifiDirectP2P
     }
 
@@ -4856,7 +4954,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// A saved join choice is usable only for the current vehicle/model/mode
     /// scope; a legacy or foreign-vehicle binding is not silently reused.
     private func niuAutoJoinSelection(for mode: NiuWifiLinkMode) -> NiuWiFiJoin.AutoJoinSelectionState {
-        NiuWiFiJoin.autoJoinSelection(
+        if mode == .wifiDirectP2P {
+            let stored = NiuWiFiJoin.name(.wifiDirectP2P)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !stored.isEmpty else { return .unbound }
+            let exists = WiFiPresetStore.presets().contains {
+                $0.ssid.utf8.elementsEqual(stored.utf8)
+            }
+            return exists ? .valid(stored) : .invalid(stored)
+        }
+        return NiuWiFiJoin.autoJoinSelection(
             storedSSID: NiuWiFiJoin.name(mode),
             scopedEntrySSIDs: niuWLANHistoryEntries(for: mode).map(\.ssid),
             mode: mode)
@@ -7334,9 +7441,57 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    /// P2P 兼容连接的“使用当前 Wi-Fi”：只匹配已保存且已有本 App 凭据的预设，
+    /// 只写 P2P 独立绑定；不读取系统密码，不改动仪表 Wi-Fi/手机热点/已配置网络。
+    private func useCurrentNiuWiFi() {
+        let host = settingsNavigation?.topViewController ?? self
+        Task { @MainActor [weak self, weak host] in
+            let current = await NEHotspotNetwork.fetchCurrent()
+            guard let self, let host, host.viewIfLoaded?.window != nil, host.presentedViewController == nil,
+                  self.outputMode == .niu, self.selectedNiuLinkMode == .wifiDirectP2P,
+                  NiuVideoSettings.load().usesP2PCompatibility(for: .wifiDirectP2P),
+                  !self.running, !self.waitingForNetwork else { return }
+            guard let ssid = current?.ssid?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !ssid.isEmpty else {
+                self.niuSetupNote(CWL("未读取到当前 Wi-Fi，请确认 Wi-Fi 与定位权限，或直接编辑 SSID。"),
+                                  title: CWL("使用当前 Wi-Fi"))
+                return
+            }
+            guard let preset = WiFiPresetStore.presets().first(where: { $0.ssid.utf8.elementsEqual(ssid.utf8) }) else {
+                self.niuSetupNote(CWL("当前 Wi-Fi 未保存为预设。请点 SSID 行进入编辑 Wi-Fi 保存后再试；不会读取系统密码。"),
+                                  title: CWL("使用当前 Wi-Fi"))
+                return
+            }
+            if !preset.isOpen {
+                guard let password = try? WiFiCredentials.password(for: ssid),
+                      (8...63).contains(password.utf8.count) else {
+                    self.niuSetupNote(CWL("当前 Wi-Fi 的已存预设缺少可用密码，请点 SSID 行进入编辑 Wi-Fi 保存密码。"),
+                                      title: CWL("使用当前 Wi-Fi"))
+                    return
+                }
+            }
+            NiuWiFiJoin.bind(ssid, to: .wifiDirectP2P)
+            if let scope = self.niuWLANScope(for: .wifiDirectP2P) {
+                NiuWLANHistory.recordSaved(ssid: ssid, isOpen: preset.isOpen, scope: scope)
+            }
+            self.log("小牛投屏：已把当前已存 Wi-Fi 预设绑定到 P2P 独立键（未读取系统密码）")
+            self.reloadVisibleSettings()
+            self.alert(CWL("已使用当前 Wi-Fi"), ssid + CWL(" 已绑定到 Wi-Fi Direct (P2P)；下次启动生效。"))
+        }
+    }
+
     private func chooseNiuNetwork() {
         guard !homePresetShortcutsLocked else { return }
         let mode = selectedNiuLinkMode
+        if mode == .wifiDirectP2P {
+            // P2P 的 SSID 行直接进入编辑 Wi-Fi；这里只做同样跳转，不弹网络选择器。
+            if let navigation = settingsNavigation {
+                navigation.pushViewController(p2pWiFiPage(), animated: true)
+            } else {
+                present(UINavigationController(rootViewController: p2pWiFiPage()), animated: true)
+            }
+            return
+        }
         let host = settingsNavigation?.topViewController ?? self
         let hotspot = mode == .phoneHotspot
         let alert = UIAlertController(title: CWL("启动时加入 Wi-Fi"),
@@ -7513,6 +7668,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let selection = niuAutoJoinSelection(for: mode)
         guard case .valid(let ssid) = selection else {
             if case .invalid(let stale) = selection {
+                if mode == .wifiDirectP2P {
+                    // 旧/删除的 P2P 预设不再阻断启动；手机已手动加入当前网络时仍按手动路径校验。
+                    log("小牛投屏：P2P 绑定的 Wi-Fi 预设已不可用，跳过自动加入，继续校验当前网络")
+                    return false
+                }
                 presentStaleNiuJoinPrompt(storedSSID: stale, mode: mode)
                 return true
             }
@@ -7522,6 +7682,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if applyNiuWLANFallback(failedSSID: ssid, mode: mode,
                                     reason: CWL("绑定的网络已删除。")) { return true }
             statusLabel.text = CWL("绑定的网络已删除，请重新选择 Wi-Fi 预设。")
+            return true
+        }
+        if mode == .wifiDirectP2P {
+            startNiuP2PJoin(ssid: ssid, preset: preset)
             return true
         }
         let config: NEHotspotConfiguration
@@ -7635,6 +7799,165 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         return true
         #endif
+    }
+
+    /// “自动使用当前 Wi-Fi”（默认关）：只匹配已保存预设、当前 Wi-Fi 同名且属于本车
+    /// P2P/仪表/已配置网络历史记录的网络；不读取系统密码，不改手机热点或其他模式。
+    /// 仅 P2P 兼容会话生效；无匹配时一次性跳过并继续原启动流程。
+    private func beginAutoUseCurrentNiuWiFiIfNeeded(onVerified: @escaping () -> Void) -> Bool {
+        if skipAutoUseCurrentWiFiOnce {
+            skipAutoUseCurrentWiFiOnce = false
+            return false
+        }
+        let mode = NiuWifiLinkSettings.load().mode
+        let settings = NiuVideoSettings.load()
+        guard outputMode == .niu, !running, !waitingForNetwork,
+              mode == .wifiDirectP2P,
+              settings.usesP2PCompatibility(for: mode),
+              settings.advanced.autoUseCurrentWiFi else { return false }
+        let known = Set(([NiuWifiLinkMode.instrumentWiFi, .joinedNetwork, .wifiDirectP2P]).flatMap {
+            niuWLANHistoryEntries(for: $0).map(\.ssid)
+        })
+        let bound = NiuWiFiJoin.name(.wifiDirectP2P)
+        let requestToken = UUID()
+        autoCurrentWiFiRequestToken = requestToken
+        let snapshot = (mode: mode, model: settings.model, preset: settings.preset,
+                        resolution: settings.resolution, bound: bound)
+        Task { @MainActor [weak self] in
+            let current = await NEHotspotNetwork.fetchCurrent()
+            guard let self, self.autoCurrentWiFiRequestToken == requestToken else { return }
+            self.autoCurrentWiFiRequestToken = nil
+            guard !self.running, !self.waitingForNetwork, self.outputMode == .niu,
+                  NiuWifiLinkSettings.load().mode == snapshot.mode else { return }
+            let latest = NiuVideoSettings.load()
+            // 异步读取期间车型、预设/尺寸、连接方式、P2P 绑定或进行中的启动意图
+            // 任一变化都必须丢弃过期回调，不能写配置或启动，避免跨车型/网络串用。
+            guard latest.usesP2PCompatibility(for: snapshot.mode),
+                  latest.advanced.autoUseCurrentWiFi,
+                  latest.model == snapshot.model,
+                  latest.preset == snapshot.preset,
+                  latest.resolution == snapshot.resolution,
+                  NiuWiFiJoin.name(.wifiDirectP2P) == snapshot.bound else { return }
+            let presets = WiFiPresetStore.presets()
+            if let matched = NiuCurrentWiFiMatcher.matchedPresetSSID(
+                currentSSID: current?.ssid,
+                storedPresetSSIDs: presets.map(\.ssid),
+                vehicleKnownSSIDs: known,
+                boundSSID: snapshot.bound),
+               let preset = presets.first(where: { $0.ssid.utf8.elementsEqual(matched.utf8) }) {
+                NiuWiFiJoin.bind(matched, to: .wifiDirectP2P)
+                if let scope = self.niuWLANScope(for: .wifiDirectP2P) {
+                    NiuWLANHistory.recordSaved(ssid: matched, isOpen: preset.isOpen, scope: scope)
+                }
+                self.log("小牛投屏：已按当前且已存的本车 Wi-Fi 更新 P2P 绑定（不读取系统密码）")
+                self.reloadVisibleSettings()
+                self.continuingNiuJoin = true
+                onVerified()
+                self.continuingNiuJoin = false
+            } else {
+                self.skipAutoUseCurrentWiFiOnce = true
+                onVerified()
+            }
+        }
+        return true
+    }
+
+    /// P2P 独立绑定自动加入：手机已手动加入同一网络时直接继续（不读密码、不强制蓝牙）；
+    /// 否则仅在预设带已保存凭据时请求系统加入，验证当前 SSID 与本机地址后再启动。
+    private func startNiuP2PJoin(ssid: String, preset: WiFiPreset, onVerified: (() -> Void)? = nil) {
+        let settingsAtStart = NiuVideoSettings.load()
+        let scopeAtStart = (model: settingsAtStart.model, preset: settingsAtStart.preset,
+                            resolution: settingsAtStart.resolution)
+        func scopeMatches(_ latest: NiuVideoSettings) -> Bool {
+            latest.model == scopeAtStart.model && latest.preset == scopeAtStart.preset &&
+                latest.resolution == scopeAtStart.resolution
+        }
+        Task { @MainActor [weak self] in
+            guard let self, self.outputMode == .niu, !self.running, !self.waitingForNetwork,
+                  NiuWifiLinkSettings.load().mode == .wifiDirectP2P,
+                  NiuWiFiJoin.name(.wifiDirectP2P) == ssid,
+                  scopeMatches(NiuVideoSettings.load()) else { return }
+            let current = await NEHotspotNetwork.fetchCurrent()
+            guard self.outputMode == .niu, !self.running, !self.waitingForNetwork,
+                  NiuWifiLinkSettings.load().mode == .wifiDirectP2P,
+                  NiuWiFiJoin.name(.wifiDirectP2P) == ssid,
+                  scopeMatches(NiuVideoSettings.load()) else { return }
+            if current?.ssid.utf8.elementsEqual(ssid.utf8) == true {
+                self.log("小牛投屏：当前 Wi-Fi 已是绑定的 P2P 网络，直接继续启动（不读取密码或蓝牙）")
+                self.finishNiuNetworkJoin(onVerified: onVerified)
+                return
+            }
+            let config: NEHotspotConfiguration
+            if preset.isOpen {
+                config = NEHotspotConfiguration(ssid: ssid)
+            } else {
+                guard let password = try? WiFiCredentials.password(for: ssid),
+                      (8...63).contains(password.utf8.count) else {
+                    self.statusLabel.text = CWL("当前未加入该 P2P 网络且预设缺少可用密码；请先手动加入，或编辑 SSID 预设后重试。")
+                    self.log("小牛投屏：P2P 绑定网络需要系统请求加入，但预设缺少可用密码；不读取系统密码")
+                    return
+                }
+                config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
+            }
+            config.joinOnce = true
+            let request = UUID()
+            self.niuJoinRequest = request
+            self.waitingForNetwork = true
+            self.modeControl.isEnabled = false
+            self.setEditing(false)
+            self.startButton.setTitle(CWL("取消连接"), for: .normal)
+            self.statusLabel.text = CWL("正在请求加入 P2P 绑定的 Wi-Fi，请留意系统确认…")
+            self.networkStartupTask?.cancel()
+            self.networkStartupTask = Task { @MainActor [weak self] in
+                do {
+                    try await NEHotspotConfigurationManager.shared.apply(config)
+                } catch {
+                    guard let self, self.niuJoinRequest == request, !Task.isCancelled else { return }
+                    if (error as NSError).code != NEHotspotConfigurationError.alreadyAssociated.rawValue {
+                        self.niuJoinRequest = nil
+                        self.waitingForNetwork = false
+                        self.modeControl.isEnabled = true
+                        self.setEditing(true)
+                        self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                        self.failNiuJoin(CWL("系统未加入 P2P 绑定网络；可手动加入或重新编辑 SSID 预设。"))
+                        return
+                    }
+                }
+                guard !Task.isCancelled, let self, self.niuJoinRequest == request else { return }
+                var confirmation = NiuWiFiJoin.Confirmation(ssid: ssid)
+                for _ in 0..<24 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled, self.niuJoinRequest == request else { return }
+                    guard self.outputMode == .niu, NiuWifiLinkSettings.load().mode == .wifiDirectP2P,
+                          NiuWiFiJoin.name(.wifiDirectP2P) == ssid,
+                          scopeMatches(NiuVideoSettings.load()),
+                          self.modeControl.selectedSegmentIndex == 1 else {
+                        self.failNiuJoin(CWL("连接方式、车型或 P2P 绑定已变化，已取消入网。"))
+                        return
+                    }
+                    let network = await NEHotspotNetwork.fetchCurrent()
+                    let local = ReceiverConfiguration.wifiIPv4Address()
+                    guard confirmation.observe(network: network?.ssid, local: local),
+                          UIApplication.shared.applicationState == .active else { continue }
+                    self.log("小牛投屏：已核对 P2P 绑定网络与本机地址，继续启动")
+                    self.finishNiuNetworkJoin(onVerified: onVerified)
+                    return
+                }
+                guard !Task.isCancelled, let self, self.niuJoinRequest == request else { return }
+                self.failNiuJoin(CWL("未能确认 P2P 绑定 Wi-Fi 或本机 IPv4；可手动加入后重试。"))
+            }
+        }
+    }
+
+    private func finishNiuNetworkJoin(onVerified: (() -> Void)? = nil) {
+        niuJoinRequest = nil
+        waitingForNetwork = false
+        modeControl.isEnabled = true
+        setEditing(true)
+        startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+        continuingNiuJoin = true
+        if let onVerified { onVerified() } else { toggleReceiver() }
+        continuingNiuJoin = false
     }
 
     private func failNiuJoin(_ reason: String) {
@@ -7783,6 +8106,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCarLinkStatus(CWL("等待启动 CarPlay。"))
         carLinkPairingAlert?.dismiss(animated: true)
         running = false
+        syncNiuLocationKeepAlive()
+        skipAutoUseCurrentWiFiOnce = false
+        autoCurrentWiFiRequestToken = nil
         ae6MemoryTimer?.invalidate(); ae6MemoryTimer = nil
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
@@ -8655,18 +8981,24 @@ extension ReceiverViewController {
 
     private func updateNiuLinkGuidance() {
         let mode = selectedNiuLinkMode
-        let model = NiuVideoSettings.load().model
+        let settings = NiuVideoSettings.load()
+        let model = settings.model
         let compatibility = NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)
-        niuLinkGuidanceLabel.text = mode.guidance(for: model)
+        niuLinkGuidanceLabel.text = mode.guidance(
+            for: model, p2pCompatibility: settings.usesP2PCompatibility(for: mode))
         niuAddressField.placeholder = mode == .instrumentWiFi
             ? CWL("留空使用网关")
-            : (mode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1")
+            : (mode == .wifiDirectP2P
+                ? (settings.usesP2PCompatibility(for: mode)
+                    ? CWL("留空优先当前 Wi-Fi 网关")
+                    : CWL("留空使用 192.168.1.1"))
                 : (compatibility ? CWL("留空读取车辆本次上报地址") : CWL("留空自动发现")))
         niuAddressField.accessibilityLabel = CWL("仪表 IP 地址") + " · " + mode.title
     }
 
     @objc private func niuLinkModeChanged() {
         guard !running, !waitingForNetwork, !independentCoordinator.isRunningIndependent else { return }
+        autoCurrentWiFiRequestToken = nil
         niuPhoneHotspotPasswordField.remaskPassword()
         // 用户手动改连接方式后，不再按 NX 车型自动恢复此前的模式。
         UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
@@ -8700,6 +9032,7 @@ extension ReceiverViewController {
     /// NX 车型显式选择时自动切到直连 P2P；切到其他车型时只在 P2P 是自动选择的情况下恢复旧方式。
     /// 每个方式的目标地址各自保存，手动选择过的连接方式不会被覆盖。
     private func applyNiuModelLinkSelection(_ model: NiuModelIdentity?, preferredMode: NiuWifiLinkMode? = nil) {
+        autoCurrentWiFiRequestToken = nil
         niuPhoneHotspotPasswordField.remaskPassword()
         clearNiuTransientAddress(cancelAutoJoin: true)
         var link = NiuWifiLinkSettings.load()
@@ -9675,6 +10008,11 @@ extension ReceiverViewController {
                 self.vehiclePresetDetailTitle()
             }) { [unowned self] in self.vehiclePresetsPage() })
             connection.append(.page(outputSettingsTitle, icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            if outputMode == .niu {
+                connection.append(.page(CWL("高级投屏选项"), icon: ("slider.horizontal.3", .systemIndigo), detail: { [unowned self] in
+                    self.niuAdvancedSummary()
+                }) { [unowned self] in self.niuAdvancedProjectionPage() })
+            }
             connection.append(.page(CWL("MFi 身份"), icon: ("key.horizontal.fill", .systemIndigo), detail: { [unowned self] in
                 self.identityStatusShort()
             }) { [unowned self] in self.identityPage() })
@@ -9997,7 +10335,6 @@ extension ReceiverViewController {
     /// Margins of the CarPlay area inside the output frame, saved per output (and NIU sending size).
     fileprivate func viewAreaPage() -> SettingsPageController {
         let output = outputMode.rawValue
-        let instrument = viewAreaInstrumentKey
         let preview = ViewAreaPreview()
         let summary = StatusLabel()
         summary.numberOfLines = 0
@@ -10006,22 +10343,22 @@ extension ReceiverViewController {
         return page(CWL("CarPlay 显示区域")) { [unowned self] in
             let plan = self.planDisplay(for: self.targetScreen)
             func refresh() {
-                let rect = DisplayViewArea.load(output: output, instrument: instrument).rect(width: plan.width, height: plan.height)
+                let rect = self.loadViewArea(output: output).rect(width: plan.width, height: plan.height)
                 preview.update(width: plan.width, height: plan.height, area: rect)
                 summary.text = CWL("输出画面 {1}×{2}；CarPlay 区域 {3}×{4}，起点 ({5}, {6})。", [
                     String(plan.width), String(plan.height), String(rect.width), String(rect.height),
                     String(rect.x), String(rect.y)])
             }
             refresh()
-            let current = DisplayViewArea.load(output: output, instrument: instrument)
+            let current = self.loadViewArea(output: output)
             func margin(_ title: String, _ side: WritableKeyPath<DisplayViewArea, Int>, limit: Int) -> SettingsRow {
                 let stepper = MarginStepper(maximum: limit)
                 stepper.value = current[keyPath: side]
                 stepper.isEnabled = !self.running
                 stepper.addAction(UIAction { _ in
-                    var area = DisplayViewArea.load(output: output, instrument: instrument)
+                    var area = self.loadViewArea(output: output)
                     area[keyPath: side] = stepper.value
-                    area.save(output: output, instrument: instrument)
+                    self.saveViewArea(area, output: output)
                     refresh()
                 }, for: .valueChanged)
                 return .control(title, stepper)
@@ -10031,7 +10368,7 @@ extension ReceiverViewController {
                 headerRows.insert(.info(CWL("仪表与源画面"), niuSendSummary(NiuVideoSettings.load())), at: 0)
             }
             let marginFooter = output == HeadUnitOutput.niu.rawValue
-                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。NIU 各预设和尺寸按画面尺寸分别保存，默认全屏；顶部留白可在这里调整。下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
+                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro / NX Hyper 默认上边距 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay 时生效。")
                 : CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, headerRows),
@@ -10043,7 +10380,7 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
                     guard !self.running else { return }
-                    DisplayViewArea.full.save(output: output, instrument: instrument)
+                    self.saveViewArea(.full, output: output)
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }])
             ]
@@ -10052,9 +10389,7 @@ extension ReceiverViewController {
 
     private func applyNiuRecommendation(_ advice: NiuProjectionRecommendation) -> Bool {
         guard let preset = advice.preset else { return false }
-        let compatibilityDefault = NiuPhoneHotspotCompatibility.defaultMode(for: preset.modelIdentity)
-        let mode: NiuWifiLinkMode? = preset.modelIdentity?.requiresDirectP2P == true ? nil :
-            (compatibilityDefault ?? advice.preferredMode ?? .instrumentWiFi)
+        let mode = advice.preferredMode ?? NiuWifiLinkMode.modelSelectionDefault(for: preset.modelIdentity)
         return applyNiuPreset(preset, selectingOutput: true, modelSelection: true, preferredMode: mode)
     }
 
@@ -10069,11 +10404,12 @@ extension ReceiverViewController {
                                 modelSelection: Bool = false,
                                 preferredMode: NiuWifiLinkMode? = nil) -> Bool {
         guard !running, !waitingForNetwork else { return false }
+        autoCurrentWiFiRequestToken = nil
         var settings = NiuVideoSettings.load()
+        let previousModel = settings.model
         let previousPreset = settings.preset
         settings.preset = preset
         if modelSelection {
-            let previousModel = settings.model
             settings.model = preset.modelIdentity
             if settings.model == .nxPro2025 || settings.model == .fxPro2025 {
                 settings.fragmentedWrite = true
@@ -10085,11 +10421,13 @@ extension ReceiverViewController {
                 if settings.sourceFrameRate == .fps30 { settings.sourceFrameRate = .fps60 }
             }
         }
-        settings.resolution = preset.resolution ?? resolution ?? settings.resolution
-        if !modelSelection, let model = settings.model, model == .nxPro2025 || model == .fxPro2025 {
-            // A size change must not reset this model's packet layout.
+        settings.resolution = resolution ?? preset.resolution ?? settings.resolution
+        let effectiveModelDefaults = settings.model?.modelTransportDefaults ?? preset.modelTransportDefaults
+        if !modelSelection, let model = settings.model,
+           model == .nxPro2025 || model == .fxPro2025 || model == .u3Pro2026 {
+            // A size change must not reset this model's packet layout or compatibility chain.
             settings.preset = model.preset
-        } else if let modelDefaults = preset.modelTransportDefaults {
+        } else if let modelDefaults = effectiveModelDefaults {
             settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
             settings.sourceFrameRate = NiuSourceFrameRate(rawValue: modelDefaults.sourceFrameRate) ?? settings.sourceFrameRate
             settings.bitrateLimit = NiuBitrate(rawValue: modelDefaults.bitrateMbps) ?? settings.bitrateLimit
@@ -10127,12 +10465,42 @@ extension ReceiverViewController {
             // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
             settings.format = .countdown
         }
-        if modelSelection, preset.modelIdentity?.requiresDirectP2P == true {
-            // NX 风速 Pro 车型：直连会话固定时间戳＋倒计数＋CRC16；启动策略独立保存在
-            // nxDirectStartupPolicy（默认兼容启动），不覆盖通用心跳/严格开关供其他模式使用。
-            settings.format = .timestampCountdown
-            // 车型默认保留原始 SPS；用户之后仍可在 SPS 设置里手动选择等级。
+        if modelSelection, settings.model?.supportsP2PCompatibility == true {
+            // 三款兼容车型显式新选/重选：统一恢复 1.5.44 发送默认；
+            // P2P 兼容连接由下方按车型显式选择/默认开启，不再启用仪表 Wi-Fi 兼容链。
+            settings.quality = .extreme
+            settings.frameRate = .fps60
+            settings.bitrateLimit = .mbps6
+            settings.sourceFrameRate = .fps60
+            settings.keyframeInterval = .second2
+            settings.fragmentedWrite = true
+            settings.fragmentDelayMs = 1
+            settings.autoRefresh = .ms3000
+            settings.refreshAfterMotion = true
+            settings.format = .countdown
+            settings.checksum = .crc16
             settings.spsLevel = .auto
+            settings.mergeKeyframeParameterSets = false
+            settings.strictStart = false
+            settings.periodicHeartbeat = false
+            settings.heartbeatInterval = .second3
+            settings.heartbeatTimeout = .off
+            settings.responseLogging = false
+            settings.idleHeartbeatCompat = false
+        }
+        // 车型/预设作用域切换时加载目标车型自己的 P2P 兼容连接与高级投屏选项，
+        // 避免把旧车型的值写到新车型槽位；显式用户选择始终优先。
+        let scopeChanged = settings.model != previousModel || settings.preset != previousPreset
+        if modelSelection, settings.model?.supportsP2PCompatibility == true,
+           !NiuP2PCompatibilityStore.hasStoredValue(model: settings.model, preset: settings.preset) {
+            settings.p2pCompatibility = true
+        } else if modelSelection || scopeChanged {
+            settings.p2pCompatibility = NiuP2PCompatibilityStore.load(
+                model: settings.model, preset: settings.preset)
+        }
+        if scopeChanged {
+            settings.advanced = NiuAdvancedProjectionStore.load(
+                model: settings.model, preset: settings.preset)
         }
         // 车型/尺寸切换后读取目标车型自己的画面比例补偿，避免旧车型设置泄漏或覆盖目标设置。
         settings.aspectCompensation = NiuAspectCompensationStore.load(
@@ -10239,6 +10607,7 @@ extension ReceiverViewController {
         switch preset {
         case .nxtHyper260: return ("niu_nxt_hyper", .label)
         case .niuOS800x480: return ("niu_nx_wind_pro", .label)
+        case .nxHyper2026: return ("niu_nx_hyper", .label)
         case .nxPro2025: return ("niu_nx_pro", .label)
         case .fxPro2025: return ("niu_fx_pro", .label)
         case .nxtMaster2025: return ("niu_nxt_ultra", .label)
@@ -10281,8 +10650,8 @@ extension ReceiverViewController {
     private func niuTransportSection() -> SettingsSection {
         let settings = NiuVideoSettings.load()
         let link = NiuWifiLinkSettings.load()
-        let nxDirect = settings.model?.requiresDirectP2P == true && link.mode == .wifiDirectP2P
-        let footer = CWL("严格启动：直接发送 05/07，收到有效 06/07（序号 0、状态 0）后才发送画面，10 秒未确认则重连；关闭时保持旧 05/09 握手，行为不变。周期心跳：总开关关闭时不发送任何 05/09，也不改变原有独立读超时。开启总开关并勾选“空闲心跳兼容”后改为空闲策略：仅当前连接成功写入（视频/控制/心跳）空闲严格超过 3 秒才发一次 05/09，不再并行周期心跳；读空闲严格超过 10 秒未收到有效回包才重连。关闭空闲兼容即恢复上面的心跳间隔与超时设置。心跳只在两帧之间发送，不会插入整帧写入中间。超时检测：在设定秒数内没有有效心跳或启动 ACK 就重连。回包日志复用现有可导出日志，只记录脱敏分类/类型/状态/长度/CRC/序号/连接后时间，不输出 SSID、SN、密钥、原包或画面内容。所有开关各自保存；NX 风速 Pro 2026 直连使用上方独立「启动策略」：兼容启动（默认）先发 05/09 再发 05/07，不等 06/07 即放行首帧，明确有效拒绝仍停发；写空闲严格超过 2 秒才补心跳，10 秒无有效回包保护，不插入整帧写入；严格确认只发 05/07，收到有效 06/07 后才发送视频并关闭主动心跳。策略独立保存、仅在该车型直连会话生效，不影响其他车型或普通模式；修改后下次启动 CarPlay/投屏生效。")
+        let nxDirect = settings.usesNXDirectP2PProfile(for: link.mode)
+        let footer = CWL("严格启动：直接发送 05/07，收到有效 06/07 后才发送画面。周期心跳/空闲心跳/超时检测/回包日志各自独立保存；关闭兼容时保留旧设置。NX 风速 Pro 2026 旧直连使用独立启动策略；P2P 兼容连接优先使用兼容握手与标准倒计数，不被旧 NX 策略覆盖。修改后下次启动生效。")
         if nxDirect {
             let policy = settings.transport.nxDirectStartupPolicy
             let effective = settings.adapted(for: link.mode)
@@ -10352,12 +10721,13 @@ extension ReceiverViewController {
     }
 
     private func niuToggleRow(_ title: String, icon: (String, UIColor), value: Bool,
+                              enabled: Bool? = nil,
                               onChange: @escaping (Bool) -> Void) -> SettingsRow {
         let toggle = UISwitch()
         toggle.isOn = value
-        toggle.isEnabled = !running
+        toggle.isEnabled = !running && (enabled ?? true)
         toggle.addAction(UIAction { [weak self, weak toggle] _ in
-            guard let self, let toggle, !self.running else { return }
+            guard let self, let toggle, !self.running, enabled ?? true else { return }
             onChange(toggle.isOn)
             self.refreshNiuIdleStatus()
             (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
@@ -10371,6 +10741,264 @@ extension ReceiverViewController {
         change(&settings)
         settings.save()
         refreshNiuIdleStatus()
+    }
+
+    /// P2P 兼容连接状态提示；开关本身放在「Wi-Fi 预设」的 Wi-Fi Direct (P2P) 分组。
+    private func niuCompatibilitySection() -> SettingsSection? {
+        let settings = NiuVideoSettings.load()
+        let linkMode = NiuWifiLinkSettings.load().mode
+        guard NiuP2PCompatibility.applies(model: settings.model, linkMode: linkMode) else { return nil }
+        let effective = settings.adapted(for: linkMode)
+        return SettingsSection(CWL("P2P 兼容连接"),
+                               footer: CWL("在「Wi-Fi 预设」→「Wi-Fi Direct (P2P)」分组切换“使用兼容连接”。仅 P2P 兼容会话生效，修改后下次启动生效。"), [
+            .info(CWL("当前状态"),
+                  Self.niuCompatibilitySummary(effective, linkMode: linkMode),
+                  icon: ("info.circle", .systemGray))
+        ])
+    }
+
+    private func saveNiuP2PCompatibility(_ enabled: Bool) {
+        guard !running, !waitingForNetwork else { return }
+        autoCurrentWiFiRequestToken = nil
+        var settings = NiuVideoSettings.load()
+        settings.p2pCompatibility = enabled
+        settings.save()
+        log("小牛投屏：Wi-Fi Direct (P2P) 使用兼容连接\(enabled ? "已开启" : "已关闭")，下次启动生效；不改变其它连接方式或旧 P2P 发送项")
+        refreshNiuIdleStatus()
+        reloadVisibleSettings()
+    }
+
+    private static func niuCompatibilitySummary(_ settings: NiuVideoSettings,
+                                                linkMode: NiuWifiLinkMode) -> String {
+        guard settings.usesP2PCompatibility(for: linkMode) else {
+            return linkMode == .wifiDirectP2P
+                ? CWL("未生效：当前为旧 P2P 方式（点击“使用兼容连接”开启）")
+                : CWL("仅 Wi-Fi 直连（P2P）兼容连接启用")
+        }
+        let adaptive = settings.advanced.adaptiveFragmentPacing ? CWL("自适应分片开") : CWL("固定分片间隔")
+        let watchdog = settings.advanced.linkWatchdogReconnect ? CWL("链路看门狗开") : CWL("链路看门狗关")
+        return CWL("已生效：P2P 兼容发送 · ") + adaptive + CWL(" · ") + watchdog
+    }
+
+    /// 高级投屏选项摘要（设置根页/输出页入口显示）。
+    private func niuAdvancedSummary() -> String {
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        guard settings.usesP2PCompatibility(for: mode) else {
+            return settings.p2pCompatibility ? CWL("仅 P2P 兼容会话生效") : CWL("需开启 P2P 兼容连接")
+        }
+        var parts: [String] = []
+        if settings.advanced.activeDelayEnabled {
+            parts.append(CWL("延迟 ") + NiuActiveDelayPolicy.title(tenths: settings.advanced.activeDelayTenths))
+        }
+        if settings.advanced.staticRefreshInterval != .off {
+            parts.append(CWL("静止刷新 ") + settings.advanced.staticRefreshInterval.title)
+        }
+        if settings.advanced.encodingStrategy1_5_44 { parts.append(CWL("编码策略")) }
+        if settings.advanced.backgroundLocationKeepAlive { parts.append(CWL("后台定位保活")) }
+        if settings.advanced.autoUseCurrentWiFi { parts.append(CWL("自动当前 Wi-Fi")) }
+        return parts.isEmpty ? CWL("新功能默认关闭") : parts.joined(separator: " · ")
+    }
+
+    /// 收拢的高级投屏选项页：仅 iOS P2P 兼容会话生效；按车型独立持久化；运行中禁改。
+    fileprivate func niuAdvancedProjectionPage() -> SettingsPageController {
+        page(CWL("高级投屏选项")) { [unowned self] in
+            let settings = NiuVideoSettings.load()
+            let mode = NiuWifiLinkSettings.load().mode
+            let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
+            let active = settings.usesP2PCompatibility(for: mode)
+            let scopeText = active
+                ? CWL("已生效：当前为 Wi-Fi Direct（P2P）兼容会话")
+                : CWL("未生效：仅 Wi-Fi Direct（P2P）兼容会话生效（当前：{1}）", [mode.title])
+            let linkRows: [SettingsRow] = [
+                niuToggleRow(CWL("自适应分片"), icon: ("square.stack.3d.up", .systemBlue),
+                             value: settings.advanced.adaptiveFragmentPacing, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.adaptiveFragmentPacing = value }
+                    self.log("小牛投屏：P2P 兼容会话自适应分片\(value ? "已开启" : "已关闭（使用保存的固定分片间隔）")，下次启动生效")
+                },
+                niuToggleRow(CWL("链路卡顿重连"), icon: ("arrow.clockwise", .systemGreen),
+                             value: settings.advanced.linkWatchdogReconnect, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.linkWatchdogReconnect = value }
+                    self.log("小牛投屏：P2P 兼容会话链路看门狗\(value ? "已开启" : "已关闭")，下次启动生效")
+                },
+                .info(CWL("BMS 悬浮窗"), CWL("保留合成，不提供关闭"), icon: ("battery.100", .systemGreen))
+            ]
+            var staticRows: [SettingsRow] = [
+                .page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
+                    NiuVideoSettings.load().advanced.staticRefreshInterval.title
+                }) { [unowned self] in self.niuStaticRefreshIntervalPage() },
+                .page(CWL("刷新方式"), icon: ("sparkles", .systemIndigo), detail: {
+                    NiuVideoSettings.load().advanced.staticRefreshEffect.title
+                }) { [unowned self] in self.niuStaticRefreshEffectPage() },
+                niuToggleRow(CWL("显示呼吸光圈"), icon: ("circle.circle", .systemOrange),
+                             value: settings.advanced.showBreathingRing, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.showBreathingRing = value }
+                }
+            ]
+            var delayRows: [SettingsRow] = [
+                niuToggleRow(CWL("主动延迟"), icon: ("clock.arrow.circlepath", .systemBlue),
+                             value: settings.advanced.activeDelayEnabled, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.activeDelayEnabled = value }
+                    self.log("小牛投屏：主动延迟\(value ? "已开启" : "已关闭")，下次启动生效")
+                },
+                .page(CWL("延迟时间"), icon: ("clock", .systemBlue), detail: {
+                    NiuActiveDelayPolicy.title(tenths: NiuVideoSettings.load().advanced.activeDelayTenths)
+                }) { [unowned self] in self.niuActiveDelayPage() }
+            ]
+            var codingRows: [SettingsRow] = [
+                niuToggleRow(CWL("1.5.44 编码策略"), icon: ("film.fill", .systemPurple),
+                             value: settings.advanced.encodingStrategy1_5_44, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.encodingStrategy1_5_44 = value }
+                    self.log("小牛投屏：1.5.44 编码策略\(value ? "已开启" : "已关闭")，下次启动生效")
+                }
+            ]
+            var locationRows: [SettingsRow] = [
+                niuToggleRow(CWL("后台定位保活"), icon: ("location.fill", .systemGreen),
+                             value: settings.advanced.backgroundLocationKeepAlive, enabled: editable) { [unowned self] value in
+                    self.setNiuBackgroundLocationKeepAlive(value)
+                },
+                .info(CWL("定位权限"), Self.niuLocationAuthorizationSummary(niuLocationKeepAlive.authorizationStatus),
+                      icon: ("location.circle", .systemGray))
+            ]
+            var convenienceRows: [SettingsRow] = [
+                niuToggleRow(CWL("自动使用当前 Wi-Fi"), icon: ("wifi.circle", .systemBlue),
+                             value: settings.advanced.autoUseCurrentWiFi, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.autoUseCurrentWiFi = value }
+                    self.log("小牛投屏：自动使用当前 Wi-Fi \(value ? "已开启" : "已关闭")，下次启动生效")
+                }
+            ]
+            return [
+                SettingsSection(CWL("适用范围"), footer: CWL("高级投屏选项仅作用于小牛 Wi-Fi Direct（P2P）兼容连接，并按车型独立保存；修改后下次启动生效。运行/等待入网/投屏中不可修改。"), [
+                    .info(CWL("当前车型"), Self.niuPresetSummary(settings), icon: ("car.fill", .systemIndigo)),
+                    .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
+                ]),
+                SettingsSection(CWL("兼容会话链路"), footer: CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
+                SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。真实静止达到间隔后才向编码器/仪表发送动效；恢复运动立即退出并请求关键帧。暗场/黑场单帧后及时恢复原图，避免卡黑；只改亮度/水波光影，白圈开启才绘制，保留 BMS 与原图方向比例。"), staticRows),
+                SettingsSection(CWL("编码与主动延迟"), footer: CWL("编码策略默认关：开启后按分辨率宏块数与帧率匹配 SPS level 2.2/3.0，动效期间按 60 秒长 GOP 抑制大 IDR，恢复运动请求关键帧；不影响其它输出。主动延迟默认关，0.1–2.0 秒步进 0.1（默认 0.5 秒），会缓冲压缩帧并严格保序，导航/操作反馈相应滞后；适用于 CarPlay 与独立地图/骑行仪表，手机整屏直播扩展不适用。"), codingRows + delayRows),
+                SettingsSection(CWL("后台定位保活"), footer: CWL("默认关。仅在用户主动开启时按系统分步申请定位权限；只在小牛 P2P 兼容投屏运行中保持定位，停止/关闭/失权立即释放；不保存、不记录、不上传坐标。拒绝会提示，不影响原自动后台逻辑。"), locationRows),
+                SettingsSection(CWL("便捷"), footer: CWL("自动使用当前 Wi-Fi 默认关。启动时只匹配已保存预设且属于本车记录、与当前 Wi-Fi 同名的网络；不读取系统密码，不改手机热点、普通仪表 Wi-Fi 或其它连接方式。"), convenienceRows)
+            ]
+        }
+    }
+
+    private static func niuLocationAuthorizationSummary(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return CWL("尚未请求（仅在主动开启时申请）")
+        case .authorizedWhenInUse: return CWL("仅使用期间允许；开启保活时需允许“始终”")
+        case .authorizedAlways: return CWL("已允许“始终”")
+        case .denied: return CWL("已拒绝；请在系统设置允许“始终”")
+        case .restricted: return CWL("受限")
+        @unknown default: return CWL("未知")
+        }
+    }
+
+    private func saveNiuAdvanced(_ change: (inout NiuAdvancedProjectionSettings) -> Void) {
+        guard !running, !waitingForNetwork, !homePresetShortcutsLocked else { return }
+        var settings = NiuVideoSettings.load()
+        change(&settings.advanced)
+        settings.save()
+        refreshNiuIdleStatus()
+        reloadVisibleSettings()
+    }
+
+    fileprivate func niuStaticRefreshIntervalPage() -> SettingsPageController {
+        page(CWL("静止刷新间隔")) { [unowned self] in
+            let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
+            let rows = NiuStaticRefreshInterval.allCases.map { interval in
+                var row = SettingsRow.action(interval.title, icon: ("timer", .systemTeal)) { [unowned self] in
+                    guard editable else { return }
+                    self.saveNiuAdvanced { $0.staticRefreshInterval = interval }
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().advanced.staticRefreshInterval == interval }
+                return row
+            }
+            return [SettingsSection(footer: CWL("关闭时不产生额外静止帧。开启后仅在真实静止达到所选间隔且无新运动时重绘；主动延迟排队期间暂停。" ), rows)]
+        }
+    }
+
+    fileprivate func niuStaticRefreshEffectPage() -> SettingsPageController {
+        page(CWL("刷新方式")) { [unowned self] in
+            let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
+            let rows = NiuStaticRefreshEffect.allCases.map { effect in
+                var row = SettingsRow.action(effect.title, icon: ("sparkles", .systemIndigo)) { [unowned self] in
+                    guard editable else { return }
+                    self.saveNiuAdvanced { $0.staticRefreshEffect = effect }
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.subtitle = { effect.isTransientDark ? CWL("单帧后及时恢复原图并强制关键帧，避免卡黑") : CWL("仅改变亮度/水波光影，保留 BMS 与比例") }
+                row.checked = { NiuVideoSettings.load().advanced.staticRefreshEffect == effect }
+                return row
+            }
+            return [SettingsSection(footer: CWL("呼吸/水波只改亮度或水波光影；只有开启“显示呼吸光圈”才绘制白圈。暗场/黑场不保留在黑屏，恢复运动或下次刷新立即还原。"), rows)]
+        }
+    }
+
+    fileprivate func niuActiveDelayPage() -> SettingsPageController {
+        page(CWL("延迟时间")) { [unowned self] in
+            let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
+            let rows = (NiuActiveDelayPolicy.minimumTenths...NiuActiveDelayPolicy.maximumTenths).map { tenths in
+                let title = NiuActiveDelayPolicy.title(tenths: tenths) + (tenths == NiuActiveDelayPolicy.defaultTenths ? CWL("（默认）") : "")
+                var row = SettingsRow.action(title, icon: ("clock", .systemBlue)) { [unowned self] in
+                    guard editable else { return }
+                    self.saveNiuAdvanced { $0.activeDelayTenths = tenths }
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { NiuVideoSettings.load().advanced.activeDelayTenths == tenths }
+                return row
+            }
+            return [SettingsSection(footer: CWL("范围 0.1–2.0 秒，步进 0.1。主动延迟默认关，仅在兼容会话开启后生效；延迟真实投屏帧，导航/操作反馈相应滞后。仅影响小牛 Wi-Fi 投屏发送，不改其它输出。"), rows)]
+        }
+    }
+
+    private func handleNiuLocationDenied(_ message: String) {
+        guard NiuVideoSettings.load().advanced.backgroundLocationKeepAlive else { return }
+        var settings = NiuVideoSettings.load()
+        settings.advanced.backgroundLocationKeepAlive = false
+        settings.save()
+        niuLocationKeepAlive.stop()
+        alert(CWL("后台定位保活未开启"), message)
+        reloadVisibleSettings()
+    }
+
+    private func setNiuBackgroundLocationKeepAlive(_ enabled: Bool) {
+        guard !running, !waitingForNetwork, !homePresetShortcutsLocked else { return }
+        var settings = NiuVideoSettings.load()
+        settings.advanced.backgroundLocationKeepAlive = enabled
+        settings.save()
+        if enabled {
+            switch niuLocationKeepAlive.authorizationStatus {
+            case .authorizedAlways:
+                syncNiuLocationKeepAlive()
+            case .notDetermined, .authorizedWhenInUse:
+                niuLocationKeepAlive.requestAuthorization()
+            case .denied, .restricted:
+                handleNiuLocationDenied(CWL("系统定位权限已被拒绝或受限，请在系统设置允许“始终”定位，或保持此选项关闭。"))
+            @unknown default:
+                handleNiuLocationDenied(CWL("当前系统不允许后台定位保活。"))
+            }
+        } else {
+            niuLocationKeepAlive.cancelAuthorizationEscalation()
+            niuLocationKeepAlive.stop()
+        }
+        reloadVisibleSettings()
+    }
+
+    /// 后台定位保活只在小牛 P2P 兼容投屏运行期间启动；停止/关闭/失权立即释放。
+    private func syncNiuLocationKeepAlive() {
+        let settings = NiuVideoSettings.load()
+        let compatibleMode = outputMode == .niu && isNiuP2PCompatActiveForKeepAlive(settings)
+        let desired = settings.advanced.backgroundLocationKeepAlive && running && compatibleMode
+        if desired, niuLocationKeepAlive.hasAlwaysAuthorization {
+            niuLocationKeepAlive.start()
+        } else {
+            niuLocationKeepAlive.stop()
+        }
+    }
+
+    private func isNiuP2PCompatActiveForKeepAlive(_ settings: NiuVideoSettings) -> Bool {
+        let mode = NiuWifiLinkSettings.load().mode
+        return mode == .wifiDirectP2P && settings.usesP2PCompatibility(for: mode)
     }
 
     /// 小牛 Wi-Fi 画面比例补偿：按车型独立保存，修改后下次启动 CarPlay 生效。
@@ -10504,7 +11132,7 @@ extension ReceiverViewController {
                     !NiuResolution.androidPresets.contains(current.resolution))
             }
             return [
-                SettingsSection(CWL("标准预设"), footer: CWL("NX Pro 2025 / FX Pro 2025 只调整尺寸，保留发送参数。其他车型选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型直连配置；已选车型后改尺寸也会保留车型身份。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("标准预设"), footer: CWL("NX Pro 2025 / FX Pro 2025 只调整尺寸，保留发送参数。其他车型选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型仪表热点兼容模式；已选车型后改尺寸也会保留车型身份。U3 Pro 默认 480×192，可用上方修改当前车型尺寸。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
         }
@@ -11112,7 +11740,27 @@ extension ReceiverViewController {
 
     fileprivate func wifiPage() -> SettingsPageController { wifiForm(adding: false) }
 
-    private func wifiForm(adding: Bool) -> SettingsPageController {
+    /// P2P 独立 SSID 表单：空或已有绑定都直接进入「编辑 Wi-Fi」，不弹网络选择器。
+    fileprivate func p2pWiFiPage() -> SettingsPageController {
+        guard !homePresetShortcutsLocked, !running, !waitingForNetwork else {
+            return page(CWL("编辑 Wi-Fi")) { [unowned self] in
+                [SettingsSection(footer: editingLockedFooter ?? CWL("CarPlay 运行、等待入网或独立投屏进行期间不可编辑 P2P 设备。"), [
+                    .info(CWL("SSID"), self.niuP2PBoundSSIDDetail(), icon: ("lock.fill", .systemGray))
+                ])]
+            }
+        }
+        return wifiForm(adding: false, p2pBinding: true)
+    }
+
+    private func niuP2PBoundSSIDDetail() -> String {
+        let bound = NiuWiFiJoin.name(.wifiDirectP2P)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if bound.isEmpty { return CWL("未设置") }
+        let exists = WiFiPresetStore.presets().contains { $0.ssid.utf8.elementsEqual(bound.utf8) }
+        return exists ? bound : bound + CWL("（预设已删除）")
+    }
+
+    private func wifiForm(adding: Bool, p2pBinding: Bool = false) -> SettingsPageController {
         let editable = !running && !waitingForNetwork
         let form = UUID()
         let previous = (ssidField.text, passwordField.text, channelField.text,
@@ -11120,10 +11768,28 @@ extension ReceiverViewController {
         let isAdding = adding && editable
         let suggestName = isAdding && outputMode == .niu && selectedNiuLinkMode == .instrumentWiFi
             && !UserDefaults.standard.bool(forKey: niuSSIDHiddenKey)
+        var p2pInitial: (ssid: String, password: String, channel: String, isOpen: Bool)?
         if isAdding {
             ssidField.text = suggestName ? niuExampleSSID : ""
             passwordField.text = ""; channelField.text = "36"
             openNetworkSwitch.isOn = false; passwordLoadedForSSID = nil; passwordStatus.text = nil
+        }
+        if p2pBinding && editable {
+            // P2P 独立绑定：只预填本 P2P 键指向的预设，不改写仪表 Wi-Fi/手机热点状态。
+            let bound = NiuWiFiJoin.name(.wifiDirectP2P)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let saved = WiFiPresetStore.presets().first { $0.ssid.utf8.elementsEqual(bound.utf8) }
+            ssidField.text = bound
+            passwordField.text = ""
+            channelField.text = saved.map { String($0.channel) } ?? "36"
+            openNetworkSwitch.isOn = saved?.isOpen ?? false
+            passwordLoadedForSSID = nil
+            passwordStatus.text = nil
+            if !bound.isEmpty {
+                loadWiFiPassword()
+                if let saved { openNetworkSwitch.isOn = saved.isOpen }
+            }
+            p2pInitial = (ssidField.text ?? "", passwordField.text ?? "",
+                          channelField.text ?? "", openNetworkSwitch.isOn)
         }
         ssidField.clearButtonMode = .whileEditing
         activeWiFiForm = form
@@ -11157,9 +11823,16 @@ extension ReceiverViewController {
             ]
             var sections: [SettingsSection] = []
             if !current.isEmpty { sections.append(SettingsSection(current)) }
-            let footer = editingLockedFooter ?? (editable
-                ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。返回时若名称和密码仍为空，会自动读取当前 Wi-Fi 名称并复用本 App 已保存的密码；iOS 不向 App 提供系统 Wi-Fi 密码。返回自动保存，同名网络会更新原预设，兼容信道通常保持 36。")
-                : CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"))
+            let footer: String
+            if p2pBinding {
+                footer = editingLockedFooter ?? (editable
+                    ? CWL("只保存这份 P2P 独立预设并绑定到 Wi-Fi 直连；不改写仪表 Wi-Fi、手机热点或其他连接方式的绑定，不读取系统保存的 Wi-Fi 密码。名称为空直接返回即取消，不修改现有绑定；改名保留旧预设供其他引用继续使用。")
+                    : CWL("返回自动保存；不会修改其他连接方式的绑定。"))
+            } else {
+                footer = editingLockedFooter ?? (editable
+                    ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。返回时若名称和密码仍为空，会自动读取当前 Wi-Fi 名称并复用本 App 已保存的密码；iOS 不向 App 提供系统 Wi-Fi 密码。返回自动保存，同名网络会更新原预设，兼容信道通常保持 36。")
+                    : CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"))
+            }
             let hint = suggestName ? CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。") + "\n" : ""
             sections.append(SettingsSection(footer: hint + footer, fields))
             if editable, passwordStatus.text?.isEmpty == false { sections.append(SettingsSection([.note(passwordStatus)])) }
@@ -11170,7 +11843,49 @@ extension ReceiverViewController {
             self.activeWiFiForm = nil
             self.settingsReturnWiFiForm = nil
             self.awaitingNetworkPermission = false
+            if p2pBinding { self.autoCurrentWiFiRequestToken = nil }
             guard editable, !self.running, !self.waitingForNetwork else { return }
+            if p2pBinding {
+                let currentSSID = (self.ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let current = (ssid: currentSSID, password: self.passwordField.text ?? "",
+                               channel: self.channelField.text ?? "", isOpen: self.openNetworkSwitch.isOn)
+                let unchanged = p2pInitial.map {
+                    $0.ssid == current.ssid && $0.password == current.password &&
+                        $0.channel == current.channel && $0.isOpen == current.isOpen
+                } ?? false
+                let hasName = !currentSSID.isEmpty && currentSSID != self.niuExampleSSID
+                var saved = false
+                if hasName && !unchanged {
+                    self.ssidField.text = currentSSID
+                    if self.saveCurrentWiFiPreset(selectAfterSave: false) {
+                        NiuWiFiJoin.bind(currentSSID, to: .wifiDirectP2P)
+                        if let scope = self.niuWLANScope(for: .wifiDirectP2P) {
+                            NiuWLANHistory.recordSaved(ssid: currentSSID, isOpen: current.isOpen, scope: scope)
+                        }
+                        saved = true
+                    }
+                }
+                let temporary = saved && WiFiCredentials.isTemporary(for: currentSSID)
+                let reason: String? = saved || unchanged ? nil
+                    : (hasName ? self.passwordStatus.text : nil)
+                (self.ssidField.text, self.passwordField.text, self.channelField.text,
+                 self.openNetworkSwitch.isOn, self.passwordLoadedForSSID, self.passwordStatus.text) = previous
+                self.refreshNetworkSummary()
+                self.reloadVisibleSettings()
+                if saved {
+                    self.log("小牛投屏：P2P 独立 SSID 预设已保存并绑定到 Wi-Fi 直连（不改写其他连接方式或全局 Wi-Fi 选择）")
+                }
+                if let reason {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        self?.alert(CWL("Wi-Fi 未保存"), reason)
+                    }
+                } else if temporary {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        self?.alert(CWL("Wi-Fi 仅本次使用"), WiFiCredentials.temporaryNotice)
+                    }
+                }
+                return
+            }
             if suggestName && (self.ssidField.text ?? "").isEmpty {
                 UserDefaults.standard.set(true, forKey: self.niuSSIDHiddenKey)
             }
@@ -11347,17 +12062,49 @@ extension ReceiverViewController {
             CWL("手机热点（仪表连手机）"),
             footer: editable ? nil : lockFooter,
             phoneRows)
+        let p2pSettings = NiuVideoSettings.load()
+        let p2pCompatible = p2pSettings.p2pCompatibility
+        let p2pFallbackHint: String
+        if p2pCompatible {
+            let gateway = niuCompatibleP2PPrimaryGateway(for: .wifiDirectP2P)
+            p2pFallbackHint = gateway.map { CWL("当前网关 ") + $0 } ?? CWL("无当前网关时用 192.168.1.1")
+        } else {
+            p2pFallbackHint = CWL("IP 留空用 192.168.1.1")
+        }
+        var p2pRows: [SettingsRow] = [
+            modeRow(.wifiDirectP2P, title: CWL("Wi-Fi 直连"), icon: "wifi") {
+                let target = NiuWifiLinkSettings.load().target(for: .wifiDirectP2P)
+                let modeText = p2pCompatible ? CWL("P2P 兼容连接 · ") : CWL("旧 P2P 方式 · ")
+                return modeText + (target.isEmpty ? p2pFallbackHint : CWL("仪表 IP：") + target)
+            }
+        ]
+        if editable {
+            p2pRows.append(SettingsRow.page(CWL("SSID"), icon: ("wifi", .systemBlue), detail: { [weak self] in
+                self?.niuP2PBoundSSIDDetail()
+            }) { [unowned self] in self.p2pWiFiPage() })
+        } else {
+            p2pRows.append(.info(CWL("SSID"), niuP2PBoundSSIDDetail(), icon: ("lock.fill", .systemGray)))
+        }
+        p2pRows.append(
+            niuToggleRow(CWL("使用兼容连接"), icon: ("link", .systemGreen),
+                         value: p2pCompatible, enabled: editable) { [unowned self] value in
+                self.saveNiuP2PCompatibility(value)
+            })
+        p2pRows.append(
+            .info(CWL("当前方式"), Self.niuCompatibilitySummary(p2pSettings, linkMode: .wifiDirectP2P),
+                  icon: ("info.circle", .systemGray)))
+        if p2pCompatible {
+            p2pRows.append(.action(CWL("使用当前 Wi-Fi"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                                   detail: { CWL("仅匹配已保存预设") }) { [weak self] in
+                self?.useCurrentNiuWiFi()
+            })
+        }
         let p2pSection = SettingsSection(
             CWL("Wi-Fi Direct (P2P)"),
-            footer: editable ? nil : lockFooter,
-            [
-                modeRow(.wifiDirectP2P, title: CWL("Wi-Fi 直连"), icon: "wifi") {
-                    let target = NiuWifiLinkSettings.load().target(for: .wifiDirectP2P)
-                    return target.isEmpty
-                        ? CWL("手动加入仪表直连网络；留空使用 192.168.1.1")
-                        : CWL("仪表 IP：") + target
-                }
-            ])
+            footer: editable
+                ? CWL("兼容开关按车型独立保存；SSID 行直接进入编辑 Wi-Fi，映射本 P2P 独立预设，不影响仪表 Wi-Fi、手机热点或已配置网络。")
+                : lockFooter,
+            p2pRows)
         var otherRows: [SettingsRow] = [
             modeRow(.joinedNetwork, icon: "wifi.router") { [weak self] in
                 guard let self else { return nil }
@@ -11388,6 +12135,13 @@ extension ReceiverViewController {
     fileprivate func headUnitPage() -> SettingsPageController {
         page(outputSettingsTitle) { [unowned self] in
             var sections = headUnitConnectionSections()
+            if outputMode == .niu {
+                sections.append(SettingsSection(footer: CWL("新功能默认关闭；仅 Wi-Fi Direct（P2P）兼容会话生效，按车型独立保存，修改后下次启动生效。"), [
+                    .page(CWL("高级投屏选项"), icon: ("slider.horizontal.3", .systemIndigo), detail: { [unowned self] in
+                        self.niuAdvancedSummary()
+                    }) { [unowned self] in self.niuAdvancedProjectionPage() }
+                ]))
+            }
             if outputMode != .niuBLE && supportsInstrumentAutoStart {
                 sections.append(instrumentAutoStartSection(control: connectionAutoStartSwitch))
             }
@@ -11624,6 +12378,23 @@ extension ReceiverViewController {
         guard !running, !waitingForNetwork, mode.isIndependent else { return }
         let output = outputMode
         guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
+        if output == .niu, !continuingNiuJoin,
+           beginAutoUseCurrentNiuWiFiIfNeeded(onVerified: { [weak self] in
+               guard let self, !self.running, self.outputMode == .niu,
+                     NiuIndependentSettings.sourceMode() == mode else { return }
+               self.startIndependentProjection(mode: mode)
+           }) { return }
+        if output == .niu, !continuingNiuJoin,
+           NiuWifiLinkSettings.load().mode == .wifiDirectP2P,
+           case .valid(let ssid) = niuAutoJoinSelection(for: .wifiDirectP2P),
+           let preset = WiFiPresetStore.presets().first(where: { $0.ssid.utf8.elementsEqual(ssid.utf8) }) {
+            startNiuP2PJoin(ssid: ssid, preset: preset) { [weak self] in
+                guard let self, !self.running, self.outputMode == .niu,
+                      NiuIndependentSettings.sourceMode() == mode else { return }
+                self.startIndependentProjection(mode: mode)
+            }
+            return
+        }
         if output == .niu,
            beginNiuPhoneHotspotAutoProvisioningIfNeeded(kind: .independent(mode)) { return }
         if output == .niu, shouldRunNiuDirectBLEPreflight {
@@ -11650,7 +12421,8 @@ extension ReceiverViewController {
                 return
             }
             let target = niuProvisioningTarget(for: link.mode) ??
-                link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode),
+                                compatibleP2PPrimaryGateway: niuCompatibleP2PPrimaryGateway(for: link.mode))?.value ?? ""
             if let problem = NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target) {
                 let message = CWL("无法启动小牛独立投屏：") + problem
                 statusLabel.text = message
@@ -11751,6 +12523,7 @@ extension ReceiverViewController {
             running = true
             modeControl.isEnabled = false
             setEditing(false)
+            syncNiuLocationKeepAlive()
             UIApplication.shared.isIdleTimerDisabled = true
             displayedVideo = false
             startButton.setTitle(CWL("停止小牛独立投屏"), for: .normal)
@@ -11823,6 +12596,7 @@ extension ReceiverViewController {
             running = true
             modeControl.isEnabled = false
             setEditing(false)
+            syncNiuLocationKeepAlive()
             UIApplication.shared.isIdleTimerDisabled = true
             displayedVideo = false
             startButton.setTitle(CWL("停止小牛蓝牙独立投屏"), for: .normal)
@@ -12277,8 +13051,8 @@ extension ReceiverViewController {
             let niuSettings = NiuVideoSettings.load()
             let niuLink = NiuWifiLinkSettings.load()
             let niuEffective = niuSettings.adapted(for: niuLink.mode)
-            let nxDirectPolicy = niuSettings.model?.requiresDirectP2P == true &&
-                niuLink.mode == .wifiDirectP2P ? niuSettings.transport.nxDirectStartupPolicy : nil
+            let nxDirectPolicy = niuSettings.usesNXDirectP2PProfile(for: niuLink.mode)
+                ? niuSettings.transport.nxDirectStartupPolicy : nil
             let niuSessionNote: String
             if let nxDirectPolicy {
                 niuSessionNote = nxDirectPolicy == .compatible
@@ -12288,7 +13062,7 @@ extension ReceiverViewController {
                 niuSessionNote = ""
             }
             var sections = [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先在「Wi-Fi 预设」选择连接方式，再填写该方式自己的仪表 IPv4。默认仍是原有「仪表 Wi-Fi」，已保存的仪表地址不会被其他方式覆盖。手机热点和已配置网络需先让仪表入网。IP 留空时尝试自动发现，手填优先。iOS 不创建 P2P 群组，仪表已开放兼容网络时可绑定预设请求加入，仪表地址可留空（默认 192.168.1.1）。仅仪表 Wi-Fi 留空时使用网关。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸 / 帧率 / 画质 / 源帧率 / 关键帧 / SPS 等级 / 分片格式 / 校验 / 互通开关后需重新启动 CarPlay 生效。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先在「Wi-Fi 预设」选择连接方式，再填写该方式自己的仪表 IPv4；切换方式不覆盖其他方式的地址。小牛 NX 风速 Pro 2026、NX Hyper、U3 Pro 新选默认 Wi-Fi Direct（P2P）兼容连接；其余车型和旧存档默认旧方式，可在 Wi-Fi Direct (P2P) 分组切换“使用兼容连接”。iOS 不创建 P2P 组；兼容连接可手动加入仪表网络，或在分组内点 SSID 行编辑独立预设（钥匙串保存，不读取系统密码）；IP 手填优先，留空优先当前 Wi-Fi 网关，无可用网关才用 192.168.1.1，校验当前 Wi-Fi IPv4 与子网，TCP 11119。旧仪表 Wi-Fi、手机热点和已配置网络保留各自原行为。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸/帧率/画质/源帧率/关键帧/SPS 等级/分片格式/校验/互通开关或高级投屏选项后需重新启动生效。"), [
                     .page(CWL("Wi-Fi 预设"), icon: ("wifi.router", .systemGreen), detail: { [unowned self] in
                         let mode = self.selectedNiuLinkMode
                         if mode == .phoneHotspot {
@@ -12307,7 +13081,10 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.manageNiuWLANHistory() },
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
                         ? CWL("留空使用网关")
-                        : (selectedNiuLinkMode == .wifiDirectP2P ? CWL("留空使用 192.168.1.1")
+                        : (selectedNiuLinkMode == .wifiDirectP2P
+                            ? (niuSettings.usesP2PCompatibility(for: .wifiDirectP2P)
+                                ? CWL("留空优先当前 Wi-Fi 网关")
+                                : CWL("留空使用 192.168.1.1"))
                             : CWL("留空自动发现")), icon: ("network", .systemBlue)),
                     .action(CWL("车辆 Wi-Fi 配网"), icon: ("wifi.router", .systemTeal), detail: { [unowned self] in
                         self.selectedNiuLinkMode == .instrumentWiFi ? CWL("预填/扫码，确认后自动连接授权") : CWL("可预填，确认后自动连接所选蓝牙并授权")
@@ -12387,6 +13164,9 @@ extension ReceiverViewController {
                     filtered.rows = section.rows.filter { !hiddenPhoneRows.contains($0.title) }
                     return filtered
                 }
+            }
+            if let compatibility = niuCompatibilitySection() {
+                sections.insert(compatibility, at: min(1, sections.count))
             }
             if let fxKeyframe = niuFXProKeyframeSection(niuSettings) {
                 sections.insert(fxKeyframe, at: min(1, sections.count))
@@ -12900,21 +13680,37 @@ extension ReceiverViewController {
             let footer = debugEnabled
                 ? CWL("最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。")
                 : CWL("最近 200 条。完整导出包含本次运行保留的小牛蓝牙日志。")
+            var rows: [SettingsRow] = [
+                .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
+                    self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
+                },
+                .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                    self.exportOrShareSessionLogs()
+                },
+                .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
+                    LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
+                }) { [unowned self] in
+                    self.debugModePage()
+                }
+            ]
+            var folderRows: [SettingsRow] = [
+                .action(CWL("选择导出目录"), icon: ("folder.badge.plus", .systemBlue), detail: { [unowned self] in
+                    self.currentLogExportFolderName() ?? CWL("未启用（系统分享）")
+                }) { [unowned self] in self.chooseLogExportFolder() }
+            ]
+            if self.currentLogExportFolderName() != nil {
+                folderRows.append(.action(CWL("停用默认目录"), icon: ("folder.badge.minus", .systemOrange), destructive: true) { [unowned self] in
+                    UserDefaults.standard.removeObject(forKey: Self.logExportFolderBookmarkKey)
+                    UserDefaults.standard.removeObject(forKey: Self.logExportFolderNameKey)
+                    self.reloadVisibleSettings()
+                })
+            }
             return [
                 SettingsSection(footer: footer, [.view(logView)]),
-                SettingsSection([
-                    .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
-                        self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
-                    },
-                    .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                        self.exportOrShareSessionLogs()
-                    },
-                    .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
-                        LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
-                    }) { [unowned self] in
-                        self.debugModePage()
-                    }
-                ])
+                SettingsSection(rows),
+                SettingsSection(CWL("默认导出目录"),
+                                footer: CWL("默认不启用。仅手动导出脱敏日志时保存到所选文件夹；目录失效或写入失败会自动回退系统分享，不自动上传或后台导出。"),
+                                folderRows)
             ]
         }
         logView.constraints.filter { $0.firstAttribute == .height }.forEach { $0.constant = 380 }
@@ -13000,7 +13796,7 @@ extension ReceiverViewController {
         LocalDiagnosticLog.export { [weak self] url in
             guard let self else { return }
             if let url {
-                self.presentShareSheet(for: url)
+                self.deliverExportedLog(url, transient: false)
                 return
             }
             LocalDiagnosticLog.exportTransientLines(self.lines) { [weak self] transientURL in
@@ -13009,8 +13805,60 @@ extension ReceiverViewController {
                     self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
                     return
                 }
-                self.presentShareSheet(for: transientURL)
+                self.deliverExportedLog(transientURL, transient: true)
             }
+        }
+    }
+
+    private func currentLogExportFolderName() -> String? {
+        guard UserDefaults.standard.data(forKey: Self.logExportFolderBookmarkKey) != nil else { return nil }
+        let name = UserDefaults.standard.string(forKey: Self.logExportFolderNameKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? CWL("已选择文件夹") : name
+    }
+
+    private func chooseLogExportFolder() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        logFolderPicker = picker
+        (settingsNavigation?.topViewController ?? self).present(picker, animated: true)
+    }
+
+    /// 手动导出：优先写入用户选择的默认目录；目录失效或写入失败时自动回退系统分享。
+    private func deliverExportedLog(_ sourceURL: URL, transient: Bool) {
+        let fallback: () -> Void = { [weak self] in self?.presentShareSheet(for: sourceURL) }
+        guard let bookmark = UserDefaults.standard.data(forKey: Self.logExportFolderBookmarkKey) else {
+            fallback()
+            return
+        }
+        var stale = false
+        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope],
+                                    relativeTo: nil, bookmarkDataIsStale: &stale), !stale else {
+            log("日志导出：所选默认导出目录已失效，回退系统分享")
+            fallback()
+            return
+        }
+        let access = folder.startAccessingSecurityScopedResource()
+        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        guard access || FileManager.default.isWritableFile(atPath: folder.path) else {
+            log("日志导出：无法访问所选默认导出目录，回退系统分享")
+            fallback()
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let ext = sourceURL.pathExtension.isEmpty ? "txt" : sourceURL.pathExtension
+        let destination = folder.appendingPathComponent("CarWithin-log-\(formatter.string(from: Date())).\(ext)")
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            alert(CWL("日志已导出"), destination.lastPathComponent + CWL(" 已保存到默认导出目录。"))
+        } catch {
+            log("日志导出：写入默认导出目录失败，回退系统分享")
+            fallback()
         }
     }
 
@@ -13175,6 +14023,21 @@ extension ReceiverViewController: UIDocumentPickerDelegate {
             }
             return
         }
+        if controller === logFolderPicker {
+            logFolderPicker = nil
+            guard let folder = urls.first else { return }
+            do {
+                let bookmark = try folder.bookmarkData(options: [.withSecurityScope],
+                                                       includingResourceValuesForKeys: nil, relativeTo: nil)
+                UserDefaults.standard.set(bookmark, forKey: Self.logExportFolderBookmarkKey)
+                UserDefaults.standard.set(folder.lastPathComponent, forKey: Self.logExportFolderNameKey)
+                alert(CWL("已选择导出目录"), folder.lastPathComponent + CWL("；仅手动导出时保存脱敏日志，失效会回退系统分享。"))
+            } catch {
+                alert(CWL("无法保存导出目录"), error.localizedDescription)
+            }
+            reloadVisibleSettings()
+            return
+        }
         guard let url = urls.first, !running else { return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -13204,6 +14067,7 @@ extension ReceiverViewController: UIDocumentPickerDelegate {
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         if controller === identityPicker { identityPicker = nil }
         if controller === vehiclePresetPicker { vehiclePresetPicker = nil }
+        if controller === logFolderPicker { logFolderPicker = nil }
         reloadVisibleSettings()
     }
 }

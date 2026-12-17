@@ -125,4 +125,55 @@ public class NiuStreamOptionsTest {
         assertEquals(0, options.heartbeatTimeoutSeconds());
         assertEquals(60, options.sourceFps());
     }
+
+    @Test public void advancedOptionsDefaultOffForOlderConstructors() {
+        NiuStreamOptions legacy22 = new NiuStreamOptions(
+            false, true, 1, 3000, true, 2, 0,
+            false, false, 2, 0, false, false, 60,
+            false, true, false, false, false, true, true, true);
+        assertTrue(legacy22.dashboardHotspotCompat());
+        assertTrue(legacy22.adaptiveFragmentPacing());
+        assertTrue(legacy22.autoReconnectOnStall());
+        assertEquals(0, legacy22.activeDelayMs());
+        assertEquals(0, legacy22.staticFlashSeconds());
+        assertEquals(0, legacy22.staticFlashStyle());
+        assertFalse(legacy22.staticFlashGlow());
+        assertFalse(legacy22.encodingStrategy());
+        assertFalse(NiuStreamOptions.defaults().activeDelayMs() > 0);
+        assertFalse(NiuStreamOptions.defaults().encodingStrategy());
+        assertFalse(NiuStreamOptions.defaults().staticFlashGlow());
+    }
+
+    @Test public void advancedOptionsAreIndependentAndBounded() {
+        NiuStreamOptions advanced = new NiuStreamOptions(
+            false, true, 1, 3000, true, 2, 30,
+            false, false, 2, 0, false, false, 60,
+            false, true, false, false, false, true, true, true,
+            1200, 15, 1, true, true);
+        assertEquals(1200, advanced.activeDelayMs());
+        assertEquals(15, advanced.staticFlashSeconds());
+        assertEquals(1, advanced.staticFlashStyle());
+        assertTrue(advanced.staticFlashGlow());
+        assertTrue(advanced.encodingStrategy());
+        assertEquals(30, advanced.spsLevel());
+
+        NiuStreamOptions clamped = new NiuStreamOptions(
+            false, false, 0, 0, false, 1, 0,
+            false, true, 2, 0, false, false, 0,
+            false, false, false, false, false, false, false, false,
+            99999, 7, 99, false, false);
+        assertEquals(2000, clamped.activeDelayMs());
+        assertEquals(0, clamped.staticFlashSeconds());
+        assertEquals(0, clamped.staticFlashStyle());
+
+        NiuStreamOptions upper = new NiuStreamOptions(
+            false, false, 0, 0, false, 1, 0,
+            false, true, 2, 0, false, false, 0,
+            false, false, false, false, false, false, false, false,
+            2000, 30, 3, false, true);
+        assertEquals(2000, upper.activeDelayMs());
+        assertEquals(30, upper.staticFlashSeconds());
+        assertEquals(3, upper.staticFlashStyle());
+        assertTrue(upper.encodingStrategy());
+    }
 }

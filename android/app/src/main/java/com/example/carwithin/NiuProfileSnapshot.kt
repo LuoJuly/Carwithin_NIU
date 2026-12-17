@@ -33,6 +33,17 @@ internal data class NiuWifiProfileSnapshot(
     val idleHeartbeatEnabled: Boolean = false,
     /** NX direct startup strategy; legacy snapshots decode as compatible. */
     val nxStartupStrategy: NiuNxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
+    /** Dashboard-hotspot compatibility chain; legacy snapshots decode as off. */
+    val dashboardHotspotCompatEnabled: Boolean = false,
+    val adaptiveFragmentPacing: Boolean = false,
+    val autoReconnectOnStall: Boolean = false,
+    /** Advanced options; legacy snapshots decode as all off/default. */
+    val staticFlashSeconds: Int = 0,
+    val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
+    val staticGlowEnabled: Boolean = false,
+    val encodingStrategyEnabled: Boolean = false,
+    val activeDelayEnabled: Boolean = false,
+    val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -69,6 +80,15 @@ internal object NiuProfileSnapshotCodec {
         aspectCompensation = settings.aspectCompensation,
         idleHeartbeatEnabled = settings.idleHeartbeatEnabled,
         nxStartupStrategy = settings.nxStartupStrategy,
+        dashboardHotspotCompatEnabled = settings.dashboardHotspotCompatEnabled,
+        adaptiveFragmentPacing = settings.adaptiveFragmentPacing,
+        autoReconnectOnStall = settings.autoReconnectOnStall,
+        staticFlashSeconds = settings.staticFlashSeconds,
+        staticFlashStyle = settings.staticFlashStyle,
+        staticGlowEnabled = settings.staticGlowEnabled,
+        encodingStrategyEnabled = settings.encodingStrategyEnabled,
+        activeDelayEnabled = settings.activeDelayEnabled,
+        activeDelayTenths = settings.activeDelayTenths,
     )
 
     fun encodeWifi(snapshot: NiuWifiProfileSnapshot, model: InstrumentModel, mode: NiuConnectionMode): String? {
@@ -103,6 +123,15 @@ internal object NiuProfileSnapshotCodec {
             put("aspectH", snapshot.aspectCompensation.horizontalPercent)
             put("aspectV", snapshot.aspectCompensation.verticalPercent)
             put("nxStartup", snapshot.nxStartupStrategy.name)
+            put("hotspotCompat", snapshot.dashboardHotspotCompatEnabled)
+            put("adaptivePacing", snapshot.adaptiveFragmentPacing)
+            put("autoReconnect", snapshot.autoReconnectOnStall)
+            put("staticFlashSeconds", snapshot.staticFlashSeconds)
+            put("staticFlashStyle", snapshot.staticFlashStyle.name)
+            put("staticGlow", snapshot.staticGlowEnabled)
+            put("encodingStrategy", snapshot.encodingStrategyEnabled)
+            put("activeDelay", snapshot.activeDelayEnabled)
+            put("activeDelayTenths", snapshot.activeDelayTenths)
         }.toString()
     }
 
@@ -157,6 +186,18 @@ internal object NiuProfileSnapshotCodec {
             nxStartupStrategy = if (json.has("nxStartup")) {
                 enumValue<NiuNxStartupStrategy>(string(json, "nxStartup")) ?: return null
             } else NiuNxStartupStrategy.COMPATIBLE,
+            dashboardHotspotCompatEnabled = optionalBool(json, "hotspotCompat", false) ?: return null,
+            adaptiveFragmentPacing = optionalBool(json, "adaptivePacing", false) ?: return null,
+            autoReconnectOnStall = optionalBool(json, "autoReconnect", false) ?: return null,
+            staticFlashSeconds = if (json.has("staticFlashSeconds")) int(json, "staticFlashSeconds") ?: return null else 0,
+            staticFlashStyle = if (json.has("staticFlashStyle")) {
+                enumValue<NiuStaticFlashStyle>(string(json, "staticFlashStyle")) ?: return null
+            } else NiuStaticFlashStyle.BREATHE,
+            staticGlowEnabled = optionalBool(json, "staticGlow", false) ?: return null,
+            encodingStrategyEnabled = optionalBool(json, "encodingStrategy", false) ?: return null,
+            activeDelayEnabled = optionalBool(json, "activeDelay", false) ?: return null,
+            activeDelayTenths = if (json.has("activeDelayTenths")) int(json, "activeDelayTenths") ?: return null
+                else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
         )
         return snapshot.takeIf(::validWifi)
     }
@@ -171,6 +212,8 @@ internal object NiuProfileSnapshotCodec {
             s.spsLevel in niuSpsLevels &&
             s.heartbeatIntervalSeconds in niuHeartbeatIntervals &&
             s.heartbeatTimeoutSeconds in niuHeartbeatTimeouts &&
+            s.staticFlashSeconds in niuStaticFlashIntervals &&
+            s.activeDelayTenths in niuActiveDelayTenthsRange &&
             s.aspectCompensation.horizontalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT &&
             s.aspectCompensation.verticalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
     }
@@ -203,6 +246,17 @@ internal object NiuProfileSnapshotCodec {
             aspectCompensation = snapshot.aspectCompensation,
             idleHeartbeatEnabled = snapshot.idleHeartbeatEnabled,
             nxStartupStrategy = if (base.nxPro2026) snapshot.nxStartupStrategy else base.nxStartupStrategy,
+            dashboardHotspotCompatEnabled = if (base.nxHyper || base.u3Pro2026) {
+                snapshot.dashboardHotspotCompatEnabled
+            } else false,
+            adaptiveFragmentPacing = if (base.nxHyper || base.u3Pro2026) snapshot.adaptiveFragmentPacing else false,
+            autoReconnectOnStall = if (base.nxHyper || base.u3Pro2026) snapshot.autoReconnectOnStall else false,
+            staticFlashSeconds = if (base.nxHyper || base.u3Pro2026) snapshot.staticFlashSeconds else 0,
+            staticFlashStyle = if (base.nxHyper || base.u3Pro2026) snapshot.staticFlashStyle else NiuStaticFlashStyle.BREATHE,
+            staticGlowEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.staticGlowEnabled else false,
+            encodingStrategyEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.encodingStrategyEnabled else false,
+            activeDelayEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayEnabled else false,
+            activeDelayTenths = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayTenths else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
         )
     }
 

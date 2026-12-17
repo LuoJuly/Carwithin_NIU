@@ -76,6 +76,8 @@ struct NiuDisplaySmoke {
         heartbeatState()
         responseLogClassification()
         gracefulStopAndTelemetry()
+        compatibilityPolicies()
+        advancedProjectionOptions()
         bleDirectOccupancy()
         dashboardWiFiRepair()
         margins(defaults)
@@ -92,6 +94,7 @@ struct NiuDisplaySmoke {
         }
         let nx = suggest("NX 2026 风速Pro 冰川白", "800×480", direct)
         precondition(nx.preset == .niuOS800x480 && nx.preview?.contains("60 FPS · 6 Mbps") == true)
+        precondition(nx.preferredMode == .wifiDirectP2P)
         precondition(nx == suggest("NX 风速 Pro 2026", "800×480", direct))
         let wind = suggest("NX 风速 幻影紫", "480×272", [
             "wifi_navigation": false, "p2p_navigation": false, "bluetooth_pic_navigation": true,
@@ -101,12 +104,21 @@ struct NiuDisplaySmoke {
         let modified = suggest("U MAX 动力版", nil, wifi)
         precondition(modified.title == CWL("仪表 Wi-Fi") && modified.preset == nil)
         precondition(NiuProjectionRecommendation.suggest(label: "NX Pro 2025 · U MAX · SN …TEST", panel: "800×480", flags: wifi).preset == nil)
-        precondition(suggest("NX 2026 风速Pro", "800×480", wifi).preset == nil)
+        let nxWindWiFi = suggest("NX 风速 Pro 2026", "800×480", wifi)
+        precondition(nxWindWiFi.preset == .niuOS800x480 && nxWindWiFi.preferredMode == .wifiDirectP2P)
         precondition(suggest("NX 2026 风速Pro", "800×336", direct).preset == nil)
-        precondition(suggest("NX Pro 2025", "800×480", direct).preset == nil)
-        precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025)
-        precondition(suggest("NX Pro 2025", "800×480", wifi).preview?.contains("800×336 · 15 FPS · 1 Mbps") == true)
+        let nxHyper = suggest("NX Hyper", nil, wifi)
+        precondition(nxHyper.preset == .nxHyper2026 && nxHyper.preferredMode == .wifiDirectP2P &&
+                     nxHyper.title == CWL("Wi-Fi 直连（P2P）"))
+        precondition(suggest("NX 赛道版", "800×480", wifi).preset == .nxHyper2026)
+        precondition(suggest("NX 赛道版 2026", nil, direct).preset == .nxHyper2026)
+        precondition(suggest("NX Hyper 5", nil, wifi).preset == nil)
+        precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260,
+                     "NXT Hyper must never be recognized as NX Hyper")
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025,
+                     "NX Pro 2025 must never be recognized as NX Hyper")
         precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         var shared = wifi
         shared["sup_conf_network"] = true
         precondition(suggest("NX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
@@ -115,7 +127,9 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
         precondition(suggest("NX Pro 2025", "800×336", wifi).preset == .nxPro2025)
         precondition(suggest("NX Pro 2025", "800×260", wifi).preset == nil)
-        precondition(suggest("FX Pro 2025", "800×336", wifi).preset == .fxPro2025)
+        let fx = suggest("FX Pro 2025", "800×336", wifi)
+        precondition(fx.preset == .fxPro2025 && fx.preferredMode == .phoneHotspot &&
+                     fx.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
         precondition(suggest("NXT Ultra", "800×480", wifi).preset == nil,
                      "other model dimension mismatch checks stay strict")
@@ -147,7 +161,9 @@ struct NiuDisplaySmoke {
         precondition(compatBoth.preset == .fxPro2025 && compatBoth.preferredMode == .phoneHotspot)
         let directBoth = suggest("NX 2026 风速Pro", "800×480",
                                  ["wifi_navigation": true, "p2p_navigation": true, "bluetooth_navigation": true])
-        precondition(directBoth.preset == .niuOS800x480 && directBoth.title == CWL("Wi-Fi 直连（P2P）"))
+        precondition(directBoth.preset == .niuOS800x480 && directBoth.title == CWL("Wi-Fi 直连（P2P）") &&
+                     directBoth.preferredMode == .wifiDirectP2P,
+                     "NX 风速 Pro new recommendation defaults to Wi-Fi Direct P2P compatibility")
         precondition(suggest("NXT Hyper", nil, shared).preferredMode == .joinedNetwork,
                      "other models keep configured-network recommendation")
         precondition(NiuPhoneHotspotCompatibility.applies(model: .nxPro2025, mode: .phoneHotspot))
@@ -170,7 +186,22 @@ struct NiuDisplaySmoke {
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxWindPro2026) == nil)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == nil)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
+        for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
+            let guidance = NiuWifiLinkMode.wifiDirectP2P.guidance(for: model, p2pCompatibility: true)
+            precondition(guidance.contains("网关") && guidance.contains("不强制密码") &&
+                         guidance.contains("蓝牙") && guidance.contains("192.168.1.1") &&
+                         guidance.contains("TCP 11119"),
+                         "\(model) P2P compatibility guidance must state gateway-first IP and no forced password/BLE")
+            precondition(NiuWifiLinkMode.wifiDirectP2P.guidance(for: model, p2pCompatibility: false) ==
+                         NiuWifiLinkMode.wifiDirectP2P.guidance)
+            precondition(NiuWifiLinkMode.instrumentWiFi.guidance(for: model) ==
+                         NiuWifiLinkMode.instrumentWiFi.guidance,
+                         "legacy instrument Wi-Fi guidance must stay restored")
+        }
         precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("个人热点") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("不要") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("NIU") &&
@@ -191,8 +222,15 @@ struct NiuDisplaySmoke {
         precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260)
         precondition(suggest("NXT Hyper 2027", nil, wifi).preset == nil)
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
-        precondition(suggest("NXT Ultra", "800×336", wifi).preset == .nxtMaster2025)
-        precondition(suggest("U3 Pro 2026", "480×192", wifi).preset == .u3All2026)
+        let ultra = suggest("NXT Ultra", "800×336", wifi)
+        precondition(ultra.preset == .nxtMaster2025 &&
+                     ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
+        let u3 = suggest("U3 Pro 2026", "480×192", wifi)
+        precondition(u3.preset == .u3All2026 && u3.preferredMode == .wifiDirectP2P &&
+                     u3.title == CWL("Wi-Fi 直连（P2P）") &&
+                     u3.preview?.contains("480×192 · 60 FPS · 6 Mbps") == true)
+        precondition(suggest("U3 Pro 2026", "600×320", wifi).preset == nil)
+        precondition(suggest("U3 Pro 2026", "480×192", direct).preferredMode == .wifiDirectP2P)
         precondition(suggest("NX Pro", "800×480", wifi).preset == nil)
         precondition(suggest("NXT Hyper", nil, [:]).preset == nil)
         precondition(suggest("U MAX", nil, ["bluetooth_navigation": true]).title == CWL("不支持"))
@@ -341,7 +379,8 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxHyper2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 7)
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
@@ -387,11 +426,14 @@ struct NiuDisplaySmoke {
     /// apply 60 FPS / fixed 6 Mbps. Custom sizes keep the saved choices.
     private static func presetDefaults() {
         precondition(NiuPreset.androidCases.count == 4)
-        for preset in NiuPreset.androidCases + [.nxtHyper260] {
+        for preset in NiuPreset.androidCases + [.nxtHyper260, .nxHyper2026] {
             precondition(preset.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6),
                          "\(preset) must default to 60 FPS / 6 Mbps")
         }
         precondition(NiuPreset.custom.standardVideoDefaults == nil)
+        precondition(NiuPreset.u3All2026.standardVideoDefaults == nil)
+        precondition(NiuPreset.nxPro2025.standardVideoDefaults == nil &&
+                     NiuPreset.fxPro2025.standardVideoDefaults == nil)
     }
 
     /// Keyframe, fragment format, checksum and SPS declaration are independent settings with defaults.
@@ -438,16 +480,16 @@ struct NiuDisplaySmoke {
     /// 六个车型预设；与四个官方尺寸分开。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 6)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxHyper2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 7)
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
         precondition(fx.modelTransportDefaults?.periodicHeartbeat == true &&
                      fx.modelTransportDefaults?.heartbeatIntervalSeconds == 3 &&
                      fx.modelTransportDefaults?.heartbeatTimeoutSeconds == 15)
-        precondition(fx.resolution == .w336 && fx.modelTransportDefaults?.frameRate == 15)
+        precondition(fx.resolution == .w336 && fx.modelTransportDefaults?.frameRate == 60 &&
+                     fx.modelTransportDefaults?.bitrateMbps == 6)
         precondition(fx.modelTransportDefaults?.sourceFrameRate == 30 &&
-                     fx.modelTransportDefaults?.bitrateMbps == 1 &&
                      fx.modelTransportDefaults?.responseLogging == true)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
         let nx25 = NiuPreset.nxPro2025
@@ -458,39 +500,77 @@ struct NiuDisplaySmoke {
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
                      "only NX Pro / FX Pro keep phone hotspot as their default")
-        precondition(nx25.title.contains("800×336") && nx25.detail.contains("15 FPS") &&
-                     nx25.detail.contains("手机热点"))
+        precondition(nx25.title.contains("800×336") && nx25.detail.contains("60 FPS") &&
+                     nx25.detail.contains("6 Mbps") && nx25.detail.contains("手机热点"))
         precondition(nx25.modelTransportDefaults == fx.modelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
-            frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1, keyframeIntervalSeconds: 1,
+            frameRate: 60, sourceFrameRate: 30, bitrateMbps: 6, keyframeIntervalSeconds: 1,
             format: .timestampCountdown, strictStart: true, periodicHeartbeat: true,
             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: true))
         precondition(fx.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
+        precondition(NiuPreset.shared2025ModelTransportDefaults.frameRate == 60 &&
+                     NiuPreset.shared2025ModelTransportDefaults.sourceFrameRate == 30 &&
+                     NiuPreset.shared2025ModelTransportDefaults.bitrateMbps == 6)
+        let nxWind = NiuPreset.niuOS800x480
+        precondition(nxWind.modelIdentity == .nxWindPro2026 && NiuModelIdentity.nxWindPro2026.preset == nxWind)
+        precondition(NiuModelIdentity.nxWindPro2026.supportsP2PCompatibility)
+        precondition(NiuModelIdentity.nxWindPro2026.requiresDirectP2P,
+                     "legacy NX direct P2P strategy and BLE preflight stay available when manually selected")
+        precondition(nxWind.modelTransportDefaults == nil)
+        precondition(nxWind.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
+        let nxHyper = NiuPreset.nxHyper2026
+        precondition(nxHyper.modelName == CWL("小牛 NX Hyper 5 寸"))
+        precondition(nxHyper.resolution == .w800 && !nxHyper.isAndroidOfficial && !nxHyper.isExperimentalModel)
+        precondition(nxHyper.modelIdentity == .nxHyper2026 && NiuModelIdentity.nxHyper2026.preset == nxHyper)
+        precondition(!NiuModelIdentity.nxHyper2026.requiresDirectP2P &&
+                     NiuModelIdentity.nxHyper2026.supportsP2PCompatibility)
+        precondition(nxHyper.modelTransportDefaults == NiuModelIdentity.nxHyper2026.modelTransportDefaults)
+        precondition(nxHyper.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
+        precondition(nxHyper.detail.contains("60 FPS") && nxHyper.detail.contains("6 Mbps") &&
+                     nxHyper.detail.contains("未实车验证"))
         precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
         precondition(!NiuPreset.u3All2026.isAndroidOfficial)
         precondition(NiuPreset.nxtMaster2025.resolution == .w336)
         precondition(NiuPreset.u3All2026.resolution == .w192)
+        precondition(NiuModelIdentity.u3Pro2026.preset == .u3All2026 &&
+                     NiuPreset.u3All2026.modelIdentity == .u3Pro2026)
         precondition(NiuPreset.nxtMaster2025.modelName == CWL("小牛 NXT Ultra 2025 5 寸"))
         precondition(NiuPreset.u3All2026.modelName == CWL("小牛 U3 Pro 2026 4.3 寸"))
         precondition(NiuPreset.nxtMaster2025.viewAreaVariant(resolution: .w336) == "800x336")
         precondition(NiuPreset.u3All2026.viewAreaVariant(resolution: .w192) == "480x192")
-        precondition(NiuPreset.nxtMaster2025.detail.contains("建议"))
-        precondition(NiuPreset.u3All2026.detail.contains("未实车验证"))
+        precondition(NiuPreset.nxtMaster2025.detail.contains("建议") &&
+                     NiuPreset.nxtMaster2025.detail.contains("60 FPS") &&
+                     NiuPreset.nxtMaster2025.detail.contains("6 Mbps"))
+        precondition(NiuPreset.u3All2026.detail.contains("未实车验证") &&
+                     NiuPreset.u3All2026.detail.contains("60 FPS") &&
+                     NiuPreset.u3All2026.detail.contains("6 Mbps"))
 
-        let expected = NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
-                                                 keyframeIntervalSeconds: 1, format: .timestampCountdown,
-                                                 strictStart: true, periodicHeartbeat: true,
-                                                 heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
-                                                 responseLogging: false)
-        for preset in [NiuPreset.nxtMaster2025, .u3All2026] {
-            precondition(preset.isExperimentalModel)
-            precondition(preset.modelTransportDefaults == expected, "\(preset) transport defaults")
-            precondition(preset.standardVideoDefaults == nil,
-                         "\(preset) must not use the old 60 FPS / 6 Mbps profile")
-        }
-        // Existing models and custom keep the legacy profile; switching back must disable strict mode.
-        for preset in [NiuPreset.nxtHyper260, .niuOS800x480, .nxtHyper336, .niuOS480x192,
+        // NXT Ultra keeps its old 800×336 / source 30 / strict / heartbeat shape but sends 60 FPS / 6 Mbps.
+        let ultraExpected = NiuModelTransportDefaults(frameRate: 60, sourceFrameRate: 30, bitrateMbps: 6,
+                                                      keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                                      strictStart: true, periodicHeartbeat: true,
+                                                      heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
+                                                      responseLogging: false)
+        precondition(NiuPreset.nxtMaster2025.modelTransportDefaults == ultraExpected)
+        precondition(NiuPreset.nxtMaster2025.isExperimentalModel &&
+                     NiuPreset.nxtMaster2025.standardVideoDefaults == nil)
+        precondition(!NiuModelIdentity.nxPro2025.supportsP2PCompatibility &&
+                     !NiuModelIdentity.fxPro2025.supportsP2PCompatibility)
+
+        // U3 Pro 480×192 adopts the 1.5.44 non-resolution defaults and compatibility identity.
+        let u3Expected = NiuModelTransportDefaults(frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
+                                                   keyframeIntervalSeconds: 2, format: .countdown,
+                                                   strictStart: false, periodicHeartbeat: false,
+                                                   heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
+                                                   responseLogging: false)
+        precondition(NiuPreset.u3All2026.isExperimentalModel)
+        precondition(NiuPreset.u3All2026.modelTransportDefaults == u3Expected)
+        precondition(NiuModelIdentity.u3Pro2026.modelTransportDefaults == u3Expected)
+        precondition(NiuModelIdentity.u3Pro2026.supportsP2PCompatibility)
+        precondition(NiuPreset.u3All2026.standardVideoDefaults == nil)
+        precondition(NiuPreset.niuOS800x480.modelTransportDefaults == nil)
+        for preset in [NiuPreset.nxtHyper260, .nxtHyper336, .niuOS480x192,
                        .niuOS1024x600, .custom] {
             precondition(!preset.isExperimentalModel)
             precondition(preset.modelTransportDefaults == nil)
@@ -505,12 +585,32 @@ struct NiuDisplaySmoke {
         precondition(legacy.frameRate == 60 && legacy.bitrateMbps == 6)
 
         // New presets use stable raw values and survive a reload like the existing models.
-        for preset in [NiuPreset.nxtMaster2025, .u3All2026] {
+        for preset in [NiuPreset.nxtMaster2025, .u3All2026, .nxHyper2026] {
             NiuPresetStore.save(preset, defaults: defaults)
             precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == preset,
                          "\(preset) must survive reload")
         }
-        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.u3All2026.rawValue)
+        precondition(defaults.string(forKey: NiuPresetStore.key) == NiuPreset.nxHyper2026.rawValue)
+
+        // Old U3 saves keep their stored 480×192 resolution and resolve the new model identity
+        // without being misread as a generic 480×192 preset or another car.
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        NiuPresetStore.save(.u3All2026, defaults: defaults)
+        defaults.set(480, forKey: "niuVideo.width")
+        defaults.set(192, forKey: "niuVideo.height")
+        precondition(NiuModelStore.resolve(defaults: defaults, preset: .u3All2026,
+                                           linkMode: .instrumentWiFi) == .u3Pro2026)
+        precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
+        precondition(NiuPresetStore.load(defaults: defaults, resolution: .w192) == .u3All2026)
+        precondition(NiuResolution.load(defaults: defaults) == .w192,
+                     "old U3 480×192 must stay intact after identity resolution")
+        // A later custom U3 size keeps the U3 preset/model rather than becoming another model.
+        NiuPresetStore.save(.u3All2026, defaults: defaults)
+        NiuResolution(width: 640, height: 360).save(defaults: defaults)
+        let customU3Load = NiuPresetStore.loadResult(defaults: defaults, resolution: NiuResolution(width: 640, height: 360))
+        precondition(customU3Load.preset == .u3All2026 && !customU3Load.migratedFromLegacyNX)
+        precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
+        precondition(NiuResolution.load(defaults: defaults) == NiuResolution(width: 640, height: 360))
 
         // Saved explicit NX Pro / FX Pro identities win over stale generic 800×336 or
         // NXT Ultra presets, while the stored previous/custom size is untouched.
@@ -945,6 +1045,33 @@ struct NiuDisplaySmoke {
         precondition(idle.isTimedOut(at: 210.001))
         precondition(!idle.takeBeatIfDue(at: 203))
         precondition(idle.takeBeatIfDue(at: 203.001), "reconnect resets write idle timer")
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "",
+                                                    transient: nil,
+                                                    compatibleP2PPrimaryGateway: "192.168.43.1")?.value ==
+                     "192.168.43.1",
+                     "compatible P2P blank IP prefers the current Wi-Fi gateway")
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "192.168.1.9",
+                                                    transient: nil,
+                                                    compatibleP2PPrimaryGateway: "192.168.43.1")?.value ==
+                     "192.168.1.9",
+                     "manual IP always wins over gateway/fallback")
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "",
+                                                    transient: nil,
+                                                    compatibleP2PPrimaryGateway: "not-ip")?.value == "192.168.1.1",
+                     "unusable gateway falls back to 192.168.1.1")
+        precondition(NiuLinkTargetResolver.resolve(mode: .wifiDirectP2P, manual: "",
+                                                    transient: "192.168.50.2",
+                                                    compatibleP2PPrimaryGateway: "192.168.43.1")?.value ==
+                     "192.168.50.2",
+                     "fresh transient address wins over gateway")
+        var p2pGatewayLink = NiuWifiLinkSettings(mode: .wifiDirectP2P, targets: [.wifiDirectP2P: ""])
+        precondition(p2pGatewayLink.resolution(for: .wifiDirectP2P,
+                                               compatibleP2PPrimaryGateway: "192.168.43.1")?.value == "192.168.43.1")
+        precondition(p2pGatewayLink.validation(for: .wifiDirectP2P,
+                                               compatibleP2PPrimaryGateway: "192.168.43.1") == .valid("192.168.43.1"))
+        precondition(p2pGatewayLink.resolution(for: .wifiDirectP2P,
+                                               compatibleP2PPrimaryGateway: nil)?.value == "192.168.1.1")
+
         // Master on + compatibility off preserves original periodic schedule/timeout.
         var periodic = NiuHeartbeatState(isEnabled: true, interval: 5, timeout: 30,
                                          idleHeartbeatCompat: false)
@@ -1023,11 +1150,40 @@ struct NiuDisplaySmoke {
         let nonDirectModel = direct.adapted(for: .wifiDirectP2P, model: .nxPro2025)
         precondition(nonDirectModel == direct,
                      "NX Pro 2025 is not a direct-required model and keeps user settings")
-        let nonDirectMode = direct.adapted(for: .instrumentWiFi, model: .nxWindPro2026)
-        precondition(nonDirectMode == direct,
-                     "NX direct-required model outside P2P keeps user settings")
-        let nilModel = direct.adapted(for: .wifiDirectP2P, model: nil)
-        precondition(nilModel == direct, "unknown model never applies the direct override")
+        for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026,
+                      .nxPro2025, .fxPro2025, nil] {
+            let compatible = direct.adapted(for: .wifiDirectP2P, model: model,
+                                            p2pCompatibility: true)
+            precondition(!compatible.strictStart && !compatible.periodicHeartbeat &&
+                         !compatible.idleHeartbeatCompat,
+                         "\(String(describing: model)) P2P compatibility disables strict start and active heartbeats")
+            precondition(compatible.heartbeatInterval == .second5 &&
+                         compatible.heartbeatTimeout == .second30 &&
+                         compatible.responseLogging &&
+                         compatible.nxDirectStartupPolicy == .strict,
+                         "compatibility adaptation must preserve independent saved settings")
+            let instrument = direct.adapted(for: .instrumentWiFi, model: model,
+                                            p2pCompatibility: true)
+            precondition(instrument == direct,
+                         "instrument Wi-Fi no longer applies P2P compatibility")
+        }
+        let disabledHyper = direct.adapted(for: .wifiDirectP2P, model: .nxHyper2026,
+                                           p2pCompatibility: false)
+        precondition(disabledHyper == direct, "disabling compatibility restores saved behavior")
+        let disabledPro = direct.adapted(for: .wifiDirectP2P, model: .nxPro2025,
+                                         p2pCompatibility: false)
+        precondition(disabledPro == direct, "legacy non-NX P2P keeps saved settings")
+        let disabledWind = direct.adapted(for: .wifiDirectP2P, model: .nxWindPro2026,
+                                          p2pCompatibility: false)
+        precondition(disabledWind.strictStart && !disabledWind.periodicHeartbeat &&
+                     !disabledWind.idleHeartbeatCompat,
+                     "disabling compatibility restores the legacy NX P2P strict policy")
+        precondition(disabledWind.heartbeatInterval == .second5 &&
+                     disabledWind.heartbeatTimeout == .second30 &&
+                     disabledWind.responseLogging,
+                     "disabled compatibility keeps independent saved timeout/logging")
+        let nilModel = direct.adapted(for: .wifiDirectP2P, model: nil, p2pCompatibility: false)
+        precondition(nilModel == direct, "compatibility off keeps generic P2P settings")
     }
 
     /// Redacted response log classification + rate-limited aggregation.
@@ -1122,7 +1278,22 @@ struct NiuDisplaySmoke {
         precondition(source.adapted(for: .instrumentWiFi, model: .nxPro2025) == source)
         precondition(source.adapted(for: .joinedNetwork, model: .fxPro2025) == source)
         precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025) == source)
-        precondition(source.adapted(for: .instrumentWiFi, model: .nxWindPro2026) == source)
+        for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
+            let adapted = source.adapted(for: .wifiDirectP2P, model: model,
+                                         p2pCompatibility: true)
+            precondition(!adapted.strictStart && !adapted.periodicHeartbeat &&
+                         !adapted.idleHeartbeatCompat,
+                         "\(model) P2P compatibility mode disables active heartbeat/strict start")
+            precondition(adapted.heartbeatInterval == .second5 &&
+                         adapted.heartbeatTimeout == .second30 &&
+                         adapted.responseLogging,
+                         "P2P compatibility keeps independent user settings")
+            precondition(adapted.idleHeartbeatWriteInterval == 3,
+                         "P2P compatibility mode must not retain legacy NX 2 s override")
+            precondition(source.adapted(for: .instrumentWiFi, model: model,
+                                        p2pCompatibility: true) == source,
+                         "legacy instrument Wi-Fi no longer applies P2P compatibility")
+        }
 
         // Mode gate: only live phone-hotspot connections expect async STOP confirmation.
         precondition(NiuStopWaitState.shouldConfirmGracefully(
@@ -1249,6 +1420,292 @@ struct NiuDisplaySmoke {
         precondition(emptyTelemetry.diagnostic(.readerFailure, at: 1).contains("缺少有效 06/07"))
         beatsAndAck.reset()
         precondition(beatsAndAck == NiuLiveResponseTelemetry())
+    }
+
+    /// P2P 兼容连接纯逻辑：适用车型/模式、默认开关、有效分片格式、自适应间隔、
+    /// 链路看门狗边界与会话复位。
+    private static func compatibilityPolicies() {
+        precondition(NiuP2PCompatibility.supportedModels ==
+                     [.nxWindPro2026, .nxHyper2026, .u3Pro2026])
+        for model in NiuP2PCompatibility.supportedModels {
+            precondition(model.supportsP2PCompatibility)
+            precondition(NiuP2PCompatibility.defaultEnabled(model: model, preset: model.preset))
+            precondition(NiuP2PCompatibility.applies(model: model, linkMode: .wifiDirectP2P))
+            for mode in [NiuWifiLinkMode.instrumentWiFi, .phoneHotspot, .joinedNetwork] {
+                precondition(!NiuP2PCompatibility.applies(model: model, linkMode: mode),
+                             "\(model) P2P compatibility only applies to Wi-Fi Direct P2P, not \(mode)")
+            }
+        }
+        for model in [NiuModelIdentity?.none, .nxPro2025, .fxPro2025] {
+            precondition(NiuP2PCompatibility.applies(model: model, linkMode: .wifiDirectP2P),
+                         "other NIU models may opt in to P2P compatibility")
+            precondition(!NiuP2PCompatibility.applies(model: model, linkMode: .instrumentWiFi))
+            precondition(!NiuP2PCompatibility.defaultEnabled(model: model, preset: .nxPro2025),
+                         "other models and old saves default to the legacy P2P behavior")
+        }
+        precondition(!NiuP2PCompatibility.defaultEnabled(model: nil, preset: .niuOS800x480),
+                     "legacy/plain 800×480 preset without a compatible model stays legacy by default")
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
+        precondition(NiuP2PCompatibility.effectiveFormat == .countdown)
+        precondition(NiuP2PCompatibility.effectiveChecksum == .zero)
+        precondition(NiuP2PCompatibility.handshakeDelay == 0.35)
+
+        // Compatibility wire vector: 03 05 + six zero bytes + u24BE full length +
+        // u16BE countdown + data + 00 00 96, 4096-byte fragments.
+        let accessUnit = hexBytes("0000000165")
+        let compatPackets = NiuPacketBuilder.standardPackets(
+            for: accessUnit,
+            checksum: NiuP2PCompatibility.effectiveChecksum == .crc16)
+        precondition(compatPackets.count == 1)
+        precondition(compatPackets[0] == hexBytes("5aa50015030500000000000000000500000000000165000096"),
+                     "compatibility packet must be standard countdown with 00 00 checksum")
+        let largeUnit = Data(repeating: 0x5a, count: 4097)
+        let chunks = NiuPacketBuilder.standardPackets(for: largeUnit, checksum: false)
+        precondition(chunks.count == 2)
+        precondition(uint16(chunks[0], at: 2) == 4112 && uint16(chunks[1], at: 2) == 17)
+        precondition(uint16(chunks[0], at: 15) == 1 && uint16(chunks[1], at: 15) == 0)
+        precondition(chunks.allSatisfy { $0[4] == 0x03 && $0[5] == 0x05 && $0.last == 0x96 })
+        precondition(chunks.allSatisfy {
+            $0[$0.count - 3] == 0 && $0[$0.count - 2] == 0
+        })
+
+        // Adaptive fragment pacing: whole frame KiB buckets with user delay as lower bound.
+        let pacing: [(Int, Double)] = [
+            (0, 0.5), (8 * 1024 - 1, 0.5),
+            (8 * 1024, 1), (16 * 1024 - 1, 1),
+            (16 * 1024, 2), (24 * 1024 - 1, 2),
+            (24 * 1024, 4), (32 * 1024 - 1, 4),
+            (32 * 1024, 6), (200 * 1024, 6)
+        ]
+        for (bytes, expected) in pacing {
+            precondition(abs(NiuCompatibilityFragmentPacing.milliseconds(frameBytes: bytes,
+                                                                         userDelayMilliseconds: 0) - expected) < 0.0001,
+                         "fragment pacing \(bytes) bytes mismatch")
+        }
+        precondition(NiuCompatibilityFragmentPacing.milliseconds(frameBytes: 1024,
+                                                                 userDelayMilliseconds: 10) == 10)
+        precondition(NiuCompatibilityFragmentPacing.milliseconds(frameBytes: 40 * 1024,
+                                                                 userDelayMilliseconds: 1) == 6)
+        precondition(NiuCompatibilityFragmentPacing.milliseconds(frameBytes: 20 * 1024,
+                                                                 userDelayMilliseconds: 1) == 2)
+        precondition(abs(NiuCompatibilityFragmentPacing.seconds(frameBytes: 20 * 1024,
+                                                                userDelayMilliseconds: 1) - 0.002) < 0.000001)
+
+        // Watchdog is inert until armed after the first successful frame and always resets per session.
+        var watchdog = NiuCompatibilityWatchdog()
+        precondition(watchdog.evaluate(at: 1_000, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: 1024 * 1024) == nil,
+                     "watchdog must not fire while waiting for the first frame")
+        watchdog.arm(at: 100)
+        precondition(watchdog.armed && watchdog.lastResponseAt == 100 &&
+                     watchdog.lastSuccessfulWriteAt == 100 && watchdog.lastSourceAt == 100)
+        precondition(watchdog.evaluate(at: 104, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil) == nil,
+                     "old initial source timestamp must not be treated as a fresh source")
+        watchdog.sourceArrived(at: 103)
+        precondition(watchdog.evaluate(at: 104, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil) == nil,
+                     "exactly 4 s without a successful write is not over threshold")
+        precondition(watchdog.evaluate(at: 104.001, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil) == .sourceWriteStall,
+                     "fresh source within 2 s with >4 s no successful write triggers")
+        watchdog.arm(at: 200)
+        precondition(watchdog.evaluate(at: 219.999, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil) == nil)
+        precondition(watchdog.evaluate(at: 220.001, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil) == .noResponse,
+                     "no dashboard reply for 20 s triggers reconnect")
+        watchdog.arm(at: 300)
+        precondition(watchdog.evaluate(at: 310, sessionCurrent: false, refused: false,
+                                       pendingOutputBytes: 1024 * 1024) == nil)
+        precondition(watchdog.evaluate(at: 311, sessionCurrent: true, refused: true,
+                                       pendingOutputBytes: 1024 * 1024) == nil,
+                     "explicit refusal suppresses watchdog triggers")
+        watchdog.reset()
+        precondition(!watchdog.armed && watchdog.evaluate(at: 1_000, sessionCurrent: true,
+                                                          refused: false, pendingOutputBytes: 1024 * 1024) == nil)
+
+        // Backlog >96 KiB continuously >3 s; dropping below threshold resets accumulation.
+        watchdog.arm(at: 300)
+        var updated = NiuCompatibilityWatchdog()
+        updated.arm(at: 300)
+        precondition(updated.evaluate(at: 301, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 96 * 1024) == nil,
+                     "exactly 96 KiB is not over threshold")
+        precondition(updated.evaluate(at: 302, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 96 * 1024 + 1) == nil)
+        precondition(updated.backlogSince == 302)
+        precondition(updated.evaluate(at: 305, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 96 * 1024 + 1) == nil,
+                     "exactly 3 s backlog does not trigger")
+        precondition(updated.evaluate(at: 305.001, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 96 * 1024 + 1) == .outputBacklog(bytes: 96 * 1024 + 1))
+        updated.arm(at: 400)
+        _ = updated.evaluate(at: 401, sessionCurrent: true, refused: false, pendingOutputBytes: 96 * 1024 + 1)
+        _ = updated.evaluate(at: 402, sessionCurrent: true, refused: false, pendingOutputBytes: 1024)
+        precondition(updated.backlogSince == nil, "dropping below threshold clears backlog timer")
+        precondition(updated.evaluate(at: 403, sessionCurrent: false, refused: false,
+                                      pendingOutputBytes: 96 * 1024 + 1) == nil)
+        watchdog.reset()
+    }
+
+    /// 1.5.44 高级投屏选项纯逻辑：默认值、按车型隔离持久化、延迟范围/有界保序队列、
+    /// 静止动效状态机、编码策略与当前 Wi-Fi 匹配、看门狗超时余量。
+    private static func advancedProjectionOptions() {
+        let suite = "CarWithin.NiuAdvancedProjectionSmoke"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("advanced defaults")
+        }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let defaultsExpected = NiuAdvancedProjectionSettings()
+        precondition(defaultsExpected.adaptiveFragmentPacing)
+        precondition(defaultsExpected.linkWatchdogReconnect)
+        precondition(defaultsExpected.staticRefreshInterval == .off)
+        precondition(defaultsExpected.staticRefreshEffect == .breathe)
+        precondition(!defaultsExpected.showBreathingRing)
+        precondition(!defaultsExpected.encodingStrategy1_5_44)
+        precondition(!defaultsExpected.activeDelayEnabled)
+        precondition(defaultsExpected.activeDelayTenths == 5)
+        precondition(abs(defaultsExpected.activeDelaySeconds - 0.5) < 0.0001)
+        precondition(!defaultsExpected.backgroundLocationKeepAlive)
+        precondition(!defaultsExpected.autoUseCurrentWiFi)
+        precondition(NiuStaticRefreshInterval.allCases.map(\.rawValue) == [0, 5, 8, 10, 15, 20, 25, 30])
+        precondition(NiuStaticRefreshEffect.allCases.map(\.rawValue) == [0, 1, 2, 3])
+        precondition(NiuStaticRefreshEffect.dim.isTransientDark && NiuStaticRefreshEffect.black.isTransientDark)
+        precondition(!NiuStaticRefreshEffect.breathe.isTransientDark && !NiuStaticRefreshEffect.water.isTransientDark)
+
+        let wind = NiuModelIdentity.nxWindPro2026
+        let windPreset = NiuPreset.niuOS800x480
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == defaultsExpected)
+        var custom = NiuAdvancedProjectionSettings()
+        custom.adaptiveFragmentPacing = false
+        custom.linkWatchdogReconnect = false
+        custom.staticRefreshInterval = .seconds15
+        custom.staticRefreshEffect = .water
+        custom.showBreathingRing = true
+        custom.encodingStrategy1_5_44 = true
+        custom.activeDelayEnabled = true
+        custom.activeDelayTenths = 12
+        custom.backgroundLocationKeepAlive = true
+        custom.autoUseCurrentWiFi = true
+        NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)
+        // 按车型隔离：另一车型不会继承 NX 风速 Pro 的选项。
+        precondition(NiuAdvancedProjectionStore.load(model: .u3Pro2026, preset: .u3All2026,
+                                                      defaults: defaults) == defaultsExpected)
+        // 非法值回退默认，延迟 0.1–2.0 夹紧。
+        defaults.set(99, forKey: NiuAdvancedProjectionStore.key(model: wind, preset: windPreset, suffix: "staticRefreshInterval"))
+        defaults.set(-5, forKey: NiuAdvancedProjectionStore.key(model: wind, preset: windPreset, suffix: "activeDelayTenths"))
+        let repaired = NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults)
+        precondition(repaired.staticRefreshInterval == .off)
+        precondition(repaired.activeDelayTenths == 1)
+        defaults.set(999, forKey: NiuAdvancedProjectionStore.key(model: wind, preset: windPreset, suffix: "activeDelayTenths"))
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults).activeDelayTenths == 20)
+        precondition(NiuActiveDelayPolicy.seconds(tenths: 0) == 0.1)
+        precondition(NiuActiveDelayPolicy.seconds(tenths: 20) == 2.0)
+        precondition(NiuActiveDelayPolicy.seconds(tenths: 99) == 2.0)
+
+        // P2P 兼容开关按车型作用域独立，缺键默认旧方式。
+        precondition(!NiuP2PCompatibilityStore.load(model: wind, preset: windPreset, defaults: defaults))
+        precondition(!NiuP2PCompatibilityStore.hasStoredValue(model: wind, preset: windPreset, defaults: defaults))
+        NiuP2PCompatibilityStore.save(true, model: wind, preset: windPreset, defaults: defaults)
+        precondition(NiuP2PCompatibilityStore.load(model: wind, preset: windPreset, defaults: defaults))
+        precondition(!NiuP2PCompatibilityStore.load(model: .u3Pro2026, preset: .u3All2026, defaults: defaults))
+        precondition(NiuP2PCompatibilityStore.load(model: wind, preset: windPreset, defaults: defaults))
+        NiuP2PCompatibilityStore.save(false, model: wind, preset: windPreset, defaults: defaults)
+        precondition(!NiuP2PCompatibilityStore.load(model: wind, preset: windPreset, defaults: defaults))
+
+        // 1.5.44 编码策略：按分辨率宏块数与帧率匹配 2.2/3.0；长 GOP 60 秒。
+        precondition(NiuEncodingStrategyPolicy.longAnimationGOPSeconds == 60)
+        precondition(NiuEncodingStrategyPolicy.levelIDC(width: 480, height: 192, frameRate: 60) == 22)
+        precondition(NiuEncodingStrategyPolicy.levelIDC(width: 640, height: 384, frameRate: 30) == 22)
+        precondition(NiuEncodingStrategyPolicy.levelIDC(width: 800, height: 480, frameRate: 60) == 30)
+        precondition(NiuEncodingStrategyPolicy.levelIDC(width: 800, height: 336, frameRate: 60) == 30)
+        precondition(NiuEncodingStrategyPolicy.level(width: 480, height: 192, frameRate: 60) == .level22)
+        precondition(NiuEncodingStrategyPolicy.level(width: 800, height: 480, frameRate: 60) == .level30)
+
+        // 静止动效状态机：关闭无动作；真实静止到期才出帧；运动退出；暗/黑单帧后恢复。
+        var staticState = NiuStaticRefreshState()
+        _ = staticState.notePicture(changed: false, at: 0)
+        precondition(staticState.nextAction(interval: .off, transient: false, paused: false, at: 999) == .none)
+        staticState.reset()
+        _ = staticState.notePicture(changed: false, at: 0)
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 4.99) == .none)
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: true, at: 5) == .none)
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 5) == .effect)
+        precondition(staticState.active)
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 6) == .none)
+        let exited = staticState.notePicture(changed: true, at: 7)
+        precondition(exited && !staticState.active && staticState.stillSince == 7)
+        _ = staticState.notePicture(changed: false, at: 8)
+        precondition(staticState.nextAction(interval: .seconds5, transient: true, paused: true, at: 13) == .none)
+        precondition(staticState.nextAction(interval: .seconds5, transient: true, paused: false, at: 13) == .effect)
+        precondition(staticState.restoreScheduled)
+        // 恢复帧不被主动延迟暂停，避免停在暗屏/黑屏。
+        precondition(staticState.nextAction(interval: .seconds5, transient: true, paused: true, at: 13.1) == .restore)
+        precondition(!staticState.restoreScheduled && !staticState.active)
+        staticState.effectFailed()
+        precondition(!staticState.active && !staticState.restoreScheduled)
+
+        // 主动延迟队列：有界、FIFO、严格到期取队首、清空。
+        var queue = NiuActiveDelayQueue<Int>(maximumFrames: 2)
+        precondition(NiuActiveDelayQueue<Int>.capacity(frameRate: 60) == 122)
+        precondition(NiuActiveDelayQueue<Int>.capacity(frameRate: 0) == 4)
+        precondition(queue.isEmpty && !queue.isFull)
+        precondition(queue.enqueue(1, bytes: 10, now: 100, delay: 0.5))
+        precondition(queue.enqueue(2, bytes: 20, now: 101, delay: 0.5))
+        precondition(queue.isFull && !queue.enqueue(3, bytes: 30, now: 102, delay: 0.5))
+        precondition(queue.bufferedBytes == 30)
+        precondition(queue.nextDueAt == 100.5)
+        precondition(queue.dequeueReady(at: 100.49) == nil)
+        precondition(queue.dequeueReady(at: 100.5) == 1)
+        // 后帧即使已到期也不能越过未到期队首；严格 FIFO 保序。
+        precondition(queue.dequeueReady(at: 101.49) == nil)
+        precondition(queue.enqueue(3, bytes: 30, now: 101.6, delay: 0.5))
+        precondition(queue.dequeueReady(at: 101.5) == 2)
+        precondition(queue.dequeueReady(at: 102.1) == 3)
+        precondition(queue.isEmpty)
+        var ordered = NiuActiveDelayQueue<Int>(maximumFrames: 2)
+        precondition(ordered.enqueue(1, bytes: 1, now: 102, delay: 0.5)) // due 102.5
+        precondition(ordered.enqueue(2, bytes: 1, now: 100, delay: 0.5)) // due 100.5
+        precondition(ordered.dequeueReady(at: 103) == 1,
+                     "later head blocks an earlier-due follower until FIFO order allows")
+        precondition(ordered.dequeueReady(at: 103) == 2)
+        _ = queue.enqueue(9, bytes: 1, now: 1, delay: 1)
+        queue.clear()
+        precondition(queue.isEmpty)
+
+        // 自动使用当前 Wi-Fi：只匹配已存且属于本车记录且当前同名的预设，已绑定不重复改。
+        precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
+            currentSSID: "Lab", storedPresetSSIDs: ["Lab", "Other"],
+            vehicleKnownSSIDs: ["Lab"], boundSSID: nil) == "Lab")
+        precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
+            currentSSID: "Lab", storedPresetSSIDs: ["Other"],
+            vehicleKnownSSIDs: ["Lab"], boundSSID: nil) == nil)
+        precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
+            currentSSID: "Foreign", storedPresetSSIDs: ["Foreign"],
+            vehicleKnownSSIDs: ["Lab"], boundSSID: nil) == nil)
+        precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
+            currentSSID: "Lab", storedPresetSSIDs: ["Lab"],
+            vehicleKnownSSIDs: ["Lab"], boundSSID: "Lab") == nil)
+        precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
+            currentSSID: nil, storedPresetSSIDs: ["Lab"],
+            vehicleKnownSSIDs: ["Lab"], boundSSID: nil) == nil)
+
+        // 主动延迟启用时，看门狗超时增加延迟余量，避免误重连。
+        var allowanceWatchdog = NiuCompatibilityWatchdog()
+        allowanceWatchdog.arm(at: 0)
+        precondition(allowanceWatchdog.evaluate(at: 20.5, sessionCurrent: true, refused: false,
+                                                pendingOutputBytes: nil, timeoutAllowance: 0.6) == nil)
+        precondition(allowanceWatchdog.evaluate(at: 20.61, sessionCurrent: true, refused: false,
+                                                pendingOutputBytes: nil, timeoutAllowance: 0.6) == .noResponse)
     }
 
     private static func bleDirectOccupancy() {
@@ -4230,6 +4687,8 @@ struct NiuDisplaySmoke {
                      == "HomeAP")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "")
                      == NiuWifiLinkMode.joinedNetwork.title)
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .wifiDirectP2P, scopedSSID: "NIU Link+ 1")
+                     == "NIU Link+ 1")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .wifiDirectP2P, scopedSSID: "")
                      == NiuWifiLinkMode.wifiDirectP2P.title)
         let shortcut = NiuHomeWiFiPresetSummary.shortcut(
@@ -5223,6 +5682,19 @@ struct NiuDisplaySmoke {
         precondition(disabledGeometry.sourceHint == " · 源 1600×520")
         precondition(disabledGeometry.effectiveSummary.contains("关"))
         precondition(equalGeometry.sourceHint == disabledGeometry.sourceHint)
+        // U3 Pro identity added later: old preset-scoped aspect preference is read without migration loss.
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        let oldU3Compensation = NiuAspectCompensation(isEnabled: true, horizontalPercent: 120, verticalPercent: 90)
+        NiuAspectCompensationStore.save(oldU3Compensation, preset: .u3All2026, model: nil,
+                                        resolution: .w192, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .u3All2026, model: .u3Pro2026,
+                                                      resolution: .w192, defaults: defaults) == oldU3Compensation)
+        NiuAspectCompensationStore.save(.disabled, preset: .u3All2026, model: .u3Pro2026,
+                                        resolution: .w192, defaults: defaults)
+        precondition(NiuAspectCompensationStore.load(preset: .u3All2026, model: .u3Pro2026,
+                                                      resolution: .w192, defaults: defaults) == .disabled,
+                     "new U3 model-scoped preferences win over legacy preset scope")
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         DisplayViewArea(top: 8, bottom: 4).save(output: 63, instrument: "800x260", defaults: defaults)
         let area = DisplayViewArea.load(output: 63, instrument: "800x260", defaults: defaults)
             .rect(width: defaultGeometry.sourceWidth, height: defaultGeometry.sourceHeight)
@@ -5284,6 +5756,50 @@ struct NiuDisplaySmoke {
         DisplayViewArea(top: 30).save(output: 67, instrument: "nwt150", defaults: defaults)
         precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
         precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
+
+        // NIU compatible NX models default to 48 px top bar only when the original 320 minimum fits;
+        // U3 Pro (480×192 source 960×384) defaults to full screen; keys stay model-scoped.
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(DisplayViewArea.loadNIU(model: .nxWindPro2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 48))
+        precondition(DisplayViewArea.loadNIU(model: .nxHyper2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 48))
+        precondition(DisplayViewArea.loadNIU(model: .u3Pro2026, resolution: .w192, defaults: defaults) == .full)
+        precondition(DisplayViewArea.loadNIU(model: nil, resolution: .w192, defaults: defaults) == .full)
+        precondition(DisplayViewArea(top: 48).rect(width: 800, height: 480) ==
+                     DisplayViewArea.Rect(x: 0, y: 48, width: 800, height: 432))
+        precondition(DisplayViewArea(top: 48).rect(width: 960, height: 384) ==
+                     DisplayViewArea.Rect(x: 0, y: 48, width: 960, height: 336),
+                     "source 960×384 can fit the top margin while keeping at least 320 px")
+        precondition(DisplayViewArea(top: 48).rect(width: 480, height: 192) ==
+                     DisplayViewArea.Rect(x: 0, y: 0, width: 480, height: 192),
+                     "below 320 px the original rect rule keeps the whole frame")
+        precondition(DisplayViewArea.full.rect(width: 960, height: 384) ==
+                     DisplayViewArea.Rect(x: 0, y: 0, width: 960, height: 384),
+                     "U3 default full screen must not deduct 48 px from the upscaled source")
+
+        // Existing same-model margins are respected; another NX model must not inherit them.
+        defaults.set([0, 0, 12, 0], forKey: "carPlayViewArea.63.800x480")
+        precondition(DisplayViewArea.loadNIU(model: .nxWindPro2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 12), "legacy NX Wind Pro margin must be preserved")
+        precondition(DisplayViewArea.loadNIU(model: .nxHyper2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 48), "NX Hyper must not inherit NX Wind Pro margins")
+        DisplayViewArea.saveNIU(DisplayViewArea(top: 20), model: .nxWindPro2026, resolution: .w800, defaults: defaults)
+        precondition(DisplayViewArea.loadNIU(model: .nxWindPro2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 20))
+        precondition(DisplayViewArea.loadNIU(model: .nxHyper2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 48))
+        DisplayViewArea.saveNIU(.full, model: .nxHyper2026, resolution: .w800, defaults: defaults)
+        precondition(DisplayViewArea.loadNIU(model: .nxHyper2026, resolution: .w800, defaults: defaults) == .full,
+                     "explicit full screen must persist against the top-bar default")
+        defaults.set([0, 0, 6, 0], forKey: "carPlayViewArea.63.480x192")
+        precondition(DisplayViewArea.loadNIU(model: .u3Pro2026, resolution: .w192, defaults: defaults) ==
+                     DisplayViewArea(top: 6), "existing U3 480×192 margin must be preserved")
+        precondition(DisplayViewArea.loadNIU(model: .nxWindPro2026, resolution: .w800, defaults: defaults) ==
+                     DisplayViewArea(top: 20), "U3 legacy 480×192 margin must not leak to NX")
+        DisplayViewArea.saveNIU(.full, model: .u3Pro2026, resolution: .w192, defaults: defaults)
+        precondition(DisplayViewArea.loadNIU(model: .u3Pro2026, resolution: .w192, defaults: defaults) == .full)
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
 
         // Refusal/occupancy messaging must ask to stop other projections; it is not inferred from silence.
         precondition(NiuDashboardRefusal.message(status: 3).contains("占用"))
@@ -5378,7 +5894,37 @@ struct NiuDisplaySmoke {
             precondition((try? NiuSnapshotCodec.decodeWifi(oldSnapshotData ?? Data(),
                                                           model: "fx.pro-2025", mode: "3")) == legacyExpected,
                          "old snapshots without idleHeartbeatCompat decode as off")
+            object["p2pCompatibility"] = "bad"
+            let badCompatMode = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeWifi(badCompatMode ?? Data(),
+                                                           model: "fx.pro-2025", mode: "3")) == nil)
+            object.removeValue(forKey: "p2pCompatibility")
+            let oldCompatSnapshot = try? JSONSerialization.data(withJSONObject: object)
+            var compatExpected = wifi
+            compatExpected.p2pCompatibility = nil
+            precondition((try? NiuSnapshotCodec.decodeWifi(oldCompatSnapshot ?? Data(),
+                                                          model: "fx.pro-2025", mode: "3")) == compatExpected,
+                         "old snapshots without p2pCompatibility do not override the current scope")
+            object["p2pCompatibility"] = true
+            let explicitCompatSnapshot = try? JSONSerialization.data(withJSONObject: object)
+            compatExpected.p2pCompatibility = true
+            precondition((try? NiuSnapshotCodec.decodeWifi(explicitCompatSnapshot ?? Data(),
+                                                          model: "fx.pro-2025", mode: "3")) == compatExpected)
         } else { preconditionFailure("snapshot must be JSON object") }
+        // U3 Pro 480×192 compatibility snapshot preserves the new field and model/mode scope.
+        let u3Snap = NiuWifiSnapshot(width: 480, height: 192, frameRate: 60, quality: 4, bitrateLimit: 6,
+                                     sourceFrameRate: 60, fragmentedWrite: true, fragmentDelayMs: 1,
+                                     autoRefresh: 3000, refreshAfterMotion: true, keyframeInterval: 2,
+                                     spsLevel: 0, format: 0, checksum: 0, strictStart: false,
+                                     periodicHeartbeat: false, heartbeatInterval: 3, heartbeatTimeout: 0,
+                                     responseLogging: false, idleHeartbeatCompat: false,
+                                     p2pCompatibility: true)
+        guard let u3Data = NiuSnapshotCodec.encodeWifi(u3Snap, model: "u3.pro-2026.4.3", mode: "0") else {
+            preconditionFailure("U3 compatibility snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "u3.pro-2026.4.3", mode: "0")) == u3Snap)
+        precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "nx.pro-2025.5", mode: "0")) == nil)
+        precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "u3.pro-2026.4.3", mode: "1")) == nil)
         NiuSnapshotCodec.saveWifi(wifiData, model: "fx.pro-2025", mode: "3", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == wifi)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "nx.pro-2025.5", mode: "3", defaults: defaults)) == nil)

@@ -57,8 +57,10 @@
 	<string>CarWithin 使用相机读取仪表的配对二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CarWithin 需要访问本地网络，以接收 CarPlay 音视频，并在你选择时把画面或声音发送给局域网接收设备。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>仅在你主动开启“高级投屏选项 → 后台定位保活”时才会申请此权限：用于小牛 Wi-Fi Direct（P2P）兼容投屏运行期间在锁屏或后台继续保持连接。只使用定位维持后台运行，不保存、不记录、不上传任何坐标或轨迹；关闭选项、停止投屏或权限被撤销时立即释放。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>请选择「使用 App 期间」并开启「精确位置」，以便识别当前 Wi-Fi 名称，以及在“独立地图”和“骑行仪表”中读取真实 GPS 位置、速度和里程。仅在你开始独立地图/骑行仪表投屏并开启后台继续运行时，才会在锁屏或切到后台期间继续定位以维持投屏；不使用“始终允许”，预览不会后台定位，也不保存位置轨迹。</string>
+	<string>请选择「使用 App 期间」并开启「精确位置」，以便识别当前 Wi-Fi 名称，以及在“独立地图”和“骑行仪表”中读取真实 GPS 位置、速度和里程。仅在你开始独立地图/骑行仪表投屏并开启后台继续运行时，才会在锁屏或切到后台期间继续定位以维持投屏；只有你在「高级投屏选项 → 后台定位保活」主动开启时才会进一步申请“始终允许”，用于小牛 P2P 兼容投屏在锁屏或后台保持连接。预览、未开启该选项或停止投屏时不会后台定位，也不保存位置轨迹。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CarWithin 需要使用麦克风，将 Siri 和通话语音传回 iPhone。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

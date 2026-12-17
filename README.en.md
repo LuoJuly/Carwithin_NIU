@@ -21,11 +21,14 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | Dashboard profile | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- |
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
-| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. Android defaults to Wi-Fi Direct |
-| 小牛 NX Pro 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Phone hotspot, 30 FPS source, 3 s heartbeat and 15 s timeout. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Phone hotspot, 30 FPS source, 3 s heartbeat and 15 s timeout. Awaiting vehicle testing. |
-| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
-| 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android keeps its previous P2P default and behavior |
+| 小牛 NX Hyper 5 寸 | 800×480 | 60 FPS · 6 Mbps | New independent Wi-Fi profile (NX 赛道版); iOS fresh/reselected defaults to P2P compatibility; targeted for both platforms, awaiting vehicle testing |
+| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 30 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
+| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 30 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
+| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | 30 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
+| 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 60 FPS · 6 Mbps | iOS fresh/reselected defaults to P2P compatibility in the P2P group; 60 FPS source and 2 s GOP. Trial profile awaiting vehicle testing. |
+
+> Platform difference　NX Wind Pro 2026, NX Hyper and U3 Pro default to the **Wi-Fi Direct (P2P)** group with the compatibility connection on iOS fresh/reselection. Other models and old saves keep the legacy P2P/original behavior and can explicitly toggle “Use compatibility connection” per model. Legacy instrument Wi-Fi restores its previous behavior. Android's P2P default and sending behavior stay unchanged. These defaults and advanced options are not claimed as vehicle-tested.
 
 Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
 
@@ -134,9 +137,30 @@ After confirming a stable image, stop projection and select 保存实测参数 i
 
 ### Dashboard profiles and connection settings
 
-Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in Wi-Fi Direct mode.
+Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in legacy Wi-Fi Direct mode; its fresh/reselected iOS default is the Wi-Fi Direct (P2P) compatibility connection (standard countdown, `00 00` checksum). Legacy instrument Wi-Fi is restored to its previous behavior.
 
-The NXT Ultra 2025 and U3 Pro 2026 trial profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source, use timestamp and countdown framing, and enable navigation confirmation, a three-second heartbeat and a ten-second timeout.
+NX Pro 2025, FX Pro 2025 and NXT Ultra 2025 now default to **60 FPS and fixed 6 Mbps** on fresh selection/reselection while retaining a 30 FPS source and their original connection, strict-start and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 keeps **480×192** as its default and its fresh selection uses P2P compatibility with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
+
+### Wi-Fi Direct (P2P) compatibility connection (NX Wind Pro 2026 / NX Hyper / U3 Pro)
+
+- Applies only to Wi-Fi Direct (P2P) compatible sessions and is persisted per model. The three profiles write an explicit default-on choice on selection; other models and old saves default off and can explicitly toggle “Use compatibility connection”. Legacy instrument Wi-Fi, phone hotspot, joined network and Android behavior stay unchanged.
+- Handshake reuses `05/09` → 350 ms → `05/07` without waiting for `06/07`; an explicit valid refusal/occupied status still stops writes immediately with no automatic retry. Legacy NX timestamp/CRC policies, forced BLE flows or stale presets cannot override it.
+- Wire framing is standard countdown: 4096-byte fragments, `03 05` + six `00` bytes + 3-byte full-frame length + 2-byte countdown + data + `00 00 96`. Disabling compatibility restores the legacy P2P timestamp countdown/CRC16 and NX startup policy.
+- Active heartbeat is off. Adaptive fragment pacing (default on) maps `<8 / <16 / <24 / <32 / other KiB` to `0.5 / 1 / 2 / 4 / 6 ms`, with the user's fragment delay as the lower bound; disabling uses the saved fixed delay.
+- The link watchdog (default on) arms only after the first frame is written and resets per connection: 20 s without data, fresh source within 2 s but over 4 s without successful write, or pending TCP bytes over 96 KiB for over 3 s safely trigger reconnect. Active delay adds a timeout allowance. Explicit refusal handling and legacy policies remain intact.
+- The **Advanced Projection Options** page under Settings shows the current scope and applies only to P2P-compatible sessions; editing is locked while running/waiting/in a session and changes take effect on next start. New features default off and BMS composition stays enabled:
+  - **Static dynamic refresh**: off (default) / 5 / 8 / 10 / 15 / 20 / 25 / 30 s; breathe, water, dim or black effect; independent breathing ring default off. Only real stillness triggers an effect frame sent through the real encoder/dashboard stream; motion exits immediately and requests a keyframe. Dim/black sends a single frame then restores the original image with a forced keyframe to avoid stuck dark screens. BMS and original orientation/aspect are preserved; off causes no extra frames or memory.
+  - **1.5.44 encoding strategy** (default off): matches SPS level 2.2/3.0 by macroblocks and frame rate; uses a 60 s long GOP during animation to suppress large IDRs and requests a keyframe on motion; does not affect other outputs.
+  - **Active delay** (default off, 0.1–2.0 s in 0.1 steps, default 0.5 s): delays real frames and warns about navigation/input lag; bounded monotonic queue buffers compressed frames, preserves strict order, never blocks source/stop threads, clears on disconnect/switch, and pauses auto-refresh/animations while delaying. Applies to CarPlay and independent map/ride-dashboard sources; the phone-screen broadcast extension is out of scope.
+  - **Background location keep-alive** (default off): requests permission only when explicitly enabled, stepping from When In Use to Always as the system allows; runs only in a NIU P2P compatible projection session and releases immediately on stop/disable/revoked permission; denial shows a notice; no coordinates are stored or uploaded and existing automatic background behavior is preserved.
+  - **Auto use current Wi-Fi** (default off): only matches an already saved preset with the same current SSID that belongs to this vehicle's history and binds it to the P2P independent key; never reads system passwords or touches phone hotspot/legacy instrument Wi-Fi/joined network bindings. A manual “Use current Wi-Fi” action is also available.
+
+### BMS overlay and display-area bounds
+
+- The existing real BMS overlay switch, position and size are reused in the actual NIU CarPlay/CarLife stream and all independent map/ride-dashboard/screen-share streams, composed into the encoded frames without duplicate overlays or fabricated readings. With no valid reading the existing waiting/hidden behavior applies; turning it off removes the card. BMS readings still depend on actual BMS access; background operation keeps existing authorization, keep-alive and system-permission flows and enables no new permission-gated options by default.
+- NX Wind Pro and NX Hyper default to a 48 px top margin only when the source canvas can still retain the original 320 px minimum area. U3 Pro defaults to full screen (its 480×192 source canvas upscales to 960×384 without deducting another 48 px). The global `DisplayViewArea.rect` rule stays unchanged, existing margins and legacy keys are respected, and model-scoped margins do not leak across models.
+- These compatibility flows, BMS composition and new defaults still need vehicle verification. Android scope and platform differences are noted above.
+- The log page offers an optional default export folder (disabled by default; manual redacted export only to the user-selected folder, falling back to the system share sheet if stale/unwritable, never auto-uploaded). The usage guide entry stays in Settings and never auto-opens. Convenience Wi-Fi actions reuse existing pages without changing phone-hotspot or P2P defaults.
 
 | Connection setting | Behavior |
 | --- | --- |
@@ -150,7 +174,7 @@ If the dashboard accepts navigation but stays blank, check the video dimensions 
 
 ### Video and packet settings
 
-The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New profiles request **H.264 at 60 FPS, 6 Mbps, with a one-second keyframe interval**. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved rates are retained. Select the standard preset again to apply its defaults before customizing.
+The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. Standard profiles request **H.264 at 60 FPS and 6 Mbps**. The new NX Wind Pro, NX Hyper and U3 Pro defaults also use a 60 FPS source, 2 s GOP, adaptive fragment floor 1 ms, 3 s auto-refresh, refresh after large motion and stall reconnect. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved values are retained. Select the profile again to apply its defaults before customizing.
 
 **Map cadence (2–6 FPS)** uses speed while the app is in the foreground with an existing location grant. It schedules frames every 500 ms when speed is unavailable.
 
@@ -160,13 +184,13 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | --- | --- |
 | Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
-| Top margin | Adjust independently under Display Area. New sizes start full screen. |
+| Top margin | Adjust independently under Display Area. NX Wind Pro / NX Hyper default to a 48 px top margin only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
 | Keyframe interval | 1 or 2 seconds. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-Select the **NX Wind Pro 2026** profile to enable its Wi-Fi Direct settings. Changing the resolution alone keeps your current profile. On Android, scan for the dashboard and select it. On iPhone, first join a compatible network offered by the dashboard. Leave the H.264 level on Auto.
+Select the **NX Wind Pro 2026** / **NX Hyper 5 寸** (NX 赛道版, `niu_nx_hyper`) / **U3 Pro 2026** profile: fresh/reselection defaults to the **Wi-Fi Direct (P2P)** group with “Use compatibility connection” on. In Settings → Wi-Fi presets → Wi-Fi Direct (P2P), tap the **SSID** row to enter the Wi-Fi edit form directly (empty still titled Edit Wi-Fi): create/rename/edit name, password, open-network and channel. Saving updates only the P2P independent preset binding and Keychain; it never changes the generic Wi-Fi selection, legacy instrument Wi-Fi/phone hotspot/joined-network bindings, does not rewrite credentials or invalidate history on unchanged open, keeps the old binding on cancel/failure, and preserves the old preset on rename for other references. The connection can join a dashboard network manually or via a bound preset; manual IP wins, a blank IP prefers the current Wi-Fi gateway and only falls back to `192.168.1.1` without one; IPv4/subnet and TCP 11119 are validated. Other models and old saves default to the legacy behavior; turning compatibility off restores the full legacy P2P path (NX Wind BLE read-only preflight, old startup policy and timestamp/CRC). iOS never creates a P2P group; Android is unchanged.
 
 In Wi-Fi output settings, the default compatible mode sends a heartbeat and a start request, then allows the first frame without waiting for an acknowledgment. Select strict confirmation to use the previous startup sequence. An explicit refusal stops startup in either mode. Earlier Android builds were tested on a vehicle. The new startup policy still needs vehicle testing.
 
@@ -198,7 +222,7 @@ For a local build, open `TDSCarKit.xcodeproj` on macOS with Xcode or open `andro
 
 ## Credits and license
 
-Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation and road-test notes, and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
+Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation (commit `8a24d92` referenced for the new compatibility flow; this repository does not claim vehicle verification from it), and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
 
 Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) source and test notes. They helped us compare how NIU dashboards acknowledge navigation requests, handle heartbeats and reassemble video frames.
 

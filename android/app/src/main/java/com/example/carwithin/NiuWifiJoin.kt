@@ -59,10 +59,62 @@ internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean, co
         NiuJoinProfile(it, "").valid() } ?: NIU_SSID_EXAMPLE
 }
 
+internal object NiuCurrentWifiPrefs {
+    private const val PREFS = "niu_wifi_current"
+    private const val KEY_AUTO = "auto_use_current_wifi"
+
+    fun autoEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO, false)
+
+    fun setAutoEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO, enabled).apply()
+    }
+}
+
+/** Never read the current SSID without the runtime permission needed by Android. */
+internal fun niuWifiSsidReadPermission(context: Context): Boolean {
+    val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (fine) return true
+    return Build.VERSION.SDK_INT >= 33 &&
+        context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+}
+
+/** Returns the current SSID only after permission is already granted; never reads a password. */
 @Suppress("DEPRECATION")
-private fun currentDashboardSsid(service: ProjectionService): String? = runCatching {
-    service.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.ssid
-}.getOrNull()
+internal fun niuReadCurrentWifiSsid(context: Context): String? {
+    if (!niuWifiSsidReadPermission(context)) return null
+    val raw = runCatching {
+        context.applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
+    }.getOrNull() ?: return null
+    val ssid = raw.removeSurrounding("\"").trim()
+    if (ssid.isEmpty() || ssid.equals("<unknown ssid>", ignoreCase = true) || ssid == NIU_SSID_EXAMPLE) return null
+    return ssid
+}
+
+/**
+ * Auto mode never requests permission and never reads system passwords. It only picks an
+ * already-saved profile for the same model/mode whose SSID equals the current network;
+ * phone hotspot and P2P are never touched.
+ */
+internal fun niuCurrentWifiPresetFor(
+    autoEnabled: Boolean,
+    permissionGranted: Boolean,
+    mode: NiuConnectionMode,
+    currentSsid: String?,
+    savedProfiles: List<NiuJoinProfile>,
+    currentPrimary: NiuJoinProfile?,
+): NiuJoinProfile? {
+    if (!autoEnabled || !permissionGranted) return null
+    if (mode != NiuConnectionMode.DASHBOARD_WIFI && mode != NiuConnectionMode.CONFIGURED_NETWORK) return null
+    val ssid = currentSsid?.trim().orEmpty()
+    if (ssid.isEmpty() || ssid == NIU_SSID_EXAMPLE) return null
+    if (currentPrimary != null && currentPrimary.valid() && currentPrimary.name == ssid) return null
+    return savedProfiles.firstOrNull { it.valid() && it.name == ssid }
+}
+
+@Suppress("DEPRECATION")
+private fun currentDashboardSsid(service: ProjectionService): String? = niuReadCurrentWifiSsid(service)
 
 /** Never include passwords in data-class descriptions or the projection settings JSON. */
 internal class NiuJoinProfile(val name: String, val password: String) {
@@ -341,6 +393,9 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
 
     private fun savedProfiles(id: String): List<NiuJoinProfile> =
         history(id) + listOfNotNull(runCatching { read(id) }.getOrNull()?.takeIf { it.valid() })
+
+    /** Existing encrypted profiles for this exact model/mode only; never cross-model. */
+    fun savedProfilesForSelection(id: String): List<NiuJoinProfile> = savedProfiles(id)
 
     private fun confirmedEntries(id: String): List<NiuConfirmedEntry> = runCatching {
         val raw = prefs.getString(confirmedKey(id), null) ?: return@runCatching emptyList()

@@ -48,8 +48,8 @@ class NiuProjectionRecommendationTest {
         assertTrue(settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(15, settings.heartbeatTimeoutSeconds)
-        assertEquals(15, settings.fps)
-        assertEquals(1, settings.fixedMbps)
+        assertEquals(60, settings.fps)
+        assertEquals(6, settings.fixedMbps)
         assertEquals(800, settings.width)
         assertEquals(336, settings.height)
         val options = settings.toStreamOptions()
@@ -72,7 +72,7 @@ class NiuProjectionRecommendationTest {
             val advice = suggest("FX Pro 2025", panel, wifi)
             assertEquals(fx, advice.model)
             assertEquals(NiuConnectionMode.PHONE_HOTSPOT, advice.preferredMode)
-            assertTrue(advice.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
+            assertTrue(advice.preview!!.contains("800×336 · 60 FPS · 6 Mbps"))
             val current = NiuSettings.defaultFor(fx).copy(
                 width = 640, height = 384, preset = NiuPresetKind.CUSTOM,
                 ipOverride = "192.168.1.9", fps = 30,
@@ -80,9 +80,11 @@ class NiuProjectionRecommendationTest {
             val applied = NiuProjectionRecommendation.settingsFor(fx, current, advice.preferredMode)
             assertEquals(800, applied.width)
             assertEquals(336, applied.height)
-            assertEquals(15, applied.fps)
-            assertEquals(1, applied.fixedMbps)
-            assertEquals(1_000_000, applied.effectiveBitrate)
+            assertEquals(60, applied.fps)
+            assertEquals(6, applied.fixedMbps)
+            assertEquals(6_000_000, applied.effectiveBitrate)
+            assertEquals(NiuSourceFrameRate.FPS30, applied.sourceFrameRate)
+            assertTrue(applied.strictNavigation)
             assertEquals(NiuConnectionMode.PHONE_HOTSPOT, applied.connectionMode)
             assertEquals(current.ipOverride, applied.ipOverride)
             assertEquals(NiuPresetKind.STANDARD, applied.preset)
@@ -90,13 +92,13 @@ class NiuProjectionRecommendationTest {
         assertNull(suggest("FX Pro 2025", "800×260", wifi).model)
         assertNull(suggest("FX Pro 2025", "1024×600", wifi).model)
 
-        // NX Pro 2025 shares 800×336 / 15 FPS / 1 Mbps phone-hotspot compatibility defaults.
+        // NX Pro 2025 shares 800×336 / 60 FPS / 6 Mbps phone-hotspot compatibility defaults.
         val nx = InstrumentModel.NIU_NX_PRO_2025
         for (panel in listOf("800×480", "800×336")) {
             val nxAdvice = suggest("NX Pro 2025", panel, wifi)
             assertEquals(nx, nxAdvice.model)
             assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxAdvice.preferredMode)
-            assertTrue(nxAdvice.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
+            assertTrue(nxAdvice.preview!!.contains("800×336 · 60 FPS · 6 Mbps"))
         }
         assertNull(suggest("NX Pro 2025", "800×260", wifi).model)
         assertNull(suggest("NX Pro 2025", "1024×600", wifi).model)
@@ -107,10 +109,11 @@ class NiuProjectionRecommendationTest {
         val nxApplied = NiuProjectionRecommendation.settingsFor(nx, nxCurrent)
         assertEquals(800, nxApplied.width)
         assertEquals(336, nxApplied.height)
-        assertEquals(15, nxApplied.fps)
-        assertEquals(1, nxApplied.fixedMbps)
-        assertEquals(1_000_000, nxApplied.effectiveBitrate)
+        assertEquals(60, nxApplied.fps)
+        assertEquals(6, nxApplied.fixedMbps)
+        assertEquals(6_000_000, nxApplied.effectiveBitrate)
         assertEquals(0, nxApplied.spsLevel)
+        assertEquals(NiuSourceFrameRate.FPS30, nxApplied.sourceFrameRate)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxApplied.connectionMode)
         assertEquals(nxCurrent.ipOverride, nxApplied.ipOverride)
         assertEquals(NiuPresetKind.STANDARD, nxApplied.preset)
@@ -147,11 +150,56 @@ class NiuProjectionRecommendationTest {
     @Test fun explicitPresetsUseExistingDefaults() {
         val old = suggest("NX Pro 2025", "800×480")
         assertEquals(InstrumentModel.NIU_NX_PRO_2025, old.model)
-        assertTrue(old.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
+        assertTrue(old.preview!!.contains("800×336 · 60 FPS · 6 Mbps"))
         assertEquals(InstrumentModel.NIU_NXT_HYPER, suggest("NXT Hyper", null).model)
         assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, suggest("NXT 2025 大师版", "800×336").model)
-        assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, suggest("NXT Ultra", "800×336").model)
-        assertEquals(InstrumentModel.NIU_U3_2026, suggest("U3 Pro 2026", "480×192").model)
+        val ultra = suggest("NXT Ultra", "800×336")
+        assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, ultra.model)
+        assertTrue(ultra.preview!!.contains("800×336 · 60 FPS · 6 Mbps"))
+        val u3 = suggest("U3 Pro 2026", "480×192")
+        assertEquals(InstrumentModel.NIU_U3_2026, u3.model)
+        assertTrue(u3.preview!!.contains("480×192 · 60 FPS · 6 Mbps"))
+    }
+
+    @Test fun nxHyperMatchesItsOwnNamesAndNeverNxtHyperOrNxPro2025() {
+        val wifi = mapOf("wifi_navigation" to true, "p2p_navigation" to false)
+        for (sku in listOf("NX Hyper", "NX 赛道版", "NX Hyper 5 寸", "小牛 NX 赛道版")) {
+            val advice = suggest(sku, "800×480", wifi)
+            assertEquals(sku, InstrumentModel.NIU_NX_HYPER, advice.model)
+            assertEquals("仪表 Wi-Fi", advice.title)
+            assertNull(advice.preferredMode)
+            assertTrue(advice.preview!!.contains("800×480 · 60 FPS · 6 Mbps"))
+        }
+        assertEquals(InstrumentModel.NIU_NX_PRO_2025, suggest("NX Pro 2025", "800×480", wifi).model)
+        assertNull(suggest("NX Hyper 2027", "800×480", wifi + ("p2p_navigation" to true)).model)
+        val nxt = suggest("NXT Hyper", "800×260", wifi)
+        assertEquals(InstrumentModel.NIU_NXT_HYPER, nxt.model)
+        val hyper = NiuSettings.defaultFor(InstrumentModel.NIU_NX_HYPER)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, hyper.connectionMode)
+        assertEquals(800, hyper.width)
+        assertEquals(480, hyper.height)
+        assertEquals(60, hyper.fps)
+        assertEquals(6, hyper.fixedMbps)
+        assertEquals(NiuSourceFrameRate.FPS60, hyper.sourceFrameRate)
+        assertEquals(2, hyper.gopSeconds)
+        assertTrue(hyper.dashboardHotspotCompatActive)
+        // Default/reselect of U3 keeps 480×192 identity and compatibility defaults.
+        val applied = NiuProjectionRecommendation.settingsFor(
+            InstrumentModel.NIU_U3_2026,
+            NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026).copy(
+                width = 640, height = 384, preset = NiuPresetKind.CUSTOM,
+                ipOverride = "192.168.1.9", fps = 30, fixedMbps = 3,
+            ),
+        )
+        assertEquals(NiuPresetKind.STANDARD, applied.preset)
+        assertEquals(480, applied.width)
+        assertEquals(192, applied.height)
+        assertEquals(60, applied.fps)
+        assertEquals(6, applied.fixedMbps)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, applied.connectionMode)
+        assertEquals("192.168.1.9", applied.ipOverride)
+        assertTrue(applied.dashboardHotspotCompatActive)
+        assertTrue(applied.u3Pro2026)
     }
 
     @Test fun applyRestoresModelRouteButPreservesSavedAddressesAndControls() {
@@ -170,10 +218,10 @@ class NiuProjectionRecommendationTest {
         assertEquals(6, next.fixedMbps)
         val nx = NiuProjectionRecommendation.settingsFor(InstrumentModel.NIU_NX_PRO_2025, current)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nx.connectionMode)
-        assertEquals(15, nx.fps)
+        assertEquals(60, nx.fps)
         assertEquals(800, nx.width)
         assertEquals(336, nx.height)
-        assertEquals(1, nx.fixedMbps)
+        assertEquals(6, nx.fixedMbps)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025).connectionMode)
     }
 
