@@ -1481,7 +1481,7 @@ enum NiuKeyframeSendPolicy {
                      mergeEnabled: Bool) -> Plan {
         let fx = isSupported(model: model)
         let sharedDefault = (model == .nxPro2025 || fx) && format == .timestampCountdown
-        let merge = fx && mergeEnabled && format == .timestampCountdown
+        let merge = fx && mergeEnabled
         let separate = sharedDefault && !merge
         let deduplicate = sharedDefault && !merge
         return Plan(mergesParameterSets: merge,
