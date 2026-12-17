@@ -9237,7 +9237,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
            connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
             guard networkWriteInFlight else { return }
             networkWriteInFlight = false
-            guard error == nil else {
+            if let error {
                 if request.op.fxPhoneCompatibility, !request.op.isQuery {
                     let code = (error as NSError).code
                     if request.awaitingPreparationWrite {
@@ -9352,7 +9352,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
            connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
             pendingFXChallengeWrite = false
             networkWriteInFlight = false
-            guard error == nil else {
+            if let error {
                 appendDiagnosticLog(.photoStage("手机热点兼容：独立二次挑战回应写入失败（错误码 \((error as NSError).code)），已中止后续回应"))
                 pendingStandaloneFXChallenges.removeAll()
                 return
