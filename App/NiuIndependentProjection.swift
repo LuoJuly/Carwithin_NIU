@@ -522,7 +522,7 @@ private final class NiuDashCanvas {
         self.scene = scene
         let palette = NiuDashAppearance.palette(night: night, scene: scene).map { niuDashColor($0) }
         let isPale = !night && scene != 2
-        let socValue = values.soc.map { String($0) } ?? NiuDashFormatting.missing
+        let socValue = values.soc.map { values.socIsLastKnown ? "↺\($0)" : String($0) } ?? NiuDashFormatting.missing
         let rangeValue = values.rangeKm.map { String($0) } ?? NiuDashFormatting.missing
         accent = palette.count > 7 ? palette[7] : niuDashColor("#54d0ef")
         startColor = palette.count > 8 ? palette[8] : niuDashColor("#237caf")
@@ -954,7 +954,7 @@ private final class NiuDashCanvas {
             let span = min(176, side * 1.55)
             let valueSize: CGFloat = compact ? 50 : 57
             drawSymbol(iconName(0), in: CGRect(x: side - 36, y: 67, width: 25, height: 25), color: green)
-            drawText("电量", x: side - 6, baseline: 86, size: 18, weight: .medium, color: dim)
+            drawText(values.socIsLastKnown ? "上次" : "电量", x: side - 6, baseline: 86, size: 18, weight: .medium, color: dim)
             drawPercentCentered(value: socText, centerX: side, baseline: 150,
                                 valueSize: valueSize, unitSize: 25, color: green, maxWidth: span)
             drawChargeBar(x: side - span / 2, y: 166, width: span, height: 8)
@@ -1080,7 +1080,7 @@ private final class NiuDashCanvas {
                 if shows(0) {
                     drawSymbol(iconName(0), in: CGRect(x: side - 38, y: cySide - 71, width: 24, height: 24),
                                color: green)
-                    drawText("电量", x: side - 6, baseline: cySide - 52, size: 20, weight: .medium, color: dim)
+                    drawText(values.socIsLastKnown ? "上次" : "电量", x: side - 6, baseline: cySide - 52, size: 20, weight: .medium, color: dim)
                     drawPercentCentered(value: socText, centerX: side, baseline: cySide + 33,
                                         valueSize: 63, unitSize: 30, color: green, maxWidth: side * 1.42)
                     drawChargeBar(x: side - 72, y: cySide + 52, width: 144, height: 9)
@@ -1428,6 +1428,15 @@ private struct NiuNavigationModelSignature: Equatable {
     let offRouteLimit: Double
     let weatherSymbolName: String?
     let weatherTemperature: String?
+    let etaMinutes: Int?
+    let etaDeadline: TimeInterval?
+    let etaRemainingMeters: Double?
+}
+
+private enum NiuAppleDisplayedMapKind: Equatable {
+    case none
+    case basemap
+    case schematic
 }
 
 private func niuWeatherSymbolName(for condition: String) -> String {
@@ -1642,7 +1651,9 @@ private final class NiuAmapHTTPClient: NSObject, URLSessionDataDelegate {
 final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private let lock = NSLock()
     private let renderQueue = DispatchQueue(label: "CarWithin.niu.independent.render", qos: .userInitiated)
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private lazy var foregroundCIContext = CIContext(options: [.cacheIntermediates: false])
+    private lazy var backgroundCIContext = CIContext(options: [.useSoftwareRenderer: true,
+                                                             .cacheIntermediates: false])
     private var latestBuffer: CVPixelBuffer?
     private var latestBufferAt: TimeInterval = 0
     private var generation = UUID()
@@ -1666,6 +1677,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var lastSnapshotLocation: CLLocation?
     private var lastSnapshotWasRoute = false
     private var lastSnapshotBuffer: CVPixelBuffer?
+    private var appleSnapshotStartedAt: TimeInterval?
+    private var appleSnapshotRequestLocation: CLLocation?
+    private var appleForegroundFreshSnapshotPending = false
+    private var appleDisplayedKind: NiuAppleDisplayedMapKind = .none
+    private var appleSchematicReason: NiuAppleSchematicReason?
+    private var lastAppleSchematicSignature: NiuNavigationModelSignature?
+    private var lastAppleSchematicRenderAt: TimeInterval = 0
+    private var appInBackground = false
     private var pendingExplicitMapRefresh = false
     private var routeOptions: [NiuRouteOption] = []
     private var selectedRouteIndex = 0
@@ -1680,6 +1699,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var amapKey = ""
     private var routingConfigGeneration = 0
     private var etaEstimator = NiuRouteEtaEstimator()
+    private var navigationEtaAnchor: NiuNavigationEtaAnchor?
     private var projectionBackgroundRequested = false
     private var previewSuspended = false
     private var destinationArea: String?
@@ -1760,6 +1780,112 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = 2
         locationManager.activityType = .automotiveNavigation
+        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationDidEnterBackground(_:)),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationWillEnterForeground(_:)),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationDidBecomeActive(_:)),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        activeSnapshotter?.cancel()
+    }
+
+    private var isBackgroundExecution: Bool {
+        appInBackground
+    }
+
+    private func activeCIContext() -> CIContext {
+        isBackgroundExecution ? backgroundCIContext : foregroundCIContext
+    }
+
+    private func resetAppleFollowingState() {
+        appleSnapshotStartedAt = nil
+        appleSnapshotRequestLocation = nil
+        appleForegroundFreshSnapshotPending = false
+        appleDisplayedKind = .none
+        appleSchematicReason = nil
+        lastAppleSchematicSignature = nil
+        lastAppleSchematicRenderAt = 0
+    }
+
+    @objc private func handleApplicationDidEnterBackground(_ notification: Notification) {
+        appInBackground = true
+        appleForegroundFreshSnapshotPending = false
+        cancelMapSnapshot()
+        appleDisplayedKind = .none
+        appleSchematicReason = .background
+        lastAppleSchematicSignature = nil
+        guard isRunning, !previewSuspended, mode == .liveMap,
+              routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute else { return }
+        DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
+    }
+
+    @objc private func handleApplicationWillEnterForeground(_ notification: Notification) {
+        appInBackground = false
+        if routeServiceProvider == .apple {
+            cancelMapSnapshot()
+            appleForegroundFreshSnapshotPending = true
+            lastSnapshotLocation = nil
+            lastSnapshotWasRoute = false
+            lastSnapshotBuffer = nil
+            lastMapRenderAt = 0
+            nextMapAttemptAt = 0
+            mapBackoff = 0
+            appleDisplayedKind = .none
+            appleSchematicReason = nil
+            lastAppleSchematicSignature = nil
+            lastAppleSchematicRenderAt = 0
+        }
+        DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
+    }
+
+    @objc private func handleApplicationDidBecomeActive(_ notification: Notification) {
+        appInBackground = false
+        restorePreviewOnForeground()
+    }
+
+    private func restorePreviewOnForeground() {
+        guard isRunning, !previewSuspended, mode != .carPlay else { return }
+        guard let image = latestImageFromBuffer() else { return }
+        onPreviewImage?(image, statusText)
+    }
+
+    var mapDiagnosticSummary: String {
+        let snapshot = currentSnapshot
+        let fix: String
+        if !snapshot.hasFix {
+            fix = "无"
+        } else if snapshot.signalLost {
+            fix = "丢失"
+        } else if let age = snapshot.lastFixAge, age.isFinite, age >= 0 {
+            fix = String(format: "%.1fs", age)
+        } else {
+            fix = "新鲜"
+        }
+        let snapshotState: String
+        if routeServiceProvider == .apple {
+            if snapshotInFlight, let startedAt = appleSnapshotStartedAt {
+                snapshotState = String(format: "inFlight(%.1fs)", max(0, clock() - startedAt))
+            } else if let reason = appleSchematicReason {
+                snapshotState = "schematic(\(reason.rawValue))"
+            } else if appleDisplayedKind == .basemap {
+                snapshotState = "basemap"
+            } else {
+                snapshotState = "idle"
+            }
+        } else if amapBasemapInFlight {
+            snapshotState = "basemapInFlight"
+        } else if amapBasemapFallbackActive {
+            snapshotState = "fallback"
+        } else if amapBasemap != nil {
+            snapshotState = "basemap"
+        } else {
+            snapshotState = "idle"
+        }
+        return "provider=\(routeServiceProvider.rawValue) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) snapshot=\(snapshotState) background=\(isBackgroundExecution ? 1 : 0)"
     }
 
     var isRunning: Bool { lock.withLock { running } }
@@ -1787,7 +1913,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
     var mapWeatherStatusText: String {
         if !mapWeatherEnabled {
-            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
+            return "已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
         }
         if let status = mapWeatherSlot.status, !status.isEmpty {
             return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
@@ -1799,7 +1925,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
     var dashboardWeatherStatusText: String {
         if !dashboardWeatherEnabled {
-            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
+            return "已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
         }
         if let status = dashboardWeatherSlot.status, !status.isEmpty {
             return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
@@ -1851,6 +1977,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard clamped != targetSize else { return }
         targetSize = clamped
         guard isRunning, mode == .liveMap || mode == .rideDashboard else { return }
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -1900,6 +2027,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
         lastSnapshotBuffer = nil
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -1920,6 +2048,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if mode == .liveMap {
             startMapTimer(token: generation)
             pendingExplicitMapRefresh = true
+            if routeServiceProvider == .apple {
+                mapBackoff = 0
+                nextMapAttemptAt = 0
+                lastSnapshotLocation = nil
+                lastSnapshotBuffer = nil
+                appleForegroundFreshSnapshotPending = true
+                appleDisplayedKind = .none
+                appleSchematicReason = nil
+                lastAppleSchematicSignature = nil
+            }
             requestWeatherIfNeeded()
             requestImmediateMapRefresh()
         } else {
@@ -1984,6 +2122,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         previewSuspended = false
         locationManager.stopUpdatingLocation()
         etaEstimator.reset()
+        navigationEtaAnchor = nil
         snapshotInFlight = false
         activeSnapshotter?.cancel(); activeSnapshotter = nil
         mapRequestGeneration += 1
@@ -2014,6 +2153,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeGeometryRevision += 1
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -2051,18 +2191,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func publishStatus(_ text: String) {
         statusText = text
         onStatus?(text)
+        guard !isBackgroundExecution else { return }
         let image = latestImageFromBuffer()
         onPreviewImage?(image, text)
     }
 
     private func emitPreview(_ image: UIImage?, _ text: String) {
+        if isBackgroundExecution, image != nil { return }
         onPreviewImage?(image, text)
     }
 
     private func latestImageFromBuffer() -> UIImage? {
         guard let buffer = latestFrame() else { return nil }
         let ciImage = CIImage(cvPixelBuffer: buffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return nil }
+        guard let cgImage = activeCIContext().createCGImage(ciImage, from: ciImage.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
 
@@ -2072,10 +2214,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             latestBuffer = buffer
             latestBufferAt = clock()
         }
-        let image = latestImageFromBuffer()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isRunning else { return }
             self.onFrame?(buffer)
+            guard !self.isBackgroundExecution else { return }
+            let image = self.latestImageFromBuffer()
             self.onPreviewImage?(image, self.statusText)
         }
     }
@@ -2203,6 +2346,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, token == self.generation, self.isRunning, self.mode == .phoneScreen else { return }
             self.onFrame?(buffer)
+            guard !self.isBackgroundExecution else { return }
             self.onPreviewImage?(image, status)
         }
     }
@@ -2246,6 +2390,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         pendingExplicitMapRefresh = false
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -2303,6 +2448,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         latestLocation = location
         if mode == .liveMap, isNavigationFollowing, !after.signalLost {
             etaEstimator.record(fix)
+            if let geometry = routeNavigationGeometry,
+               let progress = currentRouteProgress(for: location),
+               !progress.isDegenerate,
+               progress.distanceFromRouteMeters <= offRouteDistanceLimit,
+               let anchor = NiuRouteEtaPresentation.navigationAnchor(
+                    option: selectedRouteOption,
+                    geometry: geometry,
+                    remainingMeters: progress.remainingMeters,
+                    speedKmh: etaEstimator.effectiveSpeedKmh,
+                    now: clock()) {
+                navigationEtaAnchor = anchor
+            }
         }
         if mode == .rideDashboard {
             if after.hasFix {
@@ -2369,7 +2526,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func startMapTimer(token: UUID) {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
         timer.schedule(deadline: .now() + 0.15, repeating: .milliseconds(150), leeway: .milliseconds(30))
-        timer.setEventHandler { [weak self] in self?.mapTick(token: token) }
+        timer.setEventHandler { [weak self] in
+            autoreleasepool {
+                if let self { self.mapTick(token: token) }
+            }
+        }
         timer.resume()
         mapTimer = timer
     }
@@ -2379,6 +2540,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         snapshotInFlight = false
         activeSnapshotter?.cancel()
         activeSnapshotter = nil
+        appleSnapshotStartedAt = nil
+        appleSnapshotRequestLocation = nil
     }
 
     /// 新终点、路线成功或清除时统一失效：取消在途快照，丢弃缓存位置/画面与节流/退避状态，
@@ -2408,6 +2571,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         nextMapAttemptAt = 0
         mapBackoff = 0
         pendingExplicitMapRefresh = true
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -2418,9 +2582,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard isRunning, !previewSuspended, mode == .liveMap else { return }
         let token = generation
         if Thread.isMainThread {
-            mapTick(token: token)
+            autoreleasepool { mapTick(token: token) }
         } else {
-            DispatchQueue.main.async { [weak self] in self?.mapTick(token: token) }
+            DispatchQueue.main.async { [weak self] in
+                autoreleasepool {
+                    if let self { self.mapTick(token: token) }
+                }
+            }
         }
     }
 
@@ -2432,6 +2600,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         stopVoiceGuidance(clearMarker: true)
         etaEstimator.reset()
         isNavigationFollowing = true
+        seedPlannedNavigationEtaAnchor()
         lastNavigationHeadingDegrees = nil
         invalidateMapSnapshotForExplicitRefresh()
         publishStatus("正在进入导航视角…")
@@ -2445,6 +2614,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
         etaEstimator.reset()
+        navigationEtaAnchor = nil
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         invalidateMapSnapshotForExplicitRefresh()
@@ -2455,6 +2625,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func recordRouteGeometry(_ geometry: NiuRouteGeometry?) {
         routeNavigationGeometry = geometry
         routeGeometryRevision += 1
+        navigationEtaAnchor = nil
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         lastNavigationHeadingDegrees = nil
@@ -2462,6 +2633,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
+    }
+
+    /// Seed the fixed planned deadline only for an active navigation route; never called on redraws.
+    private func seedPlannedNavigationEtaAnchor() {
+        guard isNavigationFollowing, let geometry = routeNavigationGeometry else {
+            navigationEtaAnchor = nil
+            return
+        }
+        navigationEtaAnchor = NiuRouteEtaPresentation.plannedNavigationAnchor(
+            option: selectedRouteOption, geometry: geometry, now: clock())
     }
 
     private func makeAppleRouteOptions(from routes: [MKRoute]) -> [NiuRouteOption] {
@@ -2726,7 +2907,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// 仪表天气显式开关（Open-Meteo，默认关闭）：关闭/撤销时立即取消在途请求并清空该范围缓存。
+    /// 仪表天气显式开关（Open-Meteo，默认开启，可关闭并记住）：关闭/撤销时立即取消在途请求并清空该范围缓存。
     func setDashboardWeatherEnabled(_ enabled: Bool) {
         guard enabled != dashboardWeatherEnabled else { return }
         dashboardWeatherEnabled = enabled
@@ -2751,7 +2932,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         scheduleDashboardTick(token: generation)
     }
 
-    /// 独立地图天气显式开关（Open-Meteo，默认关闭）：与路线服务独立。
+    /// 独立地图天气显式开关（Open-Meteo，默认开启，可关闭并记住）：与路线服务独立。
     func setMapWeatherEnabled(_ enabled: Bool) {
         guard enabled != mapWeatherEnabled else { return }
         mapWeatherEnabled = enabled
@@ -3000,6 +3181,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         nextMapAttemptAt = 0
         mapBackoff = 0
         pendingExplicitMapRefresh = true
+        resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
@@ -3268,8 +3450,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
                 if changed {
                     onStatus?(status)
-                    let image = latestImageFromBuffer()
-                    onPreviewImage?(image, status)
+                    if !isBackgroundExecution {
+                        let image = latestImageFromBuffer()
+                        onPreviewImage?(image, status)
+                    }
                 }
             } else {
                 lock.withLock {
@@ -3424,7 +3608,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lock.withLock { latestBuffer = buffer; latestBufferAt = now }
         onStatus?(status)
         onFrame?(buffer)
-        onPreviewImage?(finalImage, status)
+        if !isBackgroundExecution { onPreviewImage?(finalImage, status) }
     }
 
     /// Static AMap base only: desaturate and dim at night; route, markers, HUD and embedded
@@ -3438,7 +3622,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         filter.setValue(-0.10, forKey: kCIInputBrightnessKey)
         filter.setValue(0.95, forKey: kCIInputContrastKey)
         guard let output = filter.outputImage,
-              let cg = ciContext.createCGImage(output, from: input.extent) else { return image }
+              let cg = activeCIContext().createCGImage(output, from: input.extent) else { return image }
         let result = UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
         amapBasemapNightImage = result
         return result
@@ -3452,22 +3636,49 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             mapInterfaceStyle = effectiveStyle
             invalidateMapAppearanceForExplicitRefresh()
         }
-        refreshNavigationHUDIfNeeded()
+        if routeServiceProvider == .amap {
+            refreshNavigationHUDIfNeeded()
+        }
         stopVoiceIfStaleOrInactive()
         refreshStaleStatusIfNeeded()
-        guard !snapshotInFlight else { return }
         guard locationAuthorized else { return }
         guard let location = latestLocation else { return }
         let now = clock()
         if routeServiceProvider == .amap {
+            guard !snapshotInFlight else { return }
             handleAmapMapTick(token: token, location: location, now: now)
             return
         }
         let snapshot = currentSnapshot
         let routeActive = hasSelectedRoute
+        if isNavigationFollowing, routeActive, let geometry = routeNavigationGeometry {
+            handleAppleFollowingTick(token: token, location: location, snapshot: snapshot,
+                                     geometry: geometry, now: now)
+            return
+        }
+        if appleSchematicReason != nil || appleForegroundFreshSnapshotPending {
+            appleSchematicReason = nil
+            appleForegroundFreshSnapshotPending = false
+            lastReuseStatusKey = nil
+        }
+        if isBackgroundExecution {
+            if snapshotInFlight { cancelMapSnapshot() }
+            return
+        }
+        if snapshotInFlight {
+            if NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt, now: now) {
+                cancelMapSnapshot()
+                mapBackoff = NiuAppleMapPolicy.nextBackoff(current: mapBackoff)
+                nextMapAttemptAt = now + mapBackoff
+                appleDisplayedKind = .none
+                publishStatus("地图快照超时，将在 \(Int(mapBackoff)) 秒后重试。")
+            }
+            return
+        }
         let cachedLocation = lastSnapshotLocation
+        let reuseDistance = NiuAppleMapPolicy.reuseDistanceMeters(following: false)
         let hasReusableSnapshot = cachedLocation.map {
-            lastSnapshotWasRoute == routeActive && location.distance(from: $0) < 8 && lastSnapshotBuffer != nil
+            lastSnapshotWasRoute == routeActive && location.distance(from: $0) < reuseDistance && lastSnapshotBuffer != nil
         } ?? false
         // 地图快照有网络开销：普通跟随至少间隔 1.5 秒；显式刷新绕过缓存与节流，但仍遵守退避。
         let cadence = max(1.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 3)
@@ -3500,8 +3711,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
                 if changed {
                     onStatus?(status)
-                    let image = latestImageFromBuffer()
-                    onPreviewImage?(image, status)
+                    if !isBackgroundExecution {
+                        let image = latestImageFromBuffer()
+                        onPreviewImage?(image, status)
+                    }
                 }
             } else {
                 lock.withLock {
@@ -3513,32 +3726,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .requestSnapshot:
             break
         }
+        guard UIApplication.shared.applicationState == .active else { return }
         let request = MKMapSnapshotter.Options()
-        if isNavigationFollowing, let geometry = routeNavigationGeometry {
-            let point = NiuGeoPoint(latitude: location.coordinate.latitude,
-                                    longitude: location.coordinate.longitude)
-            let progress = currentRouteProgress(for: location)
-            let heading = navigationHeading(for: location, progress: progress)
-            let centerPoint = NiuNavigationGeometry.offsetCoordinate(from: point, headingDegrees: heading,
-                                                                    distanceMeters: 55)
-            request.camera = MKMapCamera(
-                lookingAtCenter: CLLocationCoordinate2D(latitude: centerPoint.latitude,
-                                                         longitude: centerPoint.longitude),
-                fromDistance: 480, pitch: 0, heading: heading
-            )
-        } else {
-            let points = mapPoints(for: location)
-            let aspect = targetSize.width / max(1, targetSize.height)
-            guard let fitted = NiuMapBounds.fitted(points: points, aspectRatio: Double(aspect)) else { return }
-            request.region = MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: fitted.center.latitude, longitude: fitted.center.longitude),
-                span: MKCoordinateSpan(latitudeDelta: fitted.latitudeDelta, longitudeDelta: fitted.longitudeDelta)
-            )
-        }
+        let points = mapPoints(for: location)
+        let aspect = targetSize.width / max(1, targetSize.height)
+        guard let fitted = NiuMapBounds.fitted(points: points, aspectRatio: Double(aspect)) else { return }
+        request.region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: fitted.center.latitude, longitude: fitted.center.longitude),
+            span: MKCoordinateSpan(latitudeDelta: fitted.latitudeDelta, longitudeDelta: fitted.longitudeDelta)
+        )
         lastMapRenderAt = now
         mapRequestGeneration += 1
         let requestID = mapRequestGeneration
         snapshotInFlight = true
+        appleSnapshotStartedAt = now
+        appleSnapshotRequestLocation = location
         request.size = targetSize
         request.scale = 1
         request.showsBuildings = false
@@ -3548,97 +3750,431 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeSnapshotter = snapshotter
         snapshotter.start(with: renderQueue) { [weak self] snap, error in
             DispatchQueue.main.async { [weak self] in
-                guard let self, requestID == self.mapRequestGeneration, token == self.generation,
-                      self.isRunning, self.mode == .liveMap else { return }
-                self.snapshotInFlight = false
-                self.activeSnapshotter = nil
-                if let error {
-                    self.mapBackoff = min(15, self.mapBackoff == 0 ? 2 : self.mapBackoff * 2)
-                    self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                    self.publishStatus("地图暂时不可用（可能离线或网络受限）：\(error.localizedDescription)。将在 \(Int(self.mapBackoff)) 秒后重试。")
-                    return
-                }
-                guard let snap else {
-                    self.mapBackoff = min(15, self.mapBackoff == 0 ? 2 : self.mapBackoff * 2)
-                    self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                    self.publishStatus("地图快照未返回结果，稍后重试。")
-                    return
-                }
-                // 完成时用最新定位画标记，但缓存按请求时的位置记录，避免移动中错配。
-                let markerLocation = self.latestLocation ?? location
-                let markerPoint = NiuGeoPoint(latitude: markerLocation.coordinate.latitude,
-                                              longitude: markerLocation.coordinate.longitude)
-                let destinationPoint = self.destination.map {
-                    NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
-                                longitude: $0.placemark.coordinate.longitude)
-                }
-                let selectedProvider = self.routeOptions.indices.contains(self.selectedRouteIndex)
-                    ? self.routeOptions[self.selectedRouteIndex].provider
-                    : self.routeOptions.first?.provider
-                let renderSize = self.targetSize
-                let baseImage = self.renderMapImage(
-                    baseImage: snap.image,
-                    drawBaseImage: { _, image in image.draw(in: CGRect(origin: .zero, size: renderSize)) },
-                    backgroundFill: nil,
-                    options: self.routeOptions,
-                    selectedIndex: self.selectedRouteIndex,
-                    current: markerPoint,
-                    destination: destinationPoint,
-                    following: self.isNavigationFollowing,
-                    provider: selectedProvider,
-                    project: { point in
-                        snap.point(for: CLLocationCoordinate2D(latitude: point.latitude,
-                                                               longitude: point.longitude))
+                autoreleasepool {
+                    guard let self, requestID == self.mapRequestGeneration, token == self.generation,
+                          self.isRunning, self.mode == .liveMap else { return }
+                    self.snapshotInFlight = false
+                    self.activeSnapshotter = nil
+                    self.appleSnapshotStartedAt = nil
+                    self.appleSnapshotRequestLocation = nil
+                    if let error {
+                        self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
+                        self.nextMapAttemptAt = self.clock() + self.mapBackoff
+                        self.publishStatus("地图暂时不可用（可能离线或网络受限）：\(error.localizedDescription)。将在 \(Int(self.mapBackoff)) 秒后重试。")
+                        return
                     }
-                )
-                let hudModel: NiuNavigationHUDModel?
-                let hudSignature: NiuNavigationModelSignature?
-                let finalImage: UIImage
-                if self.isNavigationFollowing, let geometry = self.routeNavigationGeometry {
-                    let now = self.clock()
-                    let snapshot = self.currentSnapshot
-                    let model = self.makeNavigationHUDModel(snapshot: snapshot, location: markerLocation,
-                                                            geometry: geometry, now: now)
-                    hudModel = model
-                    hudSignature = self.navigationModelSignature(snapshot: snapshot,
-                                                                 location: markerLocation, now: now)
-                    finalImage = model.map { self.drawNavigationHUD(on: baseImage, model: $0) } ?? baseImage
-                } else {
-                    hudModel = nil
-                    hudSignature = nil
-                    finalImage = baseImage
+                    guard let snap else {
+                        self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
+                        self.nextMapAttemptAt = self.clock() + self.mapBackoff
+                        self.publishStatus("地图快照未返回结果，稍后重试。")
+                        return
+                    }
+                    // 完成时用最新定位画标记，但缓存按请求时的位置记录，避免移动中错配。
+                    let markerLocation = self.latestLocation ?? location
+                    let markerPoint = NiuGeoPoint(latitude: markerLocation.coordinate.latitude,
+                                                  longitude: markerLocation.coordinate.longitude)
+                    let destinationPoint = self.destination.map {
+                        NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
+                                    longitude: $0.placemark.coordinate.longitude)
+                    }
+                    let selectedProvider = self.routeOptions.indices.contains(self.selectedRouteIndex)
+                        ? self.routeOptions[self.selectedRouteIndex].provider
+                        : self.routeOptions.first?.provider
+                    let renderSize = self.targetSize
+                    let baseImage = self.renderMapImage(
+                        baseImage: snap.image,
+                        drawBaseImage: { _, image in image.draw(in: CGRect(origin: .zero, size: renderSize)) },
+                        backgroundFill: nil,
+                        options: self.routeOptions,
+                        selectedIndex: self.selectedRouteIndex,
+                        current: markerPoint,
+                        destination: destinationPoint,
+                        following: false,
+                        provider: selectedProvider,
+                        project: { point in
+                            snap.point(for: CLLocationCoordinate2D(latitude: point.latitude,
+                                                                   longitude: point.longitude))
+                        }
+                    )
+                    let finalImage = baseImage
+                    guard let cgImage = finalImage.cgImage,
+                          let buffer = NiuPixelBufferRenderer.render(
+                            image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
+                    else {
+                        self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
+                        self.nextMapAttemptAt = self.clock() + self.mapBackoff
+                        self.publishStatus("地图快照渲染失败。将在 \(Int(self.mapBackoff)) 秒后重试。")
+                        return
+                    }
+                    self.mapBackoff = 0
+                    self.nextMapAttemptAt = 0
+                    self.lastMapRenderAt = self.clock()
+                    self.lastSnapshotLocation = location
+                    self.lastSnapshotWasRoute = self.hasSelectedRoute
+                    self.lastSnapshotBuffer = buffer
+                    self.lastNavigationBaseImage = nil
+                    self.lastNavigationHUDModel = nil
+                    self.lastNavigationModelSignature = nil
+                    self.pendingExplicitMapRefresh = false
+                    let status = self.routeStatusText(at: markerLocation)
+                    self.statusText = status
+                    self.lock.withLock { self.latestBuffer = buffer; self.latestBufferAt = self.clock() }
+                    self.onStatus?(status)
+                    self.onFrame?(buffer)
+                    if !self.isBackgroundExecution { self.onPreviewImage?(finalImage, status) }
                 }
-                guard let cgImage = finalImage.cgImage,
-                      let buffer = NiuPixelBufferRenderer.render(
-                        image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
-                else {
-                    self.mapBackoff = min(15, self.mapBackoff == 0 ? 2 : self.mapBackoff * 2)
-                    self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                    self.publishStatus("地图快照渲染失败。将在 \(Int(self.mapBackoff)) 秒后重试。")
-                    return
-                }
-                self.mapBackoff = 0
-                self.nextMapAttemptAt = 0
-                self.lastMapRenderAt = self.clock()
-                self.lastSnapshotLocation = location
-                self.lastSnapshotWasRoute = self.hasSelectedRoute
-                self.lastSnapshotBuffer = buffer
-                self.lastNavigationBaseImage = self.isNavigationFollowing ? baseImage : nil
-                self.lastNavigationHUDModel = hudModel
-                self.lastNavigationModelSignature = hudSignature
-                self.pendingExplicitMapRefresh = false
-                let status = self.routeStatusText(at: markerLocation)
-                self.statusText = status
-                self.lock.withLock { self.latestBuffer = buffer; self.latestBufferAt = self.clock() }
-                self.onStatus?(status)
-                self.onFrame?(buffer)
-                self.onPreviewImage?(finalImage, status)
             }
         }
     }
 
+    private func handleAppleFollowingTick(token: UUID, location: CLLocation, snapshot: NiuRideSnapshot,
+                                          geometry: NiuRouteGeometry, now: TimeInterval) {
+        let backgrounded = isBackgroundExecution
+        let applicationActive = !backgrounded && UIApplication.shared.applicationState == .active
+
+        if backgrounded {
+            if snapshotInFlight { cancelMapSnapshot() }
+            appleForegroundFreshSnapshotPending = false
+            renderAppleSchematicIfNeeded(token: token, location: location, snapshot: snapshot,
+                                         geometry: geometry, now: now, reason: .background)
+            return
+        }
+
+        if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt, now: now) {
+            cancelMapSnapshot()
+            applyAppleFollowingSnapshotFailureBackoff(now: now)
+        }
+
+        let hasDisplayedBasemap = appleDisplayedKind == .basemap &&
+            lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
+        let backoffPending = now < nextMapAttemptAt
+        let mode = NiuAppleFollowingFallbackPolicy.decide(NiuAppleFollowingFallbackInput(
+            isFollowing: isNavigationFollowing,
+            hasRoute: hasSelectedRoute && routeNavigationGeometry != nil,
+            hasLocation: true,
+            isBackgrounded: false,
+            isApplicationActive: applicationActive,
+            hasDisplayedBasemap: hasDisplayedBasemap,
+            foregroundFreshSnapshotPending: appleForegroundFreshSnapshotPending,
+            snapshotInFlight: snapshotInFlight,
+            snapshotBackoffPending: backoffPending
+        ))
+
+        switch mode {
+        case .idle:
+            return
+        case .basemap:
+            refreshNavigationHUDIfNeeded()
+            let statusKey = mapStatusCacheKey(location: location, snapshot: snapshot)
+            if statusKey != lastReuseStatusKey {
+                lastReuseStatusKey = statusKey
+                let status = routeStatusText(at: location)
+                let changed = statusText != status
+                statusText = status
+                if changed {
+                    onStatus?(status)
+                    if !backgrounded {
+                        let image = latestImageFromBuffer()
+                        onPreviewImage?(image, status)
+                    }
+                }
+            }
+        case .schematic(let reason):
+            renderAppleSchematicIfNeeded(token: token, location: location, snapshot: snapshot,
+                                         geometry: geometry, now: now, reason: reason)
+        }
+
+        let cadence = max(1.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 3)
+        let reuseDistance = NiuAppleMapPolicy.reuseDistanceMeters(following: true)
+        let cachedLocation = lastSnapshotLocation
+        let hasReusableSnapshot = mode == .basemap && hasDisplayedBasemap && cachedLocation.map {
+            lastSnapshotWasRoute && location.distance(from: $0) < reuseDistance && lastSnapshotBuffer != nil
+        } == true
+        let explicitRefresh = pendingExplicitMapRefresh || appleForegroundFreshSnapshotPending
+        let decision = NiuMapRefreshPolicy.decide(NiuMapRefreshInput(
+            hasAcceptedLocation: true,
+            hasFix: snapshot.hasFix,
+            signalLost: snapshot.signalLost,
+            locationAuthorized: locationAuthorized,
+            explicitRefreshPending: explicitRefresh,
+            snapshotInFlight: snapshotInFlight,
+            hasReusableSnapshot: hasReusableSnapshot,
+            throttleReady: now - lastMapRenderAt >= cadence,
+            backoffReady: !backoffPending
+        ))
+        switch decision {
+        case .requestSnapshot:
+            guard applicationActive else { return }
+            if startAppleFollowingSnapshot(token: token, location: location, now: now) {
+                appleForegroundFreshSnapshotPending = false
+            }
+        case .reuseCachedSnapshot:
+            guard let existing = lastSnapshotBuffer else { return }
+            let statusKey = mapStatusCacheKey(location: location, snapshot: snapshot)
+            if statusKey != lastReuseStatusKey {
+                lastReuseStatusKey = statusKey
+                let status = routeStatusText(at: location)
+                let changed = statusText != status
+                statusText = status
+                lock.withLock { latestBuffer = existing; latestBufferAt = now }
+                if changed {
+                    onStatus?(status)
+                    if !backgrounded {
+                        let image = latestImageFromBuffer()
+                        onPreviewImage?(image, status)
+                    }
+                }
+            } else {
+                lock.withLock { latestBuffer = existing; latestBufferAt = now }
+            }
+        case .idle, .waitForBackoff:
+            break
+        }
+    }
+
+    @discardableResult
+    private func startAppleFollowingSnapshot(token: UUID, location: CLLocation, now: TimeInterval) -> Bool {
+        guard isRunning, !previewSuspended, mode == .liveMap, routeServiceProvider == .apple,
+              isNavigationFollowing, hasSelectedRoute, !isBackgroundExecution,
+              UIApplication.shared.applicationState == .active else { return false }
+        let request = MKMapSnapshotter.Options()
+        let point = NiuGeoPoint(latitude: location.coordinate.latitude,
+                                longitude: location.coordinate.longitude)
+        let progress = currentRouteProgress(for: location)
+        let heading = navigationHeading(for: location, progress: progress)
+        let centerPoint = NiuNavigationGeometry.offsetCoordinate(from: point, headingDegrees: heading,
+                                                                distanceMeters: 55)
+        request.camera = MKMapCamera(
+            lookingAtCenter: CLLocationCoordinate2D(latitude: centerPoint.latitude,
+                                                     longitude: centerPoint.longitude),
+            fromDistance: 480, pitch: 0, heading: heading
+        )
+        lastMapRenderAt = now
+        mapRequestGeneration += 1
+        let requestID = mapRequestGeneration
+        snapshotInFlight = true
+        appleSnapshotStartedAt = now
+        appleSnapshotRequestLocation = location
+        request.size = targetSize
+        request.scale = 1
+        request.showsBuildings = false
+        request.mapType = .standard
+        request.traitCollection = UITraitCollection(userInterfaceStyle: mapInterfaceStyle)
+        let snapshotter = MKMapSnapshotter(options: request)
+        activeSnapshotter = snapshotter
+        snapshotter.start(with: renderQueue) { [weak self] snap, error in
+            DispatchQueue.main.async { [weak self] in
+                autoreleasepool {
+                    guard let self, requestID == self.mapRequestGeneration, token == self.generation,
+                          self.isRunning, !self.previewSuspended, self.mode == .liveMap,
+                          self.routeServiceProvider == .apple, self.isNavigationFollowing,
+                          self.hasSelectedRoute else { return }
+                    if self.isBackgroundExecution {
+                        self.cancelMapSnapshot()
+                        self.appleDisplayedKind = .none
+                        self.appleSchematicReason = nil
+                        self.requestImmediateMapRefresh()
+                        return
+                    }
+                    self.snapshotInFlight = false
+                    self.activeSnapshotter = nil
+                    let finishedAt = self.clock()
+                    let startedAt = self.appleSnapshotStartedAt
+                    let requestLocation = self.appleSnapshotRequestLocation
+                    let markerLocation = self.latestLocation ?? location
+                    let drift = requestLocation?.distance(from: markerLocation)
+                    self.appleSnapshotStartedAt = nil
+                    self.appleSnapshotRequestLocation = nil
+                    if NiuAppleMapPolicy.isSnapshotCompletionStale(
+                        startedAt: startedAt, now: finishedAt,
+                        requestToLatestDistanceMeters: drift) {
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.requestImmediateMapRefresh()
+                        return
+                    }
+                    if error != nil {
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.requestImmediateMapRefresh()
+                        return
+                    }
+                    guard let snap else {
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.requestImmediateMapRefresh()
+                        return
+                    }
+                    let markerPoint = NiuGeoPoint(latitude: markerLocation.coordinate.latitude,
+                                                  longitude: markerLocation.coordinate.longitude)
+                    let destinationPoint = self.destination.map {
+                        NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
+                                    longitude: $0.placemark.coordinate.longitude)
+                    }
+                    let renderSize = self.targetSize
+                    let baseImage = self.renderMapImage(
+                        baseImage: snap.image,
+                        drawBaseImage: { _, image in image.draw(in: CGRect(origin: .zero, size: renderSize)) },
+                        backgroundFill: nil,
+                        options: self.routeOptions,
+                        selectedIndex: self.selectedRouteIndex,
+                        current: markerPoint,
+                        destination: destinationPoint,
+                        following: true,
+                        provider: .apple,
+                        project: { point in
+                            snap.point(for: CLLocationCoordinate2D(latitude: point.latitude,
+                                                                   longitude: point.longitude))
+                        }
+                    )
+                    let hudModel: NiuNavigationHUDModel?
+                    let hudSignature: NiuNavigationModelSignature?
+                    let finalImage: UIImage
+                    if let geometry = self.routeNavigationGeometry {
+                        let now = self.clock()
+                        let snapshot = self.currentSnapshot
+                        let model = self.makeNavigationHUDModel(snapshot: snapshot, location: markerLocation,
+                                                                geometry: geometry, now: now)
+                        hudModel = model
+                        hudSignature = self.navigationModelSignature(snapshot: snapshot,
+                                                                     location: markerLocation, now: now)
+                        finalImage = model.map { self.drawNavigationHUD(on: baseImage, model: $0) } ?? baseImage
+                    } else {
+                        hudModel = nil
+                        hudSignature = nil
+                        finalImage = baseImage
+                    }
+                    guard let cgImage = finalImage.cgImage,
+                          let buffer = NiuPixelBufferRenderer.render(
+                            image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
+                    else {
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.requestImmediateMapRefresh()
+                        return
+                    }
+                    self.mapBackoff = 0
+                    self.nextMapAttemptAt = 0
+                    self.lastMapRenderAt = self.clock()
+                    self.lastSnapshotLocation = location
+                    self.lastSnapshotWasRoute = self.hasSelectedRoute
+                    self.lastSnapshotBuffer = buffer
+                    self.lastNavigationBaseImage = baseImage
+                    self.lastNavigationHUDModel = hudModel
+                    self.lastNavigationModelSignature = hudSignature
+                    self.appleDisplayedKind = .basemap
+                    self.appleSchematicReason = nil
+                    self.appleForegroundFreshSnapshotPending = false
+                    self.lastAppleSchematicSignature = nil
+                    self.lastReuseStatusKey = nil
+                    self.pendingExplicitMapRefresh = false
+                    let status = self.routeStatusText(at: markerLocation)
+                    self.statusText = status
+                    self.lock.withLock { self.latestBuffer = buffer; self.latestBufferAt = self.clock() }
+                    self.onStatus?(status)
+                    self.onFrame?(buffer)
+                    if !self.isBackgroundExecution { self.onPreviewImage?(finalImage, status) }
+                }
+            }
+        }
+        return true
+    }
+
+    private func applyAppleFollowingSnapshotFailureBackoff(now: TimeInterval) {
+        snapshotInFlight = false
+        activeSnapshotter = nil
+        appleSnapshotStartedAt = nil
+        appleSnapshotRequestLocation = nil
+        mapBackoff = NiuAppleMapPolicy.nextBackoff(current: mapBackoff)
+        nextMapAttemptAt = now + mapBackoff
+        appleDisplayedKind = .none
+        appleForegroundFreshSnapshotPending = false
+        lastAppleSchematicSignature = nil
+    }
+
+    private func renderAppleSchematicIfNeeded(token: UUID, location: CLLocation, snapshot: NiuRideSnapshot,
+                                              geometry: NiuRouteGeometry, now: TimeInterval,
+                                              reason: NiuAppleSchematicReason) {
+        guard token == generation, isRunning, !previewSuspended, mode == .liveMap,
+              routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute else { return }
+        let reasonChanged = appleSchematicReason != reason
+        if reasonChanged { appleSchematicReason = reason }
+        let signature = navigationModelSignature(snapshot: snapshot, location: location, now: now)
+        let status = routeStatusText(at: location)
+        let sameState = !reasonChanged &&
+            appleDisplayedKind == .schematic &&
+            appleSchematicReason == reason &&
+            lastNavigationBaseImage != nil &&
+            lastAppleSchematicSignature == signature
+        if sameState {
+            lock.withLock { latestBufferAt = now }
+            if statusText != status {
+                statusText = status
+                onStatus?(status)
+                if !isBackgroundExecution {
+                    let image = latestImageFromBuffer()
+                    onPreviewImage?(image, status)
+                }
+            }
+            return
+        }
+        let localCadence = max(0.15, min(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000))
+        let stateChanged = reasonChanged ||
+            appleDisplayedKind != .schematic ||
+            lastNavigationBaseImage == nil ||
+            lastAppleSchematicSignature == nil
+        if !stateChanged, now - lastAppleSchematicRenderAt < localCadence {
+            return
+        }
+        let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
+                                     longitude: location.coordinate.longitude)
+        let destinationWGS = destination.map {
+            NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
+                        longitude: $0.placemark.coordinate.longitude)
+        }
+        let progress = currentRouteProgress(for: location)
+        let heading = navigationHeading(for: location, progress: progress)
+        let affine = NiuAppleRouteSchematic.followingAffine(
+            rider: currentWGS, headingDegrees: heading,
+            width: Double(targetSize.width), height: Double(targetSize.height)
+        )
+        let project: (NiuGeoPoint) -> CGPoint = { point in
+            let mapped = affine.apply(NiuAppleRouteSchematic.localOffsetMeters(from: currentWGS, to: point))
+            return CGPoint(x: mapped.x, y: mapped.y)
+        }
+        let isDark = mapInterfaceStyle == .dark
+        let fallbackColor: UIColor = isDark
+            ? UIColor(red: 0.07, green: 0.075, blue: 0.09, alpha: 1)
+            : UIColor(red: 0.93, green: 0.94, blue: 0.95, alpha: 1)
+        let mapImage = renderMapImage(
+            baseImage: nil,
+            drawBaseImage: nil,
+            backgroundFill: fallbackColor,
+            options: routeOptions,
+            selectedIndex: selectedRouteIndex,
+            current: currentWGS,
+            destination: destinationWGS,
+            following: true,
+            provider: .apple,
+            project: project
+        )
+        let model = makeNavigationHUDModel(snapshot: snapshot, location: location, geometry: geometry, now: now)
+        let finalImage = model.map { drawNavigationHUD(on: mapImage, model: $0) } ?? mapImage
+        guard let cgImage = finalImage.cgImage,
+              let buffer = NiuPixelBufferRenderer.render(
+                image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
+        lastAppleSchematicSignature = signature
+        lastAppleSchematicRenderAt = now
+        appleDisplayedKind = .schematic
+        lastNavigationBaseImage = mapImage
+        lastNavigationHUDModel = model
+        lastNavigationModelSignature = signature
+        let renderedStatus = routeStatusText(at: location)
+        statusText = renderedStatus
+        lock.withLock { latestBuffer = buffer; latestBufferAt = now }
+        onStatus?(renderedStatus)
+        onFrame?(buffer)
+        if !isBackgroundExecution { onPreviewImage?(finalImage, renderedStatus) }
+    }
+
     private func mapStatusCacheKey(location: CLLocation, snapshot: NiuRideSnapshot) -> String {
-        "\(location.coordinate.latitude)|\(location.coordinate.longitude)|\(location.timestamp.timeIntervalSince1970)|\(snapshot.hasFix)|\(snapshot.signalLost)|\(hasSelectedRoute)|\(routeInFlight)|\(rerouteInFlight)|\(routeGeometryRevision)|\(isNavigationFollowing)|\(offRouteReplanThreshold.rawValue)|\(routeServiceProvider.rawValue)|\(amapBasemapFallbackActive)|\(routeFailureMessage ?? "")|\(replanStatusMessage ?? "")|\(destination?.name ?? "")"
+        "\(location.coordinate.latitude)|\(location.coordinate.longitude)|\(location.timestamp.timeIntervalSince1970)|\(snapshot.hasFix)|\(snapshot.signalLost)|\(hasSelectedRoute)|\(routeInFlight)|\(rerouteInFlight)|\(routeGeometryRevision)|\(isNavigationFollowing)|\(offRouteReplanThreshold.rawValue)|\(routeServiceProvider.rawValue)|\(amapBasemapFallbackActive)|\(appleSchematicReason?.rawValue ?? "-")|\(routeFailureMessage ?? "")|\(replanStatusMessage ?? "")|\(destination?.name ?? "")"
     }
 
     private func navigationHeading(for location: CLLocation, progress: NiuRouteProgress?) -> Double {
@@ -3679,7 +4215,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             replanMessage: replanStatusMessage,
             offRouteLimit: offRouteDistanceLimit,
             weatherSymbolName: mapWeatherSlot.report.map { niuWeatherSymbolName(for: $0.condition) },
-            weatherTemperature: mapWeatherSlot.report.flatMap { niuWeatherTemperatureText($0.display.temperature) }
+            weatherTemperature: mapWeatherSlot.report.flatMap { niuWeatherTemperatureText($0.display.temperature) },
+            etaMinutes: navigationEtaAnchor.map { NiuRouteEtaPresentation.display(anchor: $0, now: now).minutes },
+            etaDeadline: navigationEtaAnchor?.deadlineEpochSeconds,
+            etaRemainingMeters: navigationEtaAnchor?.remainingMeters
         )
     }
 
@@ -3703,7 +4242,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotBuffer = buffer
         lock.withLock { latestBuffer = buffer; latestBufferAt = now }
         onFrame?(buffer)
-        onPreviewImage?(image, statusText)
+        if !isBackgroundExecution { onPreviewImage?(image, statusText) }
     }
 
     private func makeNavigationHUDModel(snapshot: NiuRideSnapshot, location: CLLocation,
@@ -3721,12 +4260,26 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let mapWeather = mapWeatherSlot.report?.display
         let weatherSymbol = mapWeather.map { niuWeatherSymbolName(for: $0.condition) }
         let weatherTemperature = mapWeather.flatMap { niuWeatherTemperatureText($0.temperature) }
+        let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: now)
+        let etaArrival: String?
+        let etaMinutes: String?
+        let etaDistance: String?
+        if let minutes = display.minutes, display.arrival != "--" {
+            etaArrival = display.estimated ? "约\(display.arrival)" : display.arrival
+            etaMinutes = display.estimated ? "约\(minutes)" : "\(minutes)"
+            etaDistance = display.km
+        } else {
+            etaArrival = nil
+            etaMinutes = nil
+            etaDistance = nil
+        }
         if stale {
             return NiuNavigationHUDModel(speedText: speedText, symbolName: "exclamationmark.triangle.fill",
                                          distanceText: nil, instructionText: "GPS 信号弱，等待定位更新",
                                          isWarning: true, progressFraction: fraction,
                                          pillText: "等待定位", isDark: isDark,
-                                         etaArrivalText: nil, etaMinutesText: nil, etaDistanceText: nil,
+                                         etaArrivalText: etaArrival, etaMinutesText: etaMinutes,
+                                         etaDistanceText: etaDistance,
                                          weatherSymbolName: weatherSymbol, weatherTemperature: weatherTemperature)
         }
         if offRoute {
@@ -3736,25 +4289,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                          distanceText: nil, instructionText: warning,
                                          isWarning: true, progressFraction: fraction,
                                          pillText: pill, isDark: isDark,
-                                         etaArrivalText: nil, etaMinutesText: nil, etaDistanceText: nil,
+                                         etaArrivalText: etaArrival, etaMinutesText: etaMinutes,
+                                         etaDistanceText: etaDistance,
                                          weatherSymbolName: weatherSymbol, weatherTemperature: weatherTemperature)
         }
-        let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: now)
-        let pillText: String
-        let etaArrival: String?
-        let etaMinutes: String?
-        let etaDistance: String?
-        if let minutes = display.minutes, display.arrival != "--" {
-            pillText = ""
-            etaArrival = display.estimated ? "约\(display.arrival)" : display.arrival
-            etaMinutes = display.estimated ? "约\(minutes)" : "\(minutes)"
-            etaDistance = display.km
-        } else {
-            pillText = "用时未知 · \(display.km) km"
-            etaArrival = nil
-            etaMinutes = nil
-            etaDistance = nil
-        }
+        let pillText = etaArrival != nil && etaMinutes != nil && etaDistance != nil
+            ? "" : "用时未知 · \(display.km) km"
         if let traveled = progress?.traveledMeters,
            let maneuver = geometry.upcomingManeuver(traveledMeters: traveled) {
             return NiuNavigationHUDModel(speedText: speedText,
@@ -3824,14 +4364,22 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func routeRemainingDisplay(progress: NiuRouteProgress?, geometry: NiuRouteGeometry,
                                        now: TimeInterval) -> (remainingMeters: Double, km: String, minutes: Int?, arrival: String, estimated: Bool) {
-        let remainingMeters = progress?.remainingMeters ?? geometry.totalMeters
-        let km = String(format: "%.1f", remainingMeters / 1000)
-        let speedKmh = isNavigationFollowing ? etaEstimator.effectiveSpeedKmh
-            : NiuRouteEtaEstimator.defaultSpeedKmh
         let option = selectedRouteOption
         let estimated = option.map(NiuRouteEtaPresentation.usesDistanceEstimate) ?? true
+        if isNavigationFollowing {
+            if let anchor = navigationEtaAnchor {
+                let display = NiuRouteEtaPresentation.display(anchor: anchor, now: now)
+                return (display.remainingMeters, display.km, display.minutes, display.arrival, display.estimated)
+            }
+            let fallbackMeters = progress?.remainingMeters ?? geometry.totalMeters
+            let meters = fallbackMeters.isFinite ? max(0, fallbackMeters) : 0
+            return (meters, String(format: "%.1f", meters / 1000), nil, "--", estimated)
+        }
+        let remainingMeters = progress?.remainingMeters ?? geometry.totalMeters
+        let km = String(format: "%.1f", remainingMeters / 1000)
         guard let remainingSeconds = NiuRouteEtaPresentation.remainingDurationSeconds(
-            option: option, geometry: geometry, remainingMeters: remainingMeters, speedKmh: speedKmh),
+            option: option, geometry: geometry, remainingMeters: remainingMeters,
+            speedKmh: NiuRouteEtaEstimator.defaultSpeedKmh),
               remainingSeconds.isFinite, remainingSeconds >= 0 else {
             return (remainingMeters, km, nil, "--", estimated)
         }
@@ -3888,6 +4436,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                               arrivalTime: estimated ? "约 \(arrival) 到达" : "\(arrival) 到达",
                                               warning: warning)
         }
+        func summary(display: (remainingMeters: Double, km: String, minutes: Int?, arrival: String, estimated: Bool),
+                     warning: String?) -> NiuIndependentRouteSummary {
+            let minutesText = display.minutes.map { display.estimated ? "约 \($0) 分钟" : "\($0) 分钟" } ?? "--"
+            let arrivalText = display.minutes.map { _ in
+                display.estimated ? "约 \(display.arrival) 到达" : "\(display.arrival) 到达"
+            } ?? "--"
+            return NiuIndependentRouteSummary(destinationName: destinationName,
+                                              remainingKm: "\(display.km) km",
+                                              remainingMinutes: minutesText,
+                                              arrivalTime: arrivalText,
+                                              warning: warning)
+        }
         guard let location = latestLocation, let geometry = routeNavigationGeometry,
               let progress = currentRouteProgress(for: location) else {
             if !isNavigationFollowing, !stale { return plannedSummary("路线更新中") }
@@ -3898,24 +4458,31 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         if stale {
             if !isNavigationFollowing { return plannedSummary("等待定位 · 全程估算") }
-            return NiuIndependentRouteSummary(destinationName: destinationName,
-                                              remainingKm: "--", remainingMinutes: "--", arrivalTime: "--",
-                                              warning: "等待定位")
+            let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
+            return summary(display: display, warning: "等待定位")
         }
         let offRoute = !progress.isDegenerate && progress.distanceFromRouteMeters > offRouteDistanceLimit
         if offRoute {
-            return NiuIndependentRouteSummary(destinationName: destinationName,
-                                              remainingKm: "--", remainingMinutes: "--", arrivalTime: "--",
-                                              warning: replanStatusMessage ?? "已偏离路线")
+            let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
+            return summary(display: display, warning: replanStatusMessage ?? "已偏离路线")
         }
         let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
-        let minutesText = display.minutes.map { display.estimated ? "约 \($0) 分钟" : "\($0) 分钟" } ?? "--"
-        let arrivalText = display.minutes.map { _ in display.estimated ? "约 \(display.arrival) 到达" : "\(display.arrival) 到达" } ?? "--"
-        return NiuIndependentRouteSummary(destinationName: destinationName,
-                                          remainingKm: "\(display.km) km",
-                                          remainingMinutes: minutesText,
-                                          arrivalTime: arrivalText,
-                                          warning: nil)
+        return summary(display: display, warning: nil)
+    }
+
+    private func mapFallbackStatusPrefix() -> String {
+        if routeServiceProvider == .amap {
+            return amapBasemapFallbackActive ? "路线示意（高德底图不可用） · " : ""
+        }
+        guard routeServiceProvider == .apple, let reason = appleSchematicReason else { return "" }
+        switch reason {
+        case .background:
+            return "路线示意（后台仅显示实时路线） · "
+        case .waitingForSnapshot:
+            return "路线示意（Apple 底图加载中） · "
+        case .snapshotUnavailable:
+            return "路线示意（Apple 底图暂不可用） · "
+        }
     }
 
     private func routeStatusText(at location: CLLocation) -> String {
@@ -3924,6 +4491,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if let routeFailureMessage {
             return routeFailureMessage
         }
+        let fallbackPrefix = mapFallbackStatusPrefix()
         guard hasSelectedRoute else {
             if let destination {
                 if stale {
@@ -3933,9 +4501,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return routeInFlight ? "已选终点：\(destination.name ?? "终点") · 正在规划骑行路线…"
                     : "已选终点：\(destination.name ?? "终点") · 等待骑行路线"
             }
-            let fallbackPrefix = routeServiceProvider == .amap && amapBasemapFallbackActive
-                ? "路线示意（高德底图不可用） · " : ""
-            return stale ? "上次定位 · GPS 信号丢失（超过 8 秒未更新），等待新的定位样本"
+            return stale ? "\(fallbackPrefix)上次定位 · GPS 信号丢失（超过 8 秒未更新），等待新的定位样本"
                 : "\(fallbackPrefix)实时地图 · 跟随当前 GPS 位置"
         }
         let modeLabel = isNavigationFollowing ? "导航中" : "骑行路线"
@@ -3948,14 +4514,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if !isNavigationFollowing, let summary = routeDisplaySummary() {
                 return "\(modeLabel) · \(summary.warning ?? "等待定位 · 全程估算") · \(summary.remainingKm) · \(summary.remainingMinutes) · \(summary.arrivalTime)"
             }
-            return "上次定位 · \(modeLabel) · 等待定位更新（不提供实时引导）"
+            return "\(fallbackPrefix)上次定位 · \(modeLabel) · 等待定位更新（不提供实时引导）"
         }
         let offRoute = !progress.isDegenerate && progress.distanceFromRouteMeters > offRouteDistanceLimit
         if offRoute {
-            return "\(modeLabel) · \(replanStatusMessage ?? "已偏离路线，请沿路线骑行")"
+            return "\(fallbackPrefix)\(modeLabel) · \(replanStatusMessage ?? "已偏离路线，请沿路线骑行")"
         }
-        let fallbackPrefix = routeServiceProvider == .amap && amapBasemapFallbackActive
-            ? "路线示意（高德底图不可用） · " : ""
         if let maneuver = geometry.upcomingManeuver(traveledMeters: progress.traveledMeters) {
             return "\(fallbackPrefix)\(modeLabel) · 下一步：\(maneuver.instruction)"
         }
@@ -4059,18 +4623,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             // Native basemap attribution (Apple) / static base image (AMap) is left untouched;
             // no app-added provider pill is drawn over the bottom-left corner.
             if !following {
-                drawOverviewRouteInfo(in: cg, size: size)
-                drawOverviewWeather(in: cg, size: size)
+                let routeInfoRect = drawOverviewRouteInfo(in: cg, size: size)
+                drawOverviewWeather(in: cg, size: size, below: routeInfoRect)
             }
         }
     }
 
     /// Compact planned distance/time/arrival shown only on the overview map
     /// (HUD already owns those values during navigation following).
-    private func drawOverviewRouteInfo(in cg: CGContext, size: CGSize) {
-        guard let option = selectedRouteOption, let geometry = routeNavigationGeometry else { return }
+    @discardableResult
+    private func drawOverviewRouteInfo(in cg: CGContext, size: CGSize) -> CGRect? {
+        guard let option = selectedRouteOption, let geometry = routeNavigationGeometry else { return nil }
         let totalMeters = geometry.totalMeters
-        guard totalMeters.isFinite, totalMeters >= 0 else { return }
+        guard totalMeters.isFinite, totalMeters >= 0 else { return nil }
         let duration = NiuRouteEtaPresentation.optionDurationSeconds(
             option, speedKmh: NiuRouteEtaEstimator.defaultSpeedKmh)
         let km = String(format: "%.1f km", max(0, totalMeters) / 1000)
@@ -4127,25 +4692,38 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                  width: cardRect.width - padding * 2, height: detailFont.lineHeight),
                                       withAttributes: [.font: detailFont, .foregroundColor: UIColor.white,
                                                        .paragraphStyle: paragraph])
+        return cardRect
     }
 
-    private func drawOverviewWeather(in cg: CGContext, size: CGSize) {
+    private func drawOverviewWeather(in cg: CGContext, size: CGSize, below routeInfoRect: CGRect?) {
         guard let weather = mapWeatherSlot.report?.display,
               let temperature = niuWeatherTemperatureText(weather.temperature) else { return }
         let symbol = niuWeatherSymbolName(for: weather.condition)
         guard !symbol.isEmpty else { return }
         let compact = size.height < 320
-        let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 11.5 : 12.5, weight: .semibold)
+        let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 23 : 25, weight: .semibold)
         let tempSize = (temperature as NSString).size(withAttributes: [.font: font])
-        let config = UIImage.SymbolConfiguration(pointSize: compact ? 13 : 15, weight: .semibold)
+        let config = UIImage.SymbolConfiguration(pointSize: compact ? 26 : 30, weight: .semibold)
         let icon = UIImage(systemName: symbol, withConfiguration: config)?
             .withTintColor(.white, renderingMode: .alwaysOriginal)
-        let iconWidth = icon?.size.width ?? (compact ? 13 : 15)
-        let padding: CGFloat = compact ? 8 : 10
-        let spacing: CGFloat = 4
-        let height: CGFloat = compact ? 26 : 28
-        let width = tempSize.width + iconWidth + spacing + padding * 2
-        let rect = CGRect(x: size.width - 10 - width, y: 10, width: width, height: height)
+        let iconSize = icon?.size ?? CGSize(width: compact ? 26 : 30, height: compact ? 26 : 30)
+        let padding: CGFloat = compact ? 16 : 20
+        let spacing: CGFloat = 8
+        let height: CGFloat = compact ? 52 : 56
+        let maxWidth = max(80, size.width - 20)
+        let rawWidth = tempSize.width + iconSize.width + spacing + padding * 2
+        let width = min(maxWidth, rawWidth)
+        let preferredY: CGFloat = 10
+        let preferredRect = CGRect(x: size.width - 10 - width, y: preferredY, width: width, height: height)
+        let y: CGFloat
+        if compact, size.width < 600 {
+            y = max(preferredY, (routeInfoRect?.maxY ?? 0) + 6)
+        } else if let routeInfoRect, preferredRect.intersects(routeInfoRect) {
+            y = routeInfoRect.maxY + 6
+        } else {
+            y = preferredY
+        }
+        let rect = CGRect(x: preferredRect.minX, y: y, width: width, height: height)
         let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
         cg.saveGState()
         cg.setFillColor(UIColor.black.withAlphaComponent(0.66).cgColor)
@@ -4155,10 +4733,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             icon.draw(in: CGRect(x: rect.minX + padding, y: rect.midY - icon.size.height / 2,
                                  width: icon.size.width, height: icon.size.height))
         }
-        (temperature as NSString).draw(in: CGRect(x: rect.minX + padding + iconWidth + spacing,
-                                                  y: rect.midY - font.lineHeight / 2,
-                                                  width: rect.maxX - padding - (rect.minX + padding + iconWidth + spacing),
-                                                  height: font.lineHeight),
+        let tempX = rect.minX + padding + iconSize.width + spacing
+        (temperature as NSString).draw(in: CGRect(x: tempX,
+                                                  y: rect.midY - tempSize.height / 2,
+                                                  width: max(0, rect.maxX - padding - tempX),
+                                                  height: tempSize.height),
                                        withAttributes: [.font: font, .foregroundColor: UIColor.white])
     }
 
@@ -4333,30 +4912,42 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             // 右上天气胶囊：仅使用真实 Open-Meteo 天气数据，避开左上 HUD。
             if let weatherSymbol = model.weatherSymbolName,
                let weatherTemperature = model.weatherTemperature, !weatherTemperature.isEmpty {
-                let tempFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 11.5 : 12.5, weight: .semibold)
-                let tempWidth = (weatherTemperature as NSString).size(withAttributes: [.font: tempFont]).width
-                let iconPointSize: CGFloat = layout.compact ? 13 : 15
+                let tempFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 23 : 25, weight: .semibold)
+                let tempSize = (weatherTemperature as NSString).size(withAttributes: [.font: tempFont])
+                let iconPointSize: CGFloat = layout.compact ? 26 : 30
                 let iconConfiguration = UIImage.SymbolConfiguration(pointSize: iconPointSize, weight: .semibold)
                 let rawIcon = UIImage(systemName: weatherSymbol, withConfiguration: iconConfiguration)
                 let iconImage = rawIcon?.withTintColor(accent, renderingMode: .alwaysOriginal)
-                let iconWidth = iconImage?.size.width ?? iconPointSize
-                let weatherHeight: CGFloat = layout.compact ? 26 : 28
-                let edgePadding: CGFloat = layout.compact ? 8 : 10
-                let spacing: CGFloat = 4
-                let weatherWidth = tempWidth + iconWidth + spacing + edgePadding * 2
-                let weatherRect = CGRect(x: size.width - layout.inset - weatherWidth,
-                                         y: layout.inset, width: weatherWidth, height: weatherHeight)
+                let iconSize = iconImage?.size ?? CGSize(width: iconPointSize, height: iconPointSize)
+                let weatherHeight: CGFloat = layout.compact ? 52 : 56
+                let edgePadding: CGFloat = layout.compact ? 16 : 20
+                let spacing: CGFloat = 8
+                let maxWeatherWidth = max(80, size.width - layout.inset * 2)
+                let weatherWidth = min(maxWeatherWidth,
+                                       tempSize.width + iconSize.width + spacing + edgePadding * 2)
+                let preferredRect = CGRect(x: size.width - layout.inset - weatherWidth,
+                                           y: layout.inset, width: weatherWidth, height: weatherHeight)
+                let topRowBottom = max(layout.speedBadgeRect.maxY, layout.navigationCardRect.maxY)
+                let weatherY: CGFloat
+                if layout.compact || preferredRect.intersects(layout.speedBadgeRect) ||
+                    preferredRect.intersects(layout.navigationCardRect) {
+                    weatherY = topRowBottom + (layout.compact ? 6 : 8)
+                } else {
+                    weatherY = layout.inset
+                }
+                let weatherRect = CGRect(x: preferredRect.minX, y: weatherY,
+                                         width: weatherWidth, height: weatherHeight)
                 fillCard(UIBezierPath(roundedRect: weatherRect, cornerRadius: weatherHeight / 2))
                 if let iconImage {
                     iconImage.draw(in: CGRect(x: weatherRect.minX + edgePadding,
                                               y: weatherRect.midY - iconImage.size.height / 2,
                                               width: iconImage.size.width, height: iconImage.size.height))
                 }
-                let tempX = weatherRect.minX + edgePadding + iconWidth + spacing
+                let tempX = weatherRect.minX + edgePadding + iconSize.width + spacing
                 drawLine(weatherTemperature,
-                         in: CGRect(x: tempX, y: weatherRect.midY - tempFont.lineHeight / 2,
-                                    width: weatherRect.maxX - edgePadding - tempX,
-                                    height: tempFont.lineHeight),
+                         in: CGRect(x: tempX, y: weatherRect.midY - tempSize.height / 2,
+                                    width: max(0, weatherRect.maxX - edgePadding - tempX),
+                                    height: tempSize.height),
                          font: tempFont, color: primaryText, alignment: .left, lineBreak: .byClipping)
             }
 
@@ -4379,7 +4970,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
                 let rawContentWidth = widths.reduce(0, +) + columnGap * CGFloat(max(0, widths.count - 1))
                 let pillWidth = min(maxPillWidth, rawContentWidth + horizontalPadding * 2)
-                let pillHeight: CGFloat = layout.compact ? 42 : 46
+                let pillHeight = layout.navigationCardRect.height
                 let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
                                       y: size.height - layout.inset - pillHeight,
                                       width: pillWidth, height: pillHeight)
@@ -4390,7 +4981,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let scaledGap = columnGap * scale
                 let totalScaled = widths.reduce(0, { $0 + $1 * scale }) +
                     scaledGap * CGFloat(max(0, widths.count - 1))
-                let contentTop = pillRect.minY + 8
+                let contentHeight = valueHeight + 1 + captionHeight
+                let contentTop = pillRect.midY - contentHeight / 2
                 var cursorX = pillRect.minX + horizontalPadding + max(0, (availableInner - totalScaled) / 2)
                 for index in 0..<values.count {
                     let columnWidth = widths[index] * scale
@@ -4413,7 +5005,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     .font: pillFont, .foregroundColor: primaryText, .paragraphStyle: paragraph
                 ]
                 let measured = (text as NSString).size(withAttributes: attributes)
-                let pillHeight = max(layout.arrivalPillHeight, pillFont.lineHeight.rounded(.up) + 16)
+                let pillHeight = layout.navigationCardRect.height
                 let pillWidth = min(maxPillWidth, measured.width.rounded(.up) + layout.arrivalPillPaddingHorizontal * 2)
                 let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
                                       y: size.height - layout.inset - pillHeight,
@@ -4421,7 +5013,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 fillOpaquePill(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
                 drawLine(text,
                          in: CGRect(x: pillRect.minX + layout.arrivalPillPaddingHorizontal,
-                                    y: pillRect.minY + 8,
+                                    y: pillRect.midY - pillFont.lineHeight / 2,
                                     width: pillRect.width - layout.arrivalPillPaddingHorizontal * 2,
                                     height: pillFont.lineHeight),
                          font: pillFont, color: primaryText, alignment: .center, lineBreak: .byTruncatingTail)
@@ -4885,6 +5477,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
         recordRouteGeometry(first.geometry)
+        seedPlannedNavigationEtaAnchor()
         routeFailureMessage = nil
         invalidateMapSnapshotForExplicitRefresh()
         publishStatus("已重新规划路线，继续导航…")
@@ -4948,9 +5541,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                            weather: weather, systemDark: systemDark,
                                            width: width, height: height) else { return }
         lock.withLock { latestBuffer = buffer; latestBufferAt = clock() }
-        let image = latestImageFromBuffer()
+        let image = isBackgroundExecution ? nil : latestImageFromBuffer()
         onFrame?(buffer)
-        onPreviewImage?(image, status)
+        if !isBackgroundExecution { onPreviewImage?(image, status) }
     }
 
     @MainActor
@@ -5032,14 +5625,12 @@ final class NiuAspectPreviewView: UIImageView {
 final class NiuIndependentPanelView: UIView {
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onOpenDetails: (() -> Void)?
-    var onToggleOutput: (() -> Void)?
     private let titleLabel = UILabel()
     private let modeControl: UISegmentedControl
     private let detailLabel = UILabel()
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
     private let detailsButton = UIButton(type: .system)
-    private let toggleButton = UIButton(type: .system)
     private(set) var selectedMode: NiuProjectionSourceMode = .carPlay
 
     override init(frame: CGRect) {
@@ -5091,15 +5682,9 @@ final class NiuIndependentPanelView: UIView {
         statusLabel.adjustsFontForContentSizeCategory = true
         stack.addArrangedSubview(statusLabel)
         detailsButton.configuration = .tinted()
-        detailsButton.configuration?.title = "打开独立投屏画面/控制"
+        detailsButton.configuration?.title = "打开设置"
         detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
-        toggleButton.configuration = .borderedProminent()
-        toggleButton.configuration?.title = "开始独立投屏"
-        toggleButton.addAction(UIAction { [weak self] _ in self?.onToggleOutput?() }, for: .touchUpInside)
-        let buttons = UIStackView(arrangedSubviews: [detailsButton, toggleButton])
-        buttons.axis = .vertical
-        buttons.spacing = 8
-        stack.addArrangedSubview(buttons)
+        stack.addArrangedSubview(detailsButton)
         refresh(mode: .carPlay)
     }
 
@@ -5122,8 +5707,6 @@ final class NiuIndependentPanelView: UIView {
         let current = mode ?? selectedMode
         detailLabel.text = current.detail
         modeControl.isEnabled = !running
-        toggleButton.isEnabled = current.isIndependent
-        toggleButton.configuration?.title = running ? "停止独立投屏" : "开始独立投屏"
         detailsButton.isEnabled = current.isIndependent
         if let status {
             statusLabel.text = status
@@ -5641,7 +6224,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let separator = makeHairline()
         dashboardStack.addArrangedSubview(separator)
 
-        // 可选 Open-Meteo 天气（默认关闭，仅发送当前位置 WGS84 坐标）
+        // 可选 Open-Meteo 天气（默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
         dashboardStack.addArrangedSubview(makeDashboardTitleLabel("仪表天气（Open-Meteo）"))
         let weatherLabel = UILabel()
         weatherLabel.text = "在骑行仪表显示天气（Open-Meteo）"
@@ -6074,7 +6657,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
-        // 可选 Open-Meteo 地图天气（独立于骑行仪表开关，默认关闭，仅发送当前位置 WGS84 坐标）
+        // 可选 Open-Meteo 地图天气（独立于骑行仪表开关，默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
         routingSettingsStack.addArrangedSubview(makeDashboardTitleLabel("地图天气（Open-Meteo）"))
         mapWeatherRow.axis = .horizontal
         mapWeatherRow.spacing = 8
@@ -6538,7 +7121,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func showRouteInfo() {
-        let alert = UIAlertController(title: "骑行路线说明", message: "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认关闭），仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。最近目的地仅保存在本机，可在「查看全部」中删除或清空。", preferredStyle: .alert)
+        let fallbackNote: String
+        if coordinator.producer.currentRouteProvider == .amap {
+            fallbackNote = "高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。"
+        } else {
+            fallbackNote = "Apple 底图不可用、离线或后台无法加载时显示实时路线示意并保留导航与语音。"
+        }
+        let message = "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。\(fallbackNote)最近目的地仅保存在本机，可在「查看全部」中删除或清空。"
+        let alert = UIAlertController(title: "骑行路线说明", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "知道了", style: .default))
         present(alert, animated: true)
     }

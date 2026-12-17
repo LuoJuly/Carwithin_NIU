@@ -123,7 +123,7 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255、居中裁剪填满，单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。",
+                    "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255；CarLife 画面等比完整显示，空白处补黑，普通导入的导航图片仍居中裁剪填满；单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

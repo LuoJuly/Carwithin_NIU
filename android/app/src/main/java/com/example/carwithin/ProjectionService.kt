@@ -90,6 +90,7 @@ internal fun resolveCarLifeCanvas(
     phoneHeight: Int,
     niuProfile: StreamProfile? = null,
     aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.defaultFor(model),
+    bleImageSize: Pair<Int, Int> = 345 to 255,
 ): Pair<Int, Int> {
     val activeAspect = if (model.usesNiu && aspectCompensation.hasEffect()) {
         aspectCompensation
@@ -100,34 +101,42 @@ internal fun resolveCarLifeCanvas(
         CarLifeResolutionMode.PHONE_PROPORTIONAL ->
             proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
         CarLifeResolutionMode.INSTRUMENT_SMOOTH -> {
-            val profile = if (activeAspect.hasEffect()) {
-                niuProfile ?: model.profile
+            if (model == InstrumentModel.NIU_BLE) {
+                niuBleCarLifeCanvas(bleImageSize.first, bleImageSize.second)
             } else {
-                model.profile
+                val profile = if (activeAspect.hasEffect()) {
+                    niuProfile ?: model.profile
+                } else {
+                    model.profile
+                }
+                if (profile != null) {
+                    val maxLong = maxOf(1104, maxOf(profile.width(), profile.height())).coerceAtMost(1920)
+                    val maxShort = maxOf(720, minOf(profile.width(), profile.height())).coerceAtMost(1080)
+                    val (layoutWidth, layoutHeight) =
+                        activeAspect.requestedSourceLayout(profile.width(), profile.height())
+                    proportionalCanvasSize(
+                        layoutWidth, layoutHeight,
+                        forceLandscape = false, maxLong = maxLong, maxShort = maxShort,
+                    )
+                } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true, maxLong = 1280, maxShort = 720)
             }
-            if (profile != null) {
-                val maxLong = maxOf(1104, maxOf(profile.width(), profile.height())).coerceAtMost(1920)
-                val maxShort = maxOf(720, minOf(profile.width(), profile.height())).coerceAtMost(1080)
-                val (layoutWidth, layoutHeight) =
-                    activeAspect.requestedSourceLayout(profile.width(), profile.height())
-                proportionalCanvasSize(
-                    layoutWidth, layoutHeight,
-                    forceLandscape = false, maxLong = maxLong, maxShort = maxShort,
-                )
-            } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true, maxLong = 1280, maxShort = 720)
         }
         CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL -> {
-            val profile = model.profile
-            if (profile != null) {
-                if (model.usesNiu) {
-                    val effective = niuProfile ?: profile
-                    if (activeAspect.hasEffect()) {
-                        val (layoutWidth, layoutHeight) =
-                            activeAspect.requestedSourceLayout(effective.width(), effective.height())
-                        niuCompensatedCarLifeCanvas(layoutWidth, layoutHeight)
-                    } else niuCarLifeCanvas(effective.width(), effective.height())
-                } else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
-            } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+            if (model == InstrumentModel.NIU_BLE) {
+                niuBleCarLifeCanvas(bleImageSize.first, bleImageSize.second)
+            } else {
+                val profile = model.profile
+                if (profile != null) {
+                    if (model.usesNiu) {
+                        val effective = niuProfile ?: profile
+                        if (activeAspect.hasEffect()) {
+                            val (layoutWidth, layoutHeight) =
+                                activeAspect.requestedSourceLayout(effective.width(), effective.height())
+                            niuCompensatedCarLifeCanvas(layoutWidth, layoutHeight)
+                        } else niuCarLifeCanvas(effective.width(), effective.height())
+                    } else proportionalCanvasSize(profile.width(), profile.height(), forceLandscape = false)
+                } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+            }
         }
         CarLifeResolutionMode.HD_1080 -> 1920 to 1080
         CarLifeResolutionMode.HD_900 -> 1600 to 900
@@ -166,6 +175,34 @@ internal fun niuCompensatedCarLifeCanvas(width: Int, height: Int): Pair<Int, Int
         return rounded.coerceIn(320, limit and -8)
     }
     return align8(scaledWidth, maxWidth.toInt()) to align8(scaledHeight, maxHeight.toInt())
+}
+
+/** BLE photo aspect at the largest aligned exact multiple within host-friendly bounds. */
+internal fun niuBleCarLifeCanvas(width: Int, height: Int): Pair<Int, Int> {
+    val rawWidth = width.coerceAtLeast(1)
+    val rawHeight = height.coerceAtLeast(1)
+    fun gcd(a: Int, b: Int): Int {
+        var x = a
+        var y = b
+        while (y != 0) {
+            val remainder = x % y
+            x = y
+            y = remainder
+        }
+        return x
+    }
+    val divisor = gcd(rawWidth, rawHeight)
+    val unitLong = maxOf(rawWidth, rawHeight) / divisor
+    val unitShort = minOf(rawWidth, rawHeight) / divisor
+    val scale = (minOf(960 / unitLong, 544 / unitShort) / 8) * 8
+    val exactLong = unitLong * scale
+    val exactShort = unitShort * scale
+    if (scale > 0 && exactShort >= 320) {
+        return if (rawWidth >= rawHeight) exactLong to exactShort else exactShort to exactLong
+    }
+    return proportionalCanvasSize(
+        rawWidth, rawHeight, forceLandscape = false, maxLong = 960, maxShort = 544,
+    )
 }
 
 internal fun browserCanvasSize(width: Int, height: Int): Pair<Int, Int>? {
@@ -579,6 +616,7 @@ class ProjectionService : Service() {
     internal fun setBatteryReading(enabled: Boolean) {
         batteryPrefs.edit().putBoolean("enabled", enabled).apply()
         batteryEnabledState.value = enabled
+        NiuDashData.selectBattery(if (enabled) batteryDeviceState.value?.id else null)
         batteryCard.setReadingEnabled(enabled, batteryDeviceState.value?.name)
         if (!enabled) {
             NiuDashData.clearBattery()
@@ -597,7 +635,11 @@ class ProjectionService : Service() {
         val trial = device.protocol.requiresTrial &&
             (saved?.id != device.device.address || saved.protocol != device.protocol.name)
         main.removeCallbacks(retryAntBattery)
-        if (!trial) rememberBattery(RememberedBattery(device.device.address, device.label, device.protocol.name))
+        if (!trial) {
+            rememberBattery(RememberedBattery(device.device.address, device.label, device.protocol.name))
+        } else {
+            NiuDashData.selectBattery(null)
+        }
         xiaoha.stop()
         batteryCard.read(device.label, null)
         bms.connect(device, trial)
@@ -629,6 +671,7 @@ class ProjectionService : Service() {
         batteryDeviceState.value = device
         batteryPrefs.edit().putString("id", device.id).putString("name", device.name)
             .putString("protocol", device.protocol).apply()
+        NiuDashData.selectBattery(if (batteryEnabledState.value) device.id else null)
     }
 
     internal fun resumeRememberedBattery(): Boolean {
@@ -670,6 +713,8 @@ class ProjectionService : Service() {
                 batteryCard.read(source.connected.orEmpty(), it)
                 batteryHistory.read(address, it)
                 NiuDashData.publishBattery(address, it)
+            } else if (source.trial != null) {
+                NiuDashData.selectBattery(null)
             }
         }
     }
@@ -1091,6 +1136,7 @@ class ProjectionService : Service() {
             savedResMode, initialModel, phoneW, phoneH,
             initialNiu?.toStreamProfile(initialModel),
             initialNiu?.aspectCompensation ?: NiuAspectCompensation.NONE,
+            if (initialModel == InstrumentModel.NIU_BLE) niuBlePhotoSize() else 345 to 255,
         )
         mutableState.update {
             it.copy(fps = settings.getInt("fps", DEFAULT_CARLIFE_FPS).takeIf { fps -> fps in carLifeFrameRates } ?: DEFAULT_CARLIFE_FPS,
@@ -1172,6 +1218,9 @@ class ProjectionService : Service() {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
         batteryCard.setReadingEnabled(batteryEnabledState.value, batteryDeviceState.value?.name)
+        NiuDashData.selectBattery(
+            if (batteryEnabledState.value) batteryDeviceState.value?.id else null,
+        )
         if (batteryEnabledState.value && NinebotVehicleBle.permissions(true).all {
                 checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
             }) resumeRememberedBattery()
@@ -2992,7 +3041,15 @@ class ProjectionService : Service() {
             mode, model, phoneW, phoneH,
             niu?.toStreamProfile(model),
             niu?.aspectCompensation ?: NiuAspectCompensation.NONE,
+            if (model == InstrumentModel.NIU_BLE) niuBlePhotoSize() else 345 to 255,
         )
+    }
+
+    private fun niuBlePhotoSize(): Pair<Int, Int> {
+        val prefs = getSharedPreferences("niu_photo", MODE_PRIVATE)
+        val photoModel = NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND
+        val options = loadPhotoOptions(prefs, photoModel)
+        return options[NiuPhotoField.WIDTH] to options[NiuPhotoField.HEIGHT]
     }
 
     internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings {
@@ -3466,11 +3523,13 @@ class ProjectionService : Service() {
         } else null
         val fullAmap = Build.VERSION.SDK_INT >= 29 &&
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)
-        val usesPortraitDefault = state.value.model == InstrumentModel.CFMOTO_800MTX
-        val (preferredWidth, preferredHeight) = if (fullAmap || usesPortraitDefault || state.value.model.usesNiu) {
+        val model = state.value.model
+        val usesPortraitDefault = model == InstrumentModel.CFMOTO_800MTX
+        val (preferredWidth, preferredHeight) = if (model == InstrumentModel.NIU_BLE && !fullAmap) {
+            resolvedCanvasFor(CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL)
+        } else if (fullAmap || usesPortraitDefault || model.usesNiu) {
             resolvedCanvasFor(state.value.resolutionMode)
-        } else if (state.value.model.isInstrument) {
-            val model = state.value.model
+        } else if (model.isInstrument) {
             instrumentCanvas(checkNotNull(model.profile), displayArea(model))
         } else {
             InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
@@ -3482,7 +3541,8 @@ class ProjectionService : Service() {
         val size = target ?: browserSize ?: (preferredWidth to preferredHeight)
         val audio = if (state.value.model == InstrumentModel.BROWSER && state.value.browserSound)
             previous?.browserAudio ?: BrowserAudioFeed() else null
-        val recoverySize = fallback ?: if (target == null && host == LocalCarLifeHost.BAIDU_CARLIFE &&
+        val recoverySize = fallback ?: if (target == null &&
+            (host == LocalCarLifeHost.BAIDU_CARLIFE || state.value.model == InstrumentModel.NIU_BLE) &&
             size != (848 to 480) && !fullAmap && !usesPortraitDefault) 848 to 480 else null
         val sourceFps = niu?.resolvedSourceFps() ?: effectiveFps
         if (niu != null) {

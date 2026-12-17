@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.round
@@ -13,7 +14,7 @@ internal const val NIU_DASH_WINDOW_KM = 200
 internal const val NIU_DASH_BMS_FRESH_MS = 5_000L
 internal const val NIU_DASH_MAX_GAP_MS = 5_000L
 internal const val NIU_DASH_PERSIST_INTERVAL_MS = 15_000L
-internal const val NIU_CLOUD_MIN_INTERVAL_MS = 60_000L
+internal const val NIU_CLOUD_MIN_INTERVAL_MS = 30_000L
 internal const val NIU_CLOUD_MAX_AGE_MS = 180_000L
 
 internal const val NIU_CLOUD_LOGIN_NOTE = "请先在小牛账户登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
@@ -68,6 +69,7 @@ internal data class NiuDashValues(
     val deltaMV: Double? = null,
     val bmsFresh: Boolean = false,
     val cloudNote: String = "",
+    val socIsLastKnown: Boolean = false,
 )
 
 /** Bounded rolling record of net discharge energy in the last 200 completed kilometres. */
@@ -159,6 +161,57 @@ internal fun niuDashBoardKey(sourceId: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
         .digest(("carwithin.board:" + sourceId).toByteArray(Charsets.UTF_8))
     return digest.take(16).joinToString("") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xFF) }
+}
+
+/** Stable non-reversible cloud-vehicle key. Raw normalized MAC is never persisted. */
+internal fun niuDashCloudKey(normalizedMac: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(("carwithin.cloud:" + normalizedMac).toByteArray(Charsets.UTF_8))
+    return digest.take(16).joinToString("") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xFF) }
+}
+
+internal fun niuDashValidSoc(soc: Int?): Int? = soc?.takeIf { it in 0..100 }
+
+internal data class NiuDashSocDisplay(val soc: Int?, val isLastKnown: Boolean)
+
+/** Fresh valid SOC wins; otherwise only the selected source's last valid SOC is shown as historical. */
+internal fun niuDashResolveSoc(
+    mask: Int,
+    cloudSoc: Boolean,
+    freshSoc: Int?,
+    cloudLastKnown: Int?,
+    bmsLastKnown: Int?,
+): NiuDashSocDisplay {
+    if (mask and NIU_DASH_MASK_SOC == 0) return NiuDashSocDisplay(null, false)
+    val fresh = niuDashValidSoc(freshSoc)
+    if (fresh != null) return NiuDashSocDisplay(fresh, false)
+    val last = if (cloudSoc) niuDashValidSoc(cloudLastKnown) else niuDashValidSoc(bmsLastKnown)
+    return if (last != null) NiuDashSocDisplay(last, true) else NiuDashSocDisplay(null, false)
+}
+
+/** Bounded in-memory last-valid SOC cache keyed by hashed source identity. Caller serializes access. */
+internal class NiuDashSocSlot(private val maxEntries: Int = 16) {
+    private val values = LinkedHashMap<String, Int>()
+
+    fun remember(key: String?, soc: Int?): Int? {
+        if (key.isNullOrBlank()) return null
+        val valid = niuDashValidSoc(soc) ?: return null
+        values.remove(key)
+        values[key] = valid
+        while (values.size > maxEntries.coerceAtLeast(1)) {
+            val oldest = values.entries.iterator().next().key
+            values.remove(oldest)
+        }
+        return valid
+    }
+
+    fun last(key: String?): Int? = key?.let { values[it] }
+
+    fun contains(key: String): Boolean = values.containsKey(key)
+
+    fun clear() {
+        values.clear()
+    }
 }
 
 /**
@@ -369,13 +422,19 @@ internal object NiuDashCloud {
         override fun toString(): String = "NiuDashCloudAttempt(generation=$generation)"
     }
 
-    internal data class View(val info: NiuKqiBatteryInfo?, val note: String, val attempt: Attempt?)
+    internal data class View(
+        val info: NiuKqiBatteryInfo?,
+        val note: String,
+        val attempt: Attempt?,
+        val generation: Long = 0L,
+    )
 
-    /** Bounded tap/explicit-refresh debounce; automatic interval remains 60s. */
+    /** Bounded tap/explicit-refresh debounce; the automatic interval still applies. */
     internal const val EXPLICIT_REFRESH_DEBOUNCE_MS = 800L
 
     private val lock = Any()
-    private var generation = 0L
+    @Volatile private var generation = 0L
+    internal val currentGeneration: Long get() = generation
     private var bound: Bound? = null
     private var inFlight: Attempt? = null
     private var lastAttemptMs = -1L
@@ -422,13 +481,13 @@ internal object NiuDashCloud {
     /**
      * Returns the current cloud view and optionally one singleflight attempt to run off the
      * caller thread. Never performs network I/O itself and never schedules a timer.
-     * [refresh] is an explicit user request (tap 云端 / refresh): it bypasses the 60s automatic
+     * [refresh] is an explicit user request (tap 云端 / refresh): it bypasses the automatic
      * interval but is coalesced in-flight and bounded by [EXPLICIT_REFRESH_DEBOUNCE_MS].
      */
     fun view(nowMs: Long, visible: Boolean, credentialLabel: String?, refresh: Boolean = false): View {
         synchronized(lock) {
-            if (!visible) return View(null, "", null)
-            val current = bound ?: return View(null, NIU_CLOUD_LOGIN_NOTE, null)
+            if (!visible) return View(null, "", null, generation)
+            val current = bound ?: return View(null, NIU_CLOUD_LOGIN_NOTE, null, generation)
             if (credentialLabel == null || credentialLabel != current.credentialLabel) {
                 // Credential changed without a matching bound selection; never reuse this session.
                 generation++
@@ -439,7 +498,7 @@ internal object NiuDashCloud {
                 lastExplicitMs = -1L
                 status = Status.IDLE
                 bumpRevision()
-                return View(null, NIU_CLOUD_LOGIN_NOTE, null)
+                return View(null, NIU_CLOUD_LOGIN_NOTE, null, generation)
             }
             val currentData = data
             val age = currentData?.let { nowMs - it.updatedAtMs }
@@ -462,7 +521,7 @@ internal object NiuDashCloud {
             }
 
             if (validData) {
-                return View(currentData?.info, niuCloudAgeNote(age ?: 0L), attempt)
+                return View(currentData?.info, niuCloudAgeNote(age ?: 0L), attempt, generation)
             }
             val note = when {
                 inFlight != null -> NIU_CLOUD_LOADING_NOTE
@@ -470,7 +529,7 @@ internal object NiuDashCloud {
                 currentData != null && age != null && age > NIU_CLOUD_MAX_AGE_MS -> NIU_CLOUD_EXPIRED_NOTE
                 else -> NIU_CLOUD_LOADING_NOTE
             }
-            return View(null, note, attempt)
+            return View(null, note, attempt, generation)
         }
     }
 
@@ -506,7 +565,10 @@ internal fun niuCloudAgeNote(ageMs: Long): String {
 internal object NiuDashData {
     private const val PREFS_NAME = "niu_dash_energy_v1"
     private const val PREF_PREFIX = "board_"
+    private const val PREF_SOC_BMS_PREFIX = "soc_bms_"
+    private const val PREF_SOC_CLOUD_PREFIX = "soc_cloud_"
     private const val MAX_CACHED_WINDOWS = 8
+    private const val MAX_CACHED_SOCS = 16
 
     private data class BmsSnapshot(
         val boardKey: String,
@@ -527,6 +589,28 @@ internal object NiuDashData {
     private val windows = LinkedHashMap<String, NiuDashWindow>(MAX_CACHED_WINDOWS + 1, 0.75f, true)
     private val dirtyKeys = HashSet<String>()
     private val lastPersistByKey = HashMap<String, Long>()
+    private val bmsLastSoc = NiuDashSocSlot(MAX_CACHED_SOCS)
+    private val cloudLastSoc = NiuDashSocSlot(MAX_CACHED_SOCS)
+    private val pendingBmsSocKeys = HashSet<String>()
+    private val pendingCloudSocKeys = HashSet<String>()
+    private var bmsSelectionKnown = false
+    private var bmsSelectedKey: String? = null
+    private var cloudSlotGeneration: Long? = null
+    private val credentialCacheLock = Any()
+    private var cachedCredentialRef: WeakReference<Any>? = null
+    private var cachedCloudKey: String? = null
+
+    /**
+     * Selection hint from the service: only the selected enabled, non-trial battery may use or
+     * restore last-known BMS charge. Pass null when disabled, changed away from, or in trial.
+     */
+    fun selectBattery(sourceId: String?) {
+        val key = sourceId?.takeIf { it.isNotBlank() }?.let(::niuDashBoardKey)
+        synchronized(lock) {
+            bmsSelectionKnown = true
+            bmsSelectedKey = key
+        }
+    }
 
     /**
      * Feed from the existing selected, enabled battery/BMS callback only. Pass null when the
@@ -536,6 +620,8 @@ internal object NiuDashData {
         val now = SystemClock.elapsedRealtime()
         val key = niuDashBoardKey(sourceId)
         synchronized(lock) {
+            bmsSelectionKnown = true
+            bmsSelectedKey = key
             if (reading == null) {
                 prefs?.let { flushDirtyLocked(it, now) }
                 bmsSnapshot = null
@@ -544,7 +630,18 @@ internal object NiuDashData {
             }
             val storage = prefs
             if (bmsSnapshot?.boardKey != key && storage != null) flushDirtyLocked(storage, now)
-            bmsSnapshot = snapshotOf(key, reading, now)
+            val next = snapshotOf(key, reading, now)
+            bmsSnapshot = next
+            if (next.soc != null) {
+                rememberSocLocked(
+                    storage = storage,
+                    slot = bmsLastSoc,
+                    pending = pendingBmsSocKeys,
+                    prefix = PREF_SOC_BMS_PREFIX,
+                    key = key,
+                    soc = next.soc,
+                )
+            }
             if (tracker.boardKey != null && tracker.boardKey != key) tracker.resetAnchors()
         }
     }
@@ -579,7 +676,129 @@ internal object NiuDashData {
 
     private fun ensurePrefsLocked(context: Context): SharedPreferences =
         prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .also { prefs = it }
+            .also {
+                prefs = it
+                flushPendingSocLocked(it)
+            }
+
+    private fun loadBatterySelectionLocked(context: Context) {
+        bmsSelectionKnown = true
+        bmsSelectedKey = null
+        val batteryPrefs = runCatching {
+            context.applicationContext.getSharedPreferences("bms_connection", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        if (!batteryPrefs.getBoolean("enabled", false)) return
+        val id = batteryPrefs.getString("id", null)
+        val name = batteryPrefs.getString("name", null)
+        val sourceId = if (id != null && name != null) {
+            id
+        } else {
+            runCatching {
+                context.applicationContext.getSharedPreferences("xiaoha_battery", Context.MODE_PRIVATE)
+                    .getString("device", null)
+            }.getOrNull()?.let { "xiaoha/$it" }
+        }
+        bmsSelectedKey = sourceId?.takeIf { it.isNotBlank() }?.let(::niuDashBoardKey)
+    }
+
+    private fun rememberSocLocked(
+        storage: SharedPreferences?,
+        slot: NiuDashSocSlot,
+        pending: MutableSet<String>,
+        prefix: String,
+        key: String?,
+        soc: Int?,
+    ) {
+        val valid = niuDashValidSoc(soc) ?: return
+        if (key.isNullOrBlank()) return
+        if (slot.last(key) == valid) {
+            if (storage != null && key in pending) {
+                persistSocLocked(storage, pending, prefix, key, valid)
+            }
+            return
+        }
+        slot.remember(key, valid)
+        if (storage != null) {
+            persistSocLocked(storage, pending, prefix, key, valid)
+        } else {
+            pending.add(key)
+        }
+    }
+
+    private fun persistSocLocked(
+        storage: SharedPreferences,
+        pending: MutableSet<String>,
+        prefix: String,
+        key: String,
+        value: Int,
+    ) {
+        runCatching { storage.edit().putInt(prefix + key, value).apply() }
+        pending.remove(key)
+    }
+
+    private fun flushPendingSocLocked(storage: SharedPreferences) {
+        if (pendingBmsSocKeys.isNotEmpty()) {
+            val editor = storage.edit()
+            for (key in pendingBmsSocKeys) {
+                bmsLastSoc.last(key)?.let { editor.putInt(PREF_SOC_BMS_PREFIX + key, it) }
+            }
+            runCatching { editor.apply() }
+            pendingBmsSocKeys.clear()
+        }
+        if (pendingCloudSocKeys.isNotEmpty()) {
+            val editor = storage.edit()
+            for (key in pendingCloudSocKeys) {
+                cloudLastSoc.last(key)?.let { editor.putInt(PREF_SOC_CLOUD_PREFIX + key, it) }
+            }
+            runCatching { editor.apply() }
+            pendingCloudSocKeys.clear()
+        }
+    }
+
+    private fun loadSocLocked(
+        storage: SharedPreferences,
+        slot: NiuDashSocSlot,
+        prefix: String,
+        key: String?,
+    ) {
+        if (key.isNullOrBlank() || slot.contains(key)) return
+        val stored = runCatching { storage.getInt(prefix + key, -1) }.getOrDefault(-1)
+        if (stored in 0..100) slot.remember(key, stored)
+    }
+
+    private fun clearCloudSocLocked() {
+        cloudLastSoc.clear()
+        pendingCloudSocKeys.clear()
+    }
+
+    private fun cloudKeyForCredential(credential: Any?, normalizedMac: () -> String?): String? {
+        if (credential == null) return null
+        synchronized(credentialCacheLock) {
+            if (cachedCredentialRef?.get() === credential) return cachedCloudKey
+        }
+        val key = normalizedMac()?.takeIf { it.isNotBlank() }?.let(::niuDashCloudKey)
+        synchronized(credentialCacheLock) {
+            cachedCredentialRef = WeakReference(credential)
+            cachedCloudKey = key
+        }
+        return key
+    }
+
+    private fun rememberCloudSoc(attempt: NiuDashCloud.Attempt, cloudKey: String?, soc: Int?) {
+        val valid = niuDashValidSoc(soc) ?: return
+        if (cloudKey.isNullOrBlank()) return
+        synchronized(lock) {
+            if (attempt.generation != NiuDashCloud.currentGeneration) return
+            rememberSocLocked(
+                storage = prefs,
+                slot = cloudLastSoc,
+                pending = pendingCloudSocKeys,
+                prefix = PREF_SOC_CLOUD_PREFIX,
+                key = cloudKey,
+                soc = valid,
+            )
+        }
+    }
 
     private fun windowForLocked(key: String, storage: SharedPreferences): NiuDashWindow {
         windows[key]?.let { return it }
@@ -620,7 +839,7 @@ internal object NiuDashData {
         if (due) persistWindowLocked(storage, key, tracker.window, now)
     }
 
-    private fun launchCloudAttempt(attempt: NiuDashCloud.Attempt) {
+    private fun launchCloudAttempt(attempt: NiuDashCloud.Attempt, cloudKey: String?) {
         val worker = Runnable {
             val result: Result<NiuKqiBatteryInfo> = try {
                 NiuKqiCloud.fetchBatteryInfo(attempt.session, attempt.sn)
@@ -628,6 +847,7 @@ internal object NiuDashData {
                 Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
             }
             NiuDashCloud.finish(attempt, result, SystemClock.elapsedRealtime())
+            if (result.isSuccess) rememberCloudSoc(attempt, cloudKey, result.getOrNull()?.soc)
         }
         try {
             Thread(worker, "niu-dash-cloud").apply {
@@ -640,12 +860,14 @@ internal object NiuDashData {
         }
     }
 
-    /** Explicit user refresh: bypasses the automatic 60s interval but coalesces/debounces. */
+    /** Explicit user refresh: bypasses the automatic interval but coalesces/debounces. */
     fun requestCloudRefresh() {
         val now = SystemClock.elapsedRealtime()
-        val label = runCatching { NiuKqiCredentialVault.current()?.vehicleLabel }.getOrNull()
+        val credential = runCatching { NiuKqiCredentialVault.current() }.getOrNull()
+        val label = credential?.vehicleLabel
+        val cloudKey = cloudKeyForCredential(credential) { credential?.normalizedMac }
         val view = NiuDashCloud.view(now, visible = true, credentialLabel = label, refresh = true)
-        view.attempt?.let(::launchCloudAttempt)
+        view.attempt?.let { launchCloudAttempt(it, cloudKey) }
     }
 
     /**
@@ -656,9 +878,19 @@ internal object NiuDashData {
         val now = SystemClock.elapsedRealtime()
         NiuWeatherFixCache.record(stats, now)
         val appContext = context.applicationContext ?: context
+        val cloudRequested = niuDashCloudRequested(options)
+        // Read the vault once outside all dashboard/cloud locks; identity is only ever hashed.
+        val credential = if (cloudRequested) {
+            runCatching { NiuKqiCredentialVault.current() }.getOrNull()
+        } else {
+            null
+        }
+        val credentialLabel = credential?.vehicleLabel
+        val cloudKey = cloudKeyForCredential(credential) { credential?.normalizedMac }
         var cloudAttempt: NiuDashCloud.Attempt? = null
         val values = synchronized(lock) {
             val storage = ensurePrefsLocked(appContext)
+            if (!bmsSelectionKnown) loadBatterySelectionLocked(appContext)
             val snapshot = bmsSnapshot?.takeIf { now - it.updatedAtMs in 0..NIU_DASH_BMS_FRESH_MS }
             if (snapshot == null && bmsSnapshot != null) bmsSnapshot = null
             var whPerKm: Double? = null
@@ -680,12 +912,28 @@ internal object NiuDashData {
             val mask = options.effectiveMask
             val socVisible = mask and NIU_DASH_MASK_SOC != 0
             val rangeVisible = mask and NIU_DASH_MASK_RANGE != 0
-            val cloudVisible = niuDashCloudRequested(options)
+            val cloudVisible = cloudRequested
+
+            // Explicit bind/invalidate bumps the cloud generation even before the next view.
+            val generationNow = NiuDashCloud.currentGeneration
+            val previousGeneration = cloudSlotGeneration
+            if (previousGeneration == null) {
+                cloudSlotGeneration = generationNow
+            } else if (previousGeneration != generationNow) {
+                clearCloudSocLocked()
+                cloudSlotGeneration = generationNow
+            }
+
             var cloudInfo: NiuKqiBatteryInfo? = null
             var cloudNote = ""
+            var cloudFallbackSoc: Int? = null
             if (cloudVisible) {
-                val credentialLabel = runCatching { NiuKqiCredentialVault.current()?.vehicleLabel }.getOrNull()
                 val view = NiuDashCloud.view(now, visible = true, credentialLabel = credentialLabel)
+                val viewInvalidated = view.generation != cloudSlotGeneration
+                if (viewInvalidated) {
+                    clearCloudSocLocked()
+                    cloudSlotGeneration = view.generation
+                }
                 cloudInfo = view.info
                 cloudNote = niuCloudNoteForSelection(
                     baseNote = view.note,
@@ -694,15 +942,32 @@ internal object NiuDashData {
                     rangeRequested = rangeVisible && options.cloudRange,
                 )
                 cloudAttempt = view.attempt
+
+                if (!viewInvalidated &&
+                    niuDashValidSoc(cloudInfo?.soc) == null &&
+                    cloudKey != null
+                ) {
+                    loadSocLocked(storage, cloudLastSoc, PREF_SOC_CLOUD_PREFIX, cloudKey)
+                    cloudFallbackSoc = cloudLastSoc.last(cloudKey)
+                }
+            }
+
+            val selectedBmsKey = bmsSelectedKey
+            val bmsAvailable = selectedBmsKey != null && snapshot?.boardKey == selectedBmsKey
+            val freshBmsSoc = niuDashValidSoc(snapshot?.soc?.takeIf { bmsAvailable })
+            var bmsFallbackSoc: Int? = null
+            if (socVisible && !options.cloudSoc && selectedBmsKey != null && freshBmsSoc == null) {
+                loadSocLocked(storage, bmsLastSoc, PREF_SOC_BMS_PREFIX, selectedBmsKey)
+                bmsFallbackSoc = bmsLastSoc.last(selectedBmsKey)
             }
 
             val fresh = snapshot != null
-            niuDashBuildValues(
+            val built = niuDashBuildValues(
                 mask = mask,
                 cloudSoc = options.cloudSoc,
                 cloudRange = options.cloudRange,
                 bmsFresh = fresh,
-                bmsSoc = snapshot?.soc,
+                bmsSoc = if (bmsAvailable) snapshot?.soc else null,
                 bmsAmps = snapshot?.amps,
                 bmsResistanceMOhm = snapshot?.resistanceMOhm,
                 bmsDeltaMV = snapshot?.deltaMV,
@@ -711,8 +976,19 @@ internal object NiuDashData {
                 cloud = cloudInfo,
                 cloudNote = cloudNote,
             )
+            val resolved = niuDashResolveSoc(
+                mask = mask,
+                cloudSoc = options.cloudSoc,
+                freshSoc = built.soc,
+                cloudLastKnown = cloudFallbackSoc,
+                bmsLastKnown = bmsFallbackSoc,
+            )
+            built.copy(
+                soc = resolved.soc,
+                socIsLastKnown = resolved.isLastKnown && resolved.soc != null,
+            )
         }
-        cloudAttempt?.let(::launchCloudAttempt)
+        cloudAttempt?.let { launchCloudAttempt(it, cloudKey) }
         return values
     }
 }

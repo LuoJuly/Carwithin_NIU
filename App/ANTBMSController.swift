@@ -845,6 +845,7 @@ let NiuDashCloudLoginNote = "请先在小牛账户登录并选择车辆（已保
 /// Every nullable field stays nil when its source is absent, stale or unsupported.
 struct NiuDashValues {
     var soc: Int?
+    var socIsLastKnown: Bool
     var rangeKm: Int?
     var whKm: Double?
     var amps: Double?
@@ -860,8 +861,10 @@ struct NiuDashValues {
          resistanceMOhm: Double? = nil,
          deltaMV: Double? = nil,
          bmsFresh: Bool = false,
-         cloudNote: String = "") {
+         cloudNote: String = "",
+         socIsLastKnown: Bool = false) {
         self.soc = soc
+        self.socIsLastKnown = socIsLastKnown
         self.rangeKm = rangeKm
         self.whKm = whKm
         self.amps = amps
@@ -881,7 +884,7 @@ enum NiuDashData {
     }
 
     /// Explicit user refresh (tap 云端 / refresh button): works while only previewing and
-    /// bypasses the 60s automatic interval while coalescing in-flight and bounded debounce.
+    /// bypasses the automatic interval while coalescing in-flight and bounded debounce.
     nonisolated static func requestCloudRefresh() {
         NiuDashRuntime.shared.requestCloudRefresh()
     }
@@ -1011,11 +1014,14 @@ private final class NiuDashRuntime: @unchecked Sendable {
     private let persistenceQueue = DispatchQueue(label: "carkit.niu.dash.persistence", qos: .utility)
     private let bmsMaximumAge: TimeInterval = 5
     private let maximumIntegrationGap: TimeInterval = 5
-    private let cloudMinimumInterval: TimeInterval = 60
+    private let cloudMinimumInterval: TimeInterval = 30
     private let cloudMaximumAge: TimeInterval = 180
     private let cloudExplicitDebounce: TimeInterval = 0.8
+    private static let bmsSOCKeySuffix = ".soc.v1"
 
     private var activeBoardKey: String?
+    private var bmsSOCBoardKey: String?
+    private var bmsLastKnownSOC: Int?
     private var window = RideWindow()
     private var bmsState: BMSState?
     private var energyAnchor: EnergyAnchor?
@@ -1043,10 +1049,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock(); defer { lock.unlock() }
         guard let selectedID else {
+            // Disabled, confirming or unbound: never restore another board's SOC.
+            bmsSOCBoardKey = nil
+            bmsLastKnownSOC = nil
             clearBMSReadingLocked()
             return
         }
         let key = Self.hashedBoardKey(selectedID)
+        if bmsSOCBoardKey != key {
+            bmsSOCBoardKey = key
+            bmsLastKnownSOC = Self.readStoredSOC(defaults: defaults, key: key + Self.bmsSOCKeySuffix)
+        }
         if activeBoardKey != key {
             flushPendingSaveLocked()
             activeBoardKey = key
@@ -1070,6 +1083,10 @@ private final class NiuDashRuntime: @unchecked Sendable {
            existing.sampleUptime == sampleUptime,
            existing.reading == reading {
             return
+        }
+        if let soc = Self.validBMSCharge(reading), bmsLastKnownSOC != soc {
+            bmsLastKnownSOC = soc
+            Self.writeStoredSOC(soc, defaults: defaults, key: key + Self.bmsSOCKeySuffix)
         }
         let newPower = Self.dischargePowerWatts(reading)
         if let previous = bmsState, previous.boardKey == key, let newPower {
@@ -1186,6 +1203,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let freshState = freshBMSLocked(now: now)
         values.bmsFresh = freshState != nil
         let mask = options.effectiveMask
+        let socVisible = mask & 1 != 0 && !options.cloudSoc
         let whKm = freshState != nil ? window.wattHoursPerKm() : nil
         if mask & 4 != 0, let whKm { values.whKm = whKm }
         if let state = freshState {
@@ -1201,13 +1219,21 @@ private final class NiuDashRuntime: @unchecked Sendable {
                delta.isFinite, delta >= 0 {
                 values.deltaMV = delta * 1000.0
             }
-            if mask & 1 != 0, !options.cloudSoc, reading.available.contains("charge") {
-                values.soc = reading.stateOfCharge
+            if socVisible {
+                if let soc = Self.validBMSCharge(reading) {
+                    values.soc = soc
+                } else if let last = bmsLastKnownSOC, bmsSOCBoardKey == activeBoardKey {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                }
             }
             if mask & 2 != 0, !options.cloudRange, let whKm,
                let range = Self.localRangeKm(reading, whKm: whKm) {
                 values.rangeKm = range
             }
+        } else if socVisible, let last = bmsLastKnownSOC, bmsSOCBoardKey == activeBoardKey {
+            values.soc = last
+            values.socIsLastKnown = true
         }
         return values
     }
@@ -1226,6 +1252,10 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let rangeVisible = options.cloudRange && (mask & 2) != 0
         guard let memory = NiuKqiCloudMemorySession.current() else {
             resetCloudLocked(generation: nil)
+            if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
+                values.soc = last
+                values.socIsLastKnown = true
+            }
             values.cloudNote = NiuDashCloudLoginNote
             return nil
         }
@@ -1236,9 +1266,18 @@ private final class NiuDashRuntime: @unchecked Sendable {
             let age = now - cache.updatedAt
             return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
         }
-        if socVisible, let freshCache, let soc = freshCache.info.socPercent,
-           let rounded = Self.roundedSOCPercent(soc) {
-            values.soc = rounded
+        if socVisible {
+            let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
+            if let freshSOC, !cloudLastFailure {
+                values.soc = freshSOC
+            } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
+                values.soc = last
+                values.socIsLastKnown = true
+            } else if let freshSOC {
+                // A prior successful fetch proves this value existed even if its slot write was unavailable.
+                values.soc = freshSOC
+                values.socIsLastKnown = true
+            }
         }
         if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
            let range = Self.roundedRangeKm(mileage) {
@@ -1332,6 +1371,9 @@ private final class NiuDashRuntime: @unchecked Sendable {
             cloudCache = CloudCache(info: info, updatedAt: now)
             cloudLastFailure = false
             cloudLastFailureAt = nil
+            if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
+                _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+            }
         } else {
             cloudLastFailure = true
             cloudLastFailureAt = now
@@ -1449,6 +1491,23 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let digest = SHA256.hash(data: Data("carkit.niu.dash.ride.v1:\(id.uuidString.uppercased())".utf8))
         let suffix = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
         return "niu.dash.ride.v1." + suffix
+    }
+
+    private static func validBMSCharge(_ reading: ANTBMSReading) -> Int? {
+        guard reading.available.contains("charge") else { return nil }
+        let raw: Int? = reading.stateOfCharge
+        guard let value = raw, (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private static func readStoredSOC(defaults: UserDefaults, key: String) -> Int? {
+        guard let value = defaults.object(forKey: key) as? Int, (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private static func writeStoredSOC(_ value: Int, defaults: UserDefaults, key: String) {
+        guard (0...100).contains(value) else { return }
+        defaults.set(value, forKey: key)
     }
 
     // MARK: Protocol-signed value helpers

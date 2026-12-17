@@ -7,6 +7,10 @@ import UniformTypeIdentifiers
 
 /// Shared by Settings and the BLE sheet. Opening the account page does not open Bluetooth.
 final class NiuAccountController: UIViewController {
+    private enum VehicleSelectionMode {
+        case signIn
+        case updateTicket(target: NiuKqiCredentialRefreshTarget, sessionGeneration: UInt64)
+    }
     var applyRecommendation: ((NiuProjectionRecommendation) -> Bool)?
     var beforeChange: (() -> Void)?
     var onChange: (() -> Void)?
@@ -21,10 +25,13 @@ final class NiuAccountController: UIViewController {
     private let features = UIStackView()
     private let reveal = UIButton(type: .system)
     private let login = UIButton(type: .system)
+    private let update = UIButton(type: .system)
     private let remove = UIButton(type: .system)
     private var task: Task<Void, Never>?
     private var session: NiuKqiCloudSession?
     private var busy = false
+    private var selectionMode: VehicleSelectionMode = .signIn
+    private var operationSequence: UInt64 = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -154,15 +161,19 @@ final class NiuAccountController: UIViewController {
         detail.textColor = .secondaryLabel
         detail.numberOfLines = 0
         summary.addArrangedSubview(detail)
-        remove.setTitle(CWL("移除本机车辆凭据"), for: .normal)
+        update.setTitle(CWL("更新票据"), for: .normal)
+        update.setTitleColor(.systemBlue, for: .normal)
+        update.addAction(UIAction { [weak self] _ in self?.updateTicket() }, for: .touchUpInside)
+        summary.addArrangedSubview(update)
+        remove.setTitle(CWL("移除"), for: .normal)
         remove.setTitleColor(.systemRed, for: .normal)
         remove.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
+            guard let self, !self.busy else { return }
             let alert = UIAlertController(title: CWL("移除本机车辆凭据？"),
                 message: CWL("下次使用蓝牙需重新登录。小牛账号绑定和仪表预设会保留。"), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
             alert.addAction(UIAlertAction(title: CWL("移除"), style: .destructive) { [weak self] _ in
-                guard let self else { return }
+                guard let self, !self.busy else { return }
                 self.resetSelection()
                 self.beforeChange?()
                 let ok = NiuKqiCredentialVault.shared.clear()
@@ -180,6 +191,8 @@ final class NiuAccountController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         task?.cancel()
+        task = nil
+        operationSequence &+= 1
         password.text = ""
         password.isSecureTextEntry = true
         updateReveal()
@@ -280,17 +293,27 @@ final class NiuAccountController: UIViewController {
 
     @objc private func resetSelection() {
         session = nil
+        selectionMode = .signIn
         vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
         vehicles.isHidden = true
         status.isHidden = true
         status.text = nil
     }
 
+    private func beginOperation() -> UInt64 {
+        operationSequence &+= 1
+        return operationSequence
+    }
+
+    private func isCurrentOperation(_ operation: UInt64) -> Bool {
+        operation == operationSequence
+    }
+
     private func setBusy(_ value: Bool) {
         busy = value
         login.configuration?.showsActivityIndicator = value
         if value { status.isHidden = false }
-        for control: UIControl in [account, password, reveal, login, remove, region] {
+        for control: UIControl in [account, password, reveal, login, update, remove, region] {
             control.isEnabled = !value
         }
         vehicles.isUserInteractionEnabled = !value
@@ -309,6 +332,7 @@ final class NiuAccountController: UIViewController {
         updateReveal()
         setBusy(true)
         status.text = CWL("正在获取车辆…")
+        let operation = beginOperation()
         task = Task { @MainActor [weak self] in
             var signedIn = false
             do {
@@ -316,13 +340,14 @@ final class NiuAccountController: UIViewController {
                 try Task.checkCancellation()
                 signedIn = true
                 let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 guard let first = list.first else {
                     self.status.text = CWL("此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。")
                     return
                 }
                 self.session = cloud
+                self.selectionMode = .signIn
                 if list.count == 1 { self.chooseVehicle(first); return }
                 self.vehicles.isHidden = false
                 self.status.text = CWL("按车型和 SN 尾号选择车辆")
@@ -338,7 +363,7 @@ final class NiuAccountController: UIViewController {
                     self.vehicles.addArrangedSubview(button)
                 }
             } catch {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 self.status.text = signedIn
                     ? CWL("账户已登录，但未能读取车辆列表。请检查网络后重试。")
@@ -347,10 +372,225 @@ final class NiuAccountController: UIViewController {
         }
     }
 
+    private func updateTicket() {
+        guard !busy else { return }
+        view.endEditing(true)
+        guard let target = NiuKqiCredentialVault.shared.refreshTarget() else {
+            refresh()
+            status.isHidden = false
+            status.text = CWL("本机没有已保存车辆凭据，无法更新票据。")
+            return
+        }
+        if let memory = NiuKqiCloudMemorySession.current() {
+            if memory.isUsable() {
+                beginCredentialRefresh(cloud: memory.session, sn: memory.sn, target: target,
+                                       cloudGeneration: memory.generation, fromMemory: true)
+                return
+            }
+            NiuKqiCloudMemorySession.invalidate(ifGeneration: memory.generation)
+        }
+        beginUpdateSignIn(target: target)
+    }
+
+    private func beginUpdateSignIn(target: NiuKqiCredentialRefreshTarget) {
+        guard !busy else { return }
+        view.endEditing(true)
+        let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pass = password.text ?? ""
+        guard !user.isEmpty, !pass.isEmpty else {
+            resetSelection()
+            status.isHidden = false
+            status.text = CWL("登录已失效或未登录。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+            if user.isEmpty { account.becomeFirstResponder() } else { password.becomeFirstResponder() }
+            return
+        }
+        let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
+        resetSelection()
+        NiuKqiCloudMemorySession.clear()
+        password.text = ""
+        password.isSecureTextEntry = true
+        updateReveal()
+        let sessionGeneration = NiuKqiCloudMemorySession.currentGeneration()
+        selectionMode = .updateTicket(target: target, sessionGeneration: sessionGeneration)
+        let operation = beginOperation()
+        setBusy(true)
+        status.text = CWL("正在登录并更新票据…")
+        task = Task { @MainActor [weak self] in
+            var signedIn = false
+            do {
+                let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
+                try Task.checkCancellation()
+                signedIn = true
+                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
+                try Task.checkCancellation()
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                guard NiuKqiCloudMemorySession.currentGeneration() == sessionGeneration else {
+                    self.setBusy(false)
+                    self.resetSelection()
+                    self.status.isHidden = false
+                    self.status.text = CWL("云端登录状态已变化，未更新票据。")
+                    return
+                }
+                self.setBusy(false)
+                guard let first = list.first else {
+                    self.resetSelection()
+                    self.status.isHidden = false
+                    self.status.text = CWL("此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。")
+                    return
+                }
+                self.session = cloud
+                self.selectionMode = .updateTicket(target: target, sessionGeneration: sessionGeneration)
+                if list.count == 1 { self.chooseVehicle(first); return }
+                self.vehicles.isHidden = false
+                self.status.text = CWL("按车型和 SN 尾号选择要更新票据的车辆")
+                for vehicle in list {
+                    let button = UIButton(type: .system)
+                    var config = UIButton.Configuration.tinted()
+                    config.title = vehicle.selectionLabel
+                    config.titleLineBreakMode = .byWordWrapping
+                    config.buttonSize = .large
+                    button.configuration = config
+                    button.contentHorizontalAlignment = .leading
+                    button.addAction(UIAction { [weak self] _ in self?.chooseVehicle(vehicle) }, for: .touchUpInside)
+                    self.vehicles.addArrangedSubview(button)
+                }
+            } catch {
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                self.setBusy(false)
+                self.resetSelection()
+                self.status.isHidden = false
+                self.status.text = signedIn
+                    ? CWL("账户已登录，但未能读取车辆列表。请检查网络后重试。")
+                    : CWL("登录失败，请检查账号、密码、区域和网络。")
+            }
+        }
+    }
+
+    private func beginCredentialRefresh(cloud: NiuKqiCloudSession,
+                                        sn: String,
+                                        target: NiuKqiCredentialRefreshTarget,
+                                        cloudGeneration: UInt64,
+                                        fromMemory: Bool) {
+        guard !busy else { return }
+        let operation = beginOperation()
+        setBusy(true)
+        status.text = CWL("正在更新票据…")
+        task = Task { @MainActor [weak self] in
+            do {
+                let fresh = try await NiuKqiCloud.fetchBySerial(cloud, sn: sn)
+                try Task.checkCancellation()
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                self.finishCredentialRefresh(fresh, cloud: cloud, sn: sn, target: target,
+                                             cloudGeneration: cloudGeneration, operation: operation,
+                                             fromMemory: fromMemory)
+            } catch {
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                self.setBusy(false)
+                if fromMemory {
+                    NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
+                    self.resetSelection()
+                    self.status.isHidden = false
+                    self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+                } else {
+                    self.status.isHidden = false
+                    self.status.text = CWL("车辆凭据获取失败，原凭据已保留。请重试。")
+                }
+            }
+        }
+    }
+
+    private func finishCredentialRefresh(_ fresh: NiuKqiCredentials,
+                                         cloud: NiuKqiCloudSession,
+                                         sn: String,
+                                         target: NiuKqiCredentialRefreshTarget,
+                                         cloudGeneration: UInt64,
+                                         operation: UInt64,
+                                         fromMemory: Bool) {
+        guard isCurrentOperation(operation), !Task.isCancelled else { return }
+        guard NiuKqiCloudMemorySession.currentGeneration() == cloudGeneration else {
+            finishUpdateFailure(CWL("云端登录状态已变化，未更新票据。"),
+                                resettingSelection: true, reload: false)
+            return
+        }
+        guard NiuKqiCredentialVault.shared.refreshTarget() == target else {
+            finishUpdateFailure(CWL("已保存车辆已变化或已移除，未更新票据。"),
+                                resettingSelection: true, reload: true)
+            return
+        }
+        guard fresh.normalizedMac == target.normalizedMac else {
+            if fromMemory {
+                NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
+            }
+            finishUpdateFailure(fromMemory
+                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“更新票据”。")
+                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“更新票据”。"),
+                resettingSelection: fromMemory, reload: false)
+            return
+        }
+        guard fresh.validForStorage else {
+            finishUpdateFailure(CWL("云端返回的车辆凭据无效，原凭据已保留。"),
+                                resettingSelection: true, reload: false)
+            return
+        }
+        beforeChange?()
+        guard isCurrentOperation(operation),
+              NiuKqiCloudMemorySession.currentGeneration() == cloudGeneration else {
+            finishUpdateFailure(CWL("云端登录状态已变化，未更新票据。"),
+                                resettingSelection: true, reload: false)
+            return
+        }
+        switch NiuKqiCredentialVault.shared.updateSameVehicle(fresh, target: target) {
+        case .updated:
+            NiuKqiCloudMemorySession.set(session: cloud, sn: sn)
+            resetSelection()
+            setBusy(false)
+            refresh()
+            onChange?()
+            status.isHidden = false
+            status.text = CWL("票据已更新，连接对应车辆后可启动授权。")
+        case .missing, .vehicleChanged:
+            finishUpdateFailure(CWL("已保存车辆已变化或已移除，未更新票据。"),
+                                resettingSelection: true, reload: true)
+        case .mismatchedVehicle:
+            if fromMemory {
+                NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
+            }
+            finishUpdateFailure(fromMemory
+                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“更新票据”。")
+                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“更新票据”。"),
+                resettingSelection: fromMemory, reload: false)
+        case .invalidCredential:
+            finishUpdateFailure(CWL("云端返回的车辆凭据无效，原凭据已保留。"),
+                                resettingSelection: true, reload: false)
+        case .writeFailed:
+            finishUpdateFailure(CWL("票据更新失败，原凭据已保留。请检查钥匙串权限后重试。"),
+                                resettingSelection: true, reload: false)
+        }
+    }
+
+    private func finishUpdateFailure(_ message: String,
+                                     resettingSelection: Bool,
+                                     reload: Bool) {
+        if resettingSelection { resetSelection() }
+        setBusy(false)
+        if reload { refresh() }
+        status.isHidden = false
+        status.text = message
+    }
+
     private func chooseVehicle(_ vehicle: NiuKqiBoundVehicle) {
         guard !busy, let session else { return }
+        switch selectionMode {
+        case .updateTicket(let target, let sessionGeneration):
+            beginCredentialRefresh(cloud: session, sn: vehicle.sn, target: target,
+                                   cloudGeneration: sessionGeneration, fromMemory: false)
+            return
+        case .signIn:
+            break
+        }
         setBusy(true)
         status.text = CWL("正在保存车辆凭据…")
+        let operation = beginOperation()
         task = Task { @MainActor [weak self] in
             do {
                 var credentials = try await NiuKqiCloud.fetchBySerial(session, sn: vehicle.sn)
@@ -358,7 +598,7 @@ final class NiuAccountController: UIViewController {
                 let info = await NiuKqiCloud.fetchFeatures(session, vehicle: vehicle)
                 credentials.projectionFeatures = (credentials.projectionFeatures ?? [:]).merging(info.flags) { _, new in new }
                 credentials.panelSize = info.panel
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 credentials.vehicleLabel = vehicle.selectionLabel
                 self.beforeChange?()
                 guard NiuKqiCredentialVault.shared.store(credentials) else {
@@ -374,7 +614,7 @@ final class NiuAccountController: UIViewController {
                 self.status.isHidden = false
                 self.status.text = CWL("凭据已保存，连接对应车辆后可启动授权。")
             } catch {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 self.status.text = CWL("车辆凭据获取失败，请确认车辆和账号绑定状态。")
             }
@@ -908,7 +1148,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             sessionBoundToSameDevice: sameDeviceBound,
             sessionProvidesBluetoothNavigation: providesImage,
             projectionSessionActive: projectionSessionActive,
-            imageChannelReady: imageChannelReady).tags
+            imageChannelReady: imageChannelReady,
+            verifiedFXProTicket: networkProvisioningVerifiedFXProTicket(matches: liveHotspot),
+            model: NiuModelStore.load()).tags
     }
 
     private func refreshPresets() {
@@ -1069,6 +1311,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var roleResolution: NiuBLECharacteristicRoleResolution = .notChecked
     private var notifyCharacteristic: CBCharacteristic?
     private var transmitCharacteristic: CBCharacteristic?
+    private var fxProTicketCharacteristic: CBCharacteristic?
+    private var fxProTicketTracker = NiuFXProTicketReadTracker()
+    private var fxProTicketTimeoutWorkItem: DispatchWorkItem?
+    private var fxProTicketReadWorkItem: DispatchWorkItem?
+    private var fxProDiscoveryActive = false
+    private var loggedFXProWriteMode = false
+    private var fxProDiscoveryPendingServices: Set<ObjectIdentifier> = []
+    private var fxProDiscoveredByService: [ObjectIdentifier: [CBCharacteristic]] = [:]
+    private var phoneHotspotDiscoveryModel: NiuModelIdentity?
+    private var phoneHotspotDiscoveryPreset: NiuPreset?
+    private var phoneHotspotDiscoveryMode: NiuWifiLinkMode?
     private weak var pageProjectionSource: NiuWiFiProjectionInfoSource?
     /// Optional frame sampling hook for the continuous navigation test page.
     /// The owning receiver sets it only for a running, displayed local video.
@@ -1185,6 +1438,37 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var liveReconnectAuthRequested = false
     private var liveReconnectAttemptStartedAt: TimeInterval = 0
     private var liveReconnectSawConnecting = false
+
+    private struct PhoneHotspotRecoveryBinding {
+        let gateID: UUID
+        let peer: UUID
+        let digest: String
+        let accountVehicle: String
+        let model: NiuModelIdentity?
+        let preset: NiuPreset
+        let credentialMAC: String
+        let protocolVersion: Int
+        let connectionEpoch: Int
+        let notificationEpoch: Int
+        let generation: UInt32
+        let adapterIdentity: ObjectIdentifier
+        let coordinatorIdentity: ObjectIdentifier
+        let deadline: TimeInterval
+    }
+    private var phoneHotspotRecovery = NiuPhoneHotspotRecovery()
+    private var phoneHotspotRecoveryBinding: PhoneHotspotRecoveryBinding?
+    private var phoneHotspotRecoveryScheduledWork: DispatchWorkItem?
+    private var phoneHotspotRecoveryWatchWork: DispatchWorkItem?
+    private var phoneHotspotRecoveryNotificationRequested = false
+    private var phoneHotspotRecoveryAuthRequested = false
+    private var phoneHotspotRecoveryAttemptStartedAt: TimeInterval = 0
+    private var phoneHotspotRecoverySawConnecting = false
+    private var phoneHotspotRecoveryCleanupInProgress = false
+    /// Receiver binds this when its single phone-hotspot probe attempt starts.
+    /// Invoked only after same-device re-subscribe + re-authorization + identity
+    /// verification + read-only polling arming.
+    var onPhoneHotspotPollingRecovered: ((NiuProjectionSessionCoordinator, NiuHotspotAdapter) -> Bool)?
+    var phoneHotspotPollingRecoveryFailure: String? { phoneHotspotRecovery.lastFailure }
 
     /// Explicit V3/V4 version-table capability from the currently injected
     /// provider. It is consulted at send time only; a provider without it keeps
@@ -1310,6 +1594,28 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
     func releaseNetworkSession() { disposeBluetooth() }
 
+    private struct NetworkWritePlan {
+        let mode: NiuBLECharacteristicWriteMode
+        let type: CBCharacteristicWriteType
+        let limit: Int
+    }
+    private enum NetworkWriteFailure: Error, Equatable {
+        case writeModeUnavailable
+        case writeLimit(Int)
+        case backpressure
+
+        var logReason: String {
+            switch self {
+            case .writeModeUnavailable:
+                return "TX 无可用写入模式（非 FX 场景要求有响应写入）"
+            case .writeLimit(let limit):
+                return "帧长度不满足当前写入模式上限（上限 \(limit) 字节）"
+            case .backpressure:
+                return "无响应写入背压（canSendWriteWithoutResponse=false）"
+            }
+        }
+    }
+
     private final class NetworkRequest {
         let op: NiuHotspot20
         let owner: NiuPhoneHotspot20
@@ -1330,14 +1636,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var timedOutDuringChallengeWrite = false
         var hasDeferredFinish = false
         var deferredFinishResult: Data?
-        init(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval, completion: @escaping (Data?) -> Void) {
+        let phoneHotspotTimedSetup: Bool
+        var credentialWriteState: NiuHotspotCredentialWriteObservationState = .pending
+        var noAckSettleWorkItem: DispatchWorkItem?
+        var fxTiming: NiuHotspotChallengeTiming?
+        var fxTimingWorkItem: DispatchWorkItem?
+        var fxReplyIsSuccess: Bool { reply != nil && op.result == .success }
+        init(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
+             preparationFrames: [Data], completion: @escaping (Data?) -> Void) {
             self.op = op
             self.owner = owner
             self.timeout = timeout
             self.deadline = ProcessInfo.processInfo.systemUptime + timeout
+            self.phoneHotspotTimedSetup = op.fxPhoneCompatibility && !op.isQuery &&
+                owner.phoneHotspotCompatibilityAttemptStillSelected
             self.completion = completion
-            self.preparationFrames = op.fxPhoneCompatibility && !op.isQuery
-                ? NiuHotspot20.fxPreparationFrames() : []
+            self.preparationFrames = preparationFrames
         }
     }
     private var pendingNetwork: NetworkRequest?
@@ -1349,6 +1663,71 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveHotspot?.link === owner && liveSessionBindingMatches() &&
             kqiAuth == nil && instructionPending == nil && navigationProvider == nil &&
             notificationPhase == .listening && notificationEpoch == connectionEpoch
+    }
+
+    private func networkWriteMode(for characteristic: CBCharacteristic) -> NiuBLECharacteristicWriteMode? {
+        let hotspotSelectedTX = isPhoneHotspotCompatibilityProvisioning
+            && characteristic === transmitCharacteristic
+            && roleResolution.roles?.transmitUUID.lowercased() == characteristic.uuid.uuidString.lowercased()
+        return NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: characteristic.properties.contains(.write),
+            supportsWriteWithoutResponse: characteristic.properties.contains(.writeWithoutResponse),
+            allowsWithoutResponseFallback: hotspotSelectedTX)
+    }
+
+    private func networkWritePlan(for characteristic: CBCharacteristic,
+                                  peer: CBPeripheral,
+                                  frameCount: Int) -> Result<NetworkWritePlan, NetworkWriteFailure> {
+        guard let mode = networkWriteMode(for: characteristic) else {
+            return .failure(.writeModeUnavailable)
+        }
+        let type: CBCharacteristicWriteType
+        let limit: Int
+        switch mode {
+        case .withResponse:
+            type = .withResponse
+            limit = peer.maximumWriteValueLength(for: .withResponse)
+        case .withoutResponse:
+            type = .withoutResponse
+            limit = peer.maximumWriteValueLength(for: .withoutResponse)
+        }
+        guard limit > 0, frameCount > 0, frameCount <= limit else {
+            return .failure(.writeLimit(limit))
+        }
+        if type == .withoutResponse, !peer.canSendWriteWithoutResponse {
+            return .failure(.backpressure)
+        }
+        return .success(NetworkWritePlan(mode: mode, type: type, limit: limit))
+    }
+
+    private func logFXProWriteFailure(_ context: String, _ failure: NetworkWriteFailure) {
+        appendDiagnosticLog(.photoStage("\(context)：\(failure.logReason)，已中止且未重发"))
+    }
+
+    private func phoneHotspotInvalidationLabel(_ reason: NiuHotspotSetupResponseInvalidation) -> String {
+        switch reason {
+        case .rejected: return "明确拒绝"
+        case .wifiOccupied: return "Wi-Fi 通道占用"
+        case .bluetoothOccupied: return "蓝牙通道占用"
+        case .statusCode(let code): return "未知/拒绝状态码 \(code)"
+        case .abnormalCode(let code): return "异常状态码 \(code)"
+        case .malformed: return "畸形或不完整回执"
+        }
+    }
+
+    private func logFXProWriteModeIfNeeded() {
+        guard !loggedFXProWriteMode, isPhoneHotspotCompatibilityProvisioning,
+              let tx = transmitCharacteristic,
+              let mode = networkWriteMode(for: tx) else { return }
+        loggedFXProWriteMode = true
+        let modeText: String
+        switch mode {
+        case .withResponse:
+            modeText = "有响应写入（系统写回调不等于车辆协议 ACK）"
+        case .withoutResponse:
+            modeText = "无响应写入（仅本机提交队列，未获得写入确认，不视为成功或车辆协议 ACK）"
+        }
+        appendDiagnosticLog(.photoStage("手机热点兼容：TX 写入模式=\(modeText)"))
     }
 
     fileprivate func sendNetwork(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
@@ -1369,32 +1748,62 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             protocolMatches = op.protocolVersion == owner.protocolVersion && negotiated == owner.protocolVersion
         }
         let compatibilityPermitted = !op.fxPhoneCompatibility ||
-            (owner.fxPhoneHotspotAttemptActive && owner.fxPhoneHotspotModelStillSelected)
+            owner.phoneHotspotCompatibilityAttemptStillSelected
         guard pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
               abandonedWriteCallbacks == 0, owner.authorized, networkIdle(owner),
               protocolMatches, compatibilityPermitted,
               (op.isQuery || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
-              let tx = transmitCharacteristic, tx.properties.contains(.write),
-              op.frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+              let tx = transmitCharacteristic else {
             op.clearFrame()
             completion(nil)
             return
         }
-        let task = NetworkRequest(op, owner: owner, timeout: timeout, completion: completion)
+        let plan: NetworkWritePlan
+        switch networkWritePlan(for: tx, peer: peer, frameCount: op.frame.count) {
+        case .success(let selected):
+            plan = selected
+        case .failure(let failure):
+            if isPhoneHotspotCompatibilityProvisioning && op.fxPhoneCompatibility {
+                logFXProWriteFailure(op.isQuery ? "手机热点兼容：状态查询写入前校验失败"
+                                                 : "手机热点兼容：写入前校验失败", failure)
+            }
+            op.clearFrame()
+            completion(nil)
+            return
+        }
+        let preparationFrames: [Data]
+        if op.fxPhoneCompatibility && !op.isQuery {
+            guard let frames = owner.fxPreparationFrames() else {
+                op.clearFrame()
+                completion(nil)
+                return
+            }
+            preparationFrames = frames
+        } else {
+            preparationFrames = []
+        }
+        let task = NetworkRequest(op, owner: owner, timeout: timeout,
+                                  preparationFrames: preparationFrames, completion: completion)
         pendingNetwork = task
         if op.fxPhoneCompatibility && !op.isQuery && !task.preparationFrames.isEmpty {
-            // Preparation writes are read-only WiFi queries; only the final
+            // Initialization writes are setup queries (one frame syncs time); only the final
             // credential frame contains the SSID/password, and it is written once.
             let total = Double(task.preparationFrames.count) * NiuHotspot20.fxPreparationSpacing + timeout + 2
             task.deadline = ProcessInfo.processInfo.systemUptime + total
             scheduleNetworkTimeout(task, after: total)
+            appendDiagnosticLog(.photoStage(
+                "FX 手机热点配网：开始初始化（\(task.preparationFrames.count) 帧，完成间隔 \(Int(NiuHotspot20.fxPreparationSpacing * 1000))ms，随后仅单次提交密码帧）"))
             writeNextFXSetupStep(task)
         } else {
             task.primaryWriteSent = true
             networkWriteInFlight = true
-            peer.writeValue(op.frame, for: tx, type: .withResponse)
+            peer.writeValue(op.frame, for: tx, type: plan.type)
             op.clearFrame()
             scheduleNetworkTimeout(task, after: timeout)
+            if plan.mode == .withoutResponse {
+                handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                               transportConfirmed: false)
+            }
         }
     }
 
@@ -1406,24 +1815,37 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 // Never clear the active transaction while a challenge write is
                 // still awaiting its callback; finish after that callback.
                 task.timedOutDuringChallengeWrite = true
+                if task.op.fxPhoneCompatibility {
+                    self.appendDiagnosticLog(.photoStage("FX 配网：二次挑战回应写入超时，等待写回调后中止（不重试）"))
+                }
                 return
             }
             if task.op.fxPhoneCompatibility, !task.op.isQuery,
                task.primaryWriteSent, task.written, task.reply == nil,
+               task.credentialWriteState != .pending,
                !task.malformedResponse, task.pendingSecondaryChallenges.isEmpty,
                !task.awaitingPreparationWrite, !self.networkWriteInFlight,
                !task.op.hasPartialResponse,
-               task.owner.fxPhoneHotspotModelStillSelected, task.owner.authorized,
+               task.owner.phoneHotspotCompatibilityAttemptStillSelected,
+               !task.owner.phoneHotspotObservationInvalidated, task.owner.authorized,
                self.liveHotspot?.link === task.owner, self.liveSessionBindingMatches(),
                self.notificationPhase == .listening, self.notificationEpoch == connectionEpoch,
                self.connectedPeripheral?.state == .connected,
                self.allowNetworkSubmission?() == true {
-                // Confirmed successful write, no ACK/error/malformed/partial
-                // response and no pending write: allow read-only verification
-                // without fabricating acceptance or retrying credentials.
-                task.owner.noteFXSetupWriteTimedOutWithoutResponse()
+                // Successful write, no ACK/error/malformed/partial response and
+                // no pending write: allow read-only verification without
+                // fabricating acceptance or retrying credentials.
+                task.owner.notePhoneHotspotReadOnlyObservation()
+                let writeNote = task.credentialWriteState == .confirmed
+                    ? "已确认写入" : "无响应写入仅已排队（未获得写入确认）"
+                self.appendDiagnosticLog(.photoStage(
+                    "手机热点兼容：密码帧\(writeNote)后等待明确回执超时且无拒绝/错误/部分回执，仅进入只读核实（不视为接受，不重发密码）"))
                 self.finishNetwork(nil)
                 return
+            }
+            if task.op.fxPhoneCompatibility, !task.op.isQuery {
+                self.appendDiagnosticLog(.photoStage(
+                    "手机热点兼容：\(task.primaryWriteSent ? "等待车辆回执" : "初始化阶段")超时或会话/忙状态失效，已中止（不重发密码）"))
             }
             // No transaction identifier. Retire this connection before another request.
             if let peer = self.connectedPeripheral {
@@ -1436,34 +1858,202 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    private func cancelFXPro2025Timing(_ task: NetworkRequest) {
+        task.fxTimingWorkItem?.cancel()
+        task.fxTimingWorkItem = nil
+        if var timing = task.fxTiming {
+            timing.invalidateSchedules()
+            task.fxTiming = timing
+        }
+    }
+
+    private func scheduleFXPro2025Timer(_ task: NetworkRequest, after delay: TimeInterval) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.phoneHotspotTimedSetup,
+              var timing = task.fxTiming else { return }
+        task.fxTimingWorkItem?.cancel()
+        task.fxTimingWorkItem = nil
+        let generation = timing.nextScheduleGeneration()
+        task.fxTiming = timing
+        let work = DispatchWorkItem { [weak self, weak task] in
+            guard let self, let task else { return }
+            self.fireFXPro2025Timing(task, generation: generation)
+        }
+        task.fxTimingWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: work)
+    }
+
+    private func fireFXPro2025Timing(_ task: NetworkRequest, generation: UInt64) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.phoneHotspotTimedSetup,
+              task.fxTimingWorkItem != nil,
+              let timing = task.fxTiming,
+              timing.isCurrent(schedule: generation) else { return }
+        task.fxTimingWorkItem = nil
+        serviceFXPro2025Timing(task)
+    }
+
+    private func serviceFXPro2025Timing(_ task: NetworkRequest) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.phoneHotspotTimedSetup,
+              task.fxTiming != nil else { return }
+        cancelFXPro2025Timing(task)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < task.deadline else { return }
+        guard task.owner.phoneHotspotCompatibilityAttemptStillSelected,
+              !task.owner.phoneHotspotObservationInvalidated,
+              task.owner.authorized, liveHotspot?.link === task.owner,
+              liveSessionBindingMatches(), allowNetworkSubmission?() == true,
+              notificationPhase == .listening, notificationEpoch == connectionEpoch,
+              connectedPeripheral?.state == .connected else {
+            finishNetwork(nil)
+            return
+        }
+        guard let timing = task.fxTiming else { return }
+        // Existing GATT writes are serialized; their completion callback services again.
+        guard !task.secondaryChallengeWriteInFlight, !networkWriteInFlight else { return }
+        if let reply = task.reply, !task.fxReplyIsSuccess {
+            // Never delay or hide a definitive negative/rejected response.
+            finishNetwork(reply)
+            return
+        }
+        if !task.pendingSecondaryChallenges.isEmpty, !task.secondaryChallengeHandled {
+            if timing.canReleaseChallenge(at: now) {
+                let challenge = task.pendingSecondaryChallenges.removeFirst()
+                respondToSecondaryChallenge(task, challenge)
+                return
+            }
+            scheduleFXPro2025Timer(task, after: timing.challengeDelayRemaining(at: now))
+            return
+        }
+        if let reply = task.reply, task.fxReplyIsSuccess {
+            if timing.canFinishSuccess(at: now) {
+                finishNetwork(reply)
+                return
+            }
+            scheduleFXPro2025Timer(task, after: timing.settleDelayRemaining(at: now))
+        }
+    }
+
+    private func schedulePhoneHotspotNoAckSettleCheck(_ task: NetworkRequest,
+                                                       after delay: TimeInterval) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.phoneHotspotTimedSetup,
+              task.credentialWriteState == .confirmed else { return }
+        task.noAckSettleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak task] in
+            guard let self, let task, self.pendingNetwork === task else { return }
+            task.noAckSettleWorkItem = nil
+            self.checkPhoneHotspotNoAckSettlement(task)
+        }
+        task.noAckSettleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: work)
+    }
+
+    private func checkPhoneHotspotNoAckSettlement(_ task: NetworkRequest) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.phoneHotspotTimedSetup,
+              let timing = task.fxTiming else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < task.deadline else { return }
+        let attemptValid = task.owner.phoneHotspotCompatibilityAttemptStillSelected &&
+            !task.owner.phoneHotspotObservationInvalidated &&
+            task.owner.authorized && liveHotspot?.link === task.owner &&
+            liveSessionBindingMatches() && allowNetworkSubmission?() == true &&
+            notificationPhase == .listening && notificationEpoch == connectionEpoch &&
+            connectedPeripheral?.state == .connected
+        let decision = NiuHotspotCredentialSettlePolicy.decision(
+            now: now,
+            credentialCompletedAt: timing.credentialCompletedAt,
+            writeState: task.credentialWriteState,
+            replyAbsent: task.reply == nil,
+            malformed: task.malformedResponse,
+            hasPartialResponse: task.op.hasPartialResponse,
+            pendingChallengeCount: task.pendingSecondaryChallenges.count,
+            writeInFlight: networkWriteInFlight,
+            attemptValid: attemptValid)
+        switch decision {
+        case .observing:
+            guard !task.secondaryChallengeWriteInFlight, !pendingFXChallengeWrite else {
+                schedulePhoneHotspotNoAckSettleCheck(task, after: 0.05)
+                return
+            }
+            task.owner.notePhoneHotspotReadOnlyObservation()
+            appendDiagnosticLog(.photoStage(
+                "手机热点兼容：确认写入后 400ms 内未收到明确回执，仅进入只读核实（不视为接受，不重发密码）"))
+            finishNetwork(nil)
+        case .wait:
+            if task.credentialWriteState == .confirmed,
+               task.reply == nil, !task.malformedResponse,
+               !task.op.hasPartialResponse, !task.awaitingPreparationWrite {
+                schedulePhoneHotspotNoAckSettleCheck(task, after: 0.05)
+            }
+        case .invalid:
+            break
+        }
+    }
+
     private func writeNextFXSetupStep(_ task: NetworkRequest) {
         precondition(Thread.isMainThread)
         guard pendingNetwork === task else { return }
         guard liveHotspot?.link === task.owner, task.owner.authorized,
-              task.owner.fxPhoneHotspotModelStillSelected,
+              task.owner.phoneHotspotCompatibilityAttemptStillSelected,
+              !task.owner.phoneHotspotObservationInvalidated,
               networkIdle(task.owner), liveSessionBindingMatches(),
               allowNetworkSubmission?() == true,
               let peer = connectedPeripheral, peer.state == .connected,
-              let tx = transmitCharacteristic, tx.properties.contains(.write),
+              let tx = transmitCharacteristic,
               notificationPhase == .listening, notificationEpoch == connectionEpoch,
               ProcessInfo.processInfo.systemUptime < task.deadline else {
+            if task.op.fxPhoneCompatibility, !task.op.isQuery {
+                appendDiagnosticLog(.photoStage("FX 手机热点配网：顺序步骤前置校验未通过（会话/忙/授权/超时），已中止且未继续"))
+            }
             finishNetwork(nil)
             return
         }
         if task.nextPreparationIndex < task.preparationFrames.count {
+            let index = task.nextPreparationIndex + 1
             let frame = task.preparationFrames[task.nextPreparationIndex]
             task.nextPreparationIndex += 1
-            guard frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+            let plan: NetworkWritePlan
+            switch networkWritePlan(for: tx, peer: peer, frameCount: frame.count) {
+            case .success(let selected):
+                plan = selected
+            case .failure(let failure):
+                logFXProWriteFailure(
+                    "FX 手机热点配网：初始化帧 \(index)/\(task.preparationFrames.count) 写入前校验失败",
+                    failure)
                 finishNetwork(nil)
                 return
             }
             task.awaitingPreparationWrite = true
             networkWriteInFlight = true
-            peer.writeValue(frame, for: tx, type: .withResponse)
+            appendDiagnosticLog(.photoStage(
+                "FX 手机热点配网：写入初始化帧 \(index)/\(task.preparationFrames.count)"))
+            peer.writeValue(frame, for: tx, type: plan.type)
+            if plan.mode == .withoutResponse {
+                handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                               transportConfirmed: false)
+            }
+            return
+        }
+        guard !task.primaryWriteSent else {
+            appendDiagnosticLog(.photoStage("FX 手机热点配网：检测到重复提交密码帧请求，已拒绝且未重发"))
+            finishNetwork(nil)
             return
         }
         let frame = task.op.frame
-        guard !frame.isEmpty, frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+        guard !frame.isEmpty else {
+            appendDiagnosticLog(.photoStage("FX 手机热点配网：密码帧为空，已中止且未提交"))
+            finishNetwork(nil)
+            return
+        }
+        let plan: NetworkWritePlan
+        switch networkWritePlan(for: tx, peer: peer, frameCount: frame.count) {
+        case .success(let selected):
+            plan = selected
+        case .failure(let failure):
+            logFXProWriteFailure("FX 手机热点配网：密码帧写入前校验失败", failure)
             finishNetwork(nil)
             return
         }
@@ -1473,8 +2063,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         task.deadline = now + task.timeout
         scheduleNetworkTimeout(task, after: task.timeout)
         networkWriteInFlight = true
-        peer.writeValue(frame, for: tx, type: .withResponse)
+        appendDiagnosticLog(.photoStage("FX 手机热点配网：初始化完成，开始单次提交密码帧（不重发）"))
+        peer.writeValue(frame, for: tx, type: plan.type)
         task.op.clearFrame()
+        if plan.mode == .withoutResponse {
+            handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                           transportConfirmed: false)
+        }
     }
 
     private func respondToSecondaryChallenge(_ task: NetworkRequest, _ challenge: Data) {
@@ -1483,40 +2078,71 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               task.primaryWriteSent, task.secondaryChallengeHandled == false,
               !task.secondaryChallengeWriteInFlight, !pendingFXChallengeWrite,
               !task.owner.hasAnsweredFXChallenge(challenge), !task.owner.fxChallengeLimitReached,
-              task.owner.fxPhoneHotspotModelStillSelected,
+              task.owner.phoneHotspotCompatibilityAttemptStillSelected,
+              !task.owner.phoneHotspotObservationInvalidated,
               liveHotspot?.link === task.owner, task.owner.authorized,
               liveSessionBindingMatches(), networkIdle(task.owner),
               let peer = connectedPeripheral, peer.state == .connected,
-              let tx = transmitCharacteristic, tx.properties.contains(.write),
+              let tx = transmitCharacteristic,
               notificationPhase == .listening, notificationEpoch == connectionEpoch else {
+            if task.op.fxPhoneCompatibility {
+                appendDiagnosticLog(.photoStage("FX 配网：回应二次挑战前会话/忙状态/特征校验失败，已中止且未重试"))
+            }
             finishNetwork(nil)
             return
         }
         guard let reply = task.owner.takeFXSecondaryChallengeReply(challenge) else {
             // A valid challenge without a matching authenticated session key
             // or a repeated unanswered challenge must never proceed.
+            if task.op.fxPhoneCompatibility {
+                appendDiagnosticLog(.photoStage("FX 配网：二次挑战缺少匹配会话密钥或重复，已中止且未回应"))
+            }
             finishNetwork(nil)
             return
         }
-        guard reply.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+        let plan: NetworkWritePlan
+        switch networkWritePlan(for: tx, peer: peer, frameCount: reply.count) {
+        case .success(let selected):
+            plan = selected
+        case .failure(let failure):
+            if task.op.fxPhoneCompatibility {
+                logFXProWriteFailure("FX 配网：二次挑战回应写入前校验失败", failure)
+            }
             finishNetwork(nil)
             return
         }
         task.secondaryChallengeHandled = true
         task.secondaryChallengeWriteInFlight = true
         networkWriteInFlight = true
-        peer.writeValue(reply, for: tx, type: .withResponse)
+        if task.op.fxPhoneCompatibility {
+            appendDiagnosticLog(.photoStage("FX 配网：回应二次挑战（使用既有会话密钥，不重发密码）"))
+        }
+        peer.writeValue(reply, for: tx, type: plan.type)
+        if plan.mode == .withoutResponse {
+            handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                           transportConfirmed: false)
+        }
     }
 
     private func finishNetworkIfReady(_ task: NetworkRequest) {
         guard pendingNetwork === task, let reply = task.reply,
               !task.secondaryChallengeWriteInFlight, !networkWriteInFlight,
               task.pendingSecondaryChallenges.isEmpty, !task.hasDeferredFinish else { return }
+        if task.phoneHotspotTimedSetup, task.fxReplyIsSuccess {
+            guard let timing = task.fxTiming,
+                  timing.canFinishSuccess(at: ProcessInfo.processInfo.systemUptime) else {
+                serviceFXPro2025Timing(task)
+                return
+            }
+        }
         finishNetwork(reply)
     }
 
     private func finishNetwork(_ result: Data?) {
         guard let task = pendingNetwork else { return }
+        cancelFXPro2025Timing(task)
+        task.noAckSettleWorkItem?.cancel()
+        task.noAckSettleWorkItem = nil
         if task.secondaryChallengeWriteInFlight {
             task.hasDeferredFinish = true
             task.deferredFinishResult = result
@@ -1531,6 +2157,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         task.timeoutWorkItem?.cancel()
         task.timeoutWorkItem = nil
         task.op.clearFrame()
+        task.fxTiming = nil
         task.pendingSecondaryChallenges.removeAll()
         task.secondaryChallengeHandled = false
         task.hasDeferredFinish = false
@@ -1551,10 +2178,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         pendingFXChallengeWrite = false
         pendingStandaloneFXChallenges.removeAll()
         guard let task = pendingNetwork else { return }
+        cancelFXPro2025Timing(task)
+        task.noAckSettleWorkItem?.cancel()
+        task.noAckSettleWorkItem = nil
         pendingNetwork = nil
         task.timeoutWorkItem?.cancel()
         task.timeoutWorkItem = nil
         task.op.clearFrame()
+        task.fxTiming = nil
         task.pendingSecondaryChallenges.removeAll()
         task.secondaryChallengeWriteInFlight = false
         task.hasDeferredFinish = false
@@ -2321,8 +2952,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let characteristic = transmitCharacteristic,
               notificationPhase == .listening,
               connectionEpoch == notificationEpoch,
-              characteristic.properties.contains(.write),
-              peripheral.maximumWriteValueLength(for: .withResponse) > 0 else {
+              let writeMode = networkWriteMode(for: characteristic) else {
+            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            return
+        }
+        let writeType: CBCharacteristicWriteType = writeMode == .withResponse ? .withResponse : .withoutResponse
+        guard peripheral.maximumWriteValueLength(for: writeType) > 0 else {
             completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
             return
         }
@@ -2330,7 +2965,27 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(.failed("蓝牙业务进行中"))
             return
         }
-        let session = NiuKqiAuthSession(credentials: credentials)
+        let verifiedDID: String?
+        if isPhoneHotspotCompatibilityProvisioning {
+            if let did = fxProTicketVerifiedDIDForCurrentSession(peer: peripheral.identifier,
+                                                                 credentials: credentials) {
+                verifiedDID = did
+            } else if phoneHotspotLegacyNoTicketAuthorized(peer: peripheral.identifier,
+                                                           credentials: credentials) {
+                // Non-FX standard path: keep declared MAC credentials without
+                // inventing a ticket or switching protocol; standard Kqi
+                // authorization still verifies the account credential.
+                verifiedDID = nil
+            } else {
+                appendDiagnosticLog(.photoStage(
+                    "手机热点兼容：授权前票据/会话校验未通过，未开始车辆授权（TicketVerificationFailed）"))
+                completion(.failed(CWL("设备票据未验证或会话已变化，未开始车辆授权或使用其他凭据。")))
+                return
+            }
+        } else {
+            verifiedDID = nil
+        }
+        let session = NiuKqiAuthSession(credentials: credentials, verifiedDID: verifiedDID)
         kqiAuth = session
         kqiAuthCompletion = completion
         switch session.start() {
@@ -2450,10 +3105,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let frame = Data(NiuKqiCrypto.hexToBytes(frameHex))
-        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
-        guard !frame.isEmpty, frame.count <= limit,
-              characteristic.properties.contains(.write) else {
+        guard !frame.isEmpty else {
             finishKqiAuth(.failed("认证帧超出单次写入长度"))
+            return
+        }
+        let plan: NetworkWritePlan
+        switch networkWritePlan(for: characteristic, peer: peripheral, frameCount: frame.count) {
+        case .success(let selected):
+            plan = selected
+        case .failure(let failure):
+            if isPhoneHotspotCompatibilityProvisioning {
+                logFXProWriteFailure("FX 配网：认证帧写入前校验失败", failure)
+            }
+            if failure == .backpressure {
+                finishKqiAuth(.failed("蓝牙写入背压，已中止且未重发"))
+            } else {
+                finishKqiAuth(.failed("认证帧超出单次写入长度"))
+            }
             return
         }
         appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
@@ -2461,7 +3129,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishKqiAuth(.failed("车辆认证超时"))
         }
-        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+        peripheral.writeValue(frame, for: characteristic, type: plan.type)
     }
 
     private func finishKqiAuth(_ result: NiuKqiAuthResult) {
@@ -3856,6 +4524,49 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     // MARK: - Connection lifecycle
 
+    /// Applies to every eligible NIU phone-hotspot compatibility attempt
+    /// (including nil model identities). Other Wi-Fi modes keep their existing
+    /// single-service/legacy paths.
+    private var isPhoneHotspotCompatibilityProvisioning: Bool {
+        guard presentationMode == .networkProvisioning,
+              let gate = provisioningGate, gate.mode == .phoneHotspot else { return false }
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        return mode == .phoneHotspot &&
+            NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)
+    }
+
+    private func resetFXProTicketState() {
+        fxProTicketReadWorkItem?.cancel()
+        fxProTicketReadWorkItem = nil
+        fxProTicketTimeoutWorkItem?.cancel()
+        fxProTicketTimeoutWorkItem = nil
+        fxProTicketCharacteristic = nil
+        fxProTicketTracker.reset()
+        phoneHotspotDiscoveryModel = nil
+        phoneHotspotDiscoveryPreset = nil
+        phoneHotspotDiscoveryMode = nil
+    }
+
+    private func resetFXProDiscoveryState() {
+        resetFXProTicketState()
+        fxProDiscoveryActive = false
+        loggedFXProWriteMode = false
+        fxProDiscoveryPendingServices.removeAll()
+        fxProDiscoveredByService.removeAll()
+    }
+
+    private func phoneHotspotDiscoveryStillCurrent() -> Bool {
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        return provisioningGate?.mode == .phoneHotspot &&
+            mode == .phoneHotspot && mode == phoneHotspotDiscoveryMode &&
+            settings.model == phoneHotspotDiscoveryModel &&
+            NiuModelStore.load() == phoneHotspotDiscoveryModel &&
+            settings.preset == phoneHotspotDiscoveryPreset &&
+            NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)
+    }
+
     private func updateNIUDetection(_ match: NiuBluetoothServiceMatch?) {
         let versionChanged = inferredProtocolVersion != match?.protocolVersion
         resetNotificationState(disable: true)
@@ -3942,12 +4653,20 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func startNotifications() {
-        guard !isDisposed,
-              let peripheral = connectedPeripheral,
+        guard !isDisposed else { return }
+        switch notificationPhase {
+        case .off, .stopped, .timedOut, .error(_):
+            break
+        case .subscribing, .listening, .stopping:
+            return
+        }
+        guard let peripheral = connectedPeripheral,
               peripheral.state == .connected,
               let characteristic = notifyCharacteristic,
               roleResolution.roles != nil,
-              characteristic.properties.contains(.notify) else {
+              characteristic.properties.contains(.notify)
+                || (isPhoneHotspotCompatibilityProvisioning
+                    && characteristic.properties.contains(.indicate)) else {
             updateNotificationUI()
             return
         }
@@ -4061,6 +4780,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetNotificationState(disable: Bool) {
+        resetFXProTicketState()
         if pendingNetwork != nil || pendingFXChallengeWrite {
             abandonPendingNetwork()
         }
@@ -5171,6 +5891,529 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveStats.reset()
     }
 
+    // MARK: - Same-device phone-hotspot polling recovery
+
+    private func isPhoneHotspotRecoveryConnection(_ peripheral: CBPeripheral) -> Bool {
+        phoneHotspotRecovery.isRecovering &&
+            phoneHotspotRecoveryBinding?.peer == peripheral.identifier
+    }
+
+    private func phoneHotspotRecoveryBindingMatchesCurrent(
+        _ binding: PhoneHotspotRecoveryBinding
+    ) -> Bool {
+        let settings = NiuVideoSettings.load()
+        guard !isDisposed, presentationMode == .networkProvisioning,
+              let gate = provisioningGate, gate.isActive, gate.id == binding.gateID,
+              gate.mode == .phoneHotspot,
+              gate.state == .connecting || gate.state == .enablingNotifications ||
+                gate.state == .authorizing || gate.state == .waitingForNetwork,
+              provisioningEnvironmentIsCurrent(),
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              summary.label == binding.accountVehicle,
+              NiuKqiCredentialVault.shared.selectedVehicle() == binding.accountVehicle,
+              settings.model == binding.model,
+              NiuModelStore.load() == binding.model,
+              settings.preset == binding.preset,
+              let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
+              credential.normalizedMac == binding.credentialMAC,
+              credential.protocolVersion == binding.protocolVersion,
+              provisioningCredentialLabel(for: binding.peer) == binding.accountVehicle,
+              NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest,
+              (NiuBLEPreset.selected.map({ $0.digest == binding.digest }) ??
+                (gate.targetIsAutomatic && NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest)),
+              central?.state == .poweredOn,
+              UIApplication.shared.applicationState == .active else { return false }
+        return true
+    }
+
+    private func phoneHotspotRecoveryContextMatches() -> Bool {
+        guard let binding = phoneHotspotRecoveryBinding,
+              ProcessInfo.processInfo.systemUptime < binding.deadline else { return false }
+        return phoneHotspotRecoveryBindingMatchesCurrent(binding)
+    }
+
+    func phoneHotspotPollingRecoveryIsActive(expectedPeerDigest: String,
+                                             accountVehicle: String,
+                                             mode: NiuWifiLinkMode,
+                                             model: NiuModelIdentity?,
+                                             preset: NiuPreset) -> Bool {
+        guard mode == .phoneHotspot, phoneHotspotRecovery.isRecovering,
+              NiuPhoneHotspotCompatibility.applies(model: model, mode: mode),
+              let binding = phoneHotspotRecoveryBinding,
+              ProcessInfo.processInfo.systemUptime < binding.deadline,
+              binding.digest == expectedPeerDigest,
+              binding.accountVehicle == accountVehicle,
+              binding.model == model, binding.preset == preset,
+              let gate = provisioningGate, gate.isActive, gate.mode == .phoneHotspot,
+              gate.id == binding.gateID else { return false }
+        return true
+    }
+
+    /// Snapshot the exact same-device identity while the authorized session is
+    /// still connected, at the moment a successful phone-hotspot submission
+    /// hands off to read-only polling. Disconnect callbacks then validate this
+    /// snapshot instead of querying connected-only gate/session helpers.
+    @discardableResult
+    func capturePhoneHotspotPollingRecoveryBinding(matches setup: NiuAuthorizedNetworkSetup?) -> Bool {
+        let settings = NiuVideoSettings.load()
+        guard !isDisposed, presentationMode == .networkProvisioning,
+              !phoneHotspotRecovery.isRecovering,
+              let gate = provisioningGate, gate.isActive, gate.mode == .phoneHotspot,
+              gate.state == .waitingForNetwork, provisioningAuthorizedNotified,
+              NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: .phoneHotspot),
+              liveSessionController.state.isAuthorized, liveSessionBindingMatches(),
+              liveSessionGate() == .ready,
+              notificationPhase == .listening, notificationEpoch == connectionEpoch,
+              let connected = connectedPeripheral, connected.state == .connected,
+              let adapter = liveHotspot, adapter.projectionSessionIsActive,
+              adapter.isPhoneHotspotCompatibilityAttempt,
+              setup as AnyObject === adapter,
+              let coordinator = liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+              coordinator.networkSetup as AnyObject === (adapter as AnyObject),
+              coordinator.projectionConnectionGeneration > 0,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === coordinator,
+              let context = liveSessionController.context,
+              context.peerIdentifier == connected.identifier,
+              UInt64(coordinator.projectionConnectionGeneration) == context.connectionGeneration,
+              let peer = connectedPeripheral?.identifier,
+              let digest = networkProvisioningPeerDigest, digest == gate.presetDigest,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              summary.label == gate.accountVehicle,
+              NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle,
+              provisioningCredentialLabel(for: peer) == gate.accountVehicle,
+              let credential = NiuKqiCredentialVault.shared.current(for: peer),
+              credential.projectionFeatures?["wifi_navigation"] != false,
+              (NiuBLEPreset.selected.map({ $0.digest == digest }) ??
+                (gate.targetIsAutomatic && NiuKqiCredentialVault.shared.boundPeerDigest() == digest)),
+              settings.model == NiuModelStore.load(),
+              let protocolVersion = niuMatch?.protocolVersion ?? inferredProtocolVersion,
+              [20, 21].contains(protocolVersion),
+              credential.protocolVersion == protocolVersion,
+              provisioningEnvironmentIsCurrent() else { return false }
+        if let pending = pendingNetwork, !pending.op.isQuery { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        phoneHotspotRecoveryScheduledWork?.cancel()
+        phoneHotspotRecoveryScheduledWork = nil
+        phoneHotspotRecoveryWatchWork?.cancel()
+        phoneHotspotRecoveryWatchWork = nil
+        phoneHotspotRecovery = NiuPhoneHotspotRecovery()
+        phoneHotspotRecoveryBinding = PhoneHotspotRecoveryBinding(
+            gateID: gate.id, peer: peer, digest: digest,
+            accountVehicle: gate.accountVehicle, model: settings.model,
+            preset: settings.preset, credentialMAC: credential.normalizedMac,
+            protocolVersion: protocolVersion,
+            connectionEpoch: connectionEpoch, notificationEpoch: notificationEpoch,
+            generation: coordinator.projectionConnectionGeneration,
+            adapterIdentity: ObjectIdentifier(adapter as AnyObject),
+            coordinatorIdentity: ObjectIdentifier(coordinator as AnyObject),
+            deadline: now + NiuPhoneHotspotCompatibility.pollBudget)
+        phoneHotspotRecoveryNotificationRequested = false
+        phoneHotspotRecoveryAuthRequested = false
+        phoneHotspotRecoverySawConnecting = false
+        phoneHotspotRecoveryAttemptStartedAt = 0
+        return true
+    }
+
+    private func beginPhoneHotspotPollingRecoveryIfNeeded(peripheral: CBPeripheral,
+                                                          error: Error?) -> Bool {
+        let settings = NiuVideoSettings.load()
+        guard !phoneHotspotRecovery.isRecovering,
+              !phoneHotspotRecoveryCleanupInProgress,
+              presentationMode == .networkProvisioning,
+              let binding = phoneHotspotRecoveryBinding,
+              let gate = provisioningGate, gate.isActive,
+              gate.id == binding.gateID, gate.mode == .phoneHotspot,
+              gate.state == .waitingForNetwork, provisioningAuthorizedNotified,
+              let connected = connectedPeripheral, connected === peripheral,
+              connected.identifier == binding.peer,
+              connectionEpoch == binding.connectionEpoch,
+              notificationEpoch == binding.notificationEpoch,
+              notificationPhase == .listening,
+              NiuPhoneHotspotCompatibility.applies(model: binding.model, mode: .phoneHotspot),
+              settings.model == binding.model,
+              NiuModelStore.load() == binding.model,
+              settings.preset == binding.preset,
+              let adapter = liveHotspot,
+              ObjectIdentifier(adapter as AnyObject) == binding.adapterIdentity,
+              adapter.projectionSessionGeneration == binding.generation,
+              let coordinator = liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+              ObjectIdentifier(coordinator as AnyObject) == binding.coordinatorIdentity,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === coordinator,
+              let context = liveSessionController.context,
+              context.peerIdentifier == binding.peer,
+              context.connectionGeneration == UInt64(binding.generation),
+              liveSessionController.state.isAuthorized,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              summary.label == binding.accountVehicle,
+              NiuKqiCredentialVault.shared.selectedVehicle() == binding.accountVehicle,
+              let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
+              credential.normalizedMac == binding.credentialMAC,
+              credential.protocolVersion == binding.protocolVersion,
+              provisioningCredentialLabel(for: binding.peer) == binding.accountVehicle,
+              NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest,
+              (NiuBLEPreset.selected.map({ $0.digest == binding.digest }) ??
+                (gate.targetIsAutomatic && NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest)),
+              let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
+              negotiated == binding.protocolVersion,
+              provisioningEnvironmentIsCurrent() else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < binding.deadline else { return false }
+        let identity = "\(binding.peer.uuidString)|\(binding.digest)|\(binding.preset.rawValue)"
+        let continuing = phoneHotspotRecovery.phase == .resumed &&
+            phoneHotspotRecovery.boundIdentity == identity
+        if continuing {
+            guard phoneHotspotRecovery.beginAfterDisconnect(at: now, allowed: true) else { return false }
+        } else {
+            phoneHotspotRecovery = NiuPhoneHotspotRecovery()
+            guard phoneHotspotRecovery.arm(identity: identity, deadline: binding.deadline),
+                  phoneHotspotRecovery.beginAfterDisconnect(at: now, allowed: true) else {
+                phoneHotspotRecovery.cancel(reason: CWL("同设备恢复前置条件不满足"))
+                return false
+            }
+        }
+        guard gate.beginSameDeviceRecovery() else {
+            phoneHotspotRecovery.cancel(reason: CWL("同设备恢复未启动"))
+            return false
+        }
+        phoneHotspotRecoveryNotificationRequested = false
+        phoneHotspotRecoveryAuthRequested = false
+        phoneHotspotRecoverySawConnecting = false
+        phoneHotspotRecoveryAttemptStartedAt = 0
+        appendDiagnosticLog(.photoStage(
+            "手机热点轮询中蓝牙断开：开始有限同设备自动重连（800ms 间隔，最多 4 次，不重发密码）"))
+        setStatus(CWL("手机热点轮询中蓝牙断开，正在有限自动重连同一已选仪表（最多 4 次）…"))
+        finishConnectionState(reason: error == nil ? 0 : 2)
+        schedulePhoneHotspotRecoveryAttempt(
+            after: phoneHotspotRecovery.delayRemaining(at: now))
+        return true
+    }
+
+    private func schedulePhoneHotspotRecoveryAttempt(after delay: TimeInterval) {
+        phoneHotspotRecoveryScheduledWork?.cancel()
+        let token = phoneHotspotRecovery.currentToken
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.phoneHotspotRecoveryScheduledWork = nil
+            guard self.phoneHotspotRecovery.phase == .waiting,
+                  self.phoneHotspotRecovery.isCurrent(token) else { return }
+            self.startPhoneHotspotRecoveryAttempt()
+        }
+        phoneHotspotRecoveryScheduledWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: work)
+    }
+
+    private func startPhoneHotspotRecoveryAttempt() {
+        guard let binding = phoneHotspotRecoveryBinding else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙重连期间车辆、车型、预设或会话已变化，已停止自动重连。"),
+                reason: .sessionChanged)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < binding.deadline else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("手机热点配网等待预算已到，已停止同设备自动重连；不会重发密码。"),
+                reason: .timedOut)
+            return
+        }
+        guard phoneHotspotRecoveryContextMatches() else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙重连期间车辆、车型、预设或会话已变化，已停止自动重连。"),
+                reason: .sessionChanged)
+            return
+        }
+        guard let attempt = phoneHotspotRecovery.nextAttempt(at: now) else {
+            if phoneHotspotRecovery.phase == .exhausted {
+                let expired = now >= binding.deadline
+                stopPhoneHotspotPollingRecovery(
+                    message: expired
+                        ? CWL("手机热点配网等待预算已到，已停止同设备自动重连；不会重发密码。")
+                        : CWL("蓝牙同设备自动重连 4 次仍未成功，已停止等待；不会重发密码，请手动重试。"),
+                    reason: expired ? .timedOut : .notConnected)
+            } else if phoneHotspotRecovery.phase == .waiting {
+                schedulePhoneHotspotRecoveryAttempt(
+                    after: phoneHotspotRecovery.delayRemaining(at: now))
+            }
+            return
+        }
+        guard let peripheral = central?.retrievePeripherals(withIdentifiers: [binding.peer]).first
+                ?? discoveredPeripherals[binding.peer] else {
+            failPhoneHotspotRecoveryAttempt(reason: CWL("找不到原绑定仪表"))
+            return
+        }
+        guard provisioningGate?.beginSameDeviceRecovery() == true else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("配网会话已变化，已停止同设备自动重连。"),
+                reason: .sessionChanged)
+            return
+        }
+        phoneHotspotRecoveryNotificationRequested = false
+        phoneHotspotRecoveryAuthRequested = false
+        phoneHotspotRecoverySawConnecting = false
+        phoneHotspotRecoveryAttemptStartedAt = now
+        appendDiagnosticLog(.photoStage(
+            "手机热点同设备自动重连尝试 \(attempt.attempt)/\(NiuPhoneHotspotRecovery.maxAttempts) · 原绑定仪表"))
+        setStatus(CWL("正在重连原绑定仪表并重新授权（\(attempt.attempt)/\(NiuPhoneHotspotRecovery.maxAttempts)）…"))
+        connect(peripheral)
+        guard connectingPeripheral === peripheral else {
+            failPhoneHotspotRecoveryAttempt(reason: CWL("原绑定仪表连接未启动"))
+            return
+        }
+        schedulePhoneHotspotRecoveryWatch(attempt.token)
+    }
+
+    private func schedulePhoneHotspotRecoveryWatch(_ token: UInt64) {
+        phoneHotspotRecoveryWatchWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.phoneHotspotRecoveryWatchWork = nil
+            self.pollPhoneHotspotRecovery(token: token)
+        }
+        phoneHotspotRecoveryWatchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func pollPhoneHotspotRecovery(token: UInt64) {
+        guard phoneHotspotRecovery.isCurrent(token) else { return }
+        guard let binding = phoneHotspotRecoveryBinding else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙重连期间车辆、车型、预设或会话已变化，已停止自动重连。"),
+                reason: .sessionChanged)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < binding.deadline else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("手机热点配网等待预算已到，已停止同设备自动重连；不会重发密码。"),
+                reason: .timedOut)
+            return
+        }
+        guard phoneHotspotRecoveryContextMatches() else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙重连期间车辆、车型、预设或会话已变化，已停止自动重连。"),
+                reason: .sessionChanged)
+            return
+        }
+        switch phoneHotspotRecovery.phase {
+        case .connecting:
+            if connectingPeripheral?.identifier == binding.peer {
+                phoneHotspotRecoverySawConnecting = true
+            }
+            if let connected = connectedPeripheral, connected.identifier == binding.peer {
+                if roleResolution.roles != nil, notifyCharacteristic != nil,
+                   notificationPhase == .off, !phoneHotspotRecoveryNotificationRequested {
+                    phoneHotspotRecoveryNotificationRequested = true
+                    startNotifications()
+                }
+                switch notificationPhase {
+                case .listening:
+                    if phoneHotspotRecovery.connected(token: token) {
+                        phoneHotspotRecoveryAuthRequested = true
+                        setStatus(CWL("蓝牙已重连并开启通知，正在重新授权同一车辆…"))
+                    }
+                case .error, .timedOut, .stopped:
+                    failPhoneHotspotRecoveryAttempt(reason: CWL("通知恢复失败"))
+                    return
+                default:
+                    break
+                }
+            } else if connectedPeripheral == nil && connectingPeripheral == nil &&
+                        (phoneHotspotRecoverySawConnecting ||
+                         now - phoneHotspotRecoveryAttemptStartedAt > 0.3) {
+                failPhoneHotspotRecoveryAttempt(reason: CWL("蓝牙连接失败"))
+                return
+            }
+            if now - phoneHotspotRecoveryAttemptStartedAt > NiuPhoneHotspotRecovery.attemptTimeout {
+                failPhoneHotspotRecoveryAttempt(reason: CWL("蓝牙重连超时"))
+                return
+            }
+        case .waitingAuthorization:
+            guard connectedPeripheral?.identifier == binding.peer,
+                  notificationPhase == .listening else {
+                failPhoneHotspotRecoveryAttempt(reason: CWL("重连后链路再次断开"))
+                return
+            }
+            let state = liveSessionController.state
+            if state.isAuthorized {
+                _ = resumePhoneHotspotPollingAfterRecovery(token: token)
+                return
+            }
+            switch state {
+            case .denied, .exhausted, .expired, .unavailable, .sdkMissing, .notReady:
+                stopPhoneHotspotPollingRecovery(
+                    message: CWL("车辆重新授权未通过，已停止蓝牙自动重连；请手动重试。"),
+                    reason: .notAuthorized)
+                return
+            case .cancelled:
+                stopPhoneHotspotPollingRecovery(
+                    message: CWL("车辆重新授权已取消，已停止蓝牙自动重连。"),
+                    reason: .cancelled)
+                return
+            case .disconnected:
+                failPhoneHotspotRecoveryAttempt(reason: CWL("车辆授权会话断开"))
+                return
+            default:
+                break
+            }
+            if now - phoneHotspotRecoveryAttemptStartedAt > NiuPhoneHotspotRecovery.attemptTimeout {
+                failPhoneHotspotRecoveryAttempt(reason: CWL("车辆重新授权超时"))
+                return
+            }
+        default:
+            if phoneHotspotRecovery.isRecovering {
+                stopPhoneHotspotPollingRecovery(
+                    message: CWL("蓝牙重连状态异常，已停止自动重连。"),
+                    reason: .notConnected)
+            }
+            return
+        }
+        schedulePhoneHotspotRecoveryWatch(token)
+    }
+
+    private func resumePhoneHotspotPollingAfterRecovery(token: UInt64) -> Bool {
+        guard phoneHotspotRecovery.phase == .waitingAuthorization,
+              let binding = phoneHotspotRecoveryBinding,
+              phoneHotspotRecoveryContextMatches(),
+              liveSessionController.state.isAuthorized,
+              liveSessionBindingMatches(),
+              let peripheral = connectedPeripheral,
+              peripheral.identifier == binding.peer,
+              peripheral.state == .connected,
+              notificationPhase == .listening,
+              notificationEpoch == connectionEpoch,
+              let context = liveSessionController.context,
+              context.peerIdentifier == binding.peer,
+              context.protocolVersion == binding.protocolVersion,
+              let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
+              credential.normalizedMac == binding.credentialMAC,
+              credential.protocolVersion == binding.protocolVersion,
+              let gate = provisioningGate, gate.isActive, gate.id == binding.gateID,
+              gate.mode == .phoneHotspot,
+              let adapter = liveHotspot, adapter.projectionSessionIsActive,
+              let business = adapter.link as? NiuPhoneHotspot20,
+              business.vehicleName == binding.accountVehicle,
+              business.generation > 0,
+              UInt64(business.generation) == context.connectionGeneration,
+              let coordinator = liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+              coordinator.projectionConnectionGeneration == business.generation,
+              let recoveredSetup = coordinator.networkSetup,
+              (recoveredSetup as AnyObject) === (adapter as AnyObject),
+              recoveredSetup.setupVehicleName == binding.accountVehicle,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === coordinator,
+              let evidence = networkProvisioningEvidence(matches: recoveredSetup),
+              evidence.peerDigest == binding.digest,
+              evidence.protocolVersion > 0,
+              let callback = onPhoneHotspotPollingRecovered,
+              business.resumePhoneHotspotPollingAfterAuthorization(),
+              adapter.resumeRecoveredPhoneHotspotPolling(
+                generation: coordinator.projectionConnectionGeneration),
+              callback(coordinator, adapter),
+              gate.completeSameDeviceRecovery(),
+              phoneHotspotRecovery.authorized(token: token) else {
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙重连后的身份、授权或只读轮询校验未通过，已停止自动重连。"),
+                reason: .notAuthorized)
+            return false
+        }
+        phoneHotspotRecoveryWatchWork?.cancel()
+        phoneHotspotRecoveryWatchWork = nil
+        phoneHotspotRecoveryScheduledWork?.cancel()
+        phoneHotspotRecoveryScheduledWork = nil
+        phoneHotspotRecoveryNotificationRequested = false
+        phoneHotspotRecoveryAuthRequested = false
+        phoneHotspotRecoverySawConnecting = false
+        phoneHotspotRecoveryAttemptStartedAt = 0
+        phoneHotspotRecoveryBinding = PhoneHotspotRecoveryBinding(
+            gateID: binding.gateID, peer: binding.peer, digest: binding.digest,
+            accountVehicle: binding.accountVehicle, model: binding.model,
+            preset: binding.preset, credentialMAC: binding.credentialMAC,
+            protocolVersion: binding.protocolVersion,
+            connectionEpoch: connectionEpoch, notificationEpoch: notificationEpoch,
+            generation: coordinator.projectionConnectionGeneration,
+            adapterIdentity: ObjectIdentifier(adapter as AnyObject),
+            coordinatorIdentity: ObjectIdentifier(coordinator as AnyObject),
+            deadline: binding.deadline)
+        appendDiagnosticLog(.photoStage(
+            "手机热点同设备重连并重新授权成功 · 代次 \(coordinator.projectionConnectionGeneration) · 仅恢复只读轮询，未重发密码"))
+        setStatus(CWL("蓝牙已重连并重新授权，继续只读查询车辆状态（未重发密码）…"))
+        return true
+    }
+
+    private func failPhoneHotspotRecoveryAttempt(reason: String) {
+        let token = phoneHotspotRecovery.currentToken
+        guard phoneHotspotRecovery.isCurrent(token),
+              phoneHotspotRecovery.phase == .connecting ||
+                phoneHotspotRecovery.phase == .waitingAuthorization else { return }
+        phoneHotspotRecoveryWatchWork?.cancel()
+        phoneHotspotRecoveryWatchWork = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let more = phoneHotspotRecovery.failAttempt(token: token, at: now, reason: reason)
+        cleanupPhoneHotspotRecoveryConnection()
+        if more {
+            let remaining = phoneHotspotRecovery.delayRemaining(at: now)
+            appendDiagnosticLog(.photoStage(
+                "手机热点同设备重连第 \(phoneHotspotRecovery.attemptCount)/\(NiuPhoneHotspotRecovery.maxAttempts) 次未成功：\(reason) · 准备有限重试"))
+            setStatus(CWL("蓝牙重连未成功，准备有限重试（\(phoneHotspotRecovery.attemptCount)/\(NiuPhoneHotspotRecovery.maxAttempts)）…"))
+            schedulePhoneHotspotRecoveryAttempt(after: remaining)
+        } else {
+            appendDiagnosticLog(.photoStage("手机热点同设备重连次数耗尽：\(reason)"))
+            stopPhoneHotspotPollingRecovery(
+                message: CWL("蓝牙同设备自动重连未成功，已停止等待；不会重发密码，请手动重试。"),
+                reason: .notConnected)
+        }
+    }
+
+    private func cleanupPhoneHotspotRecoveryConnection() {
+        guard !phoneHotspotRecoveryCleanupInProgress else { return }
+        phoneHotspotRecoveryCleanupInProgress = true
+        defer { phoneHotspotRecoveryCleanupInProgress = false }
+        let target = connectedPeripheral ?? connectingPeripheral
+        if liveSessionController.state.isActive { stopLiveVehicleSession() }
+        if connectedPeripheral != nil { resetNotificationState(disable: true) }
+        finishConnectionState(reason: 5)
+        if let target { central?.cancelPeripheralConnection(target) }
+    }
+
+    private func stopPhoneHotspotPollingRecovery(message: String, reason: NiuProvisioningBlockReason) {
+        phoneHotspotRecoveryScheduledWork?.cancel()
+        phoneHotspotRecoveryScheduledWork = nil
+        phoneHotspotRecoveryWatchWork?.cancel()
+        phoneHotspotRecoveryWatchWork = nil
+        let wasRecovering = phoneHotspotRecovery.isRecovering
+        phoneHotspotRecovery.cancel(reason: message)
+        phoneHotspotRecoveryBinding = nil
+        if wasRecovering { cleanupPhoneHotspotRecoveryConnection() }
+        if let gate = provisioningGate, gate.isActive {
+            gate.fail(message, reason: reason)
+            reportProvisioningState(gate.state)
+        }
+        appendDiagnosticLog(.photoStage("手机热点同设备自动重连停止：\(message)"))
+        setStatus(message)
+    }
+
+    func cancelPhoneHotspotPollingRecovery(_ reason: String? = nil) {
+        phoneHotspotRecoveryScheduledWork?.cancel()
+        phoneHotspotRecoveryScheduledWork = nil
+        phoneHotspotRecoveryWatchWork?.cancel()
+        phoneHotspotRecoveryWatchWork = nil
+        let wasRecovering = phoneHotspotRecovery.isRecovering
+        let hadBinding = phoneHotspotRecoveryBinding != nil
+        guard wasRecovering || hadBinding else { return }
+        phoneHotspotRecovery.cancel(reason: reason)
+        phoneHotspotRecoveryBinding = nil
+        phoneHotspotRecoveryNotificationRequested = false
+        phoneHotspotRecoveryAuthRequested = false
+        phoneHotspotRecoverySawConnecting = false
+        phoneHotspotRecoveryAttemptStartedAt = 0
+        if wasRecovering {
+            cleanupPhoneHotspotRecoveryConnection()
+            if let gate = provisioningGate, gate.isActive {
+                gate.fail(reason ?? CWL("已取消蓝牙自动重连。"), reason: .cancelled)
+                reportProvisioningState(gate.state)
+            }
+        }
+    }
+
     private func scheduleLiveReconnectAttempt(afterMilliseconds delayMs: Int) {
         liveReconnectScheduledWork?.cancel()
         let token = liveAutoReconnect.currentToken
@@ -5476,6 +6719,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         var profile = imageProfile
+        if !usesIndependentProjectionSource {
+            profile.centerCrop = false
+        }
         liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
         liveAdaptive.updateUpperBytes(NiuPhotoField.limit.read())
         let configuredQuality = (lastPhoto == nil ? NiuPhotoField.first : .next).read()
@@ -6498,6 +7744,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func connect(_ peripheral: CBPeripheral) {
         guard connectedPeripheral == nil, connectingPeripheral == nil else { return }
+        resetFXProDiscoveryState()
         stopScan()
         if presentationMode == .projectionExperiment || presentationMode == .singleImageTest { clear(devicesStack) }
         recordConnection("蓝牙投屏：正在连接仪表")
@@ -6520,6 +7767,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let self, let peripheral,
                   !self.isDisposed, self.connectionEpoch == epoch,
                   self.connectingPeripheral === peripheral else { return }
+            if self.isPhoneHotspotRecoveryConnection(peripheral) {
+                self.failPhoneHotspotRecoveryAttempt(reason: CWL("连接超时"))
+                return
+            }
             if self.presentationMode == .networkProvisioning, let gate = self.provisioningGate, gate.isActive {
                 gate.fail(CWL("连接已选择的蓝牙仪表超时，未继续授权或发送密码。"), reason: .notConnected)
                 self.reportProvisioningState(gate.state)
@@ -6544,22 +7795,40 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if presentationMode == .networkProvisioning {
             let digest = NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
             let label = provisioningCredentialLabel(for: peripheral.identifier)
+            let recovering = isPhoneHotspotRecoveryConnection(peripheral)
+            if recovering {
+                guard phoneHotspotRecoveryContextMatches(),
+                      let binding = phoneHotspotRecoveryBinding,
+                      digest == binding.digest else {
+                    stopPhoneHotspotPollingRecovery(
+                        message: CWL("蓝牙重连期间车辆、车型、预设或会话已变化，已停止自动重连。"),
+                        reason: .sessionChanged)
+                    return
+                }
+            }
             guard let gate = provisioningGate,
                   gate.connected(peerDigest: digest, credentialLabel: label,
                                  selectedPresetDigest: NiuBLEPreset.selected?.digest,
                                  environmentCurrent: provisioningEnvironmentIsCurrent()) else {
                 let state = provisioningGate?.state ?? .failed(CWL("没有有效的配网授权会话。"))
-                central.cancelPeripheralConnection(peripheral)
-                connectedPeripheral = nil
-                peripheral.delegate = nil
-                finishConnectionState(reason: 2)
-                reportProvisioningState(state)
+                if recovering {
+                    stopPhoneHotspotPollingRecovery(
+                        message: CWL("蓝牙重连后的设备、账户车辆或配网环境校验未通过，已停止自动重连。"),
+                        reason: .vehicleMismatch)
+                } else {
+                    central.cancelPeripheralConnection(peripheral)
+                    connectedPeripheral = nil
+                    peripheral.delegate = nil
+                    finishConnectionState(reason: 2)
+                    reportProvisioningState(state)
+                }
                 return
             }
             if let state = provisioningGate?.state { reportProvisioningState(state) }
         }
         peripheral.delegate = self
         resetNotificationState(disable: false)
+        resetFXProDiscoveryState()
         roleResolution = .notChecked
         notifyCharacteristic = nil
         transmitCharacteristic = nil
@@ -6585,6 +7854,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem = nil
         appendDiagnosticLog(.photoStage("蓝牙连接失败"))
         let detail = error?.localizedDescription ?? CWL("未知错误")
+        if isPhoneHotspotRecoveryConnection(peripheral) {
+            failPhoneHotspotRecoveryAttempt(reason: CWL("蓝牙连接失败"))
+            return
+        }
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
             gate.fail(CWL("连接已选择的蓝牙仪表失败，未继续授权或发送密码。"), reason: .notConnected)
             reportProvisioningState(gate.state)
@@ -6598,7 +7871,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard !isDisposed,
               connectedPeripheral === peripheral || connectingPeripheral === peripheral else { return }
+        if phoneHotspotRecoveryCleanupInProgress { return }
         let detail = error?.localizedDescription
+        if connectedPeripheral === peripheral,
+           beginPhoneHotspotPollingRecoveryIfNeeded(peripheral: peripheral, error: error) {
+            return
+        }
+        if phoneHotspotRecovery.isRecovering, phoneHotspotRecoveryBinding?.peer == peripheral.identifier {
+            failPhoneHotspotRecoveryAttempt(reason: detail ?? CWL("蓝牙连接再次断开"))
+            return
+        }
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive,
            !provisioningAuthorizedNotified {
             gate.fail(CWL("蓝牙连接已断开，未发送配网信息，也不会自动重试。"), reason: .notConnected)
@@ -6624,6 +7906,467 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
+    private func fxProBlockReason(for failure: NiuFXProDiscoveryFailure) -> NiuProvisioningBlockReason {
+        switch failure {
+        case .credentialUnavailable:
+            return .notAuthorized
+        case .credentialProtocolUnsupported, .protocolMismatch:
+            return .protocolMismatch
+        default:
+            return .serviceRoleUnavailable
+        }
+    }
+
+    private func failFXProvisioning(_ message: String,
+                                    reason: NiuProvisioningBlockReason,
+                                    detail: String,
+                                    peripheral: CBPeripheral) {
+        fxProDiscoveryActive = false
+        characteristicWorkItem?.cancel()
+        characteristicWorkItem = nil
+        appendDiagnosticLog(.photoStage("手机热点兼容：\(detail)（\(reason.logLabel)）"))
+        if let gate = provisioningGate, gate.isActive {
+            gate.fail(message, reason: reason)
+            reportProvisioningState(gate.state)
+        }
+        central?.cancelPeripheralConnection(peripheral)
+        finishConnectionState(reason: 2)
+    }
+
+    private func finishFXAllServiceDiscovery(peripheral: CBPeripheral) {
+        guard isPhoneHotspotCompatibilityProvisioning,
+              connectedPeripheral === peripheral,
+              let services = peripheral.services else { return }
+        guard phoneHotspotDiscoveryStillCurrent() else {
+            failFXProvisioning(CWL("发现期间车型、预设或连接方式已变化，未继续授权或提交配网。"),
+                               reason: .sessionChanged,
+                               detail: "手机热点兼容发现上下文已变化",
+                               peripheral: peripheral)
+            return
+        }
+        var descriptors: [NiuFXProCharacteristicDescriptor] = []
+        var characteristicMap: [String: [String: CBCharacteristic]] = [:]
+        for service in services {
+            guard let serviceCharacteristics = fxProDiscoveredByService[ObjectIdentifier(service)] else { continue }
+            let serviceUUID = service.uuid.uuidString.lowercased()
+            for characteristic in serviceCharacteristics {
+                let uuid = characteristic.uuid.uuidString.lowercased()
+                descriptors.append(NiuFXProCharacteristicDescriptor(
+                    serviceUUID: serviceUUID, uuid: uuid,
+                    properties: pureProperties(characteristic.properties)))
+                characteristicMap[serviceUUID, default: [:]][uuid] = characteristic
+            }
+        }
+        guard let credentials = NiuKqiCredentialVault.shared.current(for: peripheral.identifier) else {
+            failFXProvisioning(CWL("当前账户没有可用于该仪表的车辆凭据，未继续票据读取或授权。"),
+                               reason: .notAuthorized,
+                               detail: "服务解析前当前车辆凭据不可用",
+                               peripheral: peripheral)
+            return
+        }
+        let resolution = NiuFXProAllServiceResolver.resolve(
+            characteristics: descriptors,
+            credentialProtocolVersion: credentials.protocolVersion)
+        switch resolution {
+        case .failure(let failure):
+            let reason = fxProBlockReason(for: failure)
+            let detailText: String
+            if case .protocolMismatch(let other) = failure {
+                detailText = "协议不匹配：凭据/会话期望 v\(credentials.protocolVersion)，发现 v\(other)；未采用其他协议"
+            } else {
+                detailText = "\(failure.logLabel)"
+            }
+            let message = reason == .protocolMismatch
+                ? CWL("手机热点兼容协议不匹配（{1}）：{2} 未继续授权或提交配网。",
+                      [failure.logLabel, failure.guidance])
+                : CWL("手机热点兼容服务角色不可用（{1}）：{2} 未继续授权或提交配网。",
+                      [failure.logLabel, failure.guidance])
+            failFXProvisioning(message, reason: reason,
+                               detail: detailText,
+                               peripheral: peripheral)
+        case .success(let resolved):
+            guard let notify = characteristicMap[resolved.notifyServiceUUID]?[resolved.roles.notifyUUID.lowercased()],
+                  let transmit = characteristicMap[resolved.transmitServiceUUID]?[resolved.roles.transmitUUID.lowercased()] else {
+                failFXProvisioning(CWL("服务角色已解析但未找到对应特征对象，未继续授权或提交配网。"),
+                                   reason: .serviceRoleUnavailable,
+                                   detail: "角色映射缺失",
+                                   peripheral: peripheral)
+                return
+            }
+            var ticketCharacteristic: CBCharacteristic?
+            switch resolved.ticket {
+            case .absent:
+                break
+            case .present(let serviceUUID):
+                guard let ticket = characteristicMap[serviceUUID]?[NiuFXProAllServiceResolver.ticketUUID] else {
+                    failFXProvisioning(CWL("设备票据特征映射缺失，未继续授权或提交配网。"),
+                                       reason: .ticketVerificationFailed,
+                                       detail: "票据特征映射缺失",
+                                       peripheral: peripheral)
+                    return
+                }
+                ticketCharacteristic = ticket
+            }
+            guard let gate = provisioningGate, gate.isActive else {
+                central?.cancelPeripheralConnection(peripheral)
+                finishConnectionState(reason: 2)
+                return
+            }
+            selectedService = notify.service
+            characteristics = notify.service?.characteristics ?? []
+            niuMatch = NiuBluetoothServiceMatch(
+                serviceUUID: resolved.notifyServiceUUID,
+                protocolVersion: resolved.protocolVersion,
+                characteristicUUIDs: [resolved.roles.notifyUUID, resolved.roles.transmitUUID])
+            inferredProtocolVersion = resolved.protocolVersion
+            characteristicPairStatus = .complete
+            roleResolution = .resolved(resolved.roles)
+            notifyCharacteristic = notify
+            transmitCharacteristic = transmit
+            fxProTicketCharacteristic = ticketCharacteristic
+            controllerPhase = .serviceDetected
+            updateNIUSummary()
+            updateNotificationUI()
+            updateLocalDashboardUI()
+            updateRadioDetails(for: peripheral)
+            appendDiagnosticLog(.serviceMatched(
+                protocolVersion: resolved.protocolVersion,
+                notifyRole: true, transmitRole: true,
+                acknowledgedWrite: resolved.roles.isAcknowledgedWriteAvailable))
+            logFXProWriteModeIfNeeded()
+            let ticketNote: String
+            if ticketCharacteristic != nil {
+                ticketNote = "已发现（授权前只读一次）"
+            } else if phoneHotspotDiscoveryModel == .fxPro2025 {
+                ticketNote = "未发现（FX Pro 2025 无法验证车辆，配网将停止）"
+            } else {
+                ticketNote = "未发现（非 FX Pro 2025 保留已授权标准流程）"
+            }
+            appendDiagnosticLog(.photoStage(
+                "手机热点兼容：全服务发现完成 · 协议 v\(resolved.protocolVersion) · 通知/TX 配对就绪 · 票据特征\(ticketNote)"))
+            guard gate.serviceMatched(true) else {
+                if gate.isActive { reportProvisioningState(gate.state) }
+                central?.cancelPeripheralConnection(peripheral)
+                finishConnectionState(reason: 2)
+                return
+            }
+            reportProvisioningState(gate.state)
+            startNotifications()
+        }
+    }
+
+    private func fxProTicketContext() -> NiuFXProTicketReadContext? {
+        guard let gate = provisioningGate else { return nil }
+        return NiuFXProTicketReadContext(connectionEpoch: connectionEpoch,
+                                         notificationEpoch: notificationEpoch,
+                                         gateID: gate.id)
+    }
+
+    /// Returns true when the caller must not start authorization yet (ticket
+    /// read started, missing required ticket blocked or duplicate step). For
+    /// eligible non-FX attempts without a ticket characteristic this returns
+    /// false so the existing standard authorized flow continues unchanged.
+    private func beginFXProTicketStep(peripheral: CBPeripheral) -> Bool {
+        guard isPhoneHotspotCompatibilityProvisioning, let context = fxProTicketContext() else {
+            return false
+        }
+        let hasTicket = fxProTicketCharacteristic != nil
+        guard let token = fxProTicketTracker.begin(hasTicket: hasTicket, context: context) else {
+            return true
+        }
+        guard hasTicket else {
+            if phoneHotspotDiscoveryModel == .fxPro2025 {
+                fxProTicketTracker.reset()
+                appendDiagnosticLog(.photoStage(
+                    "手机热点兼容：设备未提供票据特征，FX Pro 2025 未开始车辆授权或发送密码（TicketMissing）"))
+                setStatus(CWL("未发现设备票据特征，已停止车辆授权与配网，不使用其他凭据。"))
+                blockFXProTicketFailure(failure: .missingTicket,
+                                        detail: "设备未提供票据特征",
+                                        peripheral: peripheral)
+                return true
+            }
+            // Preserve the previously supported standard authorized flow for
+            // non-FX non-ticket devices; no ticket is invented and no protocol
+            // or credential is switched.
+            appendDiagnosticLog(.photoStage(
+                "手机热点兼容：未发现设备票据特征，保留既有标准授权流程（仅限已绑定当前凭据的非 FX Pro 2025）"))
+            setStatus(CWL("未发现设备票据特征，继续既有标准车辆授权…"))
+            return false
+        }
+        guard let ticket = fxProTicketCharacteristic,
+              ticket.properties.contains(.read),
+              peripheral.state == .connected else {
+            _ = fxProTicketTracker.fail(token: token, context: context,
+                                        environmentCurrent: true, failure: .readFailed)
+            blockFXProTicketFailure(failure: .readFailed,
+                                    detail: "票据特征不可读或连接已断开",
+                                    peripheral: peripheral)
+            return true
+        }
+        appendDiagnosticLog(.photoStage("手机热点兼容：通知已开启，200ms 后只读读取设备票据（仅一次）"))
+        setStatus(CWL("正在等待读取设备票据并核对当前车辆凭据…未开始授权或发送密码。"))
+        scheduleFXProTicketReadTimeout(token: token, context: context, peripheral: peripheral)
+        fxProTicketReadWorkItem?.cancel()
+        let expectedTicket = ticket
+        let work = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self, let peripheral,
+                  !self.isDisposed,
+                  self.connectedPeripheral === peripheral,
+                  self.fxProTicketCharacteristic === expectedTicket,
+                  self.fxProTicketTracker.activeToken == token,
+                  self.fxProTicketTracker.context == context,
+                  case .awaitingRead = self.fxProTicketTracker.phase,
+                  self.fxProTicketContext() == context,
+                  self.connectionEpoch == context.connectionEpoch,
+                  self.notificationEpoch == context.notificationEpoch,
+                  self.notificationPhase == .listening,
+                  self.isPhoneHotspotCompatibilityProvisioning,
+                  self.provisioningEnvironmentIsCurrent(),
+                  peripheral.state == .connected,
+                  let gate = self.provisioningGate, gate.isActive else { return }
+            self.fxProTicketReadWorkItem = nil
+            guard expectedTicket.properties.contains(.read),
+                  self.phoneHotspotDiscoveryStillCurrent() else { return }
+            peripheral.readValue(for: expectedTicket)
+        }
+        fxProTicketReadWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+        return true
+    }
+
+    private func scheduleFXProTicketReadTimeout(token: UInt64,
+                                                context: NiuFXProTicketReadContext,
+                                                peripheral: CBPeripheral) {
+        fxProTicketTimeoutWorkItem?.cancel()
+        let timeout = TimeInterval(max(3, settings.discoveryTimeoutSeconds))
+        let epoch = context.connectionEpoch
+        let work = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self, let peripheral, !self.isDisposed,
+                  self.connectionEpoch == epoch,
+                  self.connectedPeripheral === peripheral,
+                  let current = self.fxProTicketContext(),
+                  current == context,
+                  self.fxProTicketTracker.activeToken == token else { return }
+            self.fxProTicketTimeoutWorkItem = nil
+            guard self.isPhoneHotspotCompatibilityProvisioning,
+                  self.provisioningEnvironmentIsCurrent() else {
+                _ = self.fxProTicketTracker.fail(token: token, context: context,
+                                                 environmentCurrent: true, failure: .timedOut)
+                self.blockFXProTicketFailure(failure: nil,
+                                             detail: "票据读取期间车辆/账户/模式选择已变化",
+                                             peripheral: peripheral,
+                                             reason: .sessionChanged)
+                return
+            }
+            guard self.fxProTicketTracker.timeOut(token: token, context: context,
+                                                  environmentCurrent: true) else { return }
+            self.blockFXProTicketFailure(failure: .timedOut,
+                                         detail: "只读设备票据超时（\(Int(timeout)) 秒）",
+                                         peripheral: peripheral)
+        }
+        fxProTicketTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+    }
+
+    /// CoreBluetooth read response for the ticket characteristic. Always returns
+    /// true for callbacks targeting the ticket characteristic so its value is
+    /// never processed as a normal notification or logged.
+    private func handleFXProTicketValue(_ peripheral: CBPeripheral,
+                                        _ characteristic: CBCharacteristic,
+                                        _ error: Error?) -> Bool {
+        guard !isDisposed, connectedPeripheral === peripheral,
+              connectionEpoch == notificationEpoch,
+              notificationPhase == .listening,
+              let ticket = fxProTicketCharacteristic,
+              ticket === characteristic else { return false }
+        guard case .awaitingRead = fxProTicketTracker.phase,
+              let token = fxProTicketTracker.activeToken,
+              let context = fxProTicketContext() else {
+            // Duplicate/late ticket callback after completion or reset: absorb.
+            return true
+        }
+        fxProTicketTimeoutWorkItem?.cancel()
+        fxProTicketTimeoutWorkItem = nil
+        guard isPhoneHotspotCompatibilityProvisioning,
+              phoneHotspotDiscoveryStillCurrent(),
+              provisioningEnvironmentIsCurrent() else {
+            _ = fxProTicketTracker.fail(token: token, context: context,
+                                        environmentCurrent: true, failure: .readFailed)
+            blockFXProTicketFailure(failure: nil,
+                                    detail: "票据读取期间车辆/账户/模式选择已变化",
+                                    peripheral: peripheral,
+                                    reason: .sessionChanged)
+            return true
+        }
+        if let error {
+            _ = fxProTicketTracker.complete(token: token, context: context,
+                                            environmentCurrent: true,
+                                            verdict: .invalid(.readFailed))
+            blockFXProTicketFailure(failure: .readFailed,
+                                    detail: "CoreBluetooth 读取错误（错误码 \((error as NSError).code)）",
+                                    peripheral: peripheral)
+            return true
+        }
+        guard let credentials = NiuKqiCredentialVault.shared.current(for: peripheral.identifier) else {
+            _ = fxProTicketTracker.complete(token: token, context: context,
+                                            environmentCurrent: true,
+                                            verdict: .invalid(.credentialUnavailable))
+            blockFXProTicketFailure(failure: .credentialUnavailable,
+                                    detail: "读取完成但当前账户车辆凭据不可用",
+                                    peripheral: peripheral)
+            return true
+        }
+        let verdict = NiuFXProTicketParser.verify(characteristic.value ?? Data(),
+                                                   activeAccountCredentialMac: credentials.bleMac)
+        guard fxProTicketTracker.complete(token: token, context: context,
+                                          environmentCurrent: true, verdict: verdict) else {
+            return true
+        }
+        switch verdict {
+        case .verified(let normalizedDID, let versionPresent):
+            guard isPhoneHotspotCompatibilityProvisioning,
+                  phoneHotspotDiscoveryStillCurrent(),
+                  normalizedDID == credentials.normalizedMac,
+                  let gate = provisioningGate, gate.isActive else {
+                blockFXProTicketFailure(failure: .deviceMismatch,
+                                        detail: "票据验证后会话或凭据已变化",
+                                        peripheral: peripheral)
+                return true
+            }
+            let versionNote = versionPresent ? "存在" : "缺失"
+            appendDiagnosticLog(.photoStage(
+                "手机热点兼容：设备票据已验证且与当前账户车辆凭据一致（版本字段：\(versionNote)）"))
+            setStatus(CWL("设备票据已验证，继续既有加密车辆授权…"))
+            liveSessionStatusLabel.isHidden = false
+            if !liveSessionController.state.isActive { startLiveVehicleSession() }
+        case .invalid(let failure):
+            blockFXProTicketFailure(failure: failure,
+                                    detail: "设备票据校验拒绝",
+                                    peripheral: peripheral)
+        }
+        return true
+    }
+
+    private func blockFXProTicketFailure(failure: NiuFXProTicketFailure?,
+                                         detail: String,
+                                         peripheral: CBPeripheral,
+                                         reason: NiuProvisioningBlockReason = .ticketVerificationFailed) {
+        fxProTicketTimeoutWorkItem?.cancel()
+        fxProTicketTimeoutWorkItem = nil
+        let failureText = failure.map { "（\($0.logLabel)）：\($0.guidance)" } ?? ""
+        appendDiagnosticLog(.photoStage(
+            "手机热点兼容：\(detail)\(failureText)；未开始授权或提交配网（\(reason.logLabel)）"))
+        let message = failure.map {
+            CWL("设备票据校验未通过（{1}）：{2} 未开始车辆授权或发送配网信息。",
+                [$0.logLabel, $0.guidance])
+        } ?? reason.message
+        if let gate = provisioningGate, gate.isActive {
+            gate.fail(message, reason: reason)
+            reportProvisioningState(gate.state)
+        }
+        central?.cancelPeripheralConnection(peripheral)
+        finishConnectionState(reason: 2)
+    }
+
+    /// Ticket verification is tied to the current FX phone-hotspot connection,
+    /// notification epoch, negotiated 20/21 protocol and exact active account
+    /// credential MAC; it never supplies or overrides credentials or peer binding.
+    fileprivate func fxProTicketVerifiedDIDForCurrentSession(peer: UUID,
+                                                             credentials: NiuKqiCredentials) -> String? {
+        guard isPhoneHotspotCompatibilityProvisioning,
+              [20, 21].contains(credentials.protocolVersion),
+              let peripheral = connectedPeripheral,
+              peripheral.identifier == peer,
+              let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
+              [20, 21].contains(negotiated),
+              negotiated == credentials.protocolVersion,
+              notificationPhase == .listening,
+              notificationEpoch == connectionEpoch,
+              let context = fxProTicketContext(),
+              fxProTicketTracker.context == context,
+              let verifiedDID = fxProTicketTracker.verifiedCredentialDID,
+              case .verified = fxProTicketTracker.phase,
+              verifiedDID == credentials.normalizedMac,
+              let activeCredential = NiuKqiCredentialVault.shared.current(for: peer),
+              activeCredential == credentials,
+              provisioningEnvironmentIsCurrent() else { return nil }
+        return verifiedDID
+    }
+
+    fileprivate func fxProTicketVerifiedForCurrentSession(peer: UUID,
+                                                          credentials: NiuKqiCredentials) -> Bool {
+        fxProTicketVerifiedDIDForCurrentSession(peer: peer, credentials: credentials) != nil
+    }
+
+    /// Non-ticket legacy authorization is preserved only for eligible non-FX
+    /// phone-hotspot attempts that completed the standard single/all-service
+    /// discovery for the current bound credential and protocol, never as a
+    /// fallback for ticket-present failures or FX Pro 2025.
+    private func phoneHotspotLegacyNoTicketAuthorized(peer: UUID,
+                                                      credentials: NiuKqiCredentials) -> Bool {
+        guard isPhoneHotspotCompatibilityProvisioning,
+              phoneHotspotDiscoveryModel != .fxPro2025,
+              phoneHotspotDiscoveryStillCurrent(),
+              [20, 21].contains(credentials.protocolVersion),
+              let peripheral = connectedPeripheral,
+              peripheral.identifier == peer,
+              let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
+              [20, 21].contains(negotiated),
+              negotiated == credentials.protocolVersion,
+              notificationPhase == .listening,
+              notificationEpoch == connectionEpoch,
+              let context = fxProTicketContext(),
+              fxProTicketTracker.context == context,
+              case .legacyNoTicket = fxProTicketTracker.phase,
+              let activeCredential = NiuKqiCredentialVault.shared.current(for: peer),
+              activeCredential == credentials,
+              provisioningEnvironmentIsCurrent() else { return false }
+        return true
+    }
+
+    /// Receiver-side capability/dispatch query. Requires the already-authorized,
+    /// bound live hotspot adapter created for this exact FX ticket session.
+    /// Ticket verification is independent of missing wifi_navigation /
+    /// sup_conf_network flags; only explicit wifi_navigation=false blocks, while
+    /// explicit sup_conf_network=false stays on the manual route.
+    func networkProvisioningVerifiedFXProTicket(matches setup: NiuAuthorizedNetworkSetup?) -> Bool {
+        guard isPhoneHotspotCompatibilityProvisioning,
+              phoneHotspotDiscoveryStillCurrent(),
+              let gate = provisioningGate, gate.isActive, gate.mode == .phoneHotspot,
+              let setup, let adapter = setup as? NiuHotspotAdapter,
+              let hotspot = liveHotspot, (hotspot as AnyObject) === (adapter as AnyObject),
+              let business = adapter.link as? NiuPhoneHotspot20,
+              business.verifiedFXProTicket,
+              [20, 21].contains(business.protocolVersion),
+              liveSessionController.state.isAuthorized,
+              liveSessionBindingMatches(),
+              notificationPhase == .listening,
+              notificationEpoch == connectionEpoch else { return false }
+        // Receiver clears the environment closure when handing off after
+        // authorization. Post-handoff trust is allowed only for this gate's
+        // already-bound waiting state; pre-handoff requires the live closure.
+        let environmentTrusted: Bool
+        if provisioningEnvironmentCurrent == nil {
+            environmentTrusted = gate.state == .waitingForNetwork
+                && networkProvisioningEvidence(matches: setup)?.peerDigest == gate.presetDigest
+                && NiuKqiCredentialVault.shared.selectedVehicle() == gate.accountVehicle
+        } else {
+            environmentTrusted = provisioningEnvironmentIsCurrent()
+        }
+        guard environmentTrusted,
+              let peer = connectedPeripheral?.identifier,
+              let credentials = NiuKqiCredentialVault.shared.current(for: peer),
+              [20, 21].contains(credentials.protocolVersion),
+              credentials.protocolVersion == business.protocolVersion,
+              credentials.projectionFeatures?["wifi_navigation"] != false,
+              let context = fxProTicketContext(),
+              fxProTicketTracker.context == context,
+              let verifiedDID = fxProTicketTracker.verifiedCredentialDID,
+              case .verified = fxProTicketTracker.phase,
+              verifiedDID == credentials.normalizedMac else { return false }
+        return true
+    }
+
     private func scheduleDiscoveryTimeout(for peripheral: CBPeripheral) {
         discoveryWorkItem?.cancel()
         let epoch = connectionEpoch
@@ -6632,8 +8375,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let self, let peripheral,
                   !self.isDisposed, self.connectionEpoch == epoch,
                   self.connectedPeripheral === peripheral else { return }
-            if self.presentationMode == .networkProvisioning, let gate = self.provisioningGate, gate.isActive {
-                gate.fail(CWL("匹配服务与特征超时，未继续授权或发送密码。"), reason: .capabilityUnknown)
+            let fxScoped = self.isPhoneHotspotCompatibilityProvisioning
+            if let gate = self.provisioningGate, gate.isActive {
+                if fxScoped {
+                    self.fxProDiscoveryActive = false
+                    self.characteristicWorkItem?.cancel()
+                    self.characteristicWorkItem = nil
+                    gate.fail(CWL("发现全部 GATT 服务超时，未继续授权或提交配网。"),
+                              reason: .serviceDiscoveryFailed)
+                    self.appendDiagnosticLog(.photoStage(
+                        "手机热点兼容：服务发现超时，未继续授权或提交配网（\(NiuProvisioningBlockReason.serviceDiscoveryFailed.logLabel)）"))
+                } else {
+                    gate.fail(CWL("匹配服务与特征超时，未继续授权或发送密码。"), reason: .capabilityUnknown)
+                }
                 self.reportProvisioningState(gate.state)
             }
             self.setStatus(CWL("发现 GATT 服务超时，已断开并清理。"))
@@ -6645,6 +8399,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetAfterRadioLoss() {
+        cancelPhoneHotspotPollingRecovery(CWL("蓝牙不可用，已停止自动重连，请手动重试。"))
         stopScan()
         clearDevices()
         devicesStack.addArrangedSubview(makePlaceholder(CWL("蓝牙不可用，设备列表已清空。")))
@@ -6700,6 +8455,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
+        resetFXProDiscoveryState()
         resetNotificationState(disable: true)
         kqiNavigationHandoff.invalidate()
         navigationProvider = nil
@@ -6727,6 +8483,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disconnectRequested() {
+        cancelPhoneHotspotPollingRecovery(CWL("用户断开连接，已取消蓝牙自动重连。"))
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive, !provisioningAuthorizedNotified {
             gate.cancel()
             reportProvisioningState(.cancelled)
@@ -6755,11 +8512,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed, connectedPeripheral === peripheral else { return }
         discoveryWorkItem?.cancel()
         discoveryWorkItem = nil
+        let fxScoped = isPhoneHotspotCompatibilityProvisioning
         if let error {
             setStatus(CWL("发现 GATT 服务失败：\(error.localizedDescription)"))
             clear(servicesStack)
             servicesStack.addArrangedSubview(makePlaceholder(CWL("未发现 GATT 服务。")))
             clearNIUDetection()
+            if fxScoped {
+                failFXProvisioning(CWL("发现 GATT 服务失败，未继续授权或提交配网。"),
+                                   reason: .serviceDiscoveryFailed,
+                                   detail: "服务发现失败（错误码 \((error as NSError).code)）",
+                                   peripheral: peripheral)
+                return
+            }
             if presentationMode == .networkProvisioning {
                 if let gate = provisioningGate, gate.isActive {
                     _ = gate.serviceMatched(false)
@@ -6777,6 +8542,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             servicesStack.addArrangedSubview(makePlaceholder(CWL("未发现 GATT 服务。")))
             setStatus(CWL("已连接，但未发现 GATT 服务。"))
             clearNIUDetection()
+            if fxScoped {
+                failFXProvisioning(CWL("未发现任何 GATT 服务，未继续授权或提交配网。"),
+                                   reason: .serviceDiscoveryFailed,
+                                   detail: "服务发现结果为空",
+                                   peripheral: peripheral)
+                return
+            }
             if presentationMode == .networkProvisioning {
                 if let gate = provisioningGate, gate.isActive {
                     _ = gate.serviceMatched(false)
@@ -6794,6 +8566,45 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let match = NiuBluetoothServiceIdentifier.match(serviceUUIDs: services.map { $0.uuid.uuidString })
         controllerPhase = .serviceDetected
+        if fxScoped {
+            guard let gate = provisioningGate, gate.isActive else {
+                central?.cancelPeripheralConnection(peripheral)
+                finishConnectionState(reason: 2)
+                return
+            }
+            resetFXProDiscoveryState()
+            let discoverySettings = NiuVideoSettings.load()
+            phoneHotspotDiscoveryModel = discoverySettings.model
+            phoneHotspotDiscoveryPreset = discoverySettings.preset
+            phoneHotspotDiscoveryMode = NiuWifiLinkSettings.load().mode
+            fxProDiscoveryActive = true
+            fxProDiscoveryPendingServices = Set(services.map { ObjectIdentifier($0) })
+            fxProDiscoveredByService = [:]
+            appendDiagnosticLog(.photoStage("手机热点兼容：发现 \(services.count) 个 GATT 服务，开始全服务特征发现"))
+            setStatus(CWL("正在检查全部 \(services.count) 个 GATT 服务的通知/TX 特征与设备票据…"))
+            for service in services {
+                peripheral.discoverCharacteristics(nil, for: service)
+            }
+            characteristicWorkItem?.cancel()
+            let timeout = TimeInterval(settings.discoveryTimeoutSeconds)
+            let epoch = connectionEpoch
+            let work = DispatchWorkItem { [weak self, weak peripheral] in
+                guard let self, let peripheral, !self.isDisposed,
+                      self.connectionEpoch == epoch,
+                      self.connectedPeripheral === peripheral,
+                      self.isPhoneHotspotCompatibilityProvisioning,
+                      self.fxProDiscoveryActive else { return }
+                self.characteristicWorkItem = nil
+                self.fxProDiscoveryActive = false
+                self.failFXProvisioning(CWL("发现全部 GATT 服务特征超时，未继续授权或提交配网。"),
+                                        reason: .serviceDiscoveryFailed,
+                                        detail: "全服务特征发现超时",
+                                        peripheral: peripheral)
+            }
+            characteristicWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+            return
+        }
         updateNIUDetection(match)
         if presentationMode == .networkProvisioning {
             guard let gate = provisioningGate, match != nil, gate.serviceMatched(true),
@@ -6875,9 +8686,28 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
-        guard !isDisposed,
-              connectedPeripheral === peripheral,
-              selectedService?.uuid == service.uuid else { return }
+        guard !isDisposed, connectedPeripheral === peripheral else { return }
+        if fxProDiscoveryActive, isPhoneHotspotCompatibilityProvisioning,
+           fxProDiscoveryPendingServices.contains(ObjectIdentifier(service)) {
+            fxProDiscoveryPendingServices.remove(ObjectIdentifier(service))
+            if let error {
+                characteristicWorkItem?.cancel()
+                characteristicWorkItem = nil
+                failFXProvisioning(CWL("发现 GATT 服务特征失败，未继续授权或提交配网。"),
+                                   reason: .serviceDiscoveryFailed,
+                                   detail: "特征发现失败（错误码 \((error as NSError).code)）",
+                                   peripheral: peripheral)
+                return
+            }
+            fxProDiscoveredByService[ObjectIdentifier(service)] = service.characteristics ?? []
+            guard fxProDiscoveryPendingServices.isEmpty else { return }
+            characteristicWorkItem?.cancel()
+            characteristicWorkItem = nil
+            fxProDiscoveryActive = false
+            finishFXAllServiceDiscovery(peripheral: peripheral)
+            return
+        }
+        guard selectedService?.uuid == service.uuid else { return }
         characteristicWorkItem?.cancel()
         characteristicWorkItem = nil
         if let error {
@@ -7011,7 +8841,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 }
                 liveSessionStatusLabel.isHidden = false
                 reportProvisioningState(gate.state)
-                if !liveSessionController.state.isActive { startLiveVehicleSession() }
+                var ticketStepHandled = false
+                if isPhoneHotspotCompatibilityProvisioning {
+                    ticketStepHandled = beginFXProTicketStep(peripheral: peripheral)
+                }
+                if !ticketStepHandled, !liveSessionController.state.isActive {
+                    startLiveVehicleSession()
+                }
             } else {
                 setStatus(CWL("通知已开启，仅显示包数与字节数；业务会话未接入。"))
             }
@@ -7068,6 +8904,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     func peripheral(_ peripheral: CBPeripheral,
                     didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
+        if handleFXProTicketValue(peripheral, characteristic, error) { return }
         guard !isDisposed,
               connectedPeripheral === peripheral,
               connectionEpoch == notificationEpoch,
@@ -7086,25 +8923,135 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
+        var demuxedValue: Data?
+        if let owner = liveHotspot?.link as? NiuPhoneHotspot20,
+           owner.phoneHotspotObservingReadOnly,
+           let value = characteristic.value {
+            let events = owner.consumeObservedPhoneHotspotNotification(value)
+            // Empty events means bytes were buffered as an incomplete frame;
+            // never hand a partial prefix to another parser.
+            guard !events.isEmpty else { return }
+            var challengeValue: Data?
+            var passthroughValue: Data?
+            var consumedByFrame = false
+            for event in events {
+                switch event {
+                case .malformed:
+                    if owner.invalidatePhoneHotspotObservation() {
+                        appendDiagnosticLog(.photoStage(
+                            "手机热点兼容：只读观察期间收到畸形回执或混合帧，已使本次观察失效并阻止自动启动"))
+                    }
+                    if let request = pendingNetwork, request.op.isQuery {
+                        finishNetwork(nil)
+                    }
+                    return
+                case .setup(let frame):
+                    consumedByFrame = true
+                    let setupEvent = owner.handleLatePhoneHotspotSetupFrame(frame)
+                    switch setupEvent {
+                    case .invalidated(let reason):
+                        appendDiagnosticLog(.photoStage(
+                            "手机热点兼容：只读观察期间收到迟到拒绝/忙/异常或畸形回执（\(phoneHotspotInvalidationLabel(reason))），已使本次观察失效并阻止自动启动"))
+                        if let request = pendingNetwork, request.op.isQuery {
+                            finishNetwork(nil)
+                        }
+                        return
+                    case .acknowledged:
+                        appendDiagnosticLog(.photoStage("手机热点兼容：只读观察期间收到迟到明确确认（不重发密码）"))
+                    case .none, .partial:
+                        break
+                    }
+                case .status(let frame):
+                    consumedByFrame = true
+                    if let request = pendingNetwork, request.op.isQuery,
+                       request.op.fxPhoneCompatibility {
+                        if request.reply == nil {
+                            request.reply = request.op.receive(frame)
+                            if request.reply != nil {
+                                finishNetworkIfReady(request)
+                            }
+                        }
+                    }
+                case .challenge(let frame):
+                    challengeValue = frame
+                case .passthrough(let data):
+                    if passthroughValue == nil {
+                        passthroughValue = data
+                    } else {
+                        passthroughValue?.append(data)
+                    }
+                }
+            }
+            if let challengeValue = challengeValue {
+                demuxedValue = challengeValue
+            } else if let passthroughValue = passthroughValue {
+                demuxedValue = passthroughValue
+            } else if consumedByFrame {
+                return
+            } else {
+                return
+            }
+        }
+        let incomingValue = demuxedValue ?? characteristic.value
         if let request = pendingNetwork {
             if request.op.fxPhoneCompatibility {
-                guard request.primaryWriteSent else {
+                guard request.primaryWriteSent ||
+                    (request.owner.phoneHotspotCompatibilityAttemptStillSelected && !request.op.isQuery &&
+                     incomingValue.map({ NiuHotspotSecondaryChallenge.isCandidate($0) }) == true) else {
                     // Preparation replies are unrelated to the credential setup.
                     return
                 }
-                if let value = characteristic.value,
+                if let value = incomingValue,
                    NiuHotspotSecondaryChallenge.isCandidate(value) {
                     guard NiuHotspotSecondaryChallenge.isValidChallenge(value) else {
-                        // Malformed challenge: never answer and never treat as ACK.
+                        // Malformed challenge: never answer and abort immediately.
                         request.malformedResponse = true
+                        if request.owner.invalidatePhoneHotspotObservation() {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：轮询期间收到畸形二次挑战，已使观察失效并中止"))
+                        }
+                        if !request.op.isQuery {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：收到畸形二次挑战，未回应并中止（不重试）"))
+                        }
+                        finishNetwork(nil)
                         return
                     }
-                    // Deduplicate duplicates and enforce the per-attempt cap;
-                    // never let a new distinct challenge interrupt an in-flight
-                    // write or overwrite an already queued one.
                     if request.owner.hasAnsweredFXChallenge(value) ||
-                        request.pendingSecondaryChallenges.contains(value) ||
-                        request.owner.fxChallengeLimitReached {
+                        request.pendingSecondaryChallenges.contains(value) {
+                        // Deduplicate repeated challenges without interrupting writes.
+                        if !request.op.isQuery {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：重复二次挑战已忽略（不重复回应）"))
+                        }
+                        return
+                    }
+                    guard !request.owner.fxChallengeLimitReached else {
+                        // Never let a new challenge exceed the per-attempt cap;
+                        // abort because the vehicle expects an unanswered reply.
+                        request.malformedResponse = true
+                        _ = request.owner.invalidatePhoneHotspotObservation()
+                        if !request.op.isQuery {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：二次挑战超过次数上限，未回应并中止（不重试）"))
+                        }
+                        finishNetwork(nil)
+                        return
+                    }
+                    if request.phoneHotspotTimedSetup {
+                        // Compatibility setup holds queued challenges until 200 ms
+                        // after credential write completion, then serves serially.
+                        guard request.owner.fxChallengeCount + request.pendingSecondaryChallenges.count
+                            < NiuHotspotChallengeGate.maximumChallenges else {
+                            request.malformedResponse = true
+                            _ = request.owner.invalidatePhoneHotspotObservation()
+                            if !request.op.isQuery {
+                                appendDiagnosticLog(.photoStage("手机热点兼容：待回应二次挑战达到上限，未回应并中止（不重试）"))
+                            }
+                            finishNetwork(nil)
+                            return
+                        }
+                        request.pendingSecondaryChallenges.append(value)
+                        if !request.op.isQuery {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：收到二次挑战，已排队等待 200ms 窗口或当前写入完成（不重发密码）"))
+                        }
+                        serviceFXPro2025Timing(request)
                         return
                     }
                     if request.secondaryChallengeWriteInFlight || !request.written {
@@ -7114,31 +9061,83 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         if request.owner.fxChallengeCount + request.pendingSecondaryChallenges.count
                             < NiuHotspotChallengeGate.maximumChallenges {
                             request.pendingSecondaryChallenges.append(value)
+                            if !request.op.isQuery {
+                                appendDiagnosticLog(.photoStage("手机热点兼容：收到二次挑战，已排队等待当前写入完成（不重发密码）"))
+                            }
+                        } else {
+                            request.malformedResponse = true
+                            _ = request.owner.invalidatePhoneHotspotObservation()
+                            if !request.op.isQuery {
+                                appendDiagnosticLog(.photoStage("手机热点兼容：待回应二次挑战达到上限，未回应并中止（不重试）"))
+                            }
+                            finishNetwork(nil)
                         }
                         return
                     }
                     if request.secondaryChallengeHandled {
+                        if !request.op.isQuery {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：二次挑战已处理，忽略重复回调"))
+                        }
                         return
                     }
                     respondToSecondaryChallenge(request, value)
                     return
                 }
-                if request.reply == nil, let value = characteristic.value {
+                if request.reply == nil, let value = incomingValue {
                     request.reply = request.op.receive(value)
-                    finishNetworkIfReady(request)
+                    if !request.op.isQuery, request.reply != nil {
+                        let resultLabel: String
+                        switch request.op.result {
+                        case .success: resultLabel = "成功确认"
+                        case .statusCode(let code): resultLabel = "状态码 \(code)"
+                        case .wifiOccupied: resultLabel = "Wi-Fi 通道占用"
+                        case .bluetoothOccupied: resultLabel = "蓝牙通道占用"
+                        case .abnormalCode(let code): resultLabel = "异常状态码 \(code)"
+                        case .rejected: resultLabel = "拒绝"
+                        case .pending: resultLabel = "待确认"
+                        }
+                        appendDiagnosticLog(.photoStage("手机热点兼容：收到车辆回执（\(resultLabel)）；不会自动重发密码"))
+                    }
+                    if request.phoneHotspotTimedSetup {
+                        serviceFXPro2025Timing(request)
+                    } else {
+                        finishNetworkIfReady(request)
+                    }
                 }
                 return
             }
-            if request.reply == nil, let value = characteristic.value {
+            if request.reply == nil, let value = incomingValue {
                 request.reply = request.op.receive(value)
                 if request.written, let reply = request.reply { finishNetwork(reply) }
             }
             return
         }
-        if let value = characteristic.value, kqiAuth == nil, instructionPending == nil,
+        if let value = incomingValue, kqiAuth == nil, instructionPending == nil,
            abandonedWriteCallbacks == 0,
            let owner = liveHotspot?.link as? NiuPhoneHotspot20,
-           owner.fxPhoneHotspotModelStillSelected, owner.authorized, owner.navigationIdle,
+           owner.phoneHotspotCompatibilityAttemptStillSelected,
+           !owner.phoneHotspotObservationInvalidated,
+           owner.phoneHotspotObservingReadOnly,
+           NiuHotspotSecondaryChallenge.isCandidate(value) {
+            if !NiuHotspotSecondaryChallenge.isValidChallenge(value) {
+                if owner.invalidatePhoneHotspotObservation() {
+                    appendDiagnosticLog(.photoStage("手机热点兼容：轮询间隙收到畸形二次挑战，已使观察失效并阻止自动启动"))
+                }
+                return
+            }
+            if !owner.hasAnsweredFXChallenge(value), owner.fxChallengeLimitReached {
+                if owner.invalidatePhoneHotspotObservation() {
+                    appendDiagnosticLog(.photoStage("手机热点兼容：轮询间隙二次挑战超过次数上限，已使观察失效"))
+                }
+                return
+            }
+        }
+        if let value = incomingValue, kqiAuth == nil, instructionPending == nil,
+           abandonedWriteCallbacks == 0,
+           let owner = liveHotspot?.link as? NiuPhoneHotspot20,
+           owner.phoneHotspotCompatibilityAttemptStillSelected,
+           !owner.phoneHotspotObservationInvalidated,
+           owner.authorized, owner.navigationIdle,
            NiuHotspotSecondaryChallenge.isValidChallenge(value),
            !owner.hasAnsweredFXChallenge(value), !owner.fxChallengeLimitReached,
            liveSessionBindingMatches() {
@@ -7153,15 +9152,29 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             guard !networkWriteInFlight, pendingStandaloneFXChallenges.isEmpty,
                   let peer = connectedPeripheral, peer.state == .connected,
-                  let tx = transmitCharacteristic, tx.properties.contains(.write),
-                  let reply = owner.takeFXSecondaryChallengeReply(value),
-                  reply.count <= peer.maximumWriteValueLength(for: .withResponse) else { return }
+                  let tx = transmitCharacteristic,
+                  let reply = owner.takeFXSecondaryChallengeReply(value) else { return }
+            let plan: NetworkWritePlan
+            switch networkWritePlan(for: tx, peer: peer, frameCount: reply.count) {
+            case .success(let selected):
+                plan = selected
+            case .failure(let failure):
+                if isPhoneHotspotCompatibilityProvisioning {
+                    logFXProWriteFailure("手机热点兼容：独立二次挑战回应写入前校验失败", failure)
+                }
+                pendingStandaloneFXChallenges.removeAll()
+                return
+            }
             pendingFXChallengeWrite = true
             networkWriteInFlight = true
-            peer.writeValue(reply, for: tx, type: .withResponse)
+            peer.writeValue(reply, for: tx, type: plan.type)
+            if plan.mode == .withoutResponse {
+                handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                               transportConfirmed: false)
+            }
             return
         }
-        if instructionPending != nil, let value = characteristic.value {
+        if instructionPending != nil, let value = incomingValue {
             appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             if NiuInstructionFrame.isAck(value) {
                 finishInstruction(.acknowledged)
@@ -7172,7 +9185,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 return
             }
         }
-        if let value = characteristic.value, let auth = kqiAuth {
+        if let value = incomingValue, let auth = kqiAuth {
             appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             if let step = auth.accept(value) {
                 switch step {
@@ -7185,7 +9198,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 }
             }
         }
-        if let raw = characteristic.value, kqiAuth == nil, Self.addressOwner === self,
+        if let raw = incomingValue, kqiAuth == nil, Self.addressOwner === self,
            liveSessionController.state.isAuthorized, liveSessionBindingMatches(),
            let value = NiuProjectionStatusDecoder.field(from: raw) {
             var state: NiuHotspotState = .unknown
@@ -7197,7 +9210,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 addressObservation = (nil, now, false, state)
             }
         }
-        if let value = characteristic.value, let transport = navigationTransport {
+        if let value = incomingValue, let transport = navigationTransport {
             transport.deliverNotification(value, generation: navigationGeneration)
         }
     }
@@ -7211,10 +9224,33 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             abandonedWriteCallbacks -= 1
             return
         }
+        handleTransportWriteCompletion(peripheral, characteristic: characteristic, error: error,
+                                       transportConfirmed: error == nil)
+    }
+
+    private func handleTransportWriteCompletion(_ peripheral: CBPeripheral,
+                                                characteristic: CBCharacteristic,
+                                                error: Error?,
+                                                transportConfirmed: Bool = true) {
+        precondition(Thread.isMainThread)
         if let request = pendingNetwork, characteristic === transmitCharacteristic,
            connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
+            guard networkWriteInFlight else { return }
             networkWriteInFlight = false
             guard error == nil else {
+                if request.op.fxPhoneCompatibility, !request.op.isQuery {
+                    let code = (error as NSError).code
+                    if request.awaitingPreparationWrite {
+                        appendDiagnosticLog(.photoStage(
+                            "手机热点兼容：初始化帧 \(request.nextPreparationIndex)/\(request.preparationFrames.count) 写入失败（错误码 \(code)），中止且未重试"))
+                    } else if request.secondaryChallengeWriteInFlight {
+                        appendDiagnosticLog(.photoStage("手机热点兼容：二次挑战回应写入失败（错误码 \(code)），中止且未重试"))
+                    } else if !request.written {
+                        appendDiagnosticLog(.photoStage("手机热点兼容：密码帧写入失败（错误码 \(code)），中止且未重试"))
+                    } else {
+                        appendDiagnosticLog(.photoStage("手机热点兼容：后续写入失败（错误码 \(code)），中止且未重试"))
+                    }
+                }
                 request.secondaryChallengeWriteInFlight = false
                 request.secondaryChallengeHandled = false
                 finishNetwork(nil)
@@ -7222,6 +9258,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             if request.awaitingPreparationWrite {
                 request.awaitingPreparationWrite = false
+                if request.op.fxPhoneCompatibility, !request.op.isQuery {
+                    let status = transportConfirmed
+                        ? "写入完成" : "无响应写入仅已排队（未获得写入确认）"
+                    appendDiagnosticLog(.photoStage(
+                        "手机热点兼容：初始化帧 \(request.nextPreparationIndex)/\(request.preparationFrames.count) \(status)，\(Int(NiuHotspot20.fxPreparationSpacing * 1000))ms 后顺序继续"))
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + NiuHotspot20.fxPreparationSpacing) { [weak self, weak request] in
                     guard let self, let request, self.pendingNetwork === request else { return }
                     self.writeNextFXSetupStep(request)
@@ -7231,6 +9273,30 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if request.op.fxPhoneCompatibility {
                 if !request.written {
                     request.written = true
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if transportConfirmed {
+                        request.credentialWriteState = .confirmed
+                    } else {
+                        request.credentialWriteState = .enqueuedWithoutResponse
+                    }
+                    if !request.op.isQuery {
+                        if transportConfirmed {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：密码帧写入完成，等待车辆明确回执或二次挑战（不重发密码）"))
+                        } else {
+                            appendDiagnosticLog(.photoStage("手机热点兼容：无响应写入仅已提交队列（未获得写入确认，不视为成功），等待车辆回执且不重发密码"))
+                        }
+                    }
+                    if request.phoneHotspotTimedSetup {
+                        if request.fxTiming == nil {
+                            request.fxTiming = NiuHotspotChallengeTiming(credentialCompletedAt: now)
+                        }
+                        if transportConfirmed {
+                            schedulePhoneHotspotNoAckSettleCheck(
+                                request, after: NiuHotspotCredentialSettlePolicy.noAckSettleDelay)
+                        }
+                        serviceFXPro2025Timing(request)
+                        return
+                    }
                     if !request.pendingSecondaryChallenges.isEmpty {
                         let challenge = request.pendingSecondaryChallenges.removeFirst()
                         respondToSecondaryChallenge(request, challenge)
@@ -7239,13 +9305,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     return
                 }
                 guard request.secondaryChallengeWriteInFlight else {
-                    finishNetworkIfReady(request)
+                    if request.phoneHotspotTimedSetup {
+                        serviceFXPro2025Timing(request)
+                    } else {
+                        finishNetworkIfReady(request)
+                    }
                     return
                 }
                 request.secondaryChallengeWriteInFlight = false
                 request.secondaryChallengeHandled = false
+                if !request.op.isQuery {
+                    appendDiagnosticLog(.photoStage("FX 配网：二次挑战回应写入完成"))
+                }
                 if request.timedOutDuringChallengeWrite {
                     request.timedOutDuringChallengeWrite = false
+                    if !request.op.isQuery {
+                        appendDiagnosticLog(.photoStage("FX 配网：二次挑战回应写入超时，已中止且未重试"))
+                    }
                     finishNetwork(nil)
                     return
                 }
@@ -7254,6 +9330,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     request.hasDeferredFinish = false
                     request.deferredFinishResult = nil
                     finishNetwork(deferred)
+                    return
+                }
+                if request.phoneHotspotTimedSetup {
+                    serviceFXPro2025Timing(request)
                     return
                 }
                 if !request.pendingSecondaryChallenges.isEmpty {
@@ -7273,6 +9353,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             pendingFXChallengeWrite = false
             networkWriteInFlight = false
             guard error == nil else {
+                appendDiagnosticLog(.photoStage("手机热点兼容：独立二次挑战回应写入失败（错误码 \((error as NSError).code)），已中止后续回应"))
                 pendingStandaloneFXChallenges.removeAll()
                 return
             }
@@ -7280,19 +9361,35 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let next = pendingStandaloneFXChallenges.removeFirst()
             guard abandonedWriteCallbacks == 0,
                   let owner = liveHotspot?.link as? NiuPhoneHotspot20,
-                  owner.fxPhoneHotspotModelStillSelected, owner.authorized, owner.navigationIdle,
+                  owner.phoneHotspotCompatibilityAttemptStillSelected,
+                  !owner.phoneHotspotObservationInvalidated,
+                  owner.authorized, owner.navigationIdle,
                   liveSessionBindingMatches(),
                   !owner.hasAnsweredFXChallenge(next), !owner.fxChallengeLimitReached,
                   let peer = connectedPeripheral, peer.state == .connected,
-                  let tx = transmitCharacteristic, tx.properties.contains(.write),
-                  let reply = owner.takeFXSecondaryChallengeReply(next),
-                  reply.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+                  let tx = transmitCharacteristic,
+                  let reply = owner.takeFXSecondaryChallengeReply(next) else {
+                pendingStandaloneFXChallenges.removeAll()
+                return
+            }
+            let plan: NetworkWritePlan
+            switch networkWritePlan(for: tx, peer: peer, frameCount: reply.count) {
+            case .success(let selected):
+                plan = selected
+            case .failure(let failure):
+                if isPhoneHotspotCompatibilityProvisioning {
+                    logFXProWriteFailure("手机热点兼容：排队二次挑战回应写入前校验失败", failure)
+                }
                 pendingStandaloneFXChallenges.removeAll()
                 return
             }
             pendingFXChallengeWrite = true
             networkWriteInFlight = true
-            peer.writeValue(reply, for: tx, type: .withResponse)
+            peer.writeValue(reply, for: tx, type: plan.type)
+            if plan.mode == .withoutResponse {
+                handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
+                                               transportConfirmed: false)
+            }
             return
         }
         if instructionPending != nil, characteristic === transmitCharacteristic {
@@ -7329,10 +9426,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         guard !isDisposed, connectedPeripheral === peripheral else { return }
-        guard let match = niuMatch,
-              invalidatedServices.contains(where: {
-                  $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased()
-              }) else { return }
+        let notifyService = notifyCharacteristic?.service
+        let transmitService = transmitCharacteristic?.service
+        let ticketService = fxProTicketCharacteristic?.service
+        let invalidatesRoles = invalidatedServices.contains { service in
+            if let notifyService, service === notifyService { return true }
+            if let transmitService, service === transmitService { return true }
+            if let ticketService, service === ticketService { return true }
+            return false
+        }
+        guard let match = niuMatch else { return }
+        guard invalidatesRoles || invalidatedServices.contains(where: {
+            $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased()
+        }) else { return }
         if presentationMode == .networkProvisioning {
             failProvisioning(CWL("小牛 GATT 服务已变化，未发送配网信息。"), reason: .sessionChanged)
         }
@@ -7380,6 +9486,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func suspendForBackground() {
+        cancelPhoneHotspotPollingRecovery(CWL("应用进入后台，已停止蓝牙自动重连。"))
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
             gate.cancel()
             reportProvisioningState(.cancelled)
@@ -7437,22 +9544,46 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .authorized:
             guard !provisioningAuthorizedNotified, liveSessionBindingMatches(),
                   let peer = connectedPeripheral?.identifier else { return }
+            let activeCredential = NiuKqiCredentialVault.shared.current(for: peer)
+            let verifiedFXProTicket = gate.mode == .phoneHotspot
+                && (activeCredential.map {
+                    self.fxProTicketVerifiedForCurrentSession(peer: peer, credentials: $0)
+                } ?? false)
+            let summary = NiuKqiCredentialVault.shared.projectionSummary()
+            let flags = summary?.flags ?? [:]
+            let sessionProtocol = niuMatch?.protocolVersion ?? inferredProtocolVersion ?? 0
+            let credentialProtocol = summary?.protocolVersion ?? 0
+            let model = NiuModelStore.load()
             guard liveSessionController.capabilities.contains(.projectionStatus),
                   liveHotspot != nil else {
-                gate.fail(NiuProvisioningHelpState.unsupportedVehicle.message, reason: .capabilityUnknown)
+                let capabilityReason = NiuProvisioningCapabilityPolicy.failureReason(
+                    mode: gate.mode, flags: flags,
+                    sessionProtocolVersion: sessionProtocol,
+                    credentialProtocolVersion: credentialProtocol,
+                    verifiedFXProTicket: verifiedFXProTicket,
+                    model: model) ?? .projectionStatusUnavailable
+                let capabilityDetail = capabilityReason == .projectionStatusUnavailable
+                    ? "会话未提供 Wi-Fi 投屏状态来源" : "能力/标记/协议未满足"
+                appendDiagnosticLog(.photoStage(
+                    "车辆配网授权后能力检查未通过（\(capabilityReason.logLabel)）：\(capabilityDetail)"))
+                gate.fail(capabilityReason.message, reason: capabilityReason)
                 reportProvisioningState(gate.state)
                 return
             }
             let label = provisioningCredentialLabel(for: peer)
             let env = provisioningEnvironmentIsCurrent()
-            let summary = NiuKqiCredentialVault.shared.projectionSummary()
-            let flags = summary?.flags ?? [:]
-            let sessionProtocol = niuMatch?.protocolVersion ?? inferredProtocolVersion ?? 0
-            let credentialProtocol = summary?.protocolVersion ?? 0
             let capabilitySupported = NiuProvisioningCapabilityPolicy.modeSupported(
                 mode: gate.mode, flags: flags,
                 sessionProtocolVersion: sessionProtocol,
-                credentialProtocolVersion: credentialProtocol)
+                credentialProtocolVersion: credentialProtocol,
+                verifiedFXProTicket: verifiedFXProTicket,
+                model: model)
+            let capabilityFailureReason = NiuProvisioningCapabilityPolicy.failureReason(
+                mode: gate.mode, flags: flags,
+                sessionProtocolVersion: sessionProtocol,
+                credentialProtocolVersion: credentialProtocol,
+                verifiedFXProTicket: verifiedFXProTicket,
+                model: model) ?? .capabilityUnknown
             guard gate.authorizationSucceeded(
                 credentialLabel: label,
                 selectedPresetDigest: NiuBLEPreset.selected?.digest,
@@ -7460,8 +9591,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 environmentCurrent: env,
                 currentBoundPeerDigest: NiuKqiCredentialVault.shared.boundPeerDigest(),
                 requireVerifiedBinding: true,
-                capabilitySupported: capabilitySupported
+                capabilitySupported: capabilitySupported,
+                capabilityFailureReason: capabilityFailureReason
             ) else {
+                if !capabilitySupported {
+                    appendDiagnosticLog(.photoStage(
+                        "车辆配网能力核验未通过（\(capabilityFailureReason.logLabel)）"))
+                }
                 reportProvisioningState(gate.state)
                 return
             }
@@ -7478,6 +9614,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
+        cancelPhoneHotspotPollingRecovery(CWL("蓝牙页面已关闭，已取消自动重连。"))
         cancelDirectStartupProbe(CWL("蓝牙页面已关闭，本次预检已中止；请重新点击启动。"))
         if presentationMode == .networkProvisioning {
             if let gate = provisioningGate, gate.isActive {
@@ -7500,6 +9637,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         connectWorkItem?.cancel(); connectWorkItem = nil
         discoveryWorkItem?.cancel(); discoveryWorkItem = nil
         characteristicWorkItem?.cancel(); characteristicWorkItem = nil
+        resetFXProDiscoveryState()
         if isScanning {
             central?.stopScan()
             appendDiagnosticLog(.photoStage("蓝牙扫描已停止"))
@@ -8103,11 +10241,13 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
             : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image: UIImage?
+            var renderProfile = profile
             switch payload {
             case .image(let value):
                 image = value
             case .pixelBuffer(let value):
                 image = Self.image(from: value)
+                renderProfile.centerCrop = false
             }
             var success = false
             var jpeg: Data?
@@ -8115,10 +10255,10 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
                 do {
                     let prepared = try NiuAdaptiveNavigationImagePreparer.prepare(
                         image: image,
-                        profile: profile,
+                        profile: renderProfile,
                         initialQuality: quality
                     )
-                    let result = NiuBLEProjectionLoopback.run(profile: profile,
+                    let result = NiuBLEProjectionLoopback.run(profile: renderProfile,
                                                               image: prepared,
                                                               mtuSize: mtuSize,
                                                               protocolVersion: protocolVersion)
@@ -8534,32 +10674,101 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     let generation: UInt32
     let vehicleName: String
     let supportsVehicleNetwork: Bool?
-    private var fxPhoneHotspotAttempt = false
-    private var fxSelectedModel: NiuModelIdentity?
+    let verifiedFXProTicket: Bool
+    private var phoneHotspotAttempt = false
+    private var selectedModel: NiuModelIdentity?
+    private var selectedPreset: NiuPreset?
+    private var selectedMode: NiuWifiLinkMode?
     private var fxChallengeGate = NiuHotspotChallengeGate()
     private var fxTimedOutWithoutResponse = false
-    var authorized: Bool { host != nil && key() != nil }
+    private(set) var phoneHotspotObservationInvalidated = false
+    private var phoneHotspotRejected = false
+    fileprivate var phoneHotspotObservingReadOnly = false
+    private var lateSetupResponseTracker = NiuHotspotSetupResponseTracker()
+    private var observationDemultiplexer = NiuHotspotObservationDemultiplexer()
+    private var credentialAvailable: Bool { host != nil && key() != nil }
+    /// Effective authorization for the bound hotspot adapter/polling path.
+    /// A late rejection or a currently buffered partial late-setup response
+    /// blocks projectionSessionIsActive/supportsSetup immediately, not only on
+    /// the next read.
+    var authorized: Bool {
+        credentialAvailable && !phoneHotspotRejected &&
+            !observationDemultiplexer.hasPendingSetupCandidate
+    }
     var navigationIdle: Bool { host?.networkIdle(self) == true }
-    var fxPhoneHotspotAttemptActive: Bool { fxPhoneHotspotAttempt }
-    var fxPhoneHotspotModelStillSelected: Bool {
-        let current = NiuModelStore.load()
-        return fxPhoneHotspotAttempt && current == fxSelectedModel &&
-            current?.usesPhoneHotspotCompatibility == true
+    var phoneHotspotCompatibilityAttemptActive: Bool { phoneHotspotAttempt }
+    var phoneHotspotCompatibilityAttemptStillSelected: Bool {
+        guard phoneHotspotAttempt, let mode = selectedMode else { return false }
+        let settings = NiuVideoSettings.load()
+        let currentMode = NiuWifiLinkSettings.load().mode
+        return currentMode == mode &&
+            settings.model == selectedModel &&
+            NiuModelStore.load() == selectedModel &&
+            settings.preset == selectedPreset &&
+            NiuPhoneHotspotCompatibility.applies(model: selectedModel, mode: mode)
+    }
+    fileprivate func fxPreparationFrames(now: Int = Int(Date().timeIntervalSince1970)) -> [Data]? {
+        guard phoneHotspotCompatibilityAttemptStillSelected, authorized, navigationIdle,
+              let secret = key() else { return nil }
+        return NiuHotspot20.fxPro2025PreparationFrames(sessionKey: secret, now: now)
     }
     var fxChallengeLimitReached: Bool { fxChallengeGate.isLimitReached }
     var fxChallengeCount: Int { fxChallengeGate.accepted.count }
     var supportsPhoneHotspotCompatibility: Bool {
-        [20, 21].contains(protocolVersion) &&
-            NiuPhoneHotspotCompatibility.applies(model: NiuModelStore.load(), mode: .phoneHotspot)
+        guard [20, 21].contains(protocolVersion) else { return false }
+        let mode = NiuWifiLinkSettings.load().mode
+        let settings = NiuVideoSettings.load()
+        return mode == .phoneHotspot &&
+            NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)
     }
     fileprivate func hasAnsweredFXChallenge(_ challenge: Data) -> Bool {
         fxChallengeGate.isDuplicate(challenge)
     }
-    fileprivate func noteFXSetupWriteTimedOutWithoutResponse() {
+    fileprivate func notePhoneHotspotReadOnlyObservation() {
         fxTimedOutWithoutResponse = true
+        armPhoneHotspotLateResponseMonitoring()
+    }
+
+    private func armPhoneHotspotLateResponseMonitoring() {
+        phoneHotspotObservingReadOnly = true
+        lateSetupResponseTracker.reset()
+        observationDemultiplexer.reset()
+    }
+    fileprivate var phoneHotspotObservationHasPendingSetupFrame: Bool {
+        phoneHotspotAttempt && phoneHotspotObservingReadOnly &&
+            !phoneHotspotObservationInvalidated &&
+            observationDemultiplexer.hasPendingSetupCandidate
+    }
+    @discardableResult
+    fileprivate func invalidatePhoneHotspotObservation() -> Bool {
+        guard phoneHotspotAttempt, phoneHotspotObservingReadOnly,
+              !phoneHotspotObservationInvalidated else { return false }
+        phoneHotspotObservationInvalidated = true
+        phoneHotspotRejected = true
+        observationDemultiplexer.reset()
+        return true
+    }
+    fileprivate func consumeObservedPhoneHotspotNotification(_ data: Data)
+        -> [NiuHotspotObservationDemultiplexerEvent] {
+        guard phoneHotspotAttempt, phoneHotspotObservingReadOnly,
+              !phoneHotspotObservationInvalidated, !phoneHotspotRejected,
+              credentialAvailable,
+              phoneHotspotCompatibilityAttemptStillSelected else { return [] }
+        return observationDemultiplexer.consume(data)
+    }
+    fileprivate func handleLatePhoneHotspotSetupFrame(_ frame: Data) -> NiuHotspotSetupResponseEvent {
+        let event = lateSetupResponseTracker.consume(frame)
+        if case .invalidated = event {
+            phoneHotspotObservationInvalidated = true
+            phoneHotspotRejected = true
+            observationDemultiplexer.reset()
+        }
+        return event
     }
     fileprivate func takeFXSecondaryChallengeReply(_ challenge: Data) -> Data? {
-        guard fxPhoneHotspotModelStillSelected, authorized, navigationIdle, let secret = key(),
+        guard phoneHotspotCompatibilityAttemptStillSelected,
+              !phoneHotspotObservationInvalidated,
+              authorized, navigationIdle, let secret = key(),
               let reply = NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: secret),
               fxChallengeGate.record(challenge)
         else { return nil }
@@ -8567,8 +10776,10 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
 
     init(host: NiuBluetoothViewController, generation: UInt32, name: String,
-         protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool?, key: @escaping () -> String?) {
+         protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool?,
+         verifiedFXProTicket: Bool = false, key: @escaping () -> String?) {
         self.supportsVehicleNetwork = vehicleNetwork
+        self.verifiedFXProTicket = verifiedFXProTicket
         self.host = host
         self.protocolVersion = protocolVersion
         self.canBus = canBus
@@ -8577,56 +10788,76 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         self.key = key
     }
 
+    private func clearPhoneHotspotAttempt() {
+        phoneHotspotAttempt = false
+        selectedModel = nil
+        selectedPreset = nil
+        selectedMode = nil
+        fxChallengeGate.reset()
+        fxTimedOutWithoutResponse = false
+        phoneHotspotObservationInvalidated = false
+        phoneHotspotRejected = false
+        phoneHotspotObservingReadOnly = false
+        lateSetupResponseTracker.reset()
+        observationDemultiplexer.reset()
+    }
+
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void) {
         // `type` belongs to the SDK protocol interface (1 only); page scene
         // numbers must not be mapped into it. Phone hotspot carries
         // sup_conf_network=false while unknown capability stays rejected.
         guard type == 1, supportsVehicleNetwork == false else { completion(.rejected); return }
-        fxPhoneHotspotAttempt = false
-        fxSelectedModel = nil
-        fxChallengeGate.reset()
-        fxTimedOutWithoutResponse = false
+        clearPhoneHotspotAttempt()
         submit(profile, generation: generation, completion: completion)
     }
 
     func startPhoneHotspotCompatibility(_ profile: NiuNetworkProfile, generation: UInt32,
                                         completion: @escaping (NiuNetworkReply) -> Void) {
-        guard supportsVehicleNetwork != nil, supportsPhoneHotspotCompatibility,
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        guard (supportsVehicleNetwork != nil || verifiedFXProTicket),
+              supportsPhoneHotspotCompatibility,
+              mode == .phoneHotspot,
               profile.valid, !profile.password.isEmpty,
               generation == self.generation, authorized, navigationIdle else {
-            fxPhoneHotspotAttempt = false
+            clearPhoneHotspotAttempt()
             completion(.rejected)
             return
         }
         // Deliberately skip the legacy status preflight: compatibility setup
         // does not require an already-valid idle snapshot, but it still
         // requires an authorized session and a genuinely idle navigation slot.
-        fxSelectedModel = NiuModelStore.load()
-        fxPhoneHotspotAttempt = true
-        fxChallengeGate.reset()
-        fxTimedOutWithoutResponse = false
+        clearPhoneHotspotAttempt()
+        selectedModel = settings.model
+        selectedPreset = settings.preset
+        selectedMode = mode
+        phoneHotspotAttempt = true
         guard let host,
               let write = NiuHotspot20.configureFXPhone(ssid: profile.ssid, password: profile.password)
         else {
-            fxPhoneHotspotAttempt = false
+            clearPhoneHotspotAttempt()
             completion(.rejected)
             return
         }
         host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
             guard let self else { completion(.rejected); return }
             if reply == nil, self.fxTimedOutWithoutResponse,
-               self.authorized, self.navigationIdle, generation == self.generation {
+               self.authorized, self.navigationIdle,
+               self.phoneHotspotCompatibilityAttemptStillSelected,
+               !self.phoneHotspotObservationInvalidated,
+               generation == self.generation {
                 self.fxTimedOutWithoutResponse = false
-                // Successful write with no ACK/error/refusal/partial response:
-                // read-only verification only; never fabricate acceptance.
+                // Clean confirmed write (or queued without-response write) with
+                // no ACK/error/refusal/partial response: read-only verification
+                // only; never fabricate acceptance.
                 completion(.observing)
                 return
             }
             self.fxTimedOutWithoutResponse = false
             guard reply != nil, self.authorized, self.navigationIdle,
                   generation == self.generation else {
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.rejected)
                 return
             }
@@ -8635,43 +10866,69 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             switch write.result {
             case .success:
                 let accepted = reply == Data([1])
-                if !accepted { self.fxPhoneHotspotAttempt = false }
+                if accepted {
+                    // Polling begins after explicit acceptance as well; keep
+                    // late setup rejection/busy monitoring armed without
+                    // changing the accepted reply itself.
+                    self.armPhoneHotspotLateResponseMonitoring()
+                } else {
+                    self.clearPhoneHotspotAttempt()
+                }
                 completion(accepted ? .accepted : .rejected)
             case .statusCode(let code):
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.statusCode(code))
             case .wifiOccupied:
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.channelOccupied)
             case .bluetoothOccupied:
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.bluetoothOccupied)
             case .abnormalCode(let code):
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.abnormal(code))
             default:
-                self.fxPhoneHotspotAttempt = false
+                self.clearPhoneHotspotAttempt()
                 completion(.rejected)
             }
         }
     }
 
+    /// Re-arms read-only polling after a user-bound same-device reauthorization.
+    /// This never writes credentials or profiles; it only arms the in-memory
+    /// attempt snapshot for the current eligible phone-hotspot session/model.
+    func resumePhoneHotspotPollingAfterAuthorization() -> Bool {
+        let settings = NiuVideoSettings.load()
+        let mode = NiuWifiLinkSettings.load().mode
+        guard host != nil, credentialAvailable, [20, 21].contains(protocolVersion),
+              mode == .phoneHotspot,
+              NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode) else {
+            return false
+        }
+        selectedModel = settings.model
+        selectedPreset = settings.preset
+        selectedMode = mode
+        phoneHotspotAttempt = true
+        phoneHotspotObservationInvalidated = false
+        phoneHotspotRejected = false
+        phoneHotspotObservingReadOnly = true
+        fxTimedOutWithoutResponse = false
+        fxChallengeGate.reset()
+        lateSetupResponseTracker.reset()
+        observationDemultiplexer.reset()
+        return true
+    }
+
     func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
                              completion: @escaping (NiuNetworkReply) -> Void) {
         guard supportsVehicleNetwork == true else { completion(.rejected); return }
-        fxPhoneHotspotAttempt = false
-        fxSelectedModel = nil
-        fxChallengeGate.reset()
-        fxTimedOutWithoutResponse = false
+        clearPhoneHotspotAttempt()
         submit(profile, generation: generation, completion: completion)
     }
 
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
         guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
-        fxPhoneHotspotAttempt = false
-        fxSelectedModel = nil
-        fxChallengeGate.reset()
-        fxTimedOutWithoutResponse = false
+        clearPhoneHotspotAttempt()
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
             guard let self, let host = self.host, self.authorized, self.navigationIdle,
                   generation == self.generation, let data else { completion(.rejected); return }
@@ -8819,13 +11076,46 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
     func readPhoneHotspotCompatibilityStatus(generation: UInt32,
                                              completion: @escaping (Data?) -> Void) {
-        guard let host, fxPhoneHotspotModelStillSelected, [20, 21].contains(protocolVersion),
-              generation == self.generation, authorized else { completion(nil); return }
+        guard let host, phoneHotspotCompatibilityAttemptStillSelected,
+              !phoneHotspotObservationInvalidated, !phoneHotspotRejected,
+              [20, 21].contains(protocolVersion),
+              generation == self.generation, authorized, navigationIdle else {
+            completion(nil); return
+        }
+        if !observationDemultiplexer.isIdle {
+            if observationDemultiplexer.hasPendingStatusFrame {
+                _ = invalidatePhoneHotspotObservation()
+            }
+            completion(nil)
+            return
+        }
         let read = NiuHotspot20.queryFXPhone()
         host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
-            guard let self, self.authorized, self.fxPhoneHotspotAttempt,
+            guard let self,
+                  self.phoneHotspotCompatibilityAttemptStillSelected,
+                  !self.phoneHotspotObservationInvalidated, !self.phoneHotspotRejected,
                   self.navigationIdle, generation == self.generation else {
                 completion(nil); return
+            }
+            if data == nil, !self.observationDemultiplexer.isIdle,
+               self.phoneHotspotObservingReadOnly {
+                _ = self.invalidatePhoneHotspotObservation()
+                completion(nil)
+                return
+            }
+            guard self.authorized else { completion(nil); return }
+            switch read.result {
+            case .rejected, .wifiOccupied, .bluetoothOccupied, .abnormalCode(_), .statusCode(_):
+                _ = self.invalidatePhoneHotspotObservation()
+                completion(nil)
+                return
+            case .success, .pending:
+                break
+            }
+            if read.hasPartialResponse || self.observationDemultiplexer.hasPendingStatusFrame {
+                _ = self.invalidatePhoneHotspotObservation()
+                completion(nil)
+                return
             }
             completion(data?.count == 40 ? data : nil)
         }
@@ -8848,17 +11138,26 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     func phoneHotspot(_ binding: NiuLiveVehicleConnectionContext, host: NiuBluetoothViewController) -> NiuPhoneHotspot20? {
         guard [20, 21].contains(binding.protocolVersion), credentials.protocolVersion == binding.protocolVersion,
               binding.peerIdentifier == peer,
-              credentials.projectionFeatures?["wifi_navigation"] == true,
+              credentials.projectionFeatures?["wifi_navigation"] != false,
               let token = UInt32(exactly: generation), token > 0, generation == binding.connectionGeneration,
               authorizedConnectionGeneration == generation, photoKey != nil else { return nil }
         // Keep unknown distinct from false: false uses the manual hotspot route,
-        // true uses the vehicle-network route, and nil stays unverified.
+        // true uses the vehicle-network route, and a missing flag stays
+        // unverified unless the read-only device ticket was verified against the
+        // active phone-hotspot credential for this eligible model/session. Only
+        // explicit wifi_navigation=false blocks.
         let vehicleNetwork = credentials.projectionFeatures?["sup_conf_network"]
+        let verifiedFXProTicket = host.fxProTicketVerifiedForCurrentSession(peer: peer,
+                                                                            credentials: credentials)
+        guard credentials.projectionFeatures?["wifi_navigation"] == true || verifiedFXProTicket else {
+            return nil
+        }
         return NiuPhoneHotspot20(host: host, generation: token,
             name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac,
             protocolVersion: binding.protocolVersion,
             canBus: credentials.projectionFeatures?["can_bus"] == true,
-            vehicleNetwork: vehicleNetwork) { [weak self] in
+            vehicleNetwork: vehicleNetwork,
+            verifiedFXProTicket: verifiedFXProTicket) { [weak self] in
             guard let self, self.authorizedConnectionGeneration == binding.connectionGeneration,
                   NiuKqiCredentialVault.shared.boundPeerDigest()
                     == NiuLocalDashboardProfile.hashIdentifier(self.peer.uuidString),

@@ -318,6 +318,7 @@ internal class NiuIndependentSession(
                                 weather = nav.weather,
                                 basemap = nav.basemap,
                                 etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
+                                navigationEtaAnchor = nav.navigationEtaAnchor,
                             )
                         }
                         NiuWifiSourceMode.DASHBOARD -> {

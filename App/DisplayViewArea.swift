@@ -559,6 +559,251 @@ enum NiuBluetoothServiceIdentifier {
     }
 }
 
+/// ASCII ticket parser/verifier for the scoped FX Pro 2025 phone-hotspot path.
+/// The APK accepts any `key=value` pairs separated by `&`; only `did` (12 hex)
+/// is required. Optional `sver` presence is diagnostic only; unrelated fields,
+/// empty values, trailing `&` and field-name/hex case variants are accepted.
+struct NiuFXProTicket: Equatable, Sendable {
+    let normalizedDID: String
+    let versionPresent: Bool
+}
+
+enum NiuFXProTicketFailure: String, Error, Equatable, Sendable {
+    case empty
+    case tooLong
+    case nonASCII
+    case malformed
+    case missingDID
+    case duplicateDID
+    case invalidDID
+    case deviceMismatch
+    case credentialUnavailable
+    case missingTicket
+    case readFailed
+    case timedOut
+
+    var logLabel: String {
+        switch self {
+        case .empty: return "TicketEmpty"
+        case .tooLong: return "TicketTooLong"
+        case .nonASCII: return "TicketNonASCII"
+        case .malformed: return "TicketMalformed"
+        case .missingDID: return "TicketMissingDID"
+        case .duplicateDID: return "TicketDuplicateDID"
+        case .invalidDID: return "TicketInvalidDID"
+        case .deviceMismatch: return "TicketDIDMismatch"
+        case .credentialUnavailable: return "TicketCredentialUnavailable"
+        case .missingTicket: return "TicketMissing"
+        case .readFailed: return "TicketReadFailed"
+        case .timedOut: return "TicketReadTimedOut"
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .empty:
+            return "票据内容为空。"
+        case .tooLong:
+            return "票据超出有界长度。"
+        case .nonASCII:
+            return "票据不是安全的可打印 ASCII。"
+        case .malformed:
+            return "票据不是有效的 key=value 结构。"
+        case .missingDID:
+            return "票据缺少 did 字段。"
+        case .duplicateDID:
+            return "票据包含重复的 did 字段。"
+        case .invalidDID:
+            return "票据 did 不是 12 位十六进制。"
+        case .deviceMismatch:
+            return "票据 did 与当前账户车辆凭据不一致。"
+        case .credentialUnavailable:
+            return "当前账户车辆凭据不可用，无法核对票据。"
+        case .missingTicket:
+            return "设备未提供票据特征，无法验证车辆身份。"
+        case .readFailed:
+            return "CoreBluetooth 读取票据失败。"
+        case .timedOut:
+            return "读取票据超时。"
+        }
+    }
+}
+
+enum NiuFXProTicketVerdict: Equatable, Sendable {
+    case verified(normalizedDID: String, versionPresent: Bool)
+    case invalid(NiuFXProTicketFailure)
+}
+
+enum NiuFXProTicketParser {
+    static let maximumLength = 256
+
+    static func parse(_ data: Data) -> Result<NiuFXProTicket, NiuFXProTicketFailure> {
+        guard !data.isEmpty else { return .failure(.empty) }
+        guard data.count <= maximumLength else { return .failure(.tooLong) }
+        var bytes = [UInt8](data)
+        while let first = bytes.first, [0x20, 0x09, 0x0A, 0x0D].contains(first) {
+            bytes.removeFirst()
+        }
+        while let last = bytes.last, [0x20, 0x09, 0x0A, 0x0D].contains(last) {
+            bytes.removeLast()
+        }
+        guard !bytes.isEmpty else { return .failure(.empty) }
+        guard bytes.allSatisfy({ (0x20...0x7E).contains($0) }) else {
+            return .failure(.nonASCII)
+        }
+        let text = String(decoding: bytes, as: UTF8.self)
+        let parts = text.split(separator: "&", omittingEmptySubsequences: true)
+        guard !parts.isEmpty, parts.count <= 16 else { return .failure(.malformed) }
+        let safeKey = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-")
+        var didRaw: String?
+        var versionPresent = false
+        for part in parts {
+            guard let equals = part.firstIndex(of: "=") else { return .failure(.malformed) }
+            let rawKey = String(part[..<equals])
+            let value = String(part[part.index(after: equals)...])
+            let key = rawKey.lowercased()
+            guard !key.isEmpty, key.count <= 32,
+                  key.unicodeScalars.allSatisfy({ safeKey.contains($0) }) else {
+                return .failure(.malformed)
+            }
+            guard value.utf8.count <= 128 else { return .failure(.malformed) }
+            if key == "did" {
+                guard didRaw == nil else { return .failure(.duplicateDID) }
+                didRaw = value
+            } else if key == "sver", !value.isEmpty {
+                versionPresent = true
+            }
+        }
+        guard let rawDID = didRaw else { return .failure(.missingDID) }
+        let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        guard rawDID.utf8.count == 12,
+              rawDID.unicodeScalars.allSatisfy({ hex.contains($0) }) else {
+            return .failure(.invalidDID)
+        }
+        return .success(NiuFXProTicket(normalizedDID: rawDID.lowercased(),
+                                       versionPresent: versionPresent))
+    }
+
+    static func normalizedCredentialMAC(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let normalized = raw.replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let hex = CharacterSet(charactersIn: "0123456789abcdef")
+        guard normalized.utf8.count == 12,
+              normalized.unicodeScalars.allSatisfy({ hex.contains($0) }) else { return nil }
+        return normalized
+    }
+
+    static func verify(_ data: Data,
+                       activeAccountCredentialMac: String?) -> NiuFXProTicketVerdict {
+        let parsed: NiuFXProTicket
+        switch parse(data) {
+        case .failure(let failure):
+            return .invalid(failure)
+        case .success(let ticket):
+            parsed = ticket
+        }
+        guard let credential = normalizedCredentialMAC(activeAccountCredentialMac) else {
+            return .invalid(.credentialUnavailable)
+        }
+        guard parsed.normalizedDID == credential else {
+            return .invalid(.deviceMismatch)
+        }
+        return .verified(normalizedDID: parsed.normalizedDID,
+                         versionPresent: parsed.versionPresent)
+    }
+}
+
+/// One connection/notification/gate-scoped ticket read transaction. It prevents
+/// duplicate reads, accepts only current-epoch callbacks while the environment is
+/// still current, and drops stale completions/timeouts after stop/reconnect.
+struct NiuFXProTicketReadContext: Equatable, Sendable {
+    let connectionEpoch: Int
+    let notificationEpoch: Int
+    let gateID: UUID?
+}
+
+enum NiuFXProTicketReadPhase: Equatable, Sendable {
+    case idle
+    case legacyNoTicket
+    case awaitingRead
+    case verified(versionPresent: Bool)
+    case blocked(NiuFXProTicketFailure)
+}
+
+struct NiuFXProTicketReadTracker: Equatable, Sendable {
+    private(set) var phase: NiuFXProTicketReadPhase = .idle
+    private(set) var token: UInt64 = 0
+    private(set) var activeToken: UInt64?
+    private(set) var context: NiuFXProTicketReadContext?
+    private(set) var verifiedCredentialDID: String?
+
+    mutating func reset() {
+        token &+= 1
+        activeToken = nil
+        context = nil
+        verifiedCredentialDID = nil
+        phase = .idle
+    }
+
+    /// Returns a new token only from idle; nil prevents a duplicate subscribe/read.
+    mutating func begin(hasTicket: Bool, context: NiuFXProTicketReadContext) -> UInt64? {
+        guard phase == .idle else { return nil }
+        token &+= 1
+        let next = token
+        self.context = context
+        phase = hasTicket ? .awaitingRead : .legacyNoTicket
+        activeToken = next
+        return next
+    }
+
+    func accepts(token: UInt64, context: NiuFXProTicketReadContext, environmentCurrent: Bool) -> Bool {
+        guard environmentCurrent, activeToken == token, self.context == context,
+              phase == .awaitingRead else { return false }
+        return true
+    }
+
+    mutating func complete(token: UInt64,
+                           context: NiuFXProTicketReadContext,
+                           environmentCurrent: Bool,
+                           verdict: NiuFXProTicketVerdict) -> Bool {
+        guard accepts(token: token, context: context, environmentCurrent: environmentCurrent) else {
+            return false
+        }
+        activeToken = nil
+        switch verdict {
+        case .verified(let normalizedDID, let versionPresent):
+            phase = .verified(versionPresent: versionPresent)
+            verifiedCredentialDID = normalizedDID
+        case .invalid(let failure):
+            phase = .blocked(failure)
+            verifiedCredentialDID = nil
+        }
+        return true
+    }
+
+    mutating func fail(token: UInt64,
+                       context: NiuFXProTicketReadContext,
+                       environmentCurrent: Bool,
+                       failure: NiuFXProTicketFailure) -> Bool {
+        guard accepts(token: token, context: context, environmentCurrent: environmentCurrent) else {
+            return false
+        }
+        activeToken = nil
+        verifiedCredentialDID = nil
+        phase = .blocked(failure)
+        return true
+    }
+
+    mutating func timeOut(token: UInt64,
+                          context: NiuFXProTicketReadContext,
+                          environmentCurrent: Bool) -> Bool {
+        fail(token: token, context: context, environmentCurrent: environmentCurrent, failure: .timedOut)
+    }
+}
+
 /// 预设对应的发送参数原始值。用 Int 而不是 `NiuFrameRate` / `NiuBitrate`，
 /// 这样纯设置测试不必编译 VideoToolbox 相关文件。
 struct NiuPresetVideoDefaults: Equatable, Sendable {
@@ -1133,6 +1378,13 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 兼容复用旧握手并套用 2 秒写空闲补心跳 + 10 秒读保护。
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?) -> NiuTransportSettings {
+        if linkMode == .phoneHotspot {
+            // 手机热点必须先收到有效 06/07 再发视频；只覆盖本会话副本，
+            // 不改保存的 strictStart，也不改动用户的心跳/超时/日志设置。
+            var copy = self
+            copy.strictStart = true
+            return copy
+        }
         guard Self.usesNXDirectP2PProfile(for: linkMode, model: model) else { return self }
         var copy = self
         copy.idleHeartbeatWriteIntervalOverride = nil
@@ -1159,6 +1411,10 @@ enum NiuResponseFrameKind: Equatable, Sendable {
     case startAcknowledged
     /// 06 07、序号 0、payload 恰好 1 字节但状态非 0：仪表拒绝。
     case refusal(status: UInt8)
+    /// 06 08、序号 0、有效 CRC、payload 恰好 1 字节且为 0：结束通知已确认。
+    case stopAcknowledged
+    /// 06 08、序号 0、有效 CRC、payload 恰好 1 字节但状态非 0：结束被拒绝。
+    case stopRefusal(status: UInt8)
     /// 06 09 心跳；只接受总长 14 字节、序号 0 的简化回包（校验可能沿用请求值）。
     case heartbeat
     /// 05 09、序号 0、payload 00 00 00 01：仪表回显握手（只用于存活性，不是 ACK）。
@@ -1168,6 +1424,7 @@ enum NiuResponseFrameKind: Equatable, Sendable {
     case invalidChecksum(type: UInt8, subtype: UInt8)
 
     var isStartAcknowledged: Bool { self == .startAcknowledged }
+    var isStopAcknowledged: Bool { self == .stopAcknowledged }
     var isRefusal: Bool { if case .refusal = self { return true }; return false }
     var isHeartbeat: Bool { self == .heartbeat }
     /// 有效心跳、成功 ACK，以及 05/09 握手回显都说明仪表仍在线；回显只用于存活性，
@@ -1224,6 +1481,10 @@ enum NiuResponseFrameDecoder {
             guard payloadEnd - 7 == 1 else { return .malformedShape }
             let status = bytes[7]
             return status == 0 ? .startAcknowledged : .refusal(status: status)
+        case (0x06, 0x08) where sequence == 0:
+            guard payloadEnd - 7 == 1 else { return .malformedShape }
+            let status = bytes[7]
+            return status == 0 ? .stopAcknowledged : .stopRefusal(status: status)
         case (0x06, 0x09):
             // 14 字节、序号 0 的心跳已在上面处理；其他形状即使 CRC 有效也不算心跳。
             return .ignored(type: type, subtype: subtype)
@@ -1245,7 +1506,8 @@ enum NiuResponseFrameDecoder {
         guard declared == bytes.count - 4, declared >= 6 else { return nil }
         let checksumOffset = bytes.count - 3
         let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
-        let status: UInt8? = bytes[4] == 0x06 && bytes[5] == 0x07 && bytes.count - 3 - 7 == 1 ? bytes[7] : nil
+        let status: UInt8? = bytes[4] == 0x06 && (bytes[5] == 0x07 || bytes[5] == 0x08)
+            && bytes.count - 3 - 7 == 1 ? bytes[7] : nil
         return NiuResponseFrameMetadata(type: bytes[4], subtype: bytes[5], sequence: bytes[6],
                                         payloadLength: bytes.count - 3 - 7,
                                         totalLength: bytes.count,
@@ -1265,6 +1527,8 @@ enum NiuResponseLogCategory: Equatable, Hashable, Sendable {
     case heartbeatOnly
     case explicitRefusal(status: UInt8)
     case validConfirmation
+    case stopConfirmed
+    case stopRefusal(status: UInt8)
     case handshakeEcho
     case ignored(type: UInt8, subtype: UInt8)
 
@@ -1288,6 +1552,10 @@ enum NiuResponseLogCategory: Equatable, Hashable, Sendable {
                 : CWL("明确拒绝（状态 {1}）", [String(status)])
         case .validConfirmation:
             return CWL("有效确认 06/07 状态 0")
+        case .stopConfirmed:
+            return CWL("有效结束确认 06/08 状态 0")
+        case .stopRefusal(let status):
+            return CWL("结束被拒绝 06/08 状态 {1}", [String(status)])
         case .handshakeEcho:
             return CWL("05/09 握手回显")
         case .ignored(let type, let subtype):
@@ -1302,6 +1570,8 @@ enum NiuResponseFrameLogClassifier {
         switch kind {
         case .startAcknowledged: return .validConfirmation
         case .refusal(let status): return .explicitRefusal(status: status)
+        case .stopAcknowledged: return .stopConfirmed
+        case .stopRefusal(let status): return .stopRefusal(status: status)
         case .heartbeat: return .heartbeatOnly
         case .handshakeEcho: return .handshakeEcho
         case .malformedShape: return .lengthMismatch
@@ -1310,7 +1580,7 @@ enum NiuResponseFrameLogClassifier {
         case .ignored(let type, let subtype):
             let sequence = bytes.count >= 7 ? bytes[6] : nil
             if let sequence, sequence != 0,
-               (type == 0x06 && (subtype == 0x07 || subtype == 0x09)) {
+               (type == 0x06 && (subtype == 0x07 || subtype == 0x08 || subtype == 0x09)) {
                 return .sequenceMismatch(type: type, subtype: subtype)
             }
             return .ignored(type: type, subtype: subtype)
@@ -1345,8 +1615,8 @@ struct NiuResponseLogTracker: Equatable, Sendable {
         let first = counts[category] == 1
         let significant: Bool
         switch category {
-        case .validConfirmation, .explicitRefusal, .lengthMismatch,
-             .checksumMismatch, .sequenceMismatch, .incompleteFrame, .noData:
+        case .validConfirmation, .stopConfirmed, .stopRefusal, .explicitRefusal,
+             .lengthMismatch, .checksumMismatch, .sequenceMismatch, .incompleteFrame, .noData:
             significant = true
         default:
             significant = false
@@ -2022,6 +2292,229 @@ struct NiuHeartbeatState: Equatable, Sendable {
     var hasStarted: Bool { startedAt != nil }
 }
 
+/// 一次正常启用的有界优雅停止。先进入 draining（保持唯一 reader 存活、等待旧帧写完，
+/// 不接收确认、不发心跳），真正拿到写锁并准备写 05/08 时才 arm；只接受同代次且
+/// 收到时间不早于 arm 时刻的严格 06/08 状态 0；等待期间每 4 秒补一次心跳。
+struct NiuStopWaitState: Equatable, Sendable {
+    enum Result: Equatable, Sendable {
+        case pending
+        case confirmed
+        case refused(UInt8)
+        case timedOut
+        case disconnected
+        case writeFailed
+    }
+
+    enum Phase: Equatable, Sendable {
+        case draining
+        case armed
+    }
+
+    static let waitTimeout: TimeInterval = 6
+    static let pendingHeartbeatInterval: TimeInterval = 4
+    static let successLinger: TimeInterval = 0.2
+
+    let generation: Int
+    private(set) var phase: Phase = .draining
+    private(set) var armedAt: TimeInterval?
+    private(set) var deadline: TimeInterval?
+    private(set) var lastHeartbeatAt: TimeInterval?
+    private(set) var result: Result = .pending
+    private(set) var finishedAt: TimeInterval?
+
+    init(generation: Int) {
+        self.generation = generation
+    }
+
+    /// 仅手机热点、正常活动连接且该 socket 的 reader 仍存活时期望异步确认。
+    static func shouldConfirmGracefully(linkMode: NiuWifiLinkMode,
+                                        canSend: Bool,
+                                        readerAlive: Bool) -> Bool {
+        linkMode == .phoneHotspot && canSend && readerAlive
+    }
+
+    var isPending: Bool { result == .pending }
+    var isDraining: Bool { result == .pending && phase == .draining }
+    var isArmed: Bool { result == .pending && phase == .armed }
+    var isConfirmed: Bool { result == .confirmed }
+
+    /// 在拿到旧连接写锁后、真正写 05/08 之前调用；deadline 从实际准备发送时刻计算。
+    @discardableResult
+    mutating func arm(generation: Int, at now: TimeInterval) -> Bool {
+        guard generation == self.generation, result == .pending, phase == .draining else {
+            return false
+        }
+        phase = .armed
+        armedAt = now
+        deadline = now + Self.waitTimeout
+        return true
+    }
+
+    /// 只让 arm 之后同代次的严格 06/08 结果改变状态；draining 期间或更早收到的
+    /// 06/08、心跳、06/07、畸形帧和迟到回包都忽略。
+    @discardableResult
+    mutating func record(_ response: NiuResponseFrameKind, generation: Int,
+                         at now: TimeInterval) -> Bool {
+        guard generation == self.generation, result == .pending, phase == .armed,
+              let armedAt, let deadline, now >= armedAt, now < deadline else { return false }
+        switch response {
+        case .stopAcknowledged:
+            result = .confirmed
+            finishedAt = now
+            return true
+        case .stopRefusal(let status):
+            result = .refused(status)
+            finishedAt = now
+            return true
+        default:
+            return false
+        }
+    }
+
+    mutating func evaluate(at now: TimeInterval) {
+        guard result == .pending, phase == .armed, let deadline, now >= deadline else { return }
+        result = .timedOut
+        finishedAt = now
+    }
+
+    mutating func takeHeartbeatIfDue(at now: TimeInterval) -> Bool {
+        guard result == .pending, phase == .armed, let armedAt, let deadline,
+              now >= armedAt, now < deadline else { return false }
+        let reference = lastHeartbeatAt ?? armedAt
+        guard now - reference >= Self.pendingHeartbeatInterval else { return false }
+        lastHeartbeatAt = now
+        return true
+    }
+
+    mutating func noteDisconnect(generation: Int, at now: TimeInterval) {
+        guard generation == self.generation, result == .pending else { return }
+        result = .disconnected
+        finishedAt = now
+    }
+
+    mutating func noteWriteFailed(generation: Int, at now: TimeInterval) {
+        guard generation == self.generation, result == .pending else { return }
+        result = .writeFailed
+        finishedAt = now
+    }
+
+    func lingerRemaining(at now: TimeInterval) -> TimeInterval {
+        guard result == .confirmed, let finishedAt else { return 0 }
+        return max(0, finishedAt + Self.successLinger - now)
+    }
+}
+
+/// 运行中连接的脱敏回包遥测：有效 06/07、有效 06/09 心跳与断开分开计数/记时，
+/// 只输出固定类别与秒数，不包含地址、SSID、凭据或 payload。
+enum NiuLiveResponseGap: Equatable, Sendable {
+    case none
+    case missingStartAcknowledgement
+    case missingHeartbeat
+    case bothMissing
+}
+
+enum NiuLiveResponseTelemetryEvent: Equatable, Sendable {
+    case timeout(seconds: TimeInterval)
+    case disconnected
+    case readerFailure
+
+    var label: String {
+        switch self {
+        case .timeout(let seconds):
+            return CWL("超时 {1} 秒", [String(Int(seconds))])
+        case .disconnected:
+            return CWL("连接断开")
+        case .readerFailure:
+            return CWL("回包读取失败")
+        }
+    }
+}
+
+struct NiuLiveResponseTelemetry: Equatable, Sendable {
+    private(set) var validStartAcknowledgements = 0
+    private(set) var validHeartbeats = 0
+    private(set) var invalidResponses = 0
+    private(set) var lastStartAcknowledgementAt: TimeInterval?
+    private(set) var lastHeartbeatAt: TimeInterval?
+    private(set) var lastDisconnectAt: TimeInterval?
+    private(set) var disconnected = false
+
+    mutating func reset() { self = Self() }
+
+    mutating func record(_ kind: NiuResponseFrameKind, at now: TimeInterval) {
+        switch kind {
+        case .startAcknowledged:
+            validStartAcknowledgements += 1
+            lastStartAcknowledgementAt = now
+        case .heartbeat:
+            validHeartbeats += 1
+            lastHeartbeatAt = now
+        case .malformedShape, .invalidChecksum:
+            invalidResponses += 1
+        default:
+            break
+        }
+    }
+
+    mutating func noteDisconnect(at now: TimeInterval) {
+        disconnected = true
+        lastDisconnectAt = now
+    }
+
+    var responseGap: NiuLiveResponseGap {
+        switch (lastStartAcknowledgementAt == nil, lastHeartbeatAt == nil) {
+        case (true, true): return .bothMissing
+        case (true, false): return .missingStartAcknowledgement
+        case (false, true): return .missingHeartbeat
+        case (false, false): return .none
+        }
+    }
+
+    func diagnostic(_ event: NiuLiveResponseTelemetryEvent, at now: TimeInterval) -> String {
+        var parts = [CWL("小牛回包诊断：{1}", [event.label])]
+        switch responseGap {
+        case .bothMissing:
+            parts.append(CWL("缺少有效 06/07 启动确认，也缺少有效 06/09 心跳"))
+        case .missingStartAcknowledgement:
+            parts.append(CWL("缺少有效 06/07 启动确认（已有有效 06/09 心跳）"))
+        case .missingHeartbeat:
+            parts.append(CWL("缺少有效 06/09 心跳（已有有效 06/07 启动确认）"))
+        case .none:
+            break
+        }
+        if let last = lastStartAcknowledgementAt {
+            let age = Int(max(0, now - last))
+            parts.append(CWL("有效 06/07 ×{1}（最近 {2} 秒前）",
+                             [String(validStartAcknowledgements), String(age)]))
+        } else {
+            parts.append(CWL("有效 06/07 ×0"))
+        }
+        if let last = lastHeartbeatAt {
+            let age = Int(max(0, now - last))
+            parts.append(CWL("有效 06/09 心跳 ×{1}（最近 {2} 秒前）",
+                             [String(validHeartbeats), String(age)]))
+            if case .timeout(let seconds) = event, responseGap == .none,
+               now - last >= seconds {
+                parts.append(CWL("有效 06/09 心跳已 {1} 秒未更新", [String(age)]))
+            }
+        } else {
+            parts.append(CWL("有效 06/09 心跳 ×0"))
+        }
+        if invalidResponses > 0 {
+            parts.append(CWL("无效回包 ×{1}", [String(invalidResponses)]))
+        }
+        if disconnected {
+            if let last = lastDisconnectAt {
+                let age = Int(max(0, now - last))
+                parts.append(CWL("连接已断开（{1} 秒前）", [String(age)]))
+            } else {
+                parts.append(CWL("连接已断开"))
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 // MARK: - 小牛 Wi-Fi 投屏连接方式
 
 /// A route suggestion alone must never replace a manually selected instrument.
@@ -2186,27 +2679,32 @@ extension NiuWifiLinkMode {
     }
 }
 
-/// Shared phone-hotspot compatibility policy for NX Pro 2025 and FX Pro 2025.
-/// It never promotes other models, P2P mode, dashboard Wi-Fi or configured
-/// networks, and keeps separate model identities.
+/// Shared phone-hotspot compatibility policy for all NIU phone-hotspot attempts,
+/// including presets without a bound model identity (NXT Hyper / Ultra / U3).
+/// It never promotes other modes, P2P, dashboard Wi-Fi or configured networks.
+/// Fresh-selection defaults remain limited to NX Pro 2025 and FX Pro 2025.
 enum NiuPhoneHotspotCompatibility {
     static let pollBudget: TimeInterval = 18
     static let pollInterval: TimeInterval = 1
 
-    static let setupInstruction = CWL("小牛 NX Pro 2025 / FX Pro 2025 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
+    static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
     static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需车辆明确确认、上报有效 IPv4、TCP 11119 就绪且本机热点路由匹配；超时不会视为成功，也不会自动重发密码。")
     static let guidance = CWL("开启 iPhone 个人热点，在「车辆 Wi-Fi 配网」里确认发送热点信息，等待仪表加入。")
 
+    /// Active phone-hotspot attempts for every NIU preset, even when the preset
+    /// has no bound model identity. Other Wi-Fi modes and BLE images are untouched.
     static func applies(model: NiuModelIdentity?, mode: NiuWifiLinkMode) -> Bool {
-        mode == .phoneHotspot && model?.usesPhoneHotspotCompatibility == true
+        mode == .phoneHotspot
     }
 
+    /// Only NX Pro 2025 / FX Pro 2025 keep phone hotspot as a fresh-selection default.
     static func defaultMode(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
         model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
     }
 
     /// Fresh model selection defaults to phone hotspot for NX Pro 2025 and FX Pro 2025;
-    /// an explicit preferred mode still wins as a manual override.
+    /// an explicit preferred mode still wins as a manual override. Other models keep
+    /// their existing default while still supporting an active phone-hotspot attempt.
     static func selectedMode(model: NiuModelIdentity?,
                              preferredMode: NiuWifiLinkMode? = nil) -> NiuWifiLinkMode? {
         guard model?.usesPhoneHotspotCompatibility == true else { return preferredMode }
@@ -2215,15 +2713,19 @@ enum NiuPhoneHotspotCompatibility {
 }
 
 /// Home Wi-Fi preset shortcut text. NIU output shows its true current mode and
-/// scoped instrument auto-join detail, never the generic CarPlay saved SSID.
+/// scoped instrument auto-join detail, falling back to the selected editable
+/// Wi-Fi preset name instead of the generic CarPlay saved SSID.
 enum NiuHomeWiFiPresetSummary {
-    static func selection(mode: NiuWifiLinkMode, scopedSSID: String?) -> String {
+    static func selection(mode: NiuWifiLinkMode, scopedSSID: String?,
+                          selectedPresetSSID: String? = nil) -> String {
         let ssid = scopedSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch mode {
         case .phoneHotspot:
             return ssid.isEmpty ? CWL("手机热点 · 未设置") : ssid
         case .instrumentWiFi:
-            return ssid.isEmpty ? CWL("仪表 Wi-Fi · 仅使用当前网络") : ssid
+            if !ssid.isEmpty { return ssid }
+            let preset = selectedPresetSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return preset.isEmpty ? CWL("仪表 Wi-Fi · 未选择") : CWL("仪表 Wi-Fi · ") + preset
         case .joinedNetwork:
             return ssid.isEmpty ? mode.title : ssid
         case .wifiDirectP2P:
@@ -3253,6 +3755,210 @@ extension NiuNetworkReply {
     }
 }
 
+/// Evidence required before a clean-write `.observing` phone-hotspot reply may
+/// approve one automatic start. It is separate from `mayAutoStartAfterReady`:
+/// ordinary observing, unknown status, errors, busy and stale data never pass.
+struct NiuPhoneHotspotEarlyStartEvidence: Equatable, Sendable {
+    let userConfirmed: Bool
+    let activePhoneHotspotCompatibilityRequest: Bool
+    let freshFullyParsedVehicleState: Bool
+    let sameAuthenticatedVehicleAndSession: Bool
+    let eligibleMatchingHotspotSubnet: Bool
+    let validTarget: Bool
+    let tcpReady: Bool
+}
+
+enum NiuPhoneHotspotEarlyStartPolicy {
+    static func permits(_ evidence: NiuPhoneHotspotEarlyStartEvidence) -> Bool {
+        evidence.userConfirmed &&
+            evidence.activePhoneHotspotCompatibilityRequest &&
+            evidence.freshFullyParsedVehicleState &&
+            evidence.sameAuthenticatedVehicleAndSession &&
+            evidence.eligibleMatchingHotspotSubnet &&
+            evidence.validTarget &&
+            evidence.tcpReady
+    }
+
+    /// Builds evidence only from a complete, parsed phone-hotspot state and an
+    /// eligible tethering route. Missing/partial/foreign state stays false.
+    static func evidence(userConfirmed: Bool,
+                         mode: NiuWifiLinkMode,
+                         activeCompatibilityRequest: Bool,
+                         freshFullyParsedVehicleState: Bool,
+                         sameAuthenticatedVehicleAndSession: Bool,
+                         info: NiuWiFiProjectionInfo?,
+                         candidates: [NiuLocalLinkCandidate]) -> NiuPhoneHotspotEarlyStartEvidence {
+        let target = info?.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let validTarget = info != nil && NiuIPv4.isValid(target)
+        let tcpReady = info?.hotspotState == .connected && info?.tcpReady == true
+        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
+            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
+        }
+        let matchingSubnet = validTarget && !eligible.contains(where: { $0.address == target })
+            && eligible.contains(where: { NiuIPv4.sameSubnet($0.address, target, prefixLength: $0.prefixLength) })
+        return NiuPhoneHotspotEarlyStartEvidence(
+            userConfirmed: userConfirmed,
+            activePhoneHotspotCompatibilityRequest: mode == .phoneHotspot && activeCompatibilityRequest,
+            freshFullyParsedVehicleState: freshFullyParsedVehicleState,
+            sameAuthenticatedVehicleAndSession: sameAuthenticatedVehicleAndSession,
+            eligibleMatchingHotspotSubnet: matchingSubnet,
+            validTarget: validTarget,
+            tcpReady: tcpReady)
+    }
+}
+
+/// Pure token-guarded bounded recovery for a phone-hotspot compatibility poll
+/// interrupted by a BLE drop. It permits only same-device reconnect attempts
+/// (800 ms delay, at most 4 attempts), never retries credentials and stops on
+/// cancellation or authorization rejection. Callers still re-subscribe,
+/// re-authorize, verify identity and resume read-only polling after a grant.
+struct NiuPhoneHotspotRecovery: Equatable, Sendable {
+    static let retryDelay: TimeInterval = 0.8
+    static let maxAttempts = 4
+    static let attemptTimeout: TimeInterval = 8
+
+    enum Phase: Equatable, Sendable {
+        case idle
+        case armed
+        case waiting
+        case connecting
+        case waitingAuthorization
+        case resumed
+        case exhausted
+        case cancelled
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var currentToken: UInt64 = 0
+    private(set) var attemptCount: Int = 0
+    private(set) var boundIdentity: String?
+    private(set) var lastFailure: String?
+    private(set) var deadline: TimeInterval?
+    private var nextAttemptAt: TimeInterval = 0
+
+    var isRecovering: Bool {
+        phase == .waiting || phase == .connecting || phase == .waitingAuthorization
+    }
+
+    func isCurrent(_ token: UInt64) -> Bool {
+        token != 0 && token == currentToken
+    }
+
+    @discardableResult
+    mutating func arm(identity: String, deadline: TimeInterval? = nil) -> Bool {
+        let clean = identity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            cancel(reason: nil)
+            return false
+        }
+        self.deadline = deadline
+        currentToken &+= 1
+        boundIdentity = clean
+        attemptCount = 0
+        lastFailure = nil
+        nextAttemptAt = 0
+        phase = .armed
+        return true
+    }
+
+    /// A resumed transaction may drop again: keep the original attempt count
+    /// and deadline instead of granting a fresh retry budget.
+    @discardableResult
+    mutating func beginAfterDisconnect(at now: TimeInterval, allowed: Bool) -> Bool {
+        guard allowed, boundIdentity != nil, phase == .armed || phase == .resumed else { return false }
+        if let deadline, now >= deadline { return false }
+        guard attemptCount < Self.maxAttempts else {
+            currentToken &+= 1
+            phase = .exhausted
+            return false
+        }
+        currentToken &+= 1
+        lastFailure = nil
+        nextAttemptAt = now + Self.retryDelay
+        phase = .waiting
+        return true
+    }
+
+    func delayRemaining(at now: TimeInterval) -> TimeInterval {
+        guard phase == .waiting else { return -1 }
+        let next = deadline.map { min(nextAttemptAt, $0) } ?? nextAttemptAt
+        return max(0, next - now)
+    }
+
+    mutating func nextAttempt(at now: TimeInterval) -> (token: UInt64, attempt: Int, identity: String)? {
+        guard phase == .waiting, now >= nextAttemptAt else { return nil }
+        if let deadline, now >= deadline {
+            currentToken &+= 1
+            phase = .exhausted
+            return nil
+        }
+        guard attemptCount < Self.maxAttempts, let identity = boundIdentity else {
+            currentToken &+= 1
+            phase = .exhausted
+            return nil
+        }
+        currentToken &+= 1
+        attemptCount += 1
+        phase = .connecting
+        return (currentToken, attemptCount, identity)
+    }
+
+    @discardableResult
+    mutating func connected(token: UInt64) -> Bool {
+        guard token == currentToken, phase == .connecting else { return false }
+        phase = .waitingAuthorization
+        return true
+    }
+
+    @discardableResult
+    mutating func authorized(token: UInt64) -> Bool {
+        guard token == currentToken, phase == .waitingAuthorization else { return false }
+        lastFailure = nil
+        phase = .resumed
+        return true
+    }
+
+    /// Connection/notification failures are retryable while attempts remain.
+    @discardableResult
+    mutating func failAttempt(token: UInt64, at now: TimeInterval, reason: String? = nil) -> Bool {
+        guard token == currentToken,
+              phase == .connecting || phase == .waitingAuthorization else { return false }
+        lastFailure = reason
+        currentToken &+= 1
+        guard attemptCount < Self.maxAttempts else {
+            phase = .exhausted
+            return false
+        }
+        let next = now + Self.retryDelay
+        if let deadline, next >= deadline {
+            phase = .exhausted
+            return false
+        }
+        nextAttemptAt = next
+        phase = .waiting
+        return true
+    }
+
+    /// Explicit authorization rejection is terminal for this recovery window.
+    mutating func rejectAuthorization(token: UInt64, reason: String? = nil) {
+        guard token == currentToken,
+              phase == .connecting || phase == .waitingAuthorization else { return }
+        lastFailure = reason
+        currentToken &+= 1
+        phase = .cancelled
+    }
+
+    mutating func cancel(reason: String? = nil) {
+        currentToken &+= 1
+        boundIdentity = nil
+        attemptCount = 0
+        lastFailure = reason
+        deadline = nil
+        nextAttemptAt = 0
+        phase = .cancelled
+    }
+}
+
 /// Only verified BLE abnormal replies use this legacy hex mapping. Ordinary
 /// business status codes (statusCode) never map here even when numerically equal.
 enum NiuBleAbnormalReply {
@@ -3314,13 +4020,15 @@ protocol NiuAuthorizedNetworkSetup: AnyObject {
 
 final class NiuNetworkSetupAttempt {
     let mode: NiuWifiLinkMode
-    let generation: UInt32
+    private(set) var generation: UInt32
     private(set) var submitted = false
     private(set) var acknowledged = false
     /// Only explicit acceptance/reuse approves an automatic start; observing and
     /// unknown status codes merely acknowledge the reply for read-only polling.
     private(set) var startApproved = false
     private(set) var startClaimed = false
+    private(set) var earlyPhoneHotspotObservingApproved = false
+    private(set) var replyDecision: NiuNetworkReplyDecision?
     private var completed = false
     init(mode: NiuWifiLinkMode, generation: UInt32) {
         self.mode = mode
@@ -3349,14 +4057,39 @@ final class NiuNetworkSetupAttempt {
         let decision = reply.decision(for: mode)
         guard decision.acknowledgesRequest else { return false }
         acknowledged = true
+        replyDecision = decision
         startApproved = decision.mayAutoStartAfterReady
+        return true
+    }
+
+    /// Early `.observing` approval is additional and explicit: it never changes
+    /// mayAutoStartAfterReady and requires every strict compatibility evidence bit.
+    @discardableResult
+    func authorizePhoneHotspotObservingStart(_ evidence: NiuPhoneHotspotEarlyStartEvidence) -> Bool {
+        guard mode == .phoneHotspot, submitted, acknowledged, !startClaimed,
+              replyDecision == .observing,
+              NiuPhoneHotspotEarlyStartPolicy.permits(evidence) else { return false }
+        earlyPhoneHotspotObservingApproved = true
+        return true
+    }
+
+    /// Rebind the same-device setup attempt after a verified reconnect. Stale
+    /// generation callbacks cannot accept or start against the new generation.
+    @discardableResult
+    func rebindSameDevice(to newGeneration: UInt32, activeGeneration: UInt32) -> Bool {
+        guard mode == .phoneHotspot, submitted, acknowledged, !startClaimed,
+              replyDecision == .accepted || replyDecision == .observing,
+              generation > 0, newGeneration > 0,
+              activeGeneration == generation, newGeneration != generation else { return false }
+        generation = newGeneration
         return true
     }
 
     /// One-shot launch claim; only an explicitly approved reply qualifies and
     /// duplicate callbacks or delayed completions cannot start twice.
     func claimStart() -> Bool {
-        guard acknowledged, startApproved, !startClaimed else { return false }
+        guard acknowledged, startApproved || earlyPhoneHotspotObservingApproved,
+              !startClaimed else { return false }
         startClaimed = true
         return true
     }
@@ -3567,24 +4300,55 @@ enum NiuPresetTargetPolicy {
 
 /// Declared vehicle capabilities stay separate from verified session capability.
 enum NiuProvisioningCapabilityPolicy {
+    /// `verifiedFXProTicket` is true only for a verified ticket already matched
+    /// against the active account credential on an authorized 20/21 NIU
+    /// phone-hotspot session (including presets without a bound model identity).
+    /// It permits the known fixed TLV mode-1 manual hotspot branch when
+    /// `wifi_navigation` and/or `sup_conf_network` are missing, never guessing
+    /// either flag. Explicit `wifi_navigation=false` still blocks.
     static func modeSupported(mode: NiuWifiLinkMode,
                               flags: [String: Bool],
                               sessionProtocolVersion: Int,
-                              credentialProtocolVersion: Int) -> Bool {
+                              credentialProtocolVersion: Int,
+                              verifiedFXProTicket: Bool = false,
+                              model: NiuModelIdentity? = nil) -> Bool {
+        failureReason(mode: mode, flags: flags,
+                      sessionProtocolVersion: sessionProtocolVersion,
+                      credentialProtocolVersion: credentialProtocolVersion,
+                      verifiedFXProTicket: verifiedFXProTicket,
+                      model: model) == nil
+    }
+
+    static func failureReason(mode: NiuWifiLinkMode,
+                              flags: [String: Bool],
+                              sessionProtocolVersion: Int,
+                              credentialProtocolVersion: Int,
+                              verifiedFXProTicket: Bool = false,
+                              model: NiuModelIdentity? = nil) -> NiuProvisioningBlockReason? {
         guard [20, 21].contains(sessionProtocolVersion),
-              credentialProtocolVersion == sessionProtocolVersion else { return false }
+              credentialProtocolVersion == sessionProtocolVersion else {
+            return .protocolMismatch
+        }
         let configured = flags["sup_conf_network"]
         switch mode {
         case .wifiDirectP2P:
-            return false
+            return .capabilityUnknown
         case .phoneHotspot:
-            // false still allows the manual phone-hotspot route; nil/unknown stays
-            // unverified because it selects an unconfirmed protocol branch.
-            return flags["wifi_navigation"] == true && configured != nil
+            let wifi = flags["wifi_navigation"]
+            guard wifi != false else { return .capabilityFlagMissing }
+            if wifi == true, configured != nil { return nil }
+            // A verified ticket on the authorized 20/21 phone hotspot session
+            // may use the known fixed mode-1 manual branch for any NIU preset
+            // with missing wifi_navigation and/or sup_conf_network. Only explicit
+            // wifi_navigation=false blocks; explicit sup_conf_network=false stays
+            // on the manual route above. Callers snapshot model/preset identity.
+            return verifiedFXProTicket ? nil : .capabilityFlagMissing
         case .joinedNetwork:
-            return flags["wifi_navigation"] == true && configured == true
+            guard flags["wifi_navigation"] == true else { return .capabilityFlagMissing }
+            return configured == true ? nil : .capabilityFlagMissing
         case .instrumentWiFi:
-            return flags["wifi_navigation"] == true && configured != nil
+            guard flags["wifi_navigation"] == true else { return .capabilityFlagMissing }
+            return configured != nil ? nil : .capabilityFlagMissing
         }
     }
 
@@ -3648,7 +4412,9 @@ enum NiuCurrentDeviceCapabilityPolicy {
                          sessionBoundToSameDevice: Bool,
                          sessionProvidesBluetoothNavigation: Bool?,
                          projectionSessionActive: Bool,
-                         imageChannelReady: Bool?) -> NiuCurrentDeviceCapabilityDiagnostic {
+                         imageChannelReady: Bool?,
+                         verifiedFXProTicket: Bool = false,
+                         model: NiuModelIdentity? = nil) -> NiuCurrentDeviceCapabilityDiagnostic {
         let verified = sessionAuthorized && sessionBoundToSameDevice
         let authorization: String
         if verified {
@@ -3687,7 +4453,9 @@ enum NiuCurrentDeviceCapabilityPolicy {
                     NiuProvisioningCapabilityPolicy.modeSupported(
                         mode: mode, flags: flags,
                         sessionProtocolVersion: sessionProtocolVersion ?? 0,
-                        credentialProtocolVersion: credentialProtocolVersion ?? 0)
+                        credentialProtocolVersion: credentialProtocolVersion ?? 0,
+                        verifiedFXProTicket: verifiedFXProTicket,
+                        model: model)
                 provisioning = supported
                     ? CWL("配网：会话已验证支持此方式")
                     : CWL("配网：会话验证不支持此方式")
@@ -4002,6 +4770,12 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
     case notAuthorized
     case vehicleMismatch
     case capabilityUnknown
+    case serviceDiscoveryFailed
+    case serviceRoleUnavailable
+    case ticketVerificationFailed
+    case protocolMismatch
+    case capabilityFlagMissing
+    case projectionStatusUnavailable
     case navigationBusy
     case observing
     case reused
@@ -4019,6 +4793,12 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
         case .notAuthorized: return "NotAuthorized"
         case .vehicleMismatch: return "VehicleMismatch"
         case .capabilityUnknown: return "CapabilityUnknown"
+        case .serviceDiscoveryFailed: return "ServiceDiscoveryFailed"
+        case .serviceRoleUnavailable: return "ServiceRoleUnavailable"
+        case .ticketVerificationFailed: return "TicketVerificationFailed"
+        case .protocolMismatch: return "ProtocolMismatch"
+        case .capabilityFlagMissing: return "CapabilityFlagMissing"
+        case .projectionStatusUnavailable: return "ProjectionStatusUnavailable"
         case .navigationBusy: return "NavigationBusy"
         case .observing: return "Observing"
         case .reused: return "Reused"
@@ -4038,6 +4818,12 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
         case .notAuthorized: return CWL("授权未完成")
         case .vehicleMismatch: return CWL("车辆或蓝牙预设不匹配")
         case .capabilityUnknown: return CWL("车辆配网能力未知")
+        case .serviceDiscoveryFailed: return CWL("服务发现失败或超时")
+        case .serviceRoleUnavailable: return CWL("服务或特征角色不可用")
+        case .ticketVerificationFailed: return CWL("设备票据校验未通过")
+        case .protocolMismatch: return CWL("协议版本不匹配")
+        case .capabilityFlagMissing: return CWL("车辆能力标记缺失或不支持")
+        case .projectionStatusUnavailable: return CWL("投屏状态来源不可用")
         case .navigationBusy: return CWL("导航或投屏占用")
         case .observing: return CWL("仅只读核实（未重复请求）")
         case .reused: return CWL("车辆已有连接（已复用）")
@@ -4062,6 +4848,18 @@ enum NiuProvisioningBlockReason: String, Equatable, Sendable {
             return CWL("当前车辆、蓝牙预设或设备精确绑定不一致，未提交配网。请先核对并选择当前车辆的蓝牙预设。")
         case .capabilityUnknown:
             return CWL("车辆未明确声明该配网场景所需能力（为未知），未提交配网。请先确认车型能力，或改用本机查找仪表 IP/手动入口。")
+        case .serviceDiscoveryFailed:
+            return CWL("发现仪表 GATT 服务或全部特征失败/超时，未继续授权或提交配网。请重新连接所选仪表后重试。")
+        case .serviceRoleUnavailable:
+            return CWL("未在所有 GATT 服务中找到唯一且属性满足要求的 NIU 通知/TX 特征角色，未继续授权或提交配网。请重新连接仪表后重试。")
+        case .ticketVerificationFailed:
+            return CWL("仪表设备票据为空、格式无效、读取失败/超时，或与当前账户车辆凭据不一致，未继续授权或提交配网。请重新连接后重试。")
+        case .protocolMismatch:
+            return CWL("车辆会话协议与账户车辆凭据协议不一致或不受支持，未继续授权或提交配网。请核对车型、蓝牙预设与车辆凭据。")
+        case .capabilityFlagMissing:
+            return CWL("车辆未明确声明所需配网能力标记（wifi_navigation/sup_conf_network），未提交配网。请核对车型声明或改用本机查找仪表 IP。")
+        case .projectionStatusUnavailable:
+            return CWL("车辆授权成功但会话未提供可用的 Wi-Fi 投屏状态来源，未提交配网。请重新授权或改用其他投屏方式。")
         case .navigationBusy:
             return CWL("车辆导航、投屏或其他连接正忙，未提交配网。请先结束占用后手动重试。")
         case .observing:
@@ -4147,6 +4945,8 @@ struct NiuProvisioningDispatchContext: Equatable, Sendable {
     let userConfirmed: Bool
     let busy: Bool
     let navigationIdle: Bool
+    var verifiedFXProTicket: Bool = false
+    var model: NiuModelIdentity? = nil
 }
 
 enum NiuProvisioningDispatchPolicy {
@@ -4185,7 +4985,9 @@ enum NiuProvisioningDispatchPolicy {
                 mode: snapshot.mode,
                 flags: context.flags,
                 sessionProtocolVersion: context.sessionProtocolVersion,
-                credentialProtocolVersion: context.credentialProtocolVersion) else {
+                credentialProtocolVersion: context.credentialProtocolVersion,
+                verifiedFXProTicket: context.verifiedFXProTicket,
+                model: context.model) else {
             return .capabilityUnsupported
         }
         return nil
@@ -4410,7 +5212,8 @@ final class NiuProvisioningAssistGate {
                                 environmentCurrent: Bool,
                                 currentBoundPeerDigest: String? = nil,
                                 requireVerifiedBinding: Bool = false,
-                                capabilitySupported: Bool = true) -> Bool {
+                                capabilitySupported: Bool = true,
+                                capabilityFailureReason: NiuProvisioningBlockReason = .capabilityUnknown) -> Bool {
         guard isActive, state == .authorizing else { return false }
         guard identityMatches(credentialLabel: credentialLabel,
                               selectedPresetDigest: selectedPresetDigest,
@@ -4432,7 +5235,7 @@ final class NiuProvisioningAssistGate {
             return false
         }
         guard capabilitySupported else {
-            blockReason = .capabilityUnknown
+            blockReason = capabilityFailureReason
             state = .unsupportedVehicle
             submissionArmed = false
             return false
@@ -4453,6 +5256,24 @@ final class NiuProvisioningAssistGate {
     func markWaitingForNetwork() {
         guard isActive, state == .ready else { return }
         state = .waitingForNetwork
+    }
+
+    /// Re-enters the existing connection/service/notification/authorization
+    /// gate for a bounded same-device recovery while provisioning is waiting on
+    /// the network. It never re-arms submission or consumes the continuation; a
+    /// second credential frame still cannot be submitted.
+    func beginSameDeviceRecovery() -> Bool {
+        guard isActive, submissionArmed,
+              state == .waitingForNetwork || state == .connecting ||
+                state == .enablingNotifications || state == .authorizing else { return false }
+        state = .connecting
+        return true
+    }
+
+    func completeSameDeviceRecovery() -> Bool {
+        guard isActive, submissionArmed, state == .authorizing else { return false }
+        state = .waitingForNetwork
+        return true
     }
 
     func markBusy() {
@@ -4573,12 +5394,15 @@ enum NiuProvisioningStartGate {
                                    info: NiuWiFiProjectionInfo?,
                                    candidates: [NiuLocalLinkCandidate],
                                    active: Bool,
-                                   sessionMatches: Bool) -> NiuProvisioningStartResult {
+                                   sessionMatches: Bool,
+                                   earlyPhoneHotspotObserving: NiuPhoneHotspotEarlyStartEvidence? = nil) -> NiuProvisioningStartResult {
         guard active else { return .failure(.inactiveUI) }
         guard mode == .phoneHotspot || mode == .joinedNetwork else { return .failure(.wrongMode) }
         guard sessionMatches, providerReady, expectedGeneration > 0,
               generation == expectedGeneration else { return .failure(.sessionChanged) }
-        guard decision.mayAutoStartAfterReady else {
+        let hasEarlyApproval = mode == .phoneHotspot && decision == .observing &&
+            earlyPhoneHotspotObserving.map(NiuPhoneHotspotEarlyStartPolicy.permits) == true
+        guard decision.mayAutoStartAfterReady || hasEarlyApproval else {
             switch decision {
             case .unknownStatus(_): return .failure(.unknownStatus)
             case .busy(_): return .failure(.busy)
@@ -5069,6 +5893,9 @@ protocol NiuHotspotBusiness: AnyObject {
     var vehicleName: String { get }
     var supportsVehicleNetwork: Bool? { get }
     var supportsPhoneHotspotCompatibility: Bool { get }
+    /// Verified read-only mass-production ticket matched against the current
+    /// account credential for this exact FX Pro 2025 phone-hotspot session.
+    var verifiedFXProTicket: Bool { get }
     var authorized: Bool { get }
     var navigationIdle: Bool { get }
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
@@ -5089,6 +5916,7 @@ protocol NiuHotspotBusiness: AnyObject {
 
 extension NiuHotspotBusiness {
     var supportsPhoneHotspotCompatibility: Bool { false }
+    var verifiedFXProTicket: Bool { false }
     func readDirectPreflightStatus(generation: UInt32,
                                    completion: @escaping (NiuBLEDirectQueryObservation) -> Void) {
         readTCPStatus(type: 1, generation: generation) { data in
@@ -5334,6 +6162,9 @@ enum NiuDashboardWiFiRepair {
 }
 
 final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSetup {
+    /// Extended acknowledgement budget for NIU phone-hotspot compatibility
+    /// initialization + single credential write, shared with Receiver.
+    static let fxPhoneHotspotCompatibilityAcknowledgementTimeout: TimeInterval = 10
     let link: NiuHotspotBusiness
     let projectionSessionGeneration: UInt32
     let setupVehicleName: String
@@ -5370,9 +6201,15 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     }
 
     var projectionSessionIsActive: Bool {
-        link.authorized && projectionSessionGeneration > 0 && link.generation == projectionSessionGeneration &&
+        // Missing sup_conf_network stays bounded to an explicitly verified
+        // compatibility ticket on an eligible NIU phone-hotspot attempt; never
+        // a guessed flag. Explicit values still require exact equality with the
+        // session's captured capability.
+        let vehicleNetworkBound = network == link.supportsVehicleNetwork &&
+            (network != nil || (link.verifiedFXProTicket && link.supportsPhoneHotspotCompatibility))
+        return link.authorized && projectionSessionGeneration > 0 && link.generation == projectionSessionGeneration &&
             !setupVehicleName.isEmpty && setupVehicleName == link.vehicleName &&
-            network != nil && network == link.supportsVehicleNetwork
+            vehicleNetworkBound
     }
 
     /// Before any submission, fall back to the capability's read route. Once a
@@ -5399,11 +6236,15 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
 
     func supportsSetup(_ mode: NiuWifiLinkMode) -> Bool {
         // Unknown `sup_conf_network` stays protected: phone hotspot is allowed
-        // when the vehicle explicitly declares either false or true, not nil.
-        projectionSessionIsActive && link.navigationIdle &&
-            ((mode == .phoneHotspot && network != nil) ||
+        // when the vehicle explicitly declares either false or true, or for the
+        // known fixed mode-1 compatibility branch on a verified ticket matched
+        // to the current account credential (never guessed).
+        let fxVerifiedFallback = network == nil && link.verifiedFXProTicket &&
+            link.supportsPhoneHotspotCompatibility
+        return projectionSessionIsActive && link.navigationIdle &&
+            ((mode == .phoneHotspot && (network != nil || fxVerifiedFallback)) ||
              (mode == .joinedNetwork && network == true) ||
-             (mode == .instrumentWiFi && link is NiuDashboardHotspotBusiness))
+             (mode == .instrumentWiFi && network != nil && link is NiuDashboardHotspotBusiness))
     }
 
     func submitNetwork(_ request: NiuNetworkRequest, generation: UInt32,
@@ -5424,8 +6265,11 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
             }
             return
         }
+        let phoneCompatibility = mode == .phoneHotspot && link.supportsPhoneHotspotCompatibility
+        let reservationTimeout: TimeInterval = phoneCompatibility
+            ? Self.fxPhoneHotspotCompatibilityAcknowledgementTimeout : 5
         guard profile.valid, generation == projectionSessionGeneration, supportsSetup(mode),
-              handler != nil, let token = reserve(timeout: 5) else { completion(.rejected); return }
+              handler != nil, let token = reserve(timeout: reservationTimeout) else { completion(.rejected); return }
         let reply: (NiuNetworkReply) -> Void = { [weak self] result in
             guard let self, self.finish(token) else { return }
             completion(self.supportsSetup(mode) ? result : .rejected)
@@ -5433,7 +6277,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         if mode == .phoneHotspot, link.supportsPhoneHotspotCompatibility {
             // Selected at request time and scoped to this attempt. Phone
             // hotspot compatibility uses the fixed 5A A5 frame/query route for
-            // FX Pro 2025 even when vehicle-network capability is true.
+            // every NIU preset even when vehicle-network capability is true.
             submittedBranch = .phoneHotspotCompatibility
             link.startPhoneHotspotCompatibility(profile, generation: generation) { [weak self] result in
                 guard let self, self.finish(token) else { return }
@@ -5458,6 +6302,23 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
             // and protocol fields stay separate in NiuHotspot20.configure.
             link.startHotConfig(profile, type: 1, generation: generation, completion: reply)
         }
+    }
+
+    /// After a verified same-device reconnect, bind the fresh adapter to the
+    /// read-only compatibility query route without sending any credential frame.
+    @discardableResult
+    func resumeRecoveredPhoneHotspotPolling(generation: UInt32) -> Bool {
+        guard generation > 0, generation == projectionSessionGeneration,
+              projectionSessionIsActive, link.authorized, link.navigationIdle,
+              link.supportsPhoneHotspotCompatibility,
+              NiuPhoneHotspotCompatibility.applies(model: NiuModelStore.load(), mode: .phoneHotspot)
+        else { return false }
+        activeRequest = nil
+        submittedBranch = .phoneHotspotCompatibility
+        dashboardTCPReady = false
+        dashboardServerIPv4 = nil
+        dashboardHotspotState = .unknown
+        return true
     }
 
     func refreshNetworkStatus(generation: UInt32) {
@@ -5878,7 +6739,9 @@ enum NiuModelIdentity: String, Equatable, Sendable {
     /// 该车型要求直连 P2P 会话：时间戳＋倒计数＋CRC16；启动策略独立保存（默认兼容启动）。
     var requiresDirectP2P: Bool { self == .nxWindPro2026 }
 
-    /// NX Pro 2025 与 FX Pro 2025 默认使用手机热点兼容配网流程。
+    /// Only NX Pro 2025 / FX Pro 2025 keep phone hotspot as their fresh-selection
+    /// default. Active phone-hotspot attempts for every NIU preset (including
+    /// presets without a bound model identity) use `NiuPhoneHotspotCompatibility.applies`.
     var usesPhoneHotspotCompatibility: Bool { self == .nxPro2025 || self == .fxPro2025 }
 }
 

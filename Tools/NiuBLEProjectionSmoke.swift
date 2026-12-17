@@ -579,6 +579,98 @@ struct NiuBLEProjectionSmoke {
         precondition(restoredVehicle == savedVehicle && restoredVehicle.credential.validForStorage)
         precondition(restoredVehicle.permits(savedPeer) && !restoredVehicle.permits(UUID()))
         precondition(!String(reflecting: restoredVehicle).contains("test-value"))
+        let refreshedCredential = NiuKqiCredentials(
+            bleMac: "00-11-22-33-44-55", blePassword: "fresh-value",
+            bleAes: "new-aes", bleSign: nil, bleName: nil, protocolVersion: 21)
+        precondition(NiuKqiCredentialUpdate.sameVehicle(savedCredential, refreshedCredential),
+                     "same normalized MAC matches across separator/case formatting")
+        let mixedCaseMac = NiuKqiCredentials(
+            bleMac: "00:11:22:33:EE:FF", blePassword: "test-value",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        let lowerCaseMac = NiuKqiCredentials(
+            bleMac: "00-11-22-33-ee-ff", blePassword: "test-value",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        precondition(NiuKqiCredentialUpdate.sameVehicle(mixedCaseMac, lowerCaseMac),
+                     "same MAC matches case-insensitively")
+        let otherVehicleSameTail = NiuKqiCredentials(
+            bleMac: "FF:EE:DD:CC:44:55", blePassword: "fresh-value",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        precondition(!NiuKqiCredentialUpdate.sameVehicle(savedCredential, otherVehicleSameTail),
+                     "same masked tail is not the same vehicle")
+        let invalidRefreshed = NiuKqiCredentials(
+            bleMac: "00:11:22:33:44:55", blePassword: "",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        precondition(!NiuKqiCredentialUpdate.sameVehicle(savedCredential, invalidRefreshed) &&
+                     NiuKqiCredentialUpdate.merged(existing: savedCredential,
+                                                   refreshed: invalidRefreshed) == nil,
+                     "invalid refreshed credential cannot replace saved vehicle")
+        let existingMeta = NiuKqiCredentials(
+            bleMac: "00:11:22:33:44:55", blePassword: "test-value",
+            bleAes: "old-aes", bleSign: "old-sign", bleName: "Old BLE",
+            protocolVersion: 20, vehicleLabel: "A · NX · SN …0001",
+            projectionFeatures: ["wifi_navigation": true, "can_bus": false],
+            panelSize: "800×480")
+        let partial = NiuKqiCredentials(
+            bleMac: "00:11:22:33:44:55", blePassword: "fresh-value",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 21,
+            vehicleLabel: nil, projectionFeatures: nil, panelSize: nil)
+        let partialRefresh = NiuKqiCredentialUpdate.merged(existing: existingMeta, refreshed: partial)
+        precondition(partialRefresh?.blePassword == "fresh-value" &&
+                     partialRefresh?.protocolVersion == 21 &&
+                     partialRefresh?.vehicleLabel == "A · NX · SN …0001" &&
+                     partialRefresh?.panelSize == "800×480" &&
+                     partialRefresh?.bleName == "Old BLE" &&
+                     partialRefresh?.bleAes == "old-aes" &&
+                     partialRefresh?.bleSign == "old-sign" &&
+                     partialRefresh?.projectionFeatures == ["wifi_navigation": true, "can_bus": false],
+                     "partial refresh keeps existing metadata")
+        let richer = NiuKqiCredentials(
+            bleMac: "00:11:22:33:44:55", blePassword: "fresh-value",
+            bleAes: "new-aes", bleSign: nil, bleName: "New BLE", protocolVersion: 20,
+            vehicleLabel: "A · NX · SN …0001", projectionFeatures: ["can_bus": true, "dashboard_ble": true],
+            panelSize: "1024×768")
+        let mergedRicher = NiuKqiCredentialUpdate.merged(existing: existingMeta, refreshed: richer)
+        precondition(mergedRicher?.blePassword == "fresh-value" &&
+                     mergedRicher?.projectionFeatures == ["wifi_navigation": true, "can_bus": true,
+                                                         "dashboard_ble": true] &&
+                     mergedRicher?.panelSize == "1024×768" &&
+                     mergedRicher?.bleName == "New BLE" &&
+                     mergedRicher?.bleAes == "new-aes" &&
+                     mergedRicher?.bleSign == "old-sign",
+                     "refreshed metadata merges without dropping existing flags")
+        precondition(NiuKqiCredentialUpdate.merged(existing: existingMeta,
+                                                   refreshed: otherVehicleSameTail) == nil,
+                     "mismatched vehicle merge denied")
+        let memoryNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let liveSession = NiuKqiCloudSession(token: "test-token", region: .domestic, appId: "test-app",
+                                             expiresAt: memoryNow.addingTimeInterval(60))
+        NiuKqiCloudMemorySession.clear()
+        NiuKqiCloudMemorySession.set(session: liveSession, sn: " TEST0001 ")
+        let generationBefore = NiuKqiCloudMemorySession.currentGeneration()
+        let liveSnapshot = NiuKqiCloudMemorySession.current()
+        precondition(liveSnapshot?.sn == "TEST0001" && liveSnapshot?.generation == generationBefore)
+        precondition(liveSnapshot?.isUsable(now: memoryNow) == true)
+        precondition(liveSnapshot?.isUsable(now: memoryNow.addingTimeInterval(60)) == false,
+                     "expired cloud session is not usable")
+        let expiredSession = NiuKqiCloudSession(token: "test-token", region: .overseas,
+                                                appId: "test-app", expiresAt: memoryNow)
+        precondition(NiuKqiCloudMemorySnapshot(session: expiredSession, sn: "TEST0001", generation: 1)
+                        .isUsable(now: memoryNow) == false)
+        let emptyTokenSession = NiuKqiCloudSession(token: "", region: .domestic, appId: "test-app")
+        precondition(NiuKqiCloudMemorySnapshot(session: emptyTokenSession, sn: "TEST0001", generation: 1)
+                        .isUsable(now: memoryNow) == false)
+        NiuKqiCloudMemorySession.set(session: liveSession, sn: "TEST0002")
+        let newerGeneration = NiuKqiCloudMemorySession.currentGeneration()
+        precondition(newerGeneration > generationBefore)
+        NiuKqiCloudMemorySession.invalidate(ifGeneration: generationBefore)
+        precondition(NiuKqiCloudMemorySession.current()?.sn == "TEST0002" &&
+                     NiuKqiCloudMemorySession.currentGeneration() == newerGeneration,
+                     "stale generation cannot clear newer session")
+        NiuKqiCloudMemorySession.invalidate(ifGeneration: newerGeneration)
+        precondition(NiuKqiCloudMemorySession.current() == nil &&
+                     NiuKqiCloudMemorySession.currentGeneration() == newerGeneration + 1,
+                     "matching generation invalidates session")
+        NiuKqiCloudMemorySession.clear()
         var failures = 0
 
         func check(_ condition: Bool, _ name: String) {
@@ -607,6 +699,141 @@ struct NiuBLEProjectionSmoke {
             guard case .authorized(let negotiated) = handshake.accept(ack) else { fatalError("missing session") }
             check(negotiated == agreed, "v20 confirmation preserves negotiated photo session")
             if case .authorized = handshake.accept(ack) { check(false, "duplicate confirmation") }
+            // Scoped FX Pro 2025 ticket handshake (verified DID): deterministic vectors.
+            let fxPassword = "0123456789abcdef"
+            let fxDID = "a0b1c2d3e4f5"
+            let fxNow = 1700000000
+            for fxProtocol in [20, 21] {
+                let rngValues = ["aabbccdd", "11223344"]
+                var rngIndex = 0
+                let fxHandshake = NiuKqiHandshake(password: fxPassword, mac: "ffffffffffff",
+                                                  protocolVersion: fxProtocol,
+                                                  verifiedDID: fxDID, now: fxNow,
+                                                  randomSource: { _ in
+                    defer { rngIndex += 1 }
+                    return rngValues[min(rngIndex, rngValues.count - 1)]
+                })
+                guard case .send(let fxFirst) = fxHandshake.start() else {
+                    fatalError("missing FX first request")
+                }
+                let expectedFirstKey = try! NiuKqiCrypto.firstKey(password: fxPassword, mac: fxDID,
+                                                                  now: fxNow, random: "aabbccdd")
+                check(fxFirst == "013401" + expectedFirstKey
+                        + NiuKqiCrypto.checksum("013401" + expectedFirstKey),
+                      "FX v\(fxProtocol) first key uses ticket DID and account password")
+                let fxFirstKey = String(fxFirst.dropFirst(6).prefix(32))
+                let fxSession = "aabbccdd223344556677889900aabbcc"
+                let fxB4Cipher = try! NiuKqiCrypto.aes(fxSession, key: fxFirstKey, decrypt: false)
+                let fxB4 = "01b400" + fxB4Cipher
+                guard case .send(let fxSecond) = fxHandshake.accept(
+                    fxB4 + NiuKqiCrypto.checksum(fxB4)) else {
+                    fatalError("missing FX second request")
+                }
+                let fxExpectedPlain = "22334455" + "11223344" + "000000000000"
+                let fxExpectedSealed = fxExpectedPlain + NiuKqiCrypto.crc16Hex(fxExpectedPlain)
+                let fxExpectedSecond = "011400" + (try! NiuKqiCrypto.aes(fxExpectedSealed,
+                                                                         key: fxSession, decrypt: false))
+                check(fxSecond == fxExpectedSecond + NiuKqiCrypto.checksum(fxExpectedSecond),
+                      "FX v\(fxProtocol) 0114 uses B4 bytes 4..7 + independent fresh random")
+                let fxConfirmationPlain = "11223344" + String(repeating: "00", count: 12)
+                check(fxSession.count == 32 && fxExpectedSealed.count == 32
+                        && fxConfirmationPlain.count == 32,
+                      "FX v\(fxProtocol) handshake AES fixtures are 16 bytes")
+                let fxConfirmation = "019400" + (try! NiuKqiCrypto.aes(fxConfirmationPlain,
+                                                                       key: fxSession, decrypt: false))
+                guard case .authorized(let fxNegotiated) = fxHandshake.accept(
+                    fxConfirmation + NiuKqiCrypto.checksum(fxConfirmation)) else {
+                    fatalError("missing FX session")
+                }
+                check(fxNegotiated == fxSession,
+                      "FX v\(fxProtocol) returns negotiated B4 session")
+                if case .authorized = fxHandshake.accept(
+                    fxConfirmation + NiuKqiCrypto.checksum(fxConfirmation)) {
+                    check(false, "FX v\(fxProtocol) duplicate confirmation")
+                }
+            }
+            // Wrong B4 echo fails closed.
+            let wrongB4Handshake = NiuKqiHandshake(password: fxPassword, mac: nil,
+                                                   protocolVersion: 20, verifiedDID: fxDID,
+                                                   now: fxNow, randomSource: { _ in "aabbccdd" })
+            guard case .send(let wrongB4First) = wrongB4Handshake.start() else {
+                fatalError("missing FX wrong-echo request")
+            }
+            let wrongB4Key = String(wrongB4First.dropFirst(6).prefix(32))
+            let wrongB4Plain = "aabbccde223344556677889900aabbcc"
+            check(wrongB4Plain.count == 32, "FX wrong B4 AES fixture is 16 bytes")
+            let wrongB4Frame = "01b400" + (try! NiuKqiCrypto.aes(wrongB4Plain, key: wrongB4Key,
+                                                                 decrypt: false))
+            if case .protocolError = wrongB4Handshake.accept(
+                wrongB4Frame + NiuKqiCrypto.checksum(wrongB4Frame)) {
+                check(true, "FX B4 rejects mismatched first random echo")
+            } else {
+                check(false, "FX B4 rejects mismatched first random echo")
+            }
+            // Wrong 0194 echo fails closed.
+            let wrongAckRng = ["aabbccdd", "11223344"]
+            var wrongAckIndex = 0
+            let wrongAckHandshake = NiuKqiHandshake(password: fxPassword, mac: nil,
+                                                    protocolVersion: 21, verifiedDID: fxDID,
+                                                    now: fxNow, randomSource: { _ in
+                defer { wrongAckIndex += 1 }
+                return wrongAckRng[min(wrongAckIndex, wrongAckRng.count - 1)]
+            })
+            guard case .send(let wrongAckFirst) = wrongAckHandshake.start() else {
+                fatalError("missing FX wrong-ack first request")
+            }
+            let wrongAckKey = String(wrongAckFirst.dropFirst(6).prefix(32))
+            let wrongAckB4 = "01b400" + (try! NiuKqiCrypto.aes("aabbccdd223344556677889900aabbcc",
+                                                               key: wrongAckKey, decrypt: false))
+            guard case .send = wrongAckHandshake.accept(
+                wrongAckB4 + NiuKqiCrypto.checksum(wrongAckB4)) else {
+                fatalError("missing FX wrong-ack second request")
+            }
+            let wrongAckPlain = "aabbccdd" + String(repeating: "00", count: 12)
+            check(wrongAckPlain.count == 32, "FX wrong 0194 AES fixture is 16 bytes")
+            let wrongAck = "019400" + (try! NiuKqiCrypto.aes(wrongAckPlain,
+                                                              key: "aabbccdd223344556677889900aabbcc",
+                                                              decrypt: false))
+            if case .protocolError = wrongAckHandshake.accept(
+                wrongAck + NiuKqiCrypto.checksum(wrongAck)) {
+                check(true, "FX 0194 rejects mismatched fresh random echo")
+            } else {
+                check(false, "FX 0194 rejects mismatched fresh random echo")
+            }
+            // Missing password / invalid DID / reused fresh random fail closed.
+            let missingCred = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "",
+                                                bleAes: nil, bleSign: nil, bleName: nil,
+                                                protocolVersion: 20)
+            let missingCredSession = NiuKqiAuthSession(credentials: missingCred, verifiedDID: fxDID,
+                                                       now: fxNow, randomSource: { _ in "aabbccdd" })
+            if case .done(.failed) = missingCredSession.start() {
+                check(true, "FX scoped session rejects missing password")
+            } else {
+                check(false, "FX scoped session rejects missing password")
+            }
+            let invalidDIDHandshake = NiuKqiHandshake(password: fxPassword, mac: nil,
+                                                      protocolVersion: 20, verifiedDID: "not-a-did",
+                                                      now: fxNow, randomSource: { _ in "aabbccdd" })
+            if case .protocolError = invalidDIDHandshake.start() {
+                check(true, "FX scoped handshake rejects invalid ticket DID")
+            } else {
+                check(false, "FX scoped handshake rejects invalid ticket DID")
+            }
+            let reusedRandom = NiuKqiHandshake(password: fxPassword, mac: nil,
+                                               protocolVersion: 20, verifiedDID: fxDID,
+                                               now: fxNow, randomSource: { _ in "aabbccdd" })
+            guard case .send(let reusedFirst) = reusedRandom.start() else {
+                fatalError("missing FX reused-random request")
+            }
+            let reusedKey = String(reusedFirst.dropFirst(6).prefix(32))
+            let reusedB4 = "01b400" + (try! NiuKqiCrypto.aes("aabbccdd223344556677889900aabbcc",
+                                                             key: reusedKey, decrypt: false))
+            if case .protocolError = reusedRandom.accept(
+                reusedB4 + NiuKqiCrypto.checksum(reusedB4)) {
+                check(true, "FX scoped handshake rejects reused fresh random")
+            } else {
+                check(false, "FX scoped handshake rejects reused fresh random")
+            }
             func networkFrame(_ prefix: String, block: String) -> Data {
                 let body = prefix + block
                 return Data(NiuKqiCrypto.hexToBytes(body + NiuKqiCrypto.checksum(body)))
@@ -833,11 +1060,49 @@ struct NiuBLEProjectionSmoke {
                 packet21("5aa500180173338073343c74333b43333343333943333a43333fc096"),
                 packet21("5aa500180173338073343c74333b43333343333943333a43333fc096"),
             ], "compat read-only preparation query vectors/lengths")
+            check(prep.count == 4 && prep[2] == prep[3],
+                  "compat preparation repeats the final read-only frame exactly twice")
+            check(prep.count == 4 && prep.allSatisfy { $0.prefix(2) == Data([0x5a, 0xa5]) } &&
+                  prep.allSatisfy { $0.prefix(3) != Data([0x01, 0x05, 0x00]) },
+                  "NX/legacy keeps four-query path without FX status frames")
+            let fxStatusKey = "000102030405060708090a0b0c0d0e0f"
+            let fxPrepared = NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: 1700000000)
+            check(fxPrepared == [
+                packet21("0105009e98b116ae651b655a58a6476a046f889a"),
+                packet21("5aa5000a0273338298862433a896"),
+                packet21("010500be95528ed397feca0f00ced8058d19ad78"),
+                prep[1],
+                prep[2],
+                prep[3],
+            ], "FX Pro 2025 six-step preparation exact order/vectors/timestamp sync")
+            let fxNextSecond = NiuHotspot20.fxPro2025PreparationFrames(
+                sessionKey: fxStatusKey, now: 1700000001)
+            check(fxNextSecond?.count == 6 && fxNextSecond?[1] != fxPrepared?[1],
+                  "FX Pro 2025 preparation timestamp regenerates for the next second")
+            let maxPrepNow = Int(UInt32.max) - 60
+            let fxBoundary = NiuHotspot20.fxPro2025PreparationFrames(
+                sessionKey: fxStatusKey, now: maxPrepNow)
+            check(fxBoundary?.count == 6,
+                  "FX Pro 2025 preparation accepts the maximum safe timestamp boundary")
+            check(NiuHotspot20.fxPro2025PreparationFrames(
+                      sessionKey: fxStatusKey, now: maxPrepNow + 1) == nil &&
+                  NiuHotspot20.fxPro2025PreparationFrames(
+                      sessionKey: fxStatusKey, now: Int(UInt32.max)) == nil,
+                  "FX Pro 2025 preparation rejects timestamp overflow without trapping")
+            check(NiuHotspot20.fxPro2025PreparationFrames(sessionKey: "bad", now: 1700000000) == nil &&
+                  NiuHotspot20.fxPro2025PreparationFrames(sessionKey: "", now: 1700000000) == nil &&
+                  NiuHotspot20.fxPro2025PreparationFrames(
+                      sessionKey: "000102030405060708090a0b0c0d0e0z", now: 1700000000) == nil &&
+                  NiuHotspot20.fxPro2025PreparationFrames(
+                      sessionKey: String(repeating: "é", count: 16), now: 1700000000) == nil &&
+                  NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: -1) == nil,
+                  "FX status preparation fails closed on invalid nonhex/multibyte key or time")
             let challengeKey = "0123456789abcdef"
             let challengePlain = "11223344556677889900aabbccddeeff"
             let challengeCipher = try! NiuKqiCrypto.aes(challengePlain, key: challengeKey, decrypt: false)
             let challengeBody = "012500" + challengeCipher
             let challenge = packet21(challengeBody + NiuKqiCrypto.checksum(challengeBody))
+            let challengeTransaction = challenge
             let echoPlain = "11223344" + String(repeating: "00", count: 12)
             let echoCipher = try! NiuKqiCrypto.aes(echoPlain, key: challengeKey, decrypt: false)
             let echoBody = "01a500" + echoCipher
@@ -868,11 +1133,220 @@ struct NiuBLEProjectionSmoke {
             gate.reset()
             check(!gate.isLimitReached && gate.accepted.isEmpty && gate.record(challenge),
                   "challenge gate resets per new attempt")
+            let timing = NiuHotspotChallengeTiming(credentialCompletedAt: 100)
+            check(abs(timing.challengeDeadline - 100.2) < 1e-9 &&
+                  abs(timing.settleDeadline - 100.4) < 1e-9 &&
+                  abs(NiuHotspotChallengeTiming.totalDelay - 0.4) < 1e-9,
+                  "FX Pro 2025 timing holds challenges 200ms and settles at 400ms")
+            check(!timing.canReleaseChallenge(at: timing.challengeDeadline.nextDown) &&
+                  timing.canReleaseChallenge(at: timing.challengeDeadline) &&
+                  timing.canReleaseChallenge(at: timing.challengeDeadline + 0.001) &&
+                  !timing.canFinishSuccess(at: timing.settleDeadline.nextDown) &&
+                  timing.canFinishSuccess(at: timing.settleDeadline) &&
+                  timing.canFinishSuccess(at: timing.settleDeadline + 0.001),
+                  "timing boundaries release at 200ms and finish at 400ms")
+            check(timing.challengeDelayRemaining(at: 100) > 0.199 &&
+                  timing.challengeDelayRemaining(at: timing.challengeDeadline) == 0 &&
+                  timing.challengeDelayRemaining(at: timing.settleDeadline) == 0 &&
+                  timing.settleDelayRemaining(at: 100) > 0.399 &&
+                  timing.settleDelayRemaining(at: timing.challengeDeadline) > 0.199 &&
+                  timing.settleDelayRemaining(at: timing.settleDeadline) == 0,
+                  "timing remaining delays clamp to zero at deadlines")
+            var scheduleTiming = timing
+            let firstGeneration = scheduleTiming.nextScheduleGeneration()
+            check(scheduleTiming.isCurrent(schedule: firstGeneration),
+                  "first timing schedule generation is current")
+            let duplicateGeneration = scheduleTiming.nextScheduleGeneration()
+            check(duplicateGeneration != firstGeneration &&
+                  !scheduleTiming.isCurrent(schedule: firstGeneration) &&
+                  scheduleTiming.isCurrent(schedule: duplicateGeneration),
+                  "duplicate timing schedule invalidates the older generation")
+            scheduleTiming.invalidateSchedules()
+            check(!scheduleTiming.isCurrent(schedule: duplicateGeneration),
+                  "cancelled timing schedule generation is stale")
+            check(scheduleTiming.challengeDeadline == timing.challengeDeadline &&
+                  scheduleTiming.settleDeadline == timing.settleDeadline,
+                  "rescheduling keeps request-bound deadlines fixed")
+            let nextTiming = NiuHotspotChallengeTiming(credentialCompletedAt: 100.05)
+            check(!nextTiming.canFinishSuccess(at: timing.settleDeadline) &&
+                  nextTiming.settleDeadline > timing.settleDeadline,
+                  "later credential completion keeps its own 400ms settle deadline")
             let partialOp = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")!
             check(!partialOp.hasPartialResponse && partialOp.receive(Data(ack21.prefix(4))) == nil &&
                   partialOp.hasPartialResponse, "partial ACK is tracked before timeout")
             check(partialOp.receive(Data(ack21.dropFirst(4))) == Data([1]) && partialOp.result == .success,
                   "partial ACK resumes to explicit success")
+            func setupStatusFrame(_ code: UInt8, value: UInt8) -> Data {
+                var bytes: [UInt8] = [0x5a, 0xa5, 0, 4, code, value &+ 0x33]
+                bytes.append(bytes.reduce(UInt8(0), &+))
+                bytes.append(0x96)
+                return Data(bytes)
+            }
+            // Generalized phone-hotspot early observation settle policy.
+            check(NiuHotspotCredentialSettlePolicy.noAckSettleDelay == 0.4,
+                  "missing-ACK observation settle uses 400ms")
+            let settleBase = 100.0
+            let settleAt = settleBase + NiuHotspotCredentialSettlePolicy.noAckSettleDelay
+            check(NiuHotspotCredentialSettlePolicy.decision(
+                now: settleAt.nextDown, credentialCompletedAt: settleBase,
+                writeState: .confirmed, replyAbsent: true, malformed: false,
+                hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: settleAt, credentialCompletedAt: settleBase,
+                    writeState: .confirmed, replyAbsent: true, malformed: false,
+                    hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                    attemptValid: true) == .observing,
+                  "clean confirmed credential write enters observing at 400ms, not 3.2s")
+            check(NiuHotspotCredentialSettlePolicy.decision(
+                now: 200, credentialCompletedAt: 100,
+                writeState: .enqueuedWithoutResponse, replyAbsent: true, malformed: false,
+                hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .pending, replyAbsent: true, malformed: false,
+                    hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                    attemptValid: true) == .wait,
+                  "without-response enqueue and pending write never fabricate confirmed success")
+            check(NiuHotspotCredentialSettlePolicy.decision(
+                now: 200, credentialCompletedAt: 100,
+                writeState: .confirmed, replyAbsent: false, malformed: false,
+                hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .confirmed, replyAbsent: true, malformed: true,
+                    hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                    attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .confirmed, replyAbsent: true, malformed: false,
+                    hasPartialResponse: true, pendingChallengeCount: 0, writeInFlight: false,
+                    attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .confirmed, replyAbsent: true, malformed: false,
+                    hasPartialResponse: false, pendingChallengeCount: 1, writeInFlight: false,
+                    attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .confirmed, replyAbsent: true, malformed: false,
+                    hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: true,
+                    attemptValid: true) == .wait &&
+                  NiuHotspotCredentialSettlePolicy.decision(
+                    now: 200, credentialCompletedAt: 100,
+                    writeState: .confirmed, replyAbsent: true, malformed: false,
+                    hasPartialResponse: false, pendingChallengeCount: 0, writeInFlight: false,
+                    attemptValid: false) == .invalid,
+                  "dirty/partial/challenge/invalid sessions never enter early observation")
+
+            // Lossless demultiplexer: all header split points, continuations
+            // beginning with 0x5A, and separate 01 25 challenges.
+            var demux = NiuHotspotObservationDemultiplexer()
+            for split in 1...5 {
+                demux.reset()
+                let prefix = Data(state21.prefix(split))
+                let rest = Data(state21.dropFirst(split))
+                let firstEvents = demux.consume(prefix)
+                check(firstEvents.isEmpty && !demux.isIdle,
+                      "split status header \(split) is buffered without loss")
+                check(demux.consume(rest) == [.status(state21)] && demux.isIdle,
+                      "split status header \(split) is forwarded intact")
+            }
+            demux.reset()
+            var continuationFrame = Data([0x5a, 0xa5, 0, 43, 0x81])
+            var continuationPayload = [UInt8](repeating: 0x33, count: 40)
+            continuationPayload[10] = 0x5a
+            continuationFrame.append(contentsOf: continuationPayload)
+            continuationFrame.append(continuationFrame.reduce(UInt8(0), &+))
+            continuationFrame.append(0x96)
+            let continuationPrefix = Data(continuationFrame.prefix(15))
+            let continuationRest = Data(continuationFrame.dropFirst(15))
+            check(demux.consume(continuationPrefix).isEmpty &&
+                  demux.consume(continuationRest) == [.status(continuationFrame)],
+                  "status continuation beginning with 0x5A is not stolen")
+            demux.reset()
+            check(demux.consume(challengeTransaction) == [.challenge(challengeTransaction)] &&
+                  demux.isIdle && !demux.hasPendingSetupCandidate,
+                  "0125 challenge is separated from setup/status frames")
+            demux.reset()
+            check(demux.consume(state21 + busy21) == [.status(state21), .setup(busy21)],
+                  "consecutive status and setup frames are both preserved")
+            for split in 1...5 {
+                demux.reset()
+                check(demux.consume(Data(ack21.prefix(split))).isEmpty &&
+                      demux.hasPendingSetupCandidate,
+                      "partial setup \(split) is monitored before start")
+                check(demux.consume(Data(ack21.dropFirst(split))) == [.setup(ack21)] &&
+                      !demux.hasPendingSetupCandidate && demux.isIdle,
+                      "partial setup \(split) resolves without loss")
+            }
+            demux.reset()
+            let negativeQueryStatus = setupStatusFrame(0xc1, value: 9)
+            check(demux.consume(Data(negativeQueryStatus.prefix(5))) == [] &&
+                  demux.consume(Data(negativeQueryStatus.dropFirst(5))) == [.status(negativeQueryStatus)],
+                  "negative 0xc1 poll status is distinguished and forwarded")
+            demux.reset()
+            check(demux.consume(Data([0x5a, 0xa5, 0x00, 0x05, 0x93])) == [.malformed] &&
+                  demux.isIdle,
+                  "malformed late setup header invalidates pending setup")
+            demux.reset()
+            check(demux.consume(Data(ack21.prefix(4))).isEmpty &&
+                  demux.consume(state21).contains(.malformed),
+                  "interleaved status with partial setup is rejected as malformed")
+
+            // Late setup-response monitor after read-only polling starts.
+            var lateTracker = NiuHotspotSetupResponseTracker()
+            check(lateTracker.consume(ack21) == .acknowledged &&
+                  lateTracker.consume(busy21) == .invalidated(.wifiOccupied),
+                  "late rejection after a successful ACK is still tracked")
+            lateTracker.reset()
+            check(lateTracker.consume(Data(ack21.prefix(4))) == .partial &&
+                  lateTracker.consume(Data(ack21.dropFirst(4))) == .acknowledged,
+                  "late fragmented setup ACK is reassembled across reads")
+            lateTracker.reset()
+            check(lateTracker.consume(state21) == .none &&
+                  lateTracker.consume(Data(state21.prefix(10))) == .none &&
+                  lateTracker.consume(Data(state21.dropFirst(10))) == .none &&
+                  lateTracker.consume(challengeTransaction) == .none,
+                  "query responses and 01 25 challenges do not poison late setup monitoring")
+            check(lateTracker.consume(setupStatusFrame(0x93, value: 5))
+                    == .invalidated(.statusCode(5)) &&
+                  lateTracker.consume(ack21) == .none,
+                  "late unknown 0x93 status invalidates and stays terminal")
+            lateTracker.reset()
+            check(lateTracker.consume(busy21) == .invalidated(.wifiOccupied),
+                  "late busy 0xD3 Wi-Fi occupancy invalidates observation")
+            lateTracker.reset()
+            check(lateTracker.consume(setupStatusFrame(0xd3, value: 6))
+                    == .invalidated(.bluetoothOccupied),
+                  "late busy 0xD3 Bluetooth occupancy invalidates observation")
+            lateTracker.reset()
+            check(lateTracker.consume(setupStatusFrame(0xd3, value: 7))
+                    == .invalidated(.abnormalCode(7)),
+                  "late abnormal 0xD3 status invalidates observation")
+            lateTracker.reset()
+            var malformedLength = ack21
+            malformedLength[3] = 5
+            check(lateTracker.consume(malformedLength) == .invalidated(.malformed),
+                  "late malformed setup length invalidates observation")
+            lateTracker.reset()
+            var malformedChecksum = ack21
+            malformedChecksum[6] ^= 0x01
+            check(lateTracker.consume(Data(malformedChecksum.prefix(4))) == .partial &&
+                  lateTracker.consume(Data(malformedChecksum.dropFirst(4)))
+                    == .invalidated(.malformed),
+                  "late partial setup response with bad checksum invalidates observation")
+            lateTracker.reset()
+            var overlong = Data([0x5a, 0xa5, 0, 4])
+            overlong.append(Data(repeating: 0x33, count: 44))
+            check(lateTracker.consume(overlong) == .invalidated(.malformed) &&
+                  lateTracker.consume(ack21) == .none,
+                  "late overlong/malformed setup traffic invalidates observation")
+            lateTracker.reset()
+            check(lateTracker.consume(ack21) == .acknowledged,
+                  "late tracker resets cleanly after invalidation")
             let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
             check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
                   NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&
@@ -934,6 +1408,32 @@ struct NiuBLEProjectionSmoke {
                 store.set(-1, forKey: field.key)
                 check(field.read(store) == 300, "negative interval rejected")
                 check(NiuPhotoField.delay(chunks: 9, minimum: 0, adaptive: false) == 0, "no added delay")
+                for model in NiuPhotoModel.allCases {
+                    let canvas = NiuPhotoCanvas.sourceSize(for: model, defaults: store)
+                    check(canvas.width == 736 && canvas.height == 544, "photo canvas default 736x544")
+                }
+                store.set(480, forKey: "niu.photo.wind.width")
+                store.set(272, forKey: "niu.photo.wind.height")
+                let windCanvas = NiuPhotoCanvas.sourceSize(for: .wind, defaults: store)
+                let untouchedPlayCanvas = NiuPhotoCanvas.sourceSize(for: .play, defaults: store)
+                check(windCanvas.width == 960 && windCanvas.height == 544 &&
+                      untouchedPlayCanvas.width == 736 && untouchedPlayCanvas.height == 544,
+                      "photo canvas follows wind custom ratio")
+                store.set(272, forKey: "niu.photo.play.width")
+                store.set(480, forKey: "niu.photo.play.height")
+                let playCanvas = NiuPhotoCanvas.sourceSize(for: .play, defaults: store)
+                check(playCanvas.width == 544 && playCanvas.height == 960,
+                      "photo canvas follows play custom ratio")
+                store.set(1024, forKey: "niu.photo.wind.width")
+                store.set(64, forKey: "niu.photo.wind.height")
+                let wideCanvas = NiuPhotoCanvas.sourceSize(for: .wind, defaults: store)
+                check(wideCanvas.width == 960 && wideCanvas.height == 320,
+                      "photo canvas keeps 320 floor on wide custom dimensions")
+                store.set(64, forKey: "niu.photo.play.width")
+                store.set(1024, forKey: "niu.photo.play.height")
+                let tallCanvas = NiuPhotoCanvas.sourceSize(for: .play, defaults: store)
+                check(tallCanvas.width == 320 && tallCanvas.height == 960,
+                      "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&

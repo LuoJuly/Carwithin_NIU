@@ -17,7 +17,7 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .carPlay: return "CarPlay 默认"
-        case .phoneScreen: return "手机整屏"
+        case .phoneScreen: return "手机投屏"
         case .liveMap: return "独立地图"
         case .rideDashboard: return "骑行仪表"
         }
@@ -26,9 +26,18 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .carPlay: return "CarPlay"
-        case .phoneScreen: return "整屏"
+        case .phoneScreen: return "投屏"
         case .liveMap: return "地图"
         case .rideDashboard: return "仪表"
+        }
+    }
+
+    var startButtonTitle: String {
+        switch self {
+        case .carPlay: return "启动本机 CarPlay"
+        case .phoneScreen: return "启动投屏"
+        case .liveMap: return "启动地图"
+        case .rideDashboard: return "启动仪表"
         }
     }
 
@@ -387,6 +396,115 @@ enum NiuMapRefreshPolicy {
         }
         guard input.throttleReady else { return .idle }
         return .requestSnapshot
+    }
+}
+
+// MARK: - Apple 导航跟随快照策略与本地路线示意（纯逻辑）
+
+enum NiuAppleSchematicReason: String, Equatable, Sendable {
+    case background
+    case waitingForSnapshot
+    case snapshotUnavailable
+}
+
+enum NiuAppleMapPolicy {
+    static let snapshotTimeout: TimeInterval = 2.0
+    static let initialSnapshotBackoff: TimeInterval = 2.0
+    static let maximumSnapshotBackoff: TimeInterval = 15.0
+    static let followingReuseDistanceMeters = 1.5
+    static let overviewReuseDistanceMeters = 8.0
+    static let maximumSnapshotMarkerDriftMeters = 35.0
+    static let schematicVisibleMeters = 300.0
+
+    static func reuseDistanceMeters(following: Bool) -> Double {
+        following ? followingReuseDistanceMeters : overviewReuseDistanceMeters
+    }
+
+    static func nextBackoff(current: TimeInterval) -> TimeInterval {
+        let base = current.isFinite && current > 0 ? current : 0
+        return min(maximumSnapshotBackoff, base == 0 ? initialSnapshotBackoff : base * 2)
+    }
+
+    static func isSnapshotStalled(startedAt: TimeInterval?, now: TimeInterval) -> Bool {
+        guard let startedAt, startedAt.isFinite, now.isFinite else { return false }
+        return now - startedAt > snapshotTimeout
+    }
+
+    static func isSnapshotCompletionStale(startedAt: TimeInterval?, now: TimeInterval,
+                                          requestToLatestDistanceMeters: Double?) -> Bool {
+        if isSnapshotStalled(startedAt: startedAt, now: now) { return true }
+        if let distance = requestToLatestDistanceMeters {
+            guard distance.isFinite, distance >= 0,
+                  distance <= maximumSnapshotMarkerDriftMeters else { return true }
+        }
+        return false
+    }
+}
+
+struct NiuAppleFollowingFallbackInput: Equatable, Sendable {
+    let isFollowing: Bool
+    let hasRoute: Bool
+    let hasLocation: Bool
+    let isBackgrounded: Bool
+    let isApplicationActive: Bool
+    let hasDisplayedBasemap: Bool
+    let foregroundFreshSnapshotPending: Bool
+    let snapshotInFlight: Bool
+    let snapshotBackoffPending: Bool
+}
+
+enum NiuAppleFollowingMapMode: Equatable, Sendable {
+    case idle
+    case basemap
+    case schematic(NiuAppleSchematicReason)
+}
+
+enum NiuAppleFollowingFallbackPolicy {
+    static func decide(_ input: NiuAppleFollowingFallbackInput) -> NiuAppleFollowingMapMode {
+        guard input.isFollowing, input.hasRoute, input.hasLocation else { return .idle }
+        if input.isBackgrounded { return .schematic(.background) }
+        if input.foregroundFreshSnapshotPending { return .schematic(.waitingForSnapshot) }
+        if input.hasDisplayedBasemap { return .basemap }
+        if input.snapshotInFlight || !input.isApplicationActive { return .schematic(.waitingForSnapshot) }
+        if input.snapshotBackoffPending { return .schematic(.snapshotUnavailable) }
+        return .schematic(.waitingForSnapshot)
+    }
+}
+
+/// Apple 跟随本地路线示意投影：只把真实 WGS84 路线点按骑行者局部米坐标旋转到屏幕，
+/// 不做任何 GCJ/高德转换或服务请求。
+enum NiuAppleRouteSchematic {
+    static func localOffsetMeters(from rider: NiuGeoPoint, to point: NiuGeoPoint) -> NiuMapProjectedPoint {
+        let metersPerDegLat = NiuNavigationGeometry.metersPerDegreeLatitude
+        let latRad = rider.latitude * .pi / 180
+        let metersPerDegLon = metersPerDegLat * max(0.2, cos(latRad))
+        let east = (point.longitude - rider.longitude) * metersPerDegLon
+        let north = (point.latitude - rider.latitude) * metersPerDegLat
+        return NiuMapProjectedPoint(x: east, y: -north)
+    }
+
+    static func followingAffine(rider: NiuGeoPoint, headingDegrees: Double, width: Double, height: Double,
+                                visibleMeters: Double = NiuAppleMapPolicy.schematicVisibleMeters) -> NiuMapAffineTransform {
+        let safeWidth = width.isFinite && width > 0 ? width : 345
+        let safeHeight = height.isFinite && height > 0 ? height : 255
+        let span = visibleMeters.isFinite && visibleMeters > 0
+            ? max(64, visibleMeters) : NiuAppleMapPolicy.schematicVisibleMeters
+        let anchor = NiuAmapStaticMapProjection.followingAnchor(width: safeWidth, height: safeHeight)
+        let scale = safeHeight / span
+        return NiuAmapStaticMapProjection.followingAffine(
+            riderWorld: NiuMapProjectedPoint(x: 0, y: 0),
+            headingDegrees: headingDegrees,
+            anchor: anchor,
+            scale: scale
+        )
+    }
+
+    static func screenPoint(for point: NiuGeoPoint, rider: NiuGeoPoint, headingDegrees: Double,
+                            width: Double, height: Double,
+                            visibleMeters: Double = NiuAppleMapPolicy.schematicVisibleMeters) -> NiuMapProjectedPoint {
+        followingAffine(rider: rider, headingDegrees: headingDegrees, width: width, height: height,
+                        visibleMeters: visibleMeters)
+            .apply(localOffsetMeters(from: rider, to: point))
     }
 }
 
@@ -964,8 +1082,9 @@ enum NiuRouteProviderSettings {
     static func setAmapConsent(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: amapConsentKey)
     }
+    /// Defaults on only when this Open-Meteo key is absent; an explicit stored false sticks.
     static func mapWeatherEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: openMeteoWeatherKey)
+        defaults.object(forKey: openMeteoWeatherKey) == nil ? true : defaults.bool(forKey: openMeteoWeatherKey)
     }
     static func setMapWeatherEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: openMeteoWeatherKey)
@@ -1821,6 +1940,27 @@ struct NiuRouteEtaEstimator: Equatable, Sendable {
     }
 }
 
+/// Session-scoped navigation ETA anchor: a fixed absolute arrival deadline and the last valid
+/// remaining distance. It advances only when fresh on-route progress is accepted, never on redraws.
+struct NiuNavigationEtaAnchor: Equatable, Sendable {
+    let deadlineEpochSeconds: TimeInterval
+    let remainingMeters: Double
+    let estimated: Bool
+}
+
+struct NiuNavigationEtaDisplay: Equatable, Sendable {
+    let arrival: String
+    let minutes: Int
+    let remainingMeters: Double
+    let estimated: Bool
+    let remainingSeconds: TimeInterval
+
+    var km: String {
+        let meters = remainingMeters.isFinite ? max(0, remainingMeters) : 0
+        return String(format: "%.1f", meters / 1000)
+    }
+}
+
 enum NiuRouteEtaPresentation {
     static func usesDistanceEstimate(_ option: NiuRouteOption) -> Bool {
         if option.provider == .amap, let duration = option.durationSeconds,
@@ -1847,6 +1987,48 @@ enum NiuRouteEtaPresentation {
             return duration * fraction
         }
         return NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: remaining, speedKmh: speedKmh)
+    }
+
+    /// Initial fixed deadline from the planned full route (used until fresh on-route progress exists).
+    static func plannedNavigationAnchor(option: NiuRouteOption?, geometry: NiuRouteGeometry,
+                                        now: TimeInterval) -> NiuNavigationEtaAnchor? {
+        guard let option, now.isFinite,
+              geometry.totalMeters.isFinite, geometry.totalMeters >= 0 else { return nil }
+        guard let duration = optionDurationSeconds(option, speedKmh: NiuRouteEtaEstimator.defaultSpeedKmh),
+              duration.isFinite, duration >= 0 else { return nil }
+        return NiuNavigationEtaAnchor(deadlineEpochSeconds: now + duration,
+                                      remainingMeters: geometry.totalMeters,
+                                      estimated: usesDistanceEstimate(option))
+    }
+
+    /// Updated deadline/remaining distance derived once from an accepted fresh on-route fix.
+    static func navigationAnchor(option: NiuRouteOption?, geometry: NiuRouteGeometry,
+                                 remainingMeters: Double, speedKmh: Double,
+                                 now: TimeInterval) -> NiuNavigationEtaAnchor? {
+        guard let option, now.isFinite,
+              remainingMeters.isFinite, remainingMeters >= 0 else { return nil }
+        guard let remainingSeconds = remainingDurationSeconds(
+            option: option, geometry: geometry, remainingMeters: remainingMeters, speedKmh: speedKmh),
+              remainingSeconds.isFinite, remainingSeconds >= 0 else { return nil }
+        return NiuNavigationEtaAnchor(deadlineEpochSeconds: now + remainingSeconds,
+                                      remainingMeters: remainingMeters,
+                                      estimated: usesDistanceEstimate(option))
+    }
+
+    /// Pure display projection: fixed arrival clock, minutes counted down from the deadline
+    /// (clamped at zero), and the retained remaining distance.
+    static func display(anchor: NiuNavigationEtaAnchor, now: TimeInterval,
+                        calendar: Calendar = .current) -> NiuNavigationEtaDisplay {
+        let rawRemaining = anchor.deadlineEpochSeconds - now
+        let remainingSeconds = rawRemaining.isFinite ? max(0, rawRemaining) : 0
+        let roundedMinutes = max(0, (remainingSeconds / 60).rounded(.up))
+        let minutes = roundedMinutes >= Double(Int.max) ? Int.max : Int(roundedMinutes)
+        let deadline = anchor.deadlineEpochSeconds.isFinite ? anchor.deadlineEpochSeconds : now
+        let components = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: deadline))
+        let arrival = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+        let meters = anchor.remainingMeters.isFinite ? max(0, anchor.remainingMeters) : 0
+        return NiuNavigationEtaDisplay(arrival: arrival, minutes: minutes, remainingMeters: meters,
+                                       estimated: anchor.estimated, remainingSeconds: remainingSeconds)
     }
 }
 
@@ -2498,10 +2680,11 @@ enum NiuDashSourceMask {
 
 enum NiuDashWeatherSettings {
     /// New Open-Meteo dashboard opt-in key; the previous AMap weather opt-in is never reused.
+    /// Defaults on only when this key is absent; an explicit stored false sticks.
     static let key = "niu.dash.openMeteoWeather.v1"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: key)
+        defaults.object(forKey: key) == nil ? true : defaults.bool(forKey: key)
     }
 
     static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {

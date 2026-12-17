@@ -39,9 +39,9 @@ internal data class NiuNavigationState(
     val onlineConsent: Boolean = false,
     /** Independent map display mode; auto follows system, day/night override only the map. */
     val mapAppearanceMode: NiuMapAppearanceMode = NiuMapAppearanceMode.AUTO,
-    /** Separate opt-in for Open-Meteo weather on the independent map; off by default. */
+    /** Separate Open-Meteo weather switch for the independent map; defaults on once restored from prefs. */
     val mapWeatherConsent: Boolean = false,
-    /** Separate opt-in for Open-Meteo weather on the dashboard; off by default. */
+    /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
     val dashboardWeatherConsent: Boolean = false,
     val weather: NiuWeather? = null,
     val weatherStatus: String? = null,
@@ -51,6 +51,8 @@ internal data class NiuNavigationState(
     val basemapStatus: String? = null,
     /** This navigation's time-weighted moving speed; null until ~10s valid movement. */
     val navigationAverageSpeedKmh: Double? = null,
+    /** Session-scoped navigation ETA deadline/distance anchor; reset on start/stop/route replacement. */
+    val navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
     /** Redacted persistence feedback for the AMap key field only. */
     val keyStorageNotice: String? = null,
     val keyStorageFailed: Boolean = false,
@@ -202,7 +204,11 @@ internal object NiuMapAppearancePrefs {
     }
 }
 
-/** Separate Open-Meteo opt-ins for the independent map and dashboard; default off. */
+/**
+ * Separate Open-Meteo switches for the independent map and dashboard. Each defaults on only
+ * when its own key is absent; an explicit saved false sticks. Runtime state stays fail-closed
+ * (false) until restoreOpenMeteoWeatherConsent has loaded these values before requesting.
+ */
 internal object NiuOpenMeteoWeatherPrefs {
     private const val PREFS = "niu_open_meteo_weather_v1"
     private const val KEY_MAP = "map_enabled"
@@ -210,7 +216,7 @@ internal object NiuOpenMeteoWeatherPrefs {
 
     fun mapEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_MAP, false)
+            .getBoolean(KEY_MAP, true)
 
     fun setMapEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -219,7 +225,7 @@ internal object NiuOpenMeteoWeatherPrefs {
 
     fun dashboardEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_DASHBOARD, false)
+            .getBoolean(KEY_DASHBOARD, true)
 
     fun setDashboardEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -429,6 +435,7 @@ internal fun niuNavigationStateAfterModeChange(
         basemap = null,
         basemapStatus = null,
         navigationAverageSpeedKmh = null,
+        navigationEtaAnchor = null,
     )
 }
 
@@ -440,6 +447,7 @@ internal fun niuNavigationStateAfterStopNavigation(current: NiuNavigationState):
         autoReplanNotice = null,
         message = "已结束导航：返回路线总览并保留路线",
         navigationAverageSpeedKmh = null,
+        navigationEtaAnchor = null,
     )
 
 /** Background UI lifecycle must not cancel active or pending independent projection state. */
@@ -505,6 +513,22 @@ internal object NiuNavigationStore {
     @Volatile private var navigationUiVisible = false
     private val replanTracker = NiuAutoReplanTracker()
     private val etaTracker = NiuRideMovingSpeedTracker()
+    /** Identity of the last accepted fix that derived the ETA anchor; repeated observations skip. */
+    private val etaAnchorLock = Any()
+    private var lastEtaFixTrackedCount: Int = -1
+
+    private fun resetEtaTracking() {
+        synchronized(etaAnchorLock) {
+            etaTracker.reset()
+            lastEtaFixTrackedCount = -1
+        }
+    }
+
+    private fun markCurrentEtaFixObserved() {
+        synchronized(etaAnchorLock) {
+            lastEtaFixTrackedCount = NiuRideTracker.stats.value.pointsTracked
+        }
+    }
 
     fun setNavigationUiVisible(visible: Boolean) {
         navigationUiVisible = visible
@@ -657,7 +681,7 @@ internal object NiuNavigationStore {
         cancelBasemap(clear = true)
         val wasOnline = cancelOnlineForPrivacyChange()
         val motorRoute = _state.value.route?.vehicleMode == NiuRideVehicleMode.MOTORCYCLE
-        if (motorRoute) etaTracker.reset()
+        if (motorRoute) resetEtaTracking()
         _state.update { state ->
             val hadPlate = state.motorcyclePlate.isNotEmpty() || state.motorcyclePlateConsent
             if (wasOnline || motorRoute || hadPlate) {
@@ -673,6 +697,7 @@ internal object NiuNavigationStore {
                     motorcyclePlate = "",
                     motorcyclePlateConsent = false,
                     navigationAverageSpeedKmh = if (motorRoute) null else state.navigationAverageSpeedKmh,
+                    navigationEtaAnchor = if (motorRoute) null else state.navigationEtaAnchor,
                 )
             } else state
         }
@@ -756,7 +781,7 @@ internal object NiuNavigationStore {
         cancelDashboardWeather(clear = true)
         cancelBasemap(clear = true)
         cancelOnlineForPrivacyChange()
-        etaTracker.reset()
+        resetEtaTracking()
         _state.update { niuNavigationStateAfterModeChange(it, mode, announce) }
     }
 
@@ -804,6 +829,7 @@ internal object NiuNavigationStore {
                     routeDestination = if (motorRoute) null else state.routeDestination,
                     error = null,
                     message = "号牌信息已更改，已取消待处理请求并清除旧摩托车路线；请重新规划",
+                    navigationEtaAnchor = if (motorRoute) null else state.navigationEtaAnchor,
                 )
             } else state
         }
@@ -886,7 +912,7 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelMapWeather(clear = true)
         cancelBasemap(clear = true)
-        etaTracker.reset()
+        resetEtaTracking()
         val token = requests.next()
         onlinePending = true
         // Clear any old route immediately so stale guidance is never shown under the new request.
@@ -903,6 +929,7 @@ internal object NiuNavigationStore {
                 error = null,
                 message = "正在规划${mode.title}路线…",
                 navigationAverageSpeedKmh = null,
+                navigationEtaAnchor = null,
             )
         }
         try {
@@ -968,13 +995,14 @@ internal object NiuNavigationStore {
         cancelMapWeather(clear = true)
         cancelBasemap(clear = true)
         val token = requests.next()
-        etaTracker.reset()
+        resetEtaTracking()
         _state.update {
             it.copy(
                 route = null, alternatives = emptyList(), selectedRouteIndex = 0, routeDestination = null,
                 planning = true, planningGpx = true, navigationActive = false, onlineConsent = false, error = null,
                 message = "正在读取 GPX 路线…",
                 navigationAverageSpeedKmh = null,
+                navigationEtaAnchor = null,
             )
         }
         try {
@@ -999,6 +1027,7 @@ internal object NiuNavigationStore {
                     pois = emptyList(),
                     error = null,
                     message = "已加载 GPX 路线：${route.points.size} 个轨迹点（仅路线模式，无转向提示）",
+                    navigationEtaAnchor = null,
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -1025,7 +1054,7 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelMapWeather(clear = true)
         cancelBasemap(clear = true)
-        etaTracker.reset()
+        resetEtaTracking()
         _state.update {
             it.copy(
                 route = null,
@@ -1043,13 +1072,15 @@ internal object NiuNavigationStore {
                 motorcyclePlate = "",
                 motorcyclePlateConsent = false,
                 navigationAverageSpeedKmh = null,
+                navigationEtaAnchor = null,
             )
         }
     }
 
     fun startNavigation() {
         resetReplanTracker()
-        etaTracker.reset()
+        resetEtaTracking()
+        val nowMs = System.currentTimeMillis()
         _state.update { state ->
             val route = state.route
             if (route == null || route.points.size < 2 || state.planning) return@update state
@@ -1058,15 +1089,17 @@ internal object NiuNavigationStore {
                 autoReplanNotice = null,
                 message = "已开始导航：跟随真实定位，航向朝上",
                 navigationAverageSpeedKmh = null,
+                navigationEtaAnchor = niuPlannedNavigationEtaAnchor(route, nowMs),
             )
         }
+        if (_state.value.navigationActive) markCurrentEtaFixObserved()
     }
 
     fun stopNavigation() {
         cancelAutoReplan()
         cancelBasemap(clear = true)
         replanTracker.cancel()
-        etaTracker.reset()
+        resetEtaTracking()
         _state.update { niuNavigationStateAfterStopNavigation(it) }
     }
 
@@ -1078,7 +1111,7 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelBasemap(clear = true)
         replanTracker.resetProgress()
-        etaTracker.reset()
+        resetEtaTracking()
         _state.update {
             it.copy(
                 route = it.alternatives[index],
@@ -1086,6 +1119,7 @@ internal object NiuNavigationStore {
                 autoReplanNotice = null,
                 message = "已切换为路线 ${index + 1}",
                 navigationAverageSpeedKmh = null,
+                navigationEtaAnchor = null,
             )
         }
     }
@@ -1242,15 +1276,38 @@ internal object NiuNavigationStore {
         )
         if (snapshot.navigationActive && route != null) {
             val average = etaTracker.offer(etaSample)
-            if (snapshot.navigationAverageSpeedKmh != average) {
+            // Derive the ETA anchor once per newly accepted fix; repeated observations keep it fixed.
+            val nextAnchor = synchronized(etaAnchorLock) {
+                if (stats.hasRecentFix && position != null && stats.pointsTracked != lastEtaFixTrackedCount) {
+                    lastEtaFixTrackedCount = stats.pointsTracked
+                    val follow = niuFollowRoute(route, position)
+                    niuProgressedNavigationEtaAnchor(
+                        route = route,
+                        follow = follow,
+                        movingAverageSpeedKmh = average,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                } else null
+            }
+            val hasAnchorUpdate = nextAnchor != null
+            if (snapshot.navigationAverageSpeedKmh != average || hasAnchorUpdate) {
                 _state.update { current ->
-                    if (current.navigationActive) current.copy(navigationAverageSpeedKmh = average) else current
+                    if (!current.navigationActive) return@update current
+                    val anchor = if (hasAnchorUpdate && current.route === route) {
+                        nextAnchor
+                    } else current.navigationEtaAnchor
+                    if (current.navigationAverageSpeedKmh == average &&
+                        current.navigationEtaAnchor == anchor
+                    ) current else current.copy(
+                        navigationAverageSpeedKmh = average,
+                        navigationEtaAnchor = anchor,
+                    )
                 }
             }
         } else {
-            etaTracker.reset()
-            if (snapshot.navigationAverageSpeedKmh != null) {
-                _state.update { it.copy(navigationAverageSpeedKmh = null) }
+            resetEtaTracking()
+            if (snapshot.navigationAverageSpeedKmh != null || snapshot.navigationEtaAnchor != null) {
+                _state.update { it.copy(navigationAverageSpeedKmh = null, navigationEtaAnchor = null) }
             }
         }
         replanTracker.optionMeters = snapshot.autoReplanMeters
@@ -1483,6 +1540,7 @@ internal object NiuNavigationStore {
                 }
                 replanTracker.complete(now, success = true)
                 cancelBasemap(clear = true)
+                val anchorNowMs = System.currentTimeMillis()
                 _state.update {
                     it.copy(
                         route = routes.first(),
@@ -1492,6 +1550,9 @@ internal object NiuNavigationStore {
                         autoReplanNotice = "已自动重新规划路线",
                         error = null,
                         message = "已自动重新规划到目的地的${mode.title}路线",
+                        navigationEtaAnchor = if (it.navigationActive) {
+                            niuPlannedNavigationEtaAnchor(routes.first(), anchorNowMs)
+                        } else null,
                     )
                 }
                 maybeRefreshMapWeather(app, force = true, nowMs = now)

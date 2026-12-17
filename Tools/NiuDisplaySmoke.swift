@@ -32,6 +32,7 @@ struct NiuDisplaySmoke {
         modelPresets(defaults)
         bluetoothServiceIdentification()
         bluetoothCharacteristicRoles()
+        fxProDiscoveryTicketAndCapability()
         navigationBindingValidator()
         bluetoothSettings()
         niuWifiLinkSettings()
@@ -54,6 +55,7 @@ struct NiuDisplaySmoke {
         wifiProjectionGate()
         projectionSessionCoordinator()
         provisioningStartGate()
+        phoneHotspotEarlyStartAndRecovery()
         provisioningAssist()
         wifiRoutingHistoryAndReasons()
         doubleBluetoothProvisioning()
@@ -73,6 +75,7 @@ struct NiuDisplaySmoke {
         acknowledgementGate()
         heartbeatState()
         responseLogClassification()
+        gracefulStopAndTelemetry()
         bleDirectOccupancy()
         dashboardWiFiRepair()
         margins(defaults)
@@ -149,9 +152,12 @@ struct NiuDisplaySmoke {
                      "other models keep configured-network recommendation")
         precondition(NiuPhoneHotspotCompatibility.applies(model: .nxPro2025, mode: .phoneHotspot))
         precondition(NiuPhoneHotspotCompatibility.applies(model: .fxPro2025, mode: .phoneHotspot))
+        precondition(NiuPhoneHotspotCompatibility.applies(model: .nxWindPro2026, mode: .phoneHotspot))
+        precondition(NiuPhoneHotspotCompatibility.applies(model: nil, mode: .phoneHotspot),
+                     "active phone attempts for presets without model identity must work")
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxPro2025, mode: .instrumentWiFi))
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .fxPro2025, mode: .joinedNetwork))
-        precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxWindPro2026, mode: .phoneHotspot))
+        precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxWindPro2026, mode: .wifiDirectP2P))
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxWindPro2026) == nil)
@@ -167,12 +173,14 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == nil)
         precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("个人热点") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("不要") &&
-                     NiuPhoneHotspotCompatibility.setupInstruction.contains("NX Pro") &&
+                     NiuPhoneHotspotCompatibility.setupInstruction.contains("NIU") &&
                      NiuPhoneHotspotCompatibility.pollNotice.contains("18 秒"))
         precondition(NiuWifiLinkMode.phoneHotspot.guidance(for: .nxPro2025) == NiuPhoneHotspotCompatibility.guidance)
         precondition(NiuWifiLinkMode.phoneHotspot.guidance(for: .fxPro2025) == NiuPhoneHotspotCompatibility.guidance)
-        precondition(NiuWifiLinkMode.phoneHotspot.guidance(for: .nxWindPro2026) == NiuWifiLinkMode.phoneHotspot.guidance)
+        precondition(NiuWifiLinkMode.phoneHotspot.guidance(for: .nxWindPro2026) == NiuPhoneHotspotCompatibility.guidance)
+        precondition(NiuWifiLinkMode.phoneHotspot.guidance(for: nil) == NiuPhoneHotspotCompatibility.guidance)
         precondition(NiuWifiLinkMode.instrumentWiFi.guidance(for: .fxPro2025) == NiuWifiLinkMode.instrumentWiFi.guidance)
+        precondition(NiuWifiLinkMode.joinedNetwork.guidance(for: nil) == NiuWifiLinkMode.joinedNetwork.guidance)
         precondition(suggest("FX 顶配版 活力橙", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2025", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
@@ -448,6 +456,8 @@ struct NiuDisplaySmoke {
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
         precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
+        precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
+                     "only NX Pro / FX Pro keep phone hotspot as their default")
         precondition(nx25.title.contains("800×336") && nx25.detail.contains("15 FPS") &&
                      nx25.detail.contains("手机热点"))
         precondition(nx25.modelTransportDefaults == fx.modelTransportDefaults)
@@ -704,9 +714,38 @@ struct NiuDisplaySmoke {
             responseFrame(type: 0x05, subtype: 0x09, sequence: 0, payload: [0x00, 0x00, 0x00, 0x02]))
             == .ignored(type: 0x05, subtype: 0x09))
 
+        let stopAck = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0])
+        precondition(NiuResponseFrameDecoder.decode(stopAck) == .stopAcknowledged)
+        precondition(NiuResponseFrameDecoder.decode(stopAck).isStopAcknowledged)
+        precondition(!NiuResponseFrameDecoder.decode(stopAck).isStartAcknowledged)
+        precondition(!NiuResponseFrameDecoder.decode(stopAck).isLiveResponse,
+                     "a stop ACK must not be used as a live heartbeat")
+        precondition(NiuResponseFrameDecoder.metadata(stopAck)?.status == 0)
+        precondition(NiuResponseFrameDecoder.metadata(stopAck)?.type == 0x06 &&
+                     NiuResponseFrameDecoder.metadata(stopAck)?.subtype == 0x08)
         precondition(NiuResponseFrameDecoder.decode(
             responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [1]))
-            == .ignored(type: 0x06, subtype: 0x08))
+            == .stopRefusal(status: 1))
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0, 0]))
+            == .malformedShape, "stop ACK payload must be exactly one status byte")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 1, payload: [0]))
+            == .ignored(type: 0x06, subtype: 0x08), "only sequence 0 may acknowledge stop")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0], checksumOverride: 0))
+            == .invalidChecksum(type: 0x06, subtype: 0x08), "invalid CRC must never confirm stop")
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0], tail: 0x00))
+            == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0], lengthAdjust: 1))
+            == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x09, sequence: 0, payload: [0, 0, 0, 0]))
+            == .heartbeat)
+        precondition(NiuResponseFrameDecoder.decode(stopAck) != .heartbeat)
+        precondition(NiuResponseFrameDecoder.decode(ack) != .stopAcknowledged)
         precondition(NiuResponseFrameDecoder.decode(
             responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0], tail: 0x00))
             == .malformedShape)
@@ -1056,7 +1095,160 @@ struct NiuDisplaySmoke {
     private static func NiuResponseFrameFrameLogClassifierCheck() -> Bool {
         let frame = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [1])
         return NiuResponseFrameLogClassifier.classify(NiuResponseFrameDecoder.decode(frame), frame: frame) ==
-            .ignored(type: 0x06, subtype: 0x08)
+            .stopRefusal(status: 1)
+    }
+
+    /// Bounded graceful stop policy, strict 06/08 response policy, hotspot strict start
+    /// and redacted live-response telemetry (separate 06/07, 06/09 and disconnect).
+    private static func gracefulStopAndTelemetry() {
+        // Hotspot sessions always require strict 06/07 before video; other modes keep settings.
+        var source = NiuTransportSettings()
+        source.strictStart = false
+        source.periodicHeartbeat = true
+        source.heartbeatInterval = .second5
+        source.heartbeatTimeout = .second30
+        source.responseLogging = true
+        source.idleHeartbeatCompat = true
+        let hotspotModels: [NiuModelIdentity?] = [nil, .nxPro2025, .fxPro2025, .nxWindPro2026]
+        for model in hotspotModels {
+            let adapted = source.adapted(for: .phoneHotspot, model: model)
+            precondition(adapted.strictStart, "phone hotspot must always require 06/07")
+            precondition(adapted.periodicHeartbeat && adapted.heartbeatInterval == .second5 &&
+                         adapted.heartbeatTimeout == .second30 &&
+                         adapted.responseLogging && adapted.idleHeartbeatCompat,
+                         "phone hotspot strict start must not mutate user heartbeat/timeout/log settings")
+        }
+        precondition(!source.strictStart, "session adaptation must not rewrite saved strictStart")
+        precondition(source.adapted(for: .instrumentWiFi, model: .nxPro2025) == source)
+        precondition(source.adapted(for: .joinedNetwork, model: .fxPro2025) == source)
+        precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025) == source)
+        precondition(source.adapted(for: .instrumentWiFi, model: .nxWindPro2026) == source)
+
+        // Mode gate: only live phone-hotspot connections expect async STOP confirmation.
+        precondition(NiuStopWaitState.shouldConfirmGracefully(
+            linkMode: .phoneHotspot, canSend: true, readerAlive: true))
+        precondition(!NiuStopWaitState.shouldConfirmGracefully(
+            linkMode: .phoneHotspot, canSend: false, readerAlive: true))
+        precondition(!NiuStopWaitState.shouldConfirmGracefully(
+            linkMode: .phoneHotspot, canSend: true, readerAlive: false))
+        for mode in [NiuWifiLinkMode.instrumentWiFi, .joinedNetwork, .wifiDirectP2P] {
+            precondition(!NiuStopWaitState.shouldConfirmGracefully(
+                linkMode: mode, canSend: true, readerAlive: true))
+        }
+
+        // Stop wait state: draining keeps reader alive but accepts no ACK and sends no beat;
+        // arming happens only when 05/08 is about to be sent, then heartbeat every 4s and strict 06/08 only.
+        let stopAck = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0])
+        let stopAckKind = NiuResponseFrameDecoder.decode(stopAck)
+        var wait = NiuStopWaitState(generation: 7)
+        precondition(wait.isPending && wait.isDraining && !wait.isArmed &&
+                     wait.armedAt == nil && wait.deadline == nil)
+        precondition(!wait.takeHeartbeatIfDue(at: 1_000), "no heartbeat before STOP is armed")
+        precondition(!wait.record(stopAckKind, generation: 7, at: 100),
+                     "pre-arm 06/08 must never confirm stop")
+        precondition(wait.isPending && wait.isDraining)
+        precondition(!wait.arm(generation: 8, at: 100), "stale generation cannot arm stop")
+        precondition(wait.arm(generation: 7, at: 100))
+        precondition(wait.isArmed && wait.armedAt == 100 && wait.deadline == 106)
+        precondition(!wait.arm(generation: 7, at: 101) && wait.deadline == 106,
+                     "duplicate arm must not reset the stop deadline")
+        precondition(!wait.record(stopAckKind, generation: 7, at: 99.999),
+                     "responses received before arm time are ignored")
+        precondition(!wait.takeHeartbeatIfDue(at: 103.999))
+        precondition(wait.takeHeartbeatIfDue(at: 104), "pending stop sends heartbeat every 4s")
+        precondition(!wait.takeHeartbeatIfDue(at: 104.1))
+        let heartbeat = responseFrame(type: 0x06, subtype: 0x09, sequence: 0,
+                                      payload: [0, 0, 0, 0], checksumOverride: 0x1234)
+        let malformed = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0, 0])
+        let badCRC = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [0],
+                                   checksumOverride: 0)
+        let wrongSequence = responseFrame(type: 0x06, subtype: 0x08, sequence: 1, payload: [0])
+        let startAck = responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0])
+        for response in [NiuResponseFrameDecoder.decode(heartbeat),
+                         NiuResponseFrameDecoder.decode(malformed),
+                         NiuResponseFrameDecoder.decode(badCRC),
+                         NiuResponseFrameDecoder.decode(wrongSequence),
+                         NiuResponseFrameDecoder.decode(startAck)] {
+            precondition(!wait.record(response, generation: 7, at: 104.5))
+            precondition(wait.isPending, "heartbeat/malformed/stale frames never confirm stop")
+        }
+        precondition(NiuResponseFrameLogClassifier.classify(stopAckKind, frame: stopAck) == .stopConfirmed)
+        precondition(NiuResponseFrameLogClassifier.classify(
+            NiuResponseFrameDecoder.decode(wrongSequence), frame: wrongSequence) ==
+            .sequenceMismatch(type: 0x06, subtype: 0x08))
+        precondition(!wait.record(stopAckKind, generation: 8, at: 104.6),
+                     "stale generation stop ACK must not affect the new session")
+        precondition(wait.isPending)
+        precondition(wait.record(stopAckKind, generation: 7, at: 104.7))
+        precondition(wait.result == .confirmed && wait.isConfirmed && !wait.isPending)
+        precondition(abs(wait.lingerRemaining(at: 104.8) - 0.1) < 0.0001)
+        precondition(wait.lingerRemaining(at: 105.0) == 0)
+        precondition(!wait.record(stopAckKind, generation: 7, at: 104.8))
+
+        var refusedWait = NiuStopWaitState(generation: 9)
+        let stopRefusal = responseFrame(type: 0x06, subtype: 0x08, sequence: 0, payload: [2])
+        precondition(refusedWait.arm(generation: 9, at: 0))
+        precondition(refusedWait.record(NiuResponseFrameDecoder.decode(stopRefusal),
+                                        generation: 9, at: 1))
+        precondition(refusedWait.result == .refused(2) && !refusedWait.isConfirmed)
+
+        var timedOut = NiuStopWaitState(generation: 10)
+        precondition(timedOut.arm(generation: 10, at: 200))
+        timedOut.evaluate(at: 205.999)
+        precondition(timedOut.isPending)
+        precondition(!timedOut.takeHeartbeatIfDue(at: 206), "no pending heartbeat at deadline")
+        timedOut.evaluate(at: 206)
+        precondition(timedOut.result == .timedOut)
+        precondition(!timedOut.record(stopAckKind, generation: 10, at: 206),
+                     "late stop ACK must not confirm")
+
+        var disconnected = NiuStopWaitState(generation: 11)
+        disconnected.noteDisconnect(generation: 12, at: 301)
+        precondition(disconnected.isPending, "stale disconnect must not end current stop wait")
+        disconnected.noteDisconnect(generation: 11, at: 301)
+        precondition(disconnected.result == .disconnected)
+        precondition(!disconnected.arm(generation: 11, at: 302),
+                     "disconnect before STOP write must prevent arming")
+        precondition(!disconnected.record(stopAckKind, generation: 11, at: 303))
+        var writeFailed = NiuStopWaitState(generation: 13)
+        precondition(writeFailed.arm(generation: 13, at: 400))
+        writeFailed.noteWriteFailed(generation: 13, at: 404)
+        precondition(writeFailed.result == .writeFailed)
+
+        // Live telemetry tracks valid 06/07 and 06/09 separately plus disconnect.
+        var telemetry = NiuLiveResponseTelemetry()
+        telemetry.record(NiuResponseFrameDecoder.decode(heartbeat), at: 10)
+        precondition(telemetry.validHeartbeats == 1 && telemetry.validStartAcknowledgements == 0)
+        precondition(telemetry.responseGap == .missingStartAcknowledgement)
+        precondition(telemetry.diagnostic(.timeout(seconds: 10), at: 20).contains("缺少有效 06/07"))
+        var beatsAndAck = NiuLiveResponseTelemetry()
+        beatsAndAck.record(NiuResponseFrameDecoder.decode(startAck), at: 5)
+        precondition(beatsAndAck.validStartAcknowledgements == 1 &&
+                     beatsAndAck.validHeartbeats == 0 &&
+                     beatsAndAck.responseGap == .missingHeartbeat)
+        let missingBeat = beatsAndAck.diagnostic(.timeout(seconds: 10), at: 15)
+        precondition(missingBeat.contains("缺少有效 06/09"))
+        beatsAndAck.record(NiuResponseFrameDecoder.decode(heartbeat), at: 12)
+        beatsAndAck.record(NiuResponseFrameDecoder.decode(malformed), at: 13)
+        beatsAndAck.record(NiuResponseFrameDecoder.decode(badCRC), at: 14)
+        precondition(beatsAndAck.validStartAcknowledgements == 1 &&
+                     beatsAndAck.validHeartbeats == 1 &&
+                     beatsAndAck.invalidResponses == 2 &&
+                     beatsAndAck.responseGap == .none,
+                     "malformed frames never count as valid 06/07 or 06/09")
+        let staleBeat = beatsAndAck.diagnostic(.timeout(seconds: 10), at: 30)
+        precondition(staleBeat.contains("06/09 心跳已") && staleBeat.contains("未更新"),
+                     "timeout after both responses must identify stale 06/09 beats")
+        beatsAndAck.noteDisconnect(at: 16)
+        let disconnectedLine = beatsAndAck.diagnostic(.disconnected, at: 17)
+        precondition(disconnectedLine.contains("连接断开") && disconnectedLine.contains("连接已断开") &&
+                     disconnectedLine.contains("有效 06/09") &&
+                     !disconnectedLine.contains("192.168") && !disconnectedLine.contains("SSID"))
+        var emptyTelemetry = NiuLiveResponseTelemetry()
+        precondition(emptyTelemetry.responseGap == .bothMissing)
+        precondition(emptyTelemetry.diagnostic(.readerFailure, at: 1).contains("缺少有效 06/07"))
+        beatsAndAck.reset()
+        precondition(beatsAndAck == NiuLiveResponseTelemetry())
     }
 
     private static func bleDirectOccupancy() {
@@ -2528,6 +2720,329 @@ struct NiuDisplaySmoke {
             "system join confirmation of a local IPv4 is required")
     }
 
+    /// Early `.observing` auto-start requires every strict evidence bit, stays
+    /// scoped to phone-hotspot compatibility, and never changes the global
+    /// `mayAutoStartAfterReady` rule. Also covers same-device recovery bounds.
+    private static func phoneHotspotEarlyStartAndRecovery() {
+        let profile = NiuNetworkProfile(ssid: "lab", password: "test-only")
+        let bridge = NiuLocalLinkCandidate(interface: "bridge100", address: "172.20.10.1", prefixLength: 28)
+        let wifi = NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")
+        let readyInfo = NiuWiFiProjectionInfo(serverIPv4: "172.20.10.5",
+                                              hotspotState: .connected, tcpReady: true)
+        let goodEvidence = NiuPhoneHotspotEarlyStartEvidence(
+            userConfirmed: true, activePhoneHotspotCompatibilityRequest: true,
+            freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+            eligibleMatchingHotspotSubnet: true, validTarget: true, tcpReady: true)
+        precondition(NiuPhoneHotspotEarlyStartPolicy.permits(goodEvidence))
+        for evidence in [
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: false,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: true,
+                validTarget: true, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: false, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: true,
+                validTarget: true, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: false,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: true,
+                validTarget: true, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: false, eligibleMatchingHotspotSubnet: true,
+                validTarget: true, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: false,
+                validTarget: true, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: true,
+                validTarget: false, tcpReady: true),
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: true,
+                validTarget: true, tcpReady: false)
+        ] {
+            precondition(!NiuPhoneHotspotEarlyStartPolicy.permits(evidence))
+        }
+        let builtGood = NiuPhoneHotspotEarlyStartPolicy.evidence(
+            userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: true,
+            freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+            info: readyInfo, candidates: [bridge, wifi])
+        precondition(NiuPhoneHotspotEarlyStartPolicy.permits(builtGood))
+        for bad in [
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: false,
+                freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+                info: readyInfo, candidates: [bridge, wifi]),
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: true,
+                freshFullyParsedVehicleState: false, sameAuthenticatedVehicleAndSession: true,
+                info: readyInfo, candidates: [bridge, wifi]),
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: true,
+                freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+                info: NiuWiFiProjectionInfo(serverIPv4: "172.20.10.5",
+                                            hotspotState: .connected, tcpReady: false),
+                candidates: [bridge, wifi]),
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: true,
+                freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+                info: readyInfo, candidates: [wifi]),
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .joinedNetwork, activeCompatibilityRequest: true,
+                freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+                info: readyInfo, candidates: [bridge, wifi]),
+            NiuPhoneHotspotEarlyStartPolicy.evidence(
+                userConfirmed: true, mode: .phoneHotspot, activeCompatibilityRequest: true,
+                freshFullyParsedVehicleState: true, sameAuthenticatedVehicleAndSession: true,
+                info: nil, candidates: [bridge, wifi])
+        ] {
+            precondition(!NiuPhoneHotspotEarlyStartPolicy.permits(bad))
+        }
+
+        // Global decision stays unchanged; only an explicit early approval on a
+        // phone compatibility attempt may claim one start.
+        precondition(!NiuNetworkReply.observing.decision(for: .phoneHotspot).mayAutoStartAfterReady)
+        let ordinary = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 7)
+        precondition(ordinary.request(profile, active: 7) != nil)
+        precondition(ordinary.accept(.observing, active: 7))
+        precondition(!ordinary.claimStart(),
+                     "ordinary observing stays read-only without explicit strict evidence")
+        for reply in [NiuNetworkReply.statusCode(4), .accepted, .reusing] {
+            let attempt = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 7)
+            precondition(attempt.request(profile, active: 7) != nil)
+            precondition(attempt.accept(reply, active: 7))
+            precondition(!attempt.authorizePhoneHotspotObservingStart(goodEvidence),
+                         "only observing uses the additional early-start path")
+        }
+        let joinedAttempt = NiuNetworkSetupAttempt(mode: .joinedNetwork, generation: 7)
+        precondition(joinedAttempt.request(profile, active: 7) != nil)
+        precondition(joinedAttempt.accept(.observing, active: 7))
+        precondition(!joinedAttempt.authorizePhoneHotspotObservingStart(goodEvidence))
+        precondition(!joinedAttempt.claimStart())
+        let early = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 7)
+        precondition(early.request(profile, active: 7) != nil)
+        precondition(early.accept(.observing, active: 7))
+        precondition(early.authorizePhoneHotspotObservingStart(goodEvidence))
+        precondition(early.claimStart())
+        precondition(!early.claimStart(), "early start is still one-shot")
+        let earlyStale = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 7)
+        precondition(earlyStale.request(profile, active: 7) != nil)
+        precondition(earlyStale.accept(.observing, active: 7))
+        precondition(!earlyStale.authorizePhoneHotspotObservingStart(
+            NiuPhoneHotspotEarlyStartEvidence(userConfirmed: true,
+                activePhoneHotspotCompatibilityRequest: true, freshFullyParsedVehicleState: true,
+                sameAuthenticatedVehicleAndSession: true, eligibleMatchingHotspotSubnet: false,
+                validTarget: true, tcpReady: true)))
+        precondition(!earlyStale.claimStart())
+
+        // Start gate validates actual info/candidates/routes even with evidence.
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: .observing, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: readyInfo,
+            candidates: [bridge, wifi], active: true, sessionMatches: true) == .failure(.waitingNetwork))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: .observing, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: readyInfo,
+            candidates: [bridge, wifi], active: true, sessionMatches: true,
+            earlyPhoneHotspotObserving: goodEvidence) == .success("172.20.10.5"))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: .observing, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: readyInfo,
+            candidates: [wifi], active: true, sessionMatches: true,
+            earlyPhoneHotspotObserving: goodEvidence) == .failure(.routeMismatch))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: .observing, providerReady: true,
+            generation: 7, expectedGeneration: 7,
+            info: NiuWiFiProjectionInfo(serverIPv4: "172.20.10.5",
+                                        hotspotState: .connected, tcpReady: false),
+            candidates: [bridge, wifi], active: true, sessionMatches: true,
+            earlyPhoneHotspotObserving: goodEvidence) == .failure(.waitingTCP))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: .observing, providerReady: true,
+            generation: 8, expectedGeneration: 7, info: readyInfo,
+            candidates: [bridge, wifi], active: true, sessionMatches: true,
+            earlyPhoneHotspotObserving: goodEvidence) == .failure(.sessionChanged))
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .joinedNetwork, decision: .observing, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: readyInfo,
+            candidates: [bridge, wifi], active: true, sessionMatches: true,
+            earlyPhoneHotspotObserving: goodEvidence) != .success("172.20.10.5"))
+        for reply in [NiuNetworkReplyDecision.unknownStatus(4), .busy(.wifiChannel),
+                      .rejected, .abnormal(4), .incompatible] {
+            precondition(NiuProvisioningStartGate.nonDashboardTarget(
+                mode: .phoneHotspot, decision: reply, providerReady: true,
+                generation: 7, expectedGeneration: 7, info: readyInfo,
+                candidates: [bridge, wifi], active: true, sessionMatches: true,
+                earlyPhoneHotspotObserving: goodEvidence) != .success("172.20.10.5"))
+        }
+
+        // Same-device generation rebind after recovery: only acknowledged
+        // phone/observing+accepted attempts, and old generation callbacks fail.
+        let rebind = NiuNetworkSetupAttempt(mode: .phoneHotspot, generation: 7)
+        precondition(rebind.request(profile, active: 7) != nil)
+        precondition(rebind.accept(.observing, active: 7))
+        precondition(!rebind.rebindSameDevice(to: 8, activeGeneration: 8))
+        precondition(!rebind.rebindSameDevice(to: 7, activeGeneration: 7))
+        precondition(rebind.rebindSameDevice(to: 8, activeGeneration: 7))
+        precondition(rebind.generation == 8)
+        precondition(!rebind.accept(.accepted, active: 8))
+        precondition(!rebind.rebindSameDevice(to: 9, activeGeneration: 7))
+        precondition(rebind.authorizePhoneHotspotObservingStart(goodEvidence))
+        precondition(rebind.claimStart())
+        precondition(!rebind.rebindSameDevice(to: 9, activeGeneration: 8))
+        let joinedRebind = NiuNetworkSetupAttempt(mode: .joinedNetwork, generation: 7)
+        precondition(joinedRebind.request(profile, active: 7) != nil)
+        precondition(joinedRebind.accept(.accepted, active: 7))
+        precondition(!joinedRebind.rebindSameDevice(to: 8, activeGeneration: 7))
+
+        // Gate recovery reuses service/notification/authorization checks while
+        // staying in the already-submitted waiting attempt (no new submission).
+        let recoveryDigest = String(repeating: "a", count: 64)
+        let recoveryGate = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,
+            accountVehicle: "车A", presetDigest: recoveryDigest,
+            presetName: "NIU Link+ SAME", wifiBinding: nil)
+        precondition(recoveryGate.start(hasExistingAuthorizedSession: false, busy: false,
+                                        selectedPresetDigest: recoveryDigest)
+            == .connectSelectedDevice(peerDigest: recoveryDigest, presetName: "NIU Link+ SAME"))
+        precondition(recoveryGate.connected(peerDigest: recoveryDigest, credentialLabel: "车A",
+                                            selectedPresetDigest: recoveryDigest,
+                                            environmentCurrent: true))
+        precondition(recoveryGate.serviceMatched(true))
+        precondition(recoveryGate.notificationsEnabled(credentialLabel: "车A",
+                                                       selectedPresetDigest: recoveryDigest,
+                                                       accountVehicle: "车A",
+                                                       environmentCurrent: true))
+        precondition(recoveryGate.authorizationSucceeded(
+            credentialLabel: "车A", selectedPresetDigest: recoveryDigest,
+            accountVehicle: "车A", environmentCurrent: true))
+        recoveryGate.markWaitingForNetwork()
+        precondition(recoveryGate.state == .waitingForNetwork && recoveryGate.canSubmit)
+        precondition(recoveryGate.beginSameDeviceRecovery())
+        precondition(recoveryGate.state == .connecting)
+        precondition(recoveryGate.connected(peerDigest: recoveryDigest, credentialLabel: "车A",
+                                            selectedPresetDigest: recoveryDigest,
+                                            environmentCurrent: true),
+                     "recovery .connecting must pass gate.connected before service/notifications/auth")
+        precondition(!recoveryGate.completeSameDeviceRecovery())
+        precondition(recoveryGate.serviceMatched(true))
+        precondition(recoveryGate.notificationsEnabled(credentialLabel: "车A",
+                                                       selectedPresetDigest: recoveryDigest,
+                                                       accountVehicle: "车A",
+                                                       environmentCurrent: true))
+        precondition(recoveryGate.completeSameDeviceRecovery())
+        precondition(recoveryGate.state == .waitingForNetwork && recoveryGate.canSubmit)
+        recoveryGate.cancel()
+        precondition(!recoveryGate.beginSameDeviceRecovery())
+
+        // Bounded recovery state: 800 ms delay, exactly 4 attempts, stop on
+        // rejection/cancel and stale tokens cannot resume.
+        precondition(NiuPhoneHotspotRecovery.retryDelay == 0.8)
+        precondition(NiuPhoneHotspotRecovery.maxAttempts == 4)
+        precondition(NiuPhoneHotspotRecovery.attemptTimeout > 0)
+        var recovery = NiuPhoneHotspotRecovery()
+        precondition(!recovery.arm(identity: "   "))
+        precondition(recovery.phase == .cancelled)
+        precondition(recovery.arm(identity: "same-device"))
+        precondition(!recovery.beginAfterDisconnect(at: 10, allowed: false))
+        precondition(recovery.beginAfterDisconnect(at: 10, allowed: true))
+        precondition(recovery.isRecovering && recovery.phase == .waiting)
+        precondition(abs(recovery.delayRemaining(at: 10) - 0.8) < 0.0001)
+        precondition(recovery.nextAttempt(at: 10.79) == nil)
+        guard let first = recovery.nextAttempt(at: 10.8) else {
+            preconditionFailure("first bounded recovery attempt must start at 800ms")
+        }
+        precondition(first.attempt == 1 && recovery.phase == .connecting)
+        precondition(!recovery.failAttempt(token: first.token + 1, at: 10.9))
+        precondition(recovery.connected(token: first.token))
+        precondition(recovery.phase == .waitingAuthorization)
+        precondition(recovery.failAttempt(token: first.token, at: 10.9))
+        precondition(recovery.phase == .waiting)
+        precondition(abs(recovery.delayRemaining(at: 10.9) - 0.8) < 0.0001)
+        var attemptTime = 11.7
+        for attemptNumber in 2...3 {
+            guard let next = recovery.nextAttempt(at: attemptTime) else {
+                preconditionFailure("bounded attempt \(attemptNumber) must be available")
+            }
+            precondition(next.attempt == attemptNumber)
+            precondition(recovery.connected(token: next.token))
+            precondition(recovery.failAttempt(token: next.token, at: attemptTime + 0.1),
+                         "attempt \(attemptNumber) schedules next")
+            attemptTime += 0.9
+        }
+        guard let fourth = recovery.nextAttempt(at: attemptTime) else {
+            preconditionFailure("fourth bounded attempt must be available")
+        }
+        precondition(fourth.attempt == 4)
+        precondition(recovery.connected(token: fourth.token))
+        precondition(!recovery.failAttempt(token: fourth.token, at: attemptTime + 0.1),
+                     "fourth failure exhausts without a fifth attempt")
+        precondition(recovery.phase == .exhausted && !recovery.isRecovering)
+        precondition(recovery.nextAttempt(at: attemptTime + 100) == nil)
+
+        var rejected = NiuPhoneHotspotRecovery()
+        precondition(rejected.arm(identity: "same-device"))
+        precondition(rejected.beginAfterDisconnect(at: 20, allowed: true))
+        guard let rejectedAttempt = rejected.nextAttempt(at: 20.8) else {
+            preconditionFailure("rejected recovery attempt")
+        }
+        precondition(rejected.connected(token: rejectedAttempt.token))
+        rejected.rejectAuthorization(token: rejectedAttempt.token, reason: "denied")
+        precondition(rejected.phase == .cancelled && !rejected.isRecovering)
+        precondition(!rejected.failAttempt(token: rejectedAttempt.token, at: 21))
+        precondition(!rejected.authorized(token: rejectedAttempt.token))
+        precondition(rejected.nextAttempt(at: 100) == nil)
+
+        var cancelled = NiuPhoneHotspotRecovery()
+        precondition(cancelled.arm(identity: "same-device"))
+        precondition(cancelled.beginAfterDisconnect(at: 30, allowed: true))
+        guard let cancelledAttempt = cancelled.nextAttempt(at: 30.8) else {
+            preconditionFailure("cancel recovery attempt")
+        }
+        cancelled.cancel(reason: "user")
+        precondition(cancelled.phase == .cancelled && !cancelled.isRecovering)
+        precondition(!cancelled.connected(token: cancelledAttempt.token))
+        precondition(!cancelled.authorized(token: cancelledAttempt.token))
+
+        // A second drop in the same resumed transaction keeps the used attempt
+        // count and the original deadline instead of restarting the budget.
+        var repeated = NiuPhoneHotspotRecovery()
+        precondition(repeated.arm(identity: "same-device", deadline: 20))
+        precondition(repeated.beginAfterDisconnect(at: 10, allowed: true))
+        guard let repeatedFirst = repeated.nextAttempt(at: 10.8) else {
+            preconditionFailure("first repeated-drop attempt")
+        }
+        precondition(repeated.connected(token: repeatedFirst.token))
+        precondition(repeated.authorized(token: repeatedFirst.token))
+        precondition(repeated.attemptCount == 1 && repeated.phase == .resumed)
+        precondition(repeated.beginAfterDisconnect(at: 11.5, allowed: true))
+        precondition(repeated.attemptCount == 1, "repeated drop must not reset attempt count")
+        guard let repeatedSecond = repeated.nextAttempt(at: 12.3) else {
+            preconditionFailure("second repeated-drop attempt")
+        }
+        precondition(repeatedSecond.attempt == 2)
+
+        var finiteBudget = NiuPhoneHotspotRecovery()
+        precondition(finiteBudget.arm(identity: "same-device", deadline: 12))
+        precondition(!finiteBudget.beginAfterDisconnect(at: 12, allowed: true),
+                     "expired transaction must not start recovery")
+        precondition(finiteBudget.beginAfterDisconnect(at: 10, allowed: true))
+        guard let finiteFirst = finiteBudget.nextAttempt(at: 10.8) else {
+            preconditionFailure("finite-budget first attempt")
+        }
+        precondition(finiteBudget.failAttempt(token: finiteFirst.token, at: 10.9))
+        guard let finiteSecond = finiteBudget.nextAttempt(at: 11.7) else {
+            preconditionFailure("finite-budget second attempt")
+        }
+        precondition(!finiteBudget.failAttempt(token: finiteSecond.token, at: 11.8),
+                     "retry beyond original deadline must not be scheduled")
+        precondition(finiteBudget.phase == .exhausted)
+        precondition(finiteBudget.nextAttempt(at: 12.6) == nil)
+    }
+
     /// No-session prefill plus explicit selected-device connection, notification,
     /// authorization and one-shot continuation guards (cancel/change/timeout/duplicates).
     private static func provisioningAssist() {
@@ -3081,7 +3596,9 @@ struct NiuDisplaySmoke {
         sessionGeneration: UInt32 = 7, expectedGeneration: UInt32 = 7,
         cancelled: Bool = false, confirmed: Bool = true, busy: Bool = false,
         idle: Bool = true, account: String = "车A",
-        expectedAccount: String = "车A") -> NiuProvisioningDispatchContext {
+        expectedAccount: String = "车A",
+        verifiedFXProTicket: Bool = false,
+        model: NiuModelIdentity? = nil) -> NiuProvisioningDispatchContext {
         NiuProvisioningDispatchContext(
             mode: mode, expectedAccountVehicle: expectedAccount,
             currentAccountVehicle: account,
@@ -3093,7 +3610,8 @@ struct NiuDisplaySmoke {
             sessionProtocolVersion: sessionProtocol,
             credentialProtocolVersion: credentialProtocol,
             sessionGeneration: sessionGeneration, expectedGeneration: expectedGeneration,
-            cancelled: cancelled, userConfirmed: confirmed, busy: busy, navigationIdle: idle)
+            cancelled: cancelled, userConfirmed: confirmed, busy: busy, navigationIdle: idle,
+            verifiedFXProTicket: verifiedFXProTicket, model: model)
     }
 
     private static func makeTestGate(
@@ -3677,10 +4195,31 @@ struct NiuDisplaySmoke {
                      == "手机热点 · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456")
                      == "NIU Link+ 123456")
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456",
+                                                        selectedPresetSSID: "HomeAP")
+                     == "NIU Link+ 123456")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: nil)
-                     == "仪表 Wi-Fi · 仅使用当前网络")
+                     == CWL("仪表 Wi-Fi · 未选择"))
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "  ")
-                     == "仪表 Wi-Fi · 仅使用当前网络")
+                     == CWL("仪表 Wi-Fi · 未选择"))
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: nil,
+                                                        selectedPresetSSID: "HomeAP")
+                     == CWL("仪表 Wi-Fi · ") + "HomeAP")
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "  ",
+                                                        selectedPresetSSID: "  HomeAP  ")
+                     == CWL("仪表 Wi-Fi · ") + "HomeAP")
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: nil,
+                                                        selectedPresetSSID: "  ")
+                     == CWL("仪表 Wi-Fi · 未选择"))
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: nil,
+                                                        selectedPresetSSID: "HomeAP")
+                     == "手机热点 · 未设置")
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "",
+                                                        selectedPresetSSID: "HomeAP")
+                     == NiuWifiLinkMode.joinedNetwork.title)
+        precondition(NiuHomeWiFiPresetSummary.selection(mode: .wifiDirectP2P, scopedSSID: "",
+                                                        selectedPresetSSID: "HomeAP")
+                     == NiuWifiLinkMode.wifiDirectP2P.title)
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "HomeAP")
                      == "HomeAP")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "")
@@ -3710,6 +4249,7 @@ struct NiuDisplaySmoke {
         var generation: UInt32 = 7
         let vehicleName = "fixture"
         let supportsVehicleNetwork: Bool?
+        let verifiedFXProTicket: Bool
         var supportsPhoneHotspotCompatibility: Bool
         var compatibilityReply: NiuNetworkReply = .accepted
         let authorized = true
@@ -3720,10 +4260,12 @@ struct NiuDisplaySmoke {
         var pendingReadCompletion: ((Data?) -> Void)?
         var directObservation: NiuBLEDirectQueryObservation?
         var pendingDirectCompletion: ((NiuBLEDirectQueryObservation) -> Void)?
-        init(network: Bool?, status: Data?, compatibility: Bool = false) {
+        init(network: Bool?, status: Data?, compatibility: Bool = false,
+             verifiedFXProTicket: Bool = false) {
             self.supportsVehicleNetwork = network
             self.status = status
             self.supportsPhoneHotspotCompatibility = compatibility
+            self.verifiedFXProTicket = verifiedFXProTicket
         }
         func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                             completion: @escaping (NiuNetworkReply) -> Void) {
@@ -5004,6 +5546,55 @@ struct NiuDisplaySmoke {
             sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: false,
             projectionSessionActive: true, imageChannelReady: false)
         precondition(noImage.image == CWL("蓝牙图片：会话未声明此能力"))
+        // Verified phone-hotspot evidence permits missing flags for every NIU
+        // preset (including presets without a bound model identity) only on the
+        // current bound verified session and 20/21 protocol.
+        let allTicketModels: [NiuModelIdentity?] = [.fxPro2025, .nxPro2025, .nxWindPro2026, nil]
+        for model in allTicketModels {
+            let missingFlags = NiuCurrentDeviceCapabilityPolicy.diagnose(
+                flags: [:], credentialProtocolVersion: 21, hasCredential: true,
+                mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+                sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+                projectionSessionActive: true, imageChannelReady: true,
+                verifiedFXProTicket: true, model: model)
+            precondition(missingFlags.provisioning == CWL("配网：会话已验证支持此方式"))
+        }
+        let fxNoTicket = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: [:], credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true,
+            verifiedFXProTicket: false, model: .fxPro2025)
+        precondition(fxNoTicket.provisioning == CWL("配网：会话验证不支持此方式"))
+        let nonFXMissingFlags = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: [:], credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true,
+            verifiedFXProTicket: true, model: .nxPro2025)
+        precondition(nonFXMissingFlags.provisioning == CWL("配网：会话已验证支持此方式"))
+        let fxExplicitWifiFalse = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: ["wifi_navigation": false], credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true,
+            verifiedFXProTicket: true, model: .fxPro2025)
+        precondition(fxExplicitWifiFalse.provisioning == CWL("配网：会话验证不支持此方式"))
+        let fxUnboundSession = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: [:], credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
+            sessionBoundToSameDevice: false, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true,
+            verifiedFXProTicket: true, model: .fxPro2025)
+        precondition(fxUnboundSession.provisioning == CWL("配网：未知"))
+        precondition(!fxUnboundSession.tags.contains("会话已验证支持此方式"))
+        let manualSupConfFalse = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: ["wifi_navigation": true, "sup_conf_network": false],
+            credentialProtocolVersion: 20, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 20, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: true)
+        precondition(manualSupConfFalse.provisioning == CWL("配网：会话已验证支持此方式"))
         let unknown = NiuCurrentDeviceCapabilityPolicy.diagnose(
             flags: [:], credentialProtocolVersion: nil, hasCredential: false,
             mode: nil, sessionProtocolVersion: nil, sessionAuthorized: false,
@@ -5081,5 +5672,560 @@ struct NiuDisplaySmoke {
         precondition(first.token != second.token && !second.isFinished)
         precondition(!second.summary(at: 42).contains("蓝牙准备"),
                      "a new diagnostic session never inherits the old session stages")
+    }
+
+    private static func fxProDiscoveryTicketAndCapability() {
+        func descriptor(_ service: String, _ uuid: String,
+                        _ properties: NiuBLECharacteristicProperties) -> NiuFXProCharacteristicDescriptor {
+            NiuFXProCharacteristicDescriptor(serviceUUID: service, uuid: uuid, properties: properties)
+        }
+        let notify20 = NiuFXProAllServiceResolver.notifyUUID(for: 20)!
+        let transmit20 = NiuFXProAllServiceResolver.transmitUUID(for: 20)!
+        let notify21 = NiuFXProAllServiceResolver.notifyUUID(for: 21)!
+        let transmit21 = NiuFXProAllServiceResolver.transmitUUID(for: 21)!
+        let ticketUUID = NiuFXProAllServiceResolver.ticketUUID
+        let notifyProps = NiuBLECharacteristicProperties.notify
+        let indicateProps = NiuBLECharacteristicProperties.indicate
+        let txProps = NiuBLECharacteristicProperties.write
+        let readProps = NiuBLECharacteristicProperties.read
+        let wwProps = NiuBLECharacteristicProperties.writeWithoutResponse
+        let bothWrite = txProps.union(wwProps)
+        let unrelatedNotify = "8ec94e31-f315-4f60-9fb8-838830daea50"
+
+        func discoveryFailure(_ result: Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure>)
+            -> NiuFXProDiscoveryFailure? {
+            if case .failure(let failure) = result { return failure }
+            return nil
+        }
+
+        // Alternate/separate services, with unrelated services first, still resolve.
+        let alternate = NiuFXProAllServiceResolver.resolve(characteristics: [
+            descriptor("svc-unrelated", unrelatedNotify, notifyProps),
+            descriptor("svc-other", "00001812-0000-1000-8000-00805f9b34fb", readProps),
+            descriptor("svc-notify", notify20.uppercased(), notifyProps),
+            descriptor("svc-tx", transmit20, bothWrite),
+            descriptor("svc-ticket", ticketUUID.uppercased(), readProps)
+        ], credentialProtocolVersion: 20)
+        guard case .success(let alternateResolved) = alternate else {
+            preconditionFailure("alternate service discovery must resolve")
+        }
+        precondition(alternateResolved.protocolVersion == 20)
+        precondition(alternateResolved.roles.notifyUUID == notify20)
+        precondition(alternateResolved.roles.transmitUUID == transmit20)
+        precondition(alternateResolved.roles.isSubscribable)
+        precondition(alternateResolved.roles.isAcknowledgedWriteAvailable)
+        precondition(alternateResolved.roles.transmitSupportsWrite)
+        precondition(alternateResolved.roles.transmitSupportsWriteWithoutResponse)
+        precondition(alternateResolved.notifyServiceUUID == "svc-notify")
+        precondition(alternateResolved.transmitServiceUUID == "svc-tx")
+        precondition(alternateResolved.ticket == .present(serviceUUID: "svc-ticket"))
+
+        // Pure write-mode selection: acknowledged first, without-response only
+        // for the scoped FX fallback, and fail-closed for all other contexts.
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: true, supportsWriteWithoutResponse: false,
+            allowsWithoutResponseFallback: true) == .withResponse)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: true, supportsWriteWithoutResponse: true,
+            allowsWithoutResponseFallback: true) == .withResponse)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: false, supportsWriteWithoutResponse: true,
+            allowsWithoutResponseFallback: true) == .withoutResponse)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: false, supportsWriteWithoutResponse: false,
+            allowsWithoutResponseFallback: true) == nil)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: true, supportsWriteWithoutResponse: false,
+            allowsWithoutResponseFallback: false) == .withResponse)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: true, supportsWriteWithoutResponse: true,
+            allowsWithoutResponseFallback: false) == .withResponse)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: false, supportsWriteWithoutResponse: true,
+            allowsWithoutResponseFallback: false) == nil)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: false, supportsWriteWithoutResponse: false,
+            allowsWithoutResponseFallback: false) == nil)
+
+        // Prefer the coherent pair matching the credential protocol even when
+        // a different-protocol pair appears first in discovery order.
+        let preferred = NiuFXProAllServiceResolver.resolve(characteristics: [
+            descriptor("svc-old-notify", notify20, notifyProps),
+            descriptor("svc-old-tx", transmit20, txProps),
+            descriptor("svc-new-notify", notify21, notifyProps),
+            descriptor("svc-new-tx", transmit21, txProps)
+        ], credentialProtocolVersion: 21)
+        guard case .success(let preferredResolved) = preferred else {
+            preconditionFailure("credential protocol pair must be preferred")
+        }
+        precondition(preferredResolved.protocolVersion == 21)
+        precondition(preferredResolved.roles.notifyUUID == notify21)
+        precondition(preferredResolved.roles.transmitUUID == transmit21)
+        precondition(preferredResolved.roles.transmitSupportsWrite)
+        precondition(!preferredResolved.roles.transmitSupportsWriteWithoutResponse)
+        precondition(preferredResolved.ticket == .absent)
+
+        let indicateResolved = NiuFXProAllServiceResolver.resolve(characteristics: [
+            descriptor("svc-notify", notify21, indicateProps),
+            descriptor("svc-tx", transmit21, txProps)
+        ], credentialProtocolVersion: 21)
+        guard case .success(let indicatePair) = indicateResolved else {
+            preconditionFailure("indicate-only notify role must resolve")
+        }
+        precondition(indicatePair.roles.notifyUUID == notify21)
+        precondition(indicatePair.roles.transmitUUID == transmit21)
+        precondition(indicatePair.roles.isAcknowledgedWriteAvailable)
+
+        let only20 = [
+            descriptor("svc-notify", notify20, notifyProps),
+            descriptor("svc-tx", transmit20, txProps)
+        ]
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: only20, credentialProtocolVersion: 21))
+            == .protocolMismatch(otherProtocolVersion: 20))
+        let only20WithoutResponse = [
+            descriptor("svc-notify", notify20, notifyProps),
+            descriptor("svc-tx", transmit20, wwProps)
+        ]
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: only20WithoutResponse, credentialProtocolVersion: 21))
+            == .protocolMismatch(otherProtocolVersion: 20))
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [descriptor("svc", notify21, notifyProps)],
+            credentialProtocolVersion: 21)) == .missingTransmit)
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [descriptor("svc", transmit21, txProps)],
+            credentialProtocolVersion: 21)) == .missingNotify)
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc-a", notify21, notifyProps),
+                descriptor("svc-b", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, txProps)
+            ], credentialProtocolVersion: 21)) == .ambiguousNotify(2))
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-a", transmit21, txProps),
+                descriptor("svc-b", transmit21, txProps)
+            ], credentialProtocolVersion: 21)) == .ambiguousTransmit(2))
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, readProps),
+                descriptor("svc-tx", transmit21, txProps)
+            ], credentialProtocolVersion: 21)) == .notifyPropertyMissing)
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, readProps)
+            ], credentialProtocolVersion: 21)) == .transmitPropertyMissing)
+        let withoutOnly = NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, wwProps)
+            ], credentialProtocolVersion: 21)
+        guard case .success(let withoutOnlyResolved) = withoutOnly else {
+            preconditionFailure("FX resolver must allow write-without-response-only TX")
+        }
+        precondition(withoutOnlyResolved.roles.transmitSupportsWrite == false)
+        precondition(withoutOnlyResolved.roles.transmitSupportsWriteWithoutResponse)
+        precondition(!withoutOnlyResolved.roles.isAcknowledgedWriteAvailable)
+        precondition(NiuBLECharacteristicWriteModeSelector.select(
+            supportsWrite: withoutOnlyResolved.roles.transmitSupportsWrite,
+            supportsWriteWithoutResponse: withoutOnlyResolved.roles.transmitSupportsWriteWithoutResponse,
+            allowsWithoutResponseFallback: true) == .withoutResponse)
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, txProps),
+                descriptor("svc-ticket", ticketUUID, notifyProps)
+            ], credentialProtocolVersion: 21)) == .ticketReadUnsupported)
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, txProps),
+                descriptor("svc-ticket-a", ticketUUID, readProps),
+                descriptor("svc-ticket-b", ticketUUID, readProps)
+            ], credentialProtocolVersion: 21)) == .ticketAmbiguous(2))
+        precondition(discoveryFailure(NiuFXProAllServiceResolver.resolve(
+            characteristics: [
+                descriptor("svc", notify21, notifyProps),
+                descriptor("svc-tx", transmit21, txProps)
+            ], credentialProtocolVersion: 10)) == .credentialProtocolUnsupported)
+
+        // Ticket parsing/verification: APK ASCII format requires only `did`
+        // (12 hex); key=value pairs are optional, including empty values and
+        // trailing `&`. Field-name/hex case variants and field order are safe.
+        let activeMac = "a0:b1:c2:d3:e4:f5"
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5".utf8),
+            activeAccountCredentialMac: activeMac)
+            == .verified(normalizedDID: "a0b1c2d3e4f5", versionPresent: false))
+        precondition(NiuFXProTicketParser.verify(
+            Data("DID=A0B1C2D3E4F5&SVER=1.2.3".utf8),
+            activeAccountCredentialMac: activeMac)
+            == .verified(normalizedDID: "a0b1c2d3e4f5", versionPresent: true))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5&key=opaque\r\n".utf8),
+            activeAccountCredentialMac: "A0-B1-C2-D3-E4-F5")
+            == .verified(normalizedDID: "a0b1c2d3e4f5", versionPresent: false))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5&key=&extra=ok&sver=&".utf8),
+            activeAccountCredentialMac: activeMac)
+            == .verified(normalizedDID: "a0b1c2d3e4f5", versionPresent: false))
+        precondition(NiuFXProTicketParser.verify(
+            Data("&did= a0b1c2d3e4f5&".utf8), activeAccountCredentialMac: activeMac)
+            == .invalid(.invalidDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data(), activeAccountCredentialMac: activeMac) == .invalid(.empty))
+        precondition(NiuFXProTicketParser.verify(
+            Data(String(repeating: "a", count: 257).utf8),
+            activeAccountCredentialMac: activeMac) == .invalid(.tooLong))
+        precondition(NiuFXProTicketParser.verify(
+            Data([0x6b, 0x65, 0x79, 0x3d, 0x80]), activeAccountCredentialMac: activeMac)
+            == .invalid(.nonASCII))
+        precondition(NiuFXProTicketParser.verify(
+            Data("key=opaque&did".utf8), activeAccountCredentialMac: activeMac)
+            == .invalid(.malformed))
+        precondition(NiuFXProTicketParser.verify(
+            Data("key=opaque".utf8), activeAccountCredentialMac: activeMac)
+            == .invalid(.missingDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5&did=a0b1c2d3e4f5".utf8),
+            activeAccountCredentialMac: activeMac) == .invalid(.duplicateDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data("key=opaque&did=a0b1c2d3e4f".utf8), activeAccountCredentialMac: activeMac)
+            == .invalid(.invalidDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data("key=opaque&did=zzzzzzzzzzzz".utf8), activeAccountCredentialMac: activeMac)
+            == .invalid(.invalidDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5&did=112233445566".utf8),
+            activeAccountCredentialMac: activeMac) == .invalid(.duplicateDID))
+        precondition(NiuFXProTicketParser.verify(
+            Data("key=opaque&did=112233445566".utf8),
+            activeAccountCredentialMac: activeMac) == .invalid(.deviceMismatch))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5".utf8),
+            activeAccountCredentialMac: nil) == .invalid(.credentialUnavailable))
+        precondition(NiuFXProTicketParser.verify(
+            Data("did=a0b1c2d3e4f5".utf8),
+            activeAccountCredentialMac: "not-a-mac") == .invalid(.credentialUnavailable))
+        precondition(NiuFXProTicketFailure.deviceMismatch.logLabel == "TicketDIDMismatch")
+        precondition(!NiuFXProTicketFailure.deviceMismatch.guidance.contains("a0b1c2d3e4f5"))
+        precondition(NiuFXProTicketFailure.missingTicket.logLabel == "TicketMissing")
+        precondition(!NiuFXProTicketFailure.missingTicket.guidance.contains("a0b1c2d3e4f5"))
+
+        // Stale/duplicate ticket callbacks and timeouts are contained by token,
+        // connection epoch, notification epoch, gate and environment current.
+        var tracker = NiuFXProTicketReadTracker()
+        let gateID = UUID()
+        let context = NiuFXProTicketReadContext(connectionEpoch: 1,
+                                                notificationEpoch: 1,
+                                                gateID: gateID)
+        let token = tracker.begin(hasTicket: true, context: context)
+        precondition(token != nil && tracker.phase == .awaitingRead)
+        precondition(tracker.begin(hasTicket: true, context: context) == nil,
+                     "duplicate ticket read must be rejected")
+        precondition(!tracker.complete(token: token! + 99, context: context,
+                                       environmentCurrent: true,
+                                       verdict: .verified(normalizedDID: "a0b1c2d3e4f5",
+                                                          versionPresent: true)))
+        precondition(!tracker.complete(token: token!, context: context,
+                                       environmentCurrent: false,
+                                       verdict: .verified(normalizedDID: "a0b1c2d3e4f5",
+                                                          versionPresent: true)))
+        let changedNotification = NiuFXProTicketReadContext(connectionEpoch: 1,
+                                                            notificationEpoch: 2,
+                                                            gateID: gateID)
+        precondition(!tracker.complete(token: token!, context: changedNotification,
+                                       environmentCurrent: true,
+                                       verdict: .verified(normalizedDID: "a0b1c2d3e4f5",
+                                                          versionPresent: true)))
+        precondition(tracker.phase == .awaitingRead)
+        precondition(tracker.complete(token: token!, context: context,
+                                      environmentCurrent: true,
+                                      verdict: .verified(normalizedDID: "a0b1c2d3e4f5",
+                                                         versionPresent: true)))
+        precondition(tracker.phase == .verified(versionPresent: true))
+        precondition(tracker.verifiedCredentialDID == "a0b1c2d3e4f5")
+        precondition(!tracker.complete(token: token!, context: context,
+                                       environmentCurrent: true,
+                                       verdict: .invalid(.deviceMismatch)),
+                     "duplicate/late completion after verified is ignored")
+        precondition(!tracker.timeOut(token: token!, context: context,
+                                      environmentCurrent: true))
+        tracker.reset()
+        precondition(tracker.phase == .idle && tracker.verifiedCredentialDID == nil)
+        let nextToken = tracker.begin(hasTicket: true, context: context)
+        precondition(nextToken != nil && nextToken != token)
+        precondition(!tracker.complete(token: token!, context: context,
+                                       environmentCurrent: true,
+                                       verdict: .verified(normalizedDID: "a0b1c2d3e4f5",
+                                                          versionPresent: true)),
+                     "old token cannot complete a new ticket read")
+        precondition(tracker.timeOut(token: nextToken!, context: context,
+                                     environmentCurrent: true))
+        precondition(tracker.phase == .blocked(.timedOut))
+        tracker.reset()
+        precondition(tracker.begin(hasTicket: false, context: context) != nil)
+        precondition(tracker.phase == .legacyNoTicket)
+        precondition(tracker.begin(hasTicket: false, context: context) == nil)
+
+        // Capability isolation: verified ticket + authorized 20/21 phone
+        // hotspot permits missing wifi_navigation and/or missing sup_conf_network
+        // (fixed manual branch) for every NIU preset, while explicit false and
+        // other modes stay blocked.
+        let missingNetworkFlag = ["wifi_navigation": true]
+        let missingWifiTrueNetwork = ["sup_conf_network": true]
+        let missingWifiFalseNetwork = ["sup_conf_network": false]
+        let missingBothFlags: [String: Bool] = [:]
+        let explicitFalse = ["wifi_navigation": true, "sup_conf_network": false]
+        let explicitTrue = ["wifi_navigation": true, "sup_conf_network": true]
+        let explicitWifiFalse = ["wifi_navigation": false]
+        let explicitWifiFalseWithNetwork = ["wifi_navigation": false, "sup_conf_network": true]
+        let fx = NiuModelIdentity.fxPro2025
+        for version in [20, 21] {
+            for flags in [missingNetworkFlag, missingWifiTrueNetwork,
+                          missingWifiFalseNetwork, missingBothFlags] {
+                for model in allTicketModels {
+                    precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+                        mode: .phoneHotspot, flags: flags,
+                        sessionProtocolVersion: version, credentialProtocolVersion: version,
+                        verifiedFXProTicket: true, model: model))
+                    precondition(NiuProvisioningCapabilityPolicy.failureReason(
+                        mode: .phoneHotspot, flags: flags,
+                        sessionProtocolVersion: version, credentialProtocolVersion: version,
+                        verifiedFXProTicket: true, model: model) == nil)
+                }
+            }
+        }
+        for flags in [missingNetworkFlag, missingWifiTrueNetwork,
+                      missingWifiFalseNetwork, missingBothFlags] {
+            let noTicketModels: [NiuModelIdentity?] = [.fxPro2025, .nxPro2025, nil]
+            for model in noTicketModels {
+                precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                    mode: .phoneHotspot, flags: flags,
+                    sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                    verifiedFXProTicket: false, model: model))
+                precondition(NiuProvisioningCapabilityPolicy.failureReason(
+                    mode: .phoneHotspot, flags: flags,
+                    sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                    verifiedFXProTicket: false, model: model) == .capabilityFlagMissing)
+            }
+        }
+        for flags in [explicitWifiFalse, explicitWifiFalseWithNetwork] {
+            precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .phoneHotspot, flags: flags,
+                sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                verifiedFXProTicket: true, model: fx),
+                "explicit wifi_navigation=false stays blocked")
+            precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .phoneHotspot, flags: flags,
+                sessionProtocolVersion: 21, credentialProtocolVersion: 21,
+                verifiedFXProTicket: true, model: fx))
+        }
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: explicitFalse,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: false, model: fx),
+            "explicit sup_conf_network=false stays allowed")
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: explicitTrue,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: false, model: nil))
+        for flags in [missingNetworkFlag, missingWifiTrueNetwork,
+                      missingWifiFalseNetwork, missingBothFlags] {
+            precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .joinedNetwork, flags: flags,
+                sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                verifiedFXProTicket: true, model: fx),
+                "verified ticket must not broaden joined-network mode")
+            precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .instrumentWiFi, flags: flags,
+                sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                verifiedFXProTicket: true, model: fx))
+        }
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .joinedNetwork, flags: explicitTrue,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: false, model: nil))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .joinedNetwork, flags: explicitFalse,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: true, model: fx))
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .instrumentWiFi, flags: explicitFalse,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: false, model: nil))
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .wifiDirectP2P, flags: explicitTrue,
+            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            verifiedFXProTicket: true, model: fx))
+        precondition(NiuProvisioningCapabilityPolicy.failureReason(
+            mode: .phoneHotspot, flags: missingNetworkFlag,
+            sessionProtocolVersion: 21, credentialProtocolVersion: 20,
+            verifiedFXProTicket: true, model: fx) == .protocolMismatch)
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: missingNetworkFlag,
+            sessionProtocolVersion: 10, credentialProtocolVersion: 10,
+            verifiedFXProTicket: true, model: fx))
+
+        let digest = String(repeating: "a", count: 64)
+        let snapshot = NiuProvisioningDispatchSnapshot(
+            mode: .phoneHotspot, accountVehicle: "车A", targetName: "NIU Link+ SAME",
+            targetDigest: digest, targetIsAutomatic: false, sessionGeneration: 7,
+            userConfirmed: true)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingNetworkFlag,
+                                     verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingBothFlags,
+                                     verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingWifiTrueNetwork,
+                                     verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingBothFlags,
+                                     verifiedFXProTicket: false,
+                                     model: .fxPro2025)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingBothFlags,
+                                     verifiedFXProTicket: true,
+                                     model: .nxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingBothFlags,
+                                     verifiedFXProTicket: true,
+                                     model: nil)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingNetworkFlag,
+                                     verifiedFXProTicket: true,
+                                     model: .nxWindPro2026)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: explicitWifiFalse,
+                                     verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingNetworkFlag,
+                                     verifiedFXProTicket: false,
+                                     model: .fxPro2025)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingNetworkFlag,
+                                     verifiedFXProTicket: true,
+                                     model: .nxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: explicitFalse,
+                                     verifiedFXProTicket: false,
+                                     model: nil)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: missingNetworkFlag,
+                                     sessionProtocol: 21, credentialProtocol: 20,
+                                     verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == .capabilityUnsupported)
+
+        let reasonedGate = NiuProvisioningAssistGate(
+            mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,
+            accountVehicle: "车A", presetDigest: digest, presetName: "NIU Link+ SAME",
+            wifiBinding: nil)
+        precondition(reasonedGate.start(hasExistingAuthorizedSession: false, busy: false,
+                                        selectedPresetDigest: digest)
+            == .connectSelectedDevice(peerDigest: digest, presetName: "NIU Link+ SAME"))
+        precondition(reasonedGate.connected(peerDigest: digest, credentialLabel: "车A",
+                                            selectedPresetDigest: digest, environmentCurrent: true))
+        precondition(reasonedGate.serviceMatched(true))
+        precondition(reasonedGate.notificationsEnabled(credentialLabel: "车A",
+                                                       selectedPresetDigest: digest,
+                                                       accountVehicle: "车A",
+                                                       environmentCurrent: true))
+        precondition(!reasonedGate.authorizationSucceeded(
+            credentialLabel: "车A", selectedPresetDigest: digest, accountVehicle: "车A",
+            environmentCurrent: true, capabilitySupported: false,
+            capabilityFailureReason: .capabilityFlagMissing))
+        precondition(reasonedGate.blockReason == .capabilityFlagMissing &&
+                     reasonedGate.state == .unsupportedVehicle)
+
+        // Adapter/hotspot fallback stays scoped to verified compatibility only.
+        let profile = NiuNetworkProfile(ssid: "lab", password: "test-only")
+        let compatStatus = projectionStatusField(address: [192, 168, 5, 50], tcp: 2, hotspot: 3)
+        let noTicketLink = FakeHotspotBusiness(network: nil, status: compatStatus, compatibility: true)
+        let noTicketAdapter = NiuHotspotAdapter(noTicketLink)
+        let noTicketSession = NiuProjectionSessionCoordinator()
+        noTicketSession.activate(provider: noTicketAdapter, mode: .phoneHotspot,
+                                 localAddresses: ["192.168.5.1"])
+        precondition(!noTicketAdapter.supportsSetup(.phoneHotspot))
+        precondition(!noTicketAdapter.supportsSetup(.joinedNetwork))
+        var noTicketRejected = false
+        noTicketAdapter.submitNetwork(.joinPhoneHotspot(profile), generation: 7) { reply in
+            if case .rejected = reply { noTicketRejected = true }
+        }
+        precondition(noTicketRejected && noTicketLink.events.isEmpty)
+
+        let verifiedLink = FakeHotspotBusiness(network: nil, status: compatStatus,
+                                               compatibility: true, verifiedFXProTicket: true)
+        let verifiedAdapter = NiuHotspotAdapter(verifiedLink)
+        let verifiedSession = NiuProjectionSessionCoordinator()
+        verifiedSession.activate(provider: verifiedAdapter, mode: .phoneHotspot,
+                                 localAddresses: ["192.168.5.1"])
+        precondition(verifiedAdapter.supportsSetup(.phoneHotspot))
+        precondition(!verifiedAdapter.supportsSetup(.joinedNetwork),
+                     "verified ticket fallback must not open joined network")
+        precondition(!verifiedAdapter.supportsSetup(.instrumentWiFi),
+                     "verified ticket fallback must not open instrument Wi-Fi")
+        precondition(NiuHotspotAdapter.fxPhoneHotspotCompatibilityAcknowledgementTimeout == 10)
+        let adapterWithExplicitNetwork = NiuHotspotAdapter(
+            FakeHotspotBusiness(network: false, status: compatStatus, compatibility: true))
+        let explicitSession = NiuProjectionSessionCoordinator()
+        explicitSession.activate(provider: adapterWithExplicitNetwork, mode: .phoneHotspot,
+                                 localAddresses: ["192.168.5.1"])
+        precondition(adapterWithExplicitNetwork.supportsSetup(.instrumentWiFi))
+        var verifiedAccepted = false
+        verifiedAdapter.submitNetwork(.joinPhoneHotspot(profile), generation: 7) { reply in
+            if case .accepted = reply { verifiedAccepted = true }
+        }
+        precondition(verifiedAccepted && verifiedLink.events == ["compat"],
+                     "verified FX fallback submits through the fixed compatibility branch")
+        precondition(verifiedAdapter.networkWaitRoute == .phoneHotspotCompatibility)
+
+        let falseNetworkLink = FakeHotspotBusiness(network: false, status: compatStatus,
+                                                   compatibility: true, verifiedFXProTicket: false)
+        let falseNetworkAdapter = NiuHotspotAdapter(falseNetworkLink)
+        let falseNetworkSession = NiuProjectionSessionCoordinator()
+        falseNetworkSession.activate(provider: falseNetworkAdapter, mode: .phoneHotspot,
+                                     localAddresses: ["192.168.5.1"])
+        precondition(falseNetworkAdapter.supportsSetup(.phoneHotspot),
+                     "explicit false remains allowed without a ticket")
+        var falseAccepted = false
+        falseNetworkAdapter.submitNetwork(.joinPhoneHotspot(profile), generation: 7) { reply in
+            if case .accepted = reply { falseAccepted = true }
+        }
+        precondition(falseAccepted && falseNetworkLink.events == ["compat"])
+        precondition(verifiedAdapter.resumeRecoveredPhoneHotspotPolling(generation: 7),
+                     "recovered same-device adapter may rebind read-only compatibility polling")
+        precondition(!verifiedAdapter.resumeRecoveredPhoneHotspotPolling(generation: 8))
+        precondition(falseNetworkAdapter.resumeRecoveredPhoneHotspotPolling(generation: 7),
+                     "explicit-false phone attempts also resume read-only compatibility polling")
+
+        let newReasons: [NiuProvisioningBlockReason] = [
+            .serviceDiscoveryFailed, .serviceRoleUnavailable, .ticketVerificationFailed,
+            .protocolMismatch, .capabilityFlagMissing, .projectionStatusUnavailable
+        ]
+        precondition(Set(newReasons.map(\.logLabel)).count == newReasons.count)
+        precondition(Set(newReasons.map(\.title)).count == newReasons.count)
+        precondition(Set(newReasons.map(\.message)).count == newReasons.count)
+        precondition(NiuProvisioningBlockReason.ticketVerificationFailed.isTerminalFailure)
     }
 }

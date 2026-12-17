@@ -671,6 +671,106 @@ class NiuDashDataTest {
         assertEquals(NiuDashValues(), staleLocal)
     }
 
+    @Test fun socFallbackPreservesValidZeroRejectsInvalidAndRespectsMask() {
+        val slot = NiuDashSocSlot()
+        assertEquals(0, slot.remember("board-a", 0))
+        assertEquals(0, slot.last("board-a"))
+        assertNull(slot.remember("board-a", 101))
+        assertNull(slot.remember("board-a", -1))
+        assertNull(slot.remember("board-a", null))
+        assertEquals(0, slot.last("board-a"))
+        assertEquals(100, slot.remember("board-a", 100))
+        assertEquals(100, slot.last("board-a"))
+        assertNull(slot.remember("", 50))
+        assertNull(slot.remember(null, 50))
+        assertNull(slot.last(null))
+
+        assertEquals(NiuDashSocDisplay(0, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, 0, null, 80))
+        assertEquals(NiuDashSocDisplay(0, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, null, null, 0))
+        assertEquals(NiuDashSocDisplay(null, false), niuDashResolveSoc(0, false, 0, null, 80))
+        assertEquals(NiuDashSocDisplay(null, false), niuDashResolveSoc(0, true, null, 67, 80))
+        assertEquals(NiuDashSocDisplay(null, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, null, null, null))
+    }
+
+    @Test fun socFallbackFlagsMissingSocDisconnectAndFreshResume() {
+        // Fresh readings always win and are not marked historical.
+        assertEquals(NiuDashSocDisplay(81, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, 81, 67, 80))
+        assertEquals(NiuDashSocDisplay(76, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, 76, null, 80))
+        // Missing SOC or disconnect uses only the selected source's last valid SOC historically.
+        assertEquals(NiuDashSocDisplay(80, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, null, 67, 80))
+        assertEquals(NiuDashSocDisplay(80, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, 101, 67, 80))
+        // A valid reading stored before prefs init survives a disconnect as the slot's last value.
+        val bmsSlot = NiuDashSocSlot()
+        assertEquals(80, bmsSlot.remember("board-a", 80))
+        assertEquals(NiuDashSocDisplay(80, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, null, null, bmsSlot.last("board-a")))
+        // Cloud missing SOC / failed or expired info null falls back to cloud's last valid SOC.
+        assertEquals(NiuDashSocDisplay(67, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, null, 67, 80))
+        assertEquals(NiuDashSocDisplay(67, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, 101, 67, 80))
+        assertEquals(NiuDashSocDisplay(70, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, 70, 67, 80))
+        assertEquals(NiuDashSocDisplay(null, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, null, null, 80))
+    }
+
+    @Test fun socFallbackIsolatesSourcesDevicesAndHashKeys() {
+        val bms = NiuDashSocSlot()
+        val cloud = NiuDashSocSlot()
+        val boardA = niuDashBoardKey("AA:BB:CC:DD:EE:FF")
+        val boardB = niuDashBoardKey("11:22:33:44:55:66")
+        val cloudA = niuDashCloudKey("AA:BB:CC:DD:EE:FF")
+        val cloudB = niuDashCloudKey("11:22:33:44:55:66")
+        assertNotEquals(boardA, boardB)
+        assertNotEquals(boardA, cloudA)
+        assertNotEquals(cloudA, cloudB)
+        assertEquals(32, cloudA.length)
+        assertTrue(cloudA.matches(Regex("[0-9a-f]{32}")))
+        assertFalse(cloudA.contains("AA"))
+
+        bms.remember(boardA, 80)
+        cloud.remember(cloudA, 67)
+        assertEquals(80, bms.last(boardA))
+        assertNull(bms.last(boardB))
+        assertEquals(67, cloud.last(cloudA))
+        assertNull(cloud.last(cloudB))
+        assertNull(bms.last(cloudA))
+        assertNull(cloud.last(boardA))
+
+        // Source selection and device selection never mix last-known values.
+        assertEquals(NiuDashSocDisplay(80, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, false, null, 67, 80))
+        assertEquals(NiuDashSocDisplay(67, true), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, null, 67, 80))
+        val disabledKey: String? = null
+        assertNull(bms.last(disabledKey))
+        cloud.clear()
+        assertEquals(NiuDashSocDisplay(null, false), niuDashResolveSoc(NIU_DASH_MASK_SOC, true, null, cloud.last(cloudA), 80))
+        assertEquals(80, bms.last(boardA))
+    }
+
+    @Test fun cloudSocGenerationInvalidatesOnBindMismatchAndInvalidateButNotNormalRefresh() {
+        NiuDashCloud.invalidate()
+        val session = NiuKqiCloudSession("test-session-token", NiuKqiRegion.DOMESTIC, "test-app")
+        NiuDashCloud.bind(session, "TEST1234", "label")
+        val first = NiuDashCloud.view(1_000, true, "label")
+        val boundGeneration = first.generation
+        assertNotNull(first.attempt)
+        NiuDashCloud.finish(first.attempt!!, Result.success(NiuKqiBatteryInfo(70, 42)), 1_200)
+        val ready = NiuDashCloud.view(2_000, true, "label")
+        assertEquals(boundGeneration, ready.generation)
+        assertEquals(NiuKqiBatteryInfo(70, 42), ready.info)
+
+        val mismatch = NiuDashCloud.view(3_000, true, "different-label")
+        assertNull(mismatch.info)
+        assertTrue(mismatch.generation > ready.generation)
+
+        NiuDashCloud.bind(session, "OTHER5678", "label")
+        val rebound = NiuDashCloud.view(4_000, true, "label")
+        assertTrue(rebound.generation > mismatch.generation)
+
+        NiuDashCloud.invalidate()
+        val invalidated = NiuDashCloud.view(5_000, true, "label")
+        assertTrue(invalidated.generation > rebound.generation)
+        assertNull(invalidated.info)
+        assertEquals(NIU_CLOUD_LOGIN_NOTE, invalidated.note)
+        NiuDashCloud.invalidate()
+    }
+
     @Test fun cloudAgeNoteIsShortChineseAge() {
         assertEquals("云端更新于 0 秒前", niuCloudAgeNote(0))
         assertEquals("云端更新于 59 秒前", niuCloudAgeNote(59_999))
@@ -848,7 +948,7 @@ class NiuDashDataTest {
         val auto = NiuDashCloud.view(2_000, true, "label")
         assertNull(auto.attempt)
         assertEquals("云端更新于 0 秒前", auto.note)
-        // Explicit refresh bypasses the 60s automatic interval immediately.
+        // Explicit refresh bypasses the automatic interval immediately.
         val explicit = NiuDashCloud.view(2_100, true, "label", refresh = true)
         val refreshAttempt = explicit.attempt
         assertNotNull(refreshAttempt)
@@ -860,7 +960,7 @@ class NiuDashDataTest {
         val debounced = NiuDashCloud.view(2_400, true, "label", refresh = true)
         assertNull(debounced.attempt)
         assertEquals(NIU_CLOUD_UNAVAILABLE_NOTE, debounced.note)
-        // After debounce, another explicit refresh is allowed without waiting 60s.
+        // After debounce, another explicit refresh is allowed without waiting for the automatic interval.
         val retried = NiuDashCloud.view(2_100 + NiuDashCloud.EXPLICIT_REFRESH_DEBOUNCE_MS, true, "label", refresh = true)
         assertNotNull(retried.attempt)
         NiuDashCloud.finish(retried.attempt!!, Result.success(NiuKqiBatteryInfo(66, 39)), 3_000)
@@ -881,6 +981,25 @@ class NiuDashDataTest {
         assertNull(login.info)
         assertNull(login.attempt)
         assertTrue(login.note.contains("登录") && login.note.contains("选择车辆"))
+    }
+
+    @Test fun cloudAutomaticRefreshUses30SecondInterval() {
+        NiuDashCloud.invalidate()
+        val session = NiuKqiCloudSession("test-session-token", NiuKqiRegion.DOMESTIC, "test-app")
+        NiuDashCloud.bind(session, "TEST1234", "label")
+        val first = NiuDashCloud.view(1_000, true, "label")
+        assertNotNull(first.attempt)
+        NiuDashCloud.finish(first.attempt!!, Result.success(NiuKqiBatteryInfo(70, 42)), 1_200)
+
+        val beforeDue = NiuDashCloud.view(30_999, true, "label")
+        assertNull(beforeDue.attempt)
+        assertEquals(NiuKqiBatteryInfo(70, 42), beforeDue.info)
+
+        val due = NiuDashCloud.view(31_000, true, "label")
+        assertNotNull(due.attempt)
+        assertEquals(NiuKqiBatteryInfo(70, 42), due.info)
+        NiuDashCloud.finish(due.attempt!!, Result.success(NiuKqiBatteryInfo(71, 43)), 31_100)
+        NiuDashCloud.invalidate()
     }
 
     @Test fun cloudCacheAgesOutAfterThreeMinutes() {

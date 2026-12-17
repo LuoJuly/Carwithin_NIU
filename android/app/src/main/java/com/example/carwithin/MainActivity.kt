@@ -163,6 +163,19 @@ private val instrumentBrands = listOf(
     "摩托莫里尼" to listOf(InstrumentModel.MORINI_XCAPE_1200),
 )
 
+internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: NiuPhotoModel): NiuPhotoOptions {
+    val prefix = model.name + "."
+    val values = NiuPhotoField.entries.associateWith { field ->
+        val fallback = if (model == NiuPhotoModel.WIND && field == NiuPhotoField.INTERVAL &&
+            prefs.getBoolean("fast", false)) 300 else model.initial(field)
+        prefs.getInt(prefix + field.name, fallback)
+    }
+    return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
+        prefs.getBoolean(prefix + "adaptive", false),
+        prefs.getBoolean(prefix + "adaptiveTransfer", false),
+        prefs.getBoolean(prefix + "autoReconnect", false))
+}
+
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var wifiPermissionDenied by mutableStateOf(false)
@@ -970,8 +983,11 @@ class MainActivity : ComponentActivity() {
                                         else Setting(SettingsSymbols.ShareTriangle, Indigo, "当前输出", state.model.title, enabled = false)
                                         if (service != null && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)) {
                                             val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
-                                            val presetName = if (state.model.usesNiu) niuPresetLabel(state.model)
-                                                else selectedPhotoModel(photoPrefs).title
+                                            val presetName = if (state.model.usesNiu) {
+                                                niuPresetSummaryLabel(niuPresetLabel(state.model))
+                                            } else {
+                                                niuPresetSummaryLabel(selectedPhotoModel(photoPrefs).title)
+                                            }
                                             Rule()
                                             Setting(SettingsSymbols.Cube, Blue, "车型预设", presetName,
                                                 enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting) {
@@ -1522,7 +1538,8 @@ class MainActivity : ComponentActivity() {
                             independent.pending -> "取消等待"
                             independent.running -> "停止独立投屏"
                             state.carLifeRunning -> "停止 CarLife"
-                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> "开始独立投屏"
+                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE ->
+                                niuSourceStartButtonTitle(selectedSource)
                             else -> "启动本机 CarLife"
                         },
                         textAlign = TextAlign.Center,
@@ -1571,10 +1588,10 @@ class MainActivity : ComponentActivity() {
                     Text(when {
                         !state.carLifeRunning -> "等待启动 CarLife"
                         !state.pictureReady -> "等待 CarLife 首帧"
-                        else -> "CarLife 画面已就绪"
+                        else -> "CarLife 画面已就绪 · ${state.width}×${state.height}"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text("停车后从上方蓝牙预设选择仪表或手动连接。连续发送 CarLife 时切页或切后台会继续投屏，返回首页可停止。修改参数后请重新开始发送。",
+                    Text("停车后从上方蓝牙预设选择仪表或手动连接。连续发送 CarLife 时切页或切后台会继续投屏，返回首页可停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
@@ -1855,19 +1872,6 @@ class MainActivity : ComponentActivity() {
         photoSelection = model
     }
 
-    private fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: NiuPhotoModel): NiuPhotoOptions {
-        val prefix = model.name + "."
-        val values = NiuPhotoField.entries.associateWith { field ->
-            val fallback = if (model == NiuPhotoModel.WIND && field == NiuPhotoField.INTERVAL &&
-                prefs.getBoolean("fast", false)) 300 else model.initial(field)
-            prefs.getInt(prefix + field.name, fallback)
-        }
-        return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
-            prefs.getBoolean(prefix + "adaptive", false),
-            prefs.getBoolean(prefix + "adaptiveTransfer", false),
-            prefs.getBoolean(prefix + "autoReconnect", false))
-    }
-
     @Composable
     private fun NiuPresetPage(service: ProjectionService, state: ProjectionState, onDone: () -> Unit) {
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
@@ -1927,6 +1931,12 @@ class MainActivity : ComponentActivity() {
 
     private fun niuPresetLabel(model: InstrumentModel) =
         model.title.removeSuffix("（实验）").replace(" 寸", "\u00A0寸")
+
+    /** Settings-root summary only: hide trailing screen size while keeping years and list labels. */
+    private fun niuPresetSummaryLabel(label: String): String {
+        val suffixes = arrayOf(" 5 寸", " 4.3 寸", " 5\u00A0寸", " 4.3\u00A0寸")
+        return suffixes.firstOrNull { label.endsWith(it) }?.let { label.removeSuffix(it) } ?: label
+    }
 
     @Composable
     private fun NiuPresetRow(
@@ -2490,7 +2500,7 @@ class MainActivity : ComponentActivity() {
                     if (independent.pending) "取消等待独立源 Wi-Fi/路由" else "停止小牛独立源",
                 ) { service.stopIndependentNiuSource() }
                 Rule()
-                Setting(SettingsSymbols.Sliders, Gray, "打开独立投屏画面/控制",
+                Setting(SettingsSymbols.Sliders, Gray, "打开设置",
                     "切换来源、本机预览、导航/GPX 与重连说明") { openNiuIndependent() }
             } else if (state.testPattern) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止测试") { service.stopTest() }

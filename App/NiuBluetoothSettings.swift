@@ -171,6 +171,24 @@ struct NiuBLECharacteristicRoles: Equatable, Sendable {
     var isAcknowledgedWriteAvailable: Bool { transmitSupportsWrite }
 }
 
+enum NiuBLECharacteristicWriteMode: Equatable, Sendable {
+    case withResponse
+    case withoutResponse
+}
+
+/// Pure write-mode selection. Acknowledged writes are always preferred; the
+/// unacknowledged fallback is allowed only for the eligible phone-hotspot
+/// compatibility selected TX role. Other callers fail closed without `.write`.
+enum NiuBLECharacteristicWriteModeSelector {
+    static func select(supportsWrite: Bool,
+                       supportsWriteWithoutResponse: Bool,
+                       allowsWithoutResponseFallback: Bool) -> NiuBLECharacteristicWriteMode? {
+        if supportsWrite { return .withResponse }
+        if allowsWithoutResponseFallback && supportsWriteWithoutResponse { return .withoutResponse }
+        return nil
+    }
+}
+
 enum NiuBLECharacteristicRoleFailure: Equatable, Sendable {
     case serviceMissing
     case ambiguousService(Int)
@@ -260,6 +278,185 @@ enum NiuBLECharacteristicRoleResolver {
             transmitSupportsWrite: transmit.properties.contains(.write),
             transmitSupportsWriteWithoutResponse: transmit.properties.contains(.writeWithoutResponse)
         ))
+    }
+}
+
+/// One already-discovered characteristic and the service that exposed it.
+/// Used only by the scoped FX Pro 2025 phone-hotspot all-service resolver so
+/// notify, TX and the read-only ticket characteristic may live on different services.
+struct NiuFXProCharacteristicDescriptor: Equatable, Sendable {
+    let serviceUUID: String
+    let uuid: String
+    let properties: NiuBLECharacteristicProperties
+
+    init(serviceUUID: String, uuid: String, properties: NiuBLECharacteristicProperties) {
+        self.serviceUUID = serviceUUID.lowercased()
+        self.uuid = uuid.lowercased()
+        self.properties = properties
+    }
+}
+
+enum NiuFXProDiscoveryFailure: Error, Equatable, Sendable {
+    case credentialUnavailable
+    case credentialProtocolUnsupported
+    case missingNotify
+    case ambiguousNotify(Int)
+    case notifyPropertyMissing
+    case missingTransmit
+    case ambiguousTransmit(Int)
+    case transmitPropertyMissing
+    case protocolMismatch(otherProtocolVersion: Int)
+    case ticketAmbiguous(Int)
+    case ticketReadUnsupported
+
+    var logLabel: String {
+        switch self {
+        case .credentialUnavailable: return "FXDiscoveryCredentialUnavailable"
+        case .credentialProtocolUnsupported: return "FXDiscoveryCredentialProtocolUnsupported"
+        case .missingNotify: return "FXDiscoveryNotifyMissing"
+        case .ambiguousNotify: return "FXDiscoveryNotifyAmbiguous"
+        case .notifyPropertyMissing: return "FXDiscoveryNotifyPropertyMissing"
+        case .missingTransmit: return "FXDiscoveryTransmitMissing"
+        case .ambiguousTransmit: return "FXDiscoveryTransmitAmbiguous"
+        case .transmitPropertyMissing: return "FXDiscoveryTransmitPropertyMissing"
+        case .protocolMismatch: return "FXDiscoveryProtocolMismatch"
+        case .ticketAmbiguous: return "FXDiscoveryTicketAmbiguous"
+        case .ticketReadUnsupported: return "FXDiscoveryTicketUnreadable"
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .credentialUnavailable:
+            return "当前车辆凭据不可用，无法确定协议或校验票据。"
+        case .credentialProtocolUnsupported:
+            return "当前账户车辆凭据协议不是 20/21，未启用 FX 票据流程。"
+        case .missingNotify:
+            return "所有 GATT 服务中均未找到匹配协议的 NIU 通知特征。"
+        case .ambiguousNotify(let count):
+            return "所有 GATT 服务中发现 \(count) 个同 UUID 通知特征，无法安全确定唯一角色。"
+        case .notifyPropertyMissing:
+            return "匹配的通知特征缺少通知属性。"
+        case .missingTransmit:
+            return "所有 GATT 服务中均未找到匹配协议的 NIU TX 特征。"
+        case .ambiguousTransmit(let count):
+            return "所有 GATT 服务中发现 \(count) 个同 UUID TX 特征，无法安全确定唯一角色。"
+        case .transmitPropertyMissing:
+            return "匹配的 TX 特征缺少写入属性。"
+        case .protocolMismatch(let other):
+            return "发现协议 v\(other) 的通知/TX 配对，但与当前凭据协议不一致。"
+        case .ticketAmbiguous(let count):
+            return "发现 \(count) 个设备票据特征，无法安全确定唯一票据来源。"
+        case .ticketReadUnsupported:
+            return "发现设备票据特征但缺少读取属性，无法在授权前读取票据。"
+        }
+    }
+}
+
+enum NiuFXProTicketCharacteristic: Equatable, Sendable {
+    case absent
+    case present(serviceUUID: String)
+}
+
+struct NiuFXProAllServiceResolution: Equatable, Sendable {
+    let protocolVersion: Int
+    let roles: NiuBLECharacteristicRoles
+    let notifyServiceUUID: String
+    let transmitServiceUUID: String
+    let ticket: NiuFXProTicketCharacteristic
+}
+
+/// Scoped all-service resolver for FX Pro 2025 phone-hotspot provisioning.
+/// It scans every characteristic from every discovered service, chooses only a
+/// coherent notify+TX pair whose protocol matches the active account credential,
+/// rejects duplicates/ambiguity, and accepts a read-only ticket characteristic on
+/// a separate service. It never selects a different protocol or invents roles.
+enum NiuFXProAllServiceResolver {
+    static let ticketUUID = "7ee484ea-fbc4-11ed-be56-0242ac120002"
+    static let supportedProtocolVersions = [20, 21]
+
+    static func notifyUUID(for protocolVersion: Int) -> String? {
+        switch protocolVersion {
+        case 20: return "8ec94e31-f315-4f60-9fb8-838830daea51"
+        case 21: return "8ec94e31-f315-4f60-9fb8-838830daea52"
+        default: return nil
+        }
+    }
+
+    static func transmitUUID(for protocolVersion: Int) -> String? {
+        switch protocolVersion {
+        case 20: return "8ec94e32-f315-4f60-9fb8-838830daea51"
+        case 21: return "8ec94e32-f315-4f60-9fb8-838830daea52"
+        default: return nil
+        }
+    }
+
+    static func resolve(characteristics: [NiuFXProCharacteristicDescriptor],
+                        credentialProtocolVersion: Int) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
+        guard supportedProtocolVersions.contains(credentialProtocolVersion),
+              let expectedNotify = notifyUUID(for: credentialProtocolVersion),
+              let expectedTransmit = transmitUUID(for: credentialProtocolVersion) else {
+            return .failure(.credentialProtocolUnsupported)
+        }
+        let normalized = characteristics.map {
+            NiuFXProCharacteristicDescriptor(serviceUUID: $0.serviceUUID, uuid: $0.uuid,
+                                             properties: $0.properties)
+        }
+        let tickets = normalized.filter { $0.uuid == ticketUUID }
+        guard tickets.count <= 1 else { return .failure(.ticketAmbiguous(tickets.count)) }
+        let ticket: NiuFXProTicketCharacteristic
+        if let ticketCharacteristic = tickets.first {
+            guard ticketCharacteristic.properties.contains(.read) else {
+                return .failure(.ticketReadUnsupported)
+            }
+            ticket = .present(serviceUUID: ticketCharacteristic.serviceUUID)
+        } else {
+            ticket = .absent
+        }
+
+        let notifyMatches = normalized.filter { $0.uuid == expectedNotify }
+        let transmitMatches = normalized.filter { $0.uuid == expectedTransmit }
+        guard notifyMatches.count <= 1 else { return .failure(.ambiguousNotify(notifyMatches.count)) }
+        guard transmitMatches.count <= 1 else { return .failure(.ambiguousTransmit(transmitMatches.count)) }
+
+        func hasCoherentOtherPair(_ version: Int) -> Bool {
+            guard version != credentialProtocolVersion,
+                  let otherNotify = notifyUUID(for: version),
+                  let otherTransmit = transmitUUID(for: version) else { return false }
+            let notify = normalized.filter { $0.uuid == otherNotify }
+            let transmit = normalized.filter { $0.uuid == otherTransmit }
+            guard notify.count == 1, transmit.count == 1 else { return false }
+            let notifyCapable = notify[0].properties.contains(.notify)
+                || notify[0].properties.contains(.indicate)
+            let transmitWritable = transmit[0].properties.contains(.write)
+                || transmit[0].properties.contains(.writeWithoutResponse)
+            return notifyCapable && transmitWritable
+        }
+        let otherProtocol = supportedProtocolVersions.first { $0 != credentialProtocolVersion }
+        if notifyMatches.isEmpty || transmitMatches.isEmpty {
+            if let otherProtocol, hasCoherentOtherPair(otherProtocol) {
+                return .failure(.protocolMismatch(otherProtocolVersion: otherProtocol))
+            }
+            return .failure(notifyMatches.isEmpty ? .missingNotify : .missingTransmit)
+        }
+        guard notifyMatches[0].properties.contains(.notify)
+                || notifyMatches[0].properties.contains(.indicate) else {
+            return .failure(.notifyPropertyMissing)
+        }
+        let transmit = transmitMatches[0]
+        guard transmit.properties.contains(.write) || transmit.properties.contains(.writeWithoutResponse) else {
+            return .failure(.transmitPropertyMissing)
+        }
+        return .success(NiuFXProAllServiceResolution(
+            protocolVersion: credentialProtocolVersion,
+            roles: NiuBLECharacteristicRoles(
+                notifyUUID: expectedNotify,
+                transmitUUID: expectedTransmit,
+                transmitSupportsWrite: transmit.properties.contains(.write),
+                transmitSupportsWriteWithoutResponse: transmit.properties.contains(.writeWithoutResponse)),
+            notifyServiceUUID: notifyMatches[0].serviceUUID,
+            transmitServiceUUID: transmit.serviceUUID,
+            ticket: ticket))
     }
 }
 

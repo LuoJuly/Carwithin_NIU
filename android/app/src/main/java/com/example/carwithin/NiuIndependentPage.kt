@@ -85,14 +85,21 @@ internal fun niuSourceFullLabel(mode: NiuWifiSourceMode): String = when (mode) {
     NiuWifiSourceMode.CARLIFE -> "CarLife 默认"
     NiuWifiSourceMode.NAVIGATION -> "独立地图"
     NiuWifiSourceMode.DASHBOARD -> "骑行仪表"
-    NiuWifiSourceMode.SCREEN -> "手机整屏"
+    NiuWifiSourceMode.SCREEN -> "手机投屏"
 }
 
 internal fun niuSourceShortLabel(mode: NiuWifiSourceMode): String = when (mode) {
     NiuWifiSourceMode.CARLIFE -> "CarLife"
     NiuWifiSourceMode.NAVIGATION -> "地图"
     NiuWifiSourceMode.DASHBOARD -> "仪表"
-    NiuWifiSourceMode.SCREEN -> "整屏"
+    NiuWifiSourceMode.SCREEN -> "投屏"
+}
+
+internal fun niuSourceStartButtonTitle(mode: NiuWifiSourceMode): String = when (mode) {
+    NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
+    NiuWifiSourceMode.NAVIGATION -> "启动地图"
+    NiuWifiSourceMode.DASHBOARD -> "启动仪表"
+    NiuWifiSourceMode.SCREEN -> "启动投屏"
 }
 
 @Composable
@@ -411,7 +418,6 @@ internal fun NiuIndependentHomeCard(
     onOpen: () -> Unit,
 ) {
     val independent by service.niuIndependentState.collectAsState()
-    val projection by service.state.collectAsState()
     val colors = MaterialTheme.colorScheme
     val labels = NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) to niuSourceShortLabel(it) }
     val active = independent.running || independent.pending
@@ -446,24 +452,7 @@ internal fun NiuIndependentHomeCard(
                 onClick = onOpen,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 shape = RoundedCornerShape(14.dp),
-            ) { Text("打开独立投屏画面/控制") }
-            val carLifeActive = selected == NiuWifiSourceMode.CARLIFE && projection.carLifeRunning
-            Button(
-                onClick = { control.requestStartSelected() },
-                enabled = active || carLifeActive || !control.busyOther,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    when {
-                        independent.pending -> "取消等待"
-                        independent.running -> "停止独立投屏"
-                        carLifeActive -> "停止 CarLife"
-                        selected == NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
-                        else -> "开始独立投屏"
-                    },
-                )
-            }
+            ) { Text("打开设置") }
             control.localMessage?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
             }
@@ -865,7 +854,7 @@ internal fun NiuIndependentPage(
                             independent.running -> "停止独立投屏"
                             selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "停止 CarLife"
                             selected == NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
-                            else -> "开始独立投屏"
+                            else -> niuSourceStartButtonTitle(selected)
                         },
                     )
                 }
@@ -1133,7 +1122,7 @@ private fun NiuDashboardSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意在骑行仪表预览/投屏时仅向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
+                    "骑行仪表预览/投屏时可向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认开启，可关闭并保存；仅发送当前坐标，不发送路线、目的地或搜索词，20 分钟或移动 3 km 后刷新，失败自动退避）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),
@@ -1639,7 +1628,7 @@ private fun NiuNavigationSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意在独立地图预览/投屏时仅向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
+                    "独立地图预览/投屏时可向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认开启，可关闭并保存；仅发送当前坐标，不发送路线、目的地或搜索词，20 分钟或移动 3 km 后刷新，失败自动退避）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),

@@ -45,9 +45,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 
 internal class NiuSettingsPageActions {
     var canSave by mutableStateOf(false)
@@ -83,11 +88,13 @@ internal fun NiuNetworkSettingsPage(
     val initialPhoneProfile = remember(model) { service.niuPhoneHotspotProfile(model) }
     var phoneName by remember(model) { mutableStateOf(initialPhoneProfile?.name.orEmpty()) }
     var phonePassword by remember(model) { mutableStateOf(initialPhoneProfile?.password.orEmpty()) }
+    var showPhonePassword by remember(model) { mutableStateOf(false) }
     var phoneStatus by remember(model) {
         mutableStateOf(if (service.niuPhoneHotspotTemporary(model)) NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE else "")
     }
     var tempAutoRequested by remember(model, draft.connectionMode) { mutableStateOf(false) }
     val context = LocalContext.current
+    val lifecycleView = LocalView.current
     val tempHotspotPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val check = niuLocalHotspotPreflight(context)
         if (check == NiuLocalHotspotPreflight.READY) {
@@ -137,6 +144,19 @@ internal fun NiuNetworkSettingsPage(
     val tempProfile = (tempHotspot as? NiuTempHotspotStatus.Ready)?.let { service.niuTempHotspotProfile() }
     val locked = state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
+    LaunchedEffect(model, draft.connectionMode, locked, tempProfile != null, tempProfile?.name) {
+        showPhonePassword = false
+    }
+    DisposableEffect(lifecycleView, model) {
+        val lifecycleOwner = lifecycleView.findViewTreeLifecycleOwner()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                showPhonePassword = false
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
     LaunchedEffect(model, draft.connectionMode, tempHotspot, tempAutoRequested, locked) {
         if (locked || draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT || tempAutoRequested) return@LaunchedEffect
         tempAutoRequested = true
@@ -281,6 +301,7 @@ internal fun NiuNetworkSettingsPage(
                     enabled = !locked,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                val revealPhonePassword = showPhonePassword && !locked
                 OutlinedTextField(
                     value = tempProfile?.password ?: phonePassword,
                     onValueChange = { value ->
@@ -294,7 +315,14 @@ internal fun NiuNetworkSettingsPage(
                     singleLine = true,
                     readOnly = tempProfile != null,
                     enabled = !locked,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (revealPhonePassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { showPhonePassword = !revealPhonePassword },
+                            enabled = !locked,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) { Text(if (revealPhonePassword) "隐藏" else "显示") }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("开始投屏时通过已授权蓝牙自动配网。Android 会自动创建临时热点；系统不支持或热点不可用时也可手动填写。",
@@ -696,7 +724,7 @@ internal fun NiuVideoSettingsPage(
     if (niuIndependentModelEligible(state.model)) {
         Group("小牛独立投屏") {
             Setting(
-                SettingsSymbols.Monitor, IconTeal, "打开独立投屏画面/控制",
+                SettingsSymbols.Monitor, IconTeal, "打开设置",
                 subtitle = "切换来源、本机预览、导航/GPX 与语音"
             ) { onOpenIndependent() }
         }

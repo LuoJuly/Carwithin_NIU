@@ -233,6 +233,7 @@ internal fun NiuLivePhotos(
                             prepareSettings,
                             subsequent = count > 0,
                             qualityOverride = qualityOverride,
+                            fitEntireFrame = screen == null,
                         )
                     }
                     if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
@@ -244,6 +245,7 @@ internal fun NiuLivePhotos(
                                 settings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
+                                fitEntireFrame = screen == null,
                             )
                         }
                     }

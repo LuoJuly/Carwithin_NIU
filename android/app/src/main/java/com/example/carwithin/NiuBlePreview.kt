@@ -143,8 +143,10 @@ internal fun niuBleSampleRouteJpeg(
 }
 
 /**
- * User-supplied navigation image: bounded decode, center-crop to fill, exact target size
- * and JPEG quality for the saved profile. Android-only; no network, GPS or vehicle access.
+ * Navigation image: bounded decode, exact target size and JPEG quality for the saved profile.
+ * Ordinary imported images center-crop to fill; CarLife frames with fitEntireFrame keep the
+ * complete image centered at uniform aspect fit with opaque black padding.
+ * Android-only; no network, GPS or vehicle access.
  */
 internal data class NiuBlePreparedImage(
     val jpeg: ByteArray,
@@ -231,6 +233,7 @@ internal fun niuBlePrepareNavigationImage(
     subsequent: Boolean = false,
     hyperTest: Boolean = false,
     qualityOverride: Int? = null,
+    fitEntireFrame: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
     if (raw.size > 32 * 1024 * 1024) return NiuBleImagePreparation.Failed("源文件超过 32 MiB")
@@ -256,17 +259,6 @@ internal fun niuBlePrepareNavigationImage(
     ) ?: return NiuBleImagePreparation.Failed("图片解码失败")
     val output = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
     try {
-        val sourceRatio = decoded.width.toFloat() / decoded.height
-        val targetRatio = targetWidth.toFloat() / targetHeight
-        val src = if (sourceRatio > targetRatio) {
-            val width = (decoded.height * targetRatio).toInt().coerceIn(1, decoded.width)
-            val left = (decoded.width - width) / 2
-            Rect(left, 0, left + width, decoded.height)
-        } else {
-            val height = (decoded.width / targetRatio).toInt().coerceIn(1, decoded.height)
-            val top = (decoded.height - height) / 2
-            Rect(0, top, decoded.width, top + height)
-        }
         if (hyperTest) {
             // The original square image has transparent padding above the scooter.
             val canvas = Canvas(output)
@@ -276,7 +268,36 @@ internal fun niuBlePrepareNavigationImage(
             val y = targetHeight / 2f - scale * .59f
             canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        } else if (fitEntireFrame) {
+            // CarLife frames are complete screen content: keep the whole image centered with
+            // uniform aspect fit and opaque black padding in the exact configured JPEG canvas.
+            val canvas = Canvas(output)
+            canvas.drawColor(Color.BLACK)
+            val fitBounds = niuAspectFitRect(
+                decoded.width,
+                decoded.height,
+                targetWidth,
+                targetHeight,
+                NiuAspectCompensation.NONE,
+            )
+            canvas.drawBitmap(
+                decoded,
+                null,
+                android.graphics.RectF(fitBounds[0], fitBounds[1], fitBounds[2], fitBounds[3]),
+                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+            )
         } else {
+            val sourceRatio = decoded.width.toFloat() / decoded.height
+            val targetRatio = targetWidth.toFloat() / targetHeight
+            val src = if (sourceRatio > targetRatio) {
+                val width = (decoded.height * targetRatio).toInt().coerceIn(1, decoded.width)
+                val left = (decoded.width - width) / 2
+                Rect(left, 0, left + width, decoded.height)
+            } else {
+                val height = (decoded.width / targetRatio).toInt().coerceIn(1, decoded.height)
+                val top = (decoded.height - height) / 2
+                Rect(0, top, decoded.width, top + height)
+            }
             Canvas(output).drawBitmap(
                 decoded,
                 src,

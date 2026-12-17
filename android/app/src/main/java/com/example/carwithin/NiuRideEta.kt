@@ -49,6 +49,78 @@ internal fun niuEffectiveDurationSeconds(
     return niuDurationSecondsForDistance(meters, speed)
 }
 
+/**
+ * Navigation session ETA anchor: a fixed absolute arrival deadline and the last valid remaining
+ * distance. Updated only when fresh on-route progress is accepted; never advanced by redraws.
+ */
+internal data class NiuNavigationEtaAnchor(
+    val deadlineMs: Long,
+    val remainingMeters: Double,
+)
+
+internal data class NiuNavigationEtaDisplay(
+    val arrivalClock: String,
+    val minutes: Int,
+    val remainingMeters: Double,
+    val km: String,
+)
+
+/** Initial fixed deadline from the planned full route; offline GPX without duration returns null. */
+internal fun niuPlannedNavigationEtaAnchor(route: NiuRoute?, nowMs: Long): NiuNavigationEtaAnchor? {
+    if (route == null || !route.totalMeters.isFinite() || route.totalMeters < 0.0) return null
+    val duration = niuEffectiveDurationSeconds(route, navigationActive = false) ?: return null
+    if (duration < 0) return null
+    return NiuNavigationEtaAnchor(
+        deadlineMs = nowMs + duration * 1000L,
+        remainingMeters = route.totalMeters,
+    )
+}
+
+/** Deadline derived once from an accepted fresh on-route fix; off-route progress is ignored. */
+internal fun niuProgressedNavigationEtaAnchor(
+    route: NiuRoute?,
+    follow: NiuRouteFollow?,
+    movingAverageSpeedKmh: Double?,
+    nowMs: Long,
+): NiuNavigationEtaAnchor? {
+    if (route == null || follow == null || follow.offRoute) return null
+    val remaining = follow.remainingMeters
+    if (!remaining.isFinite() || remaining < 0.0) return null
+    val duration = niuEffectiveDurationSeconds(
+        route = route,
+        navigationActive = true,
+        follow = follow,
+        movingAverageSpeedKmh = movingAverageSpeedKmh,
+    ) ?: return null
+    if (duration < 0) return null
+    return NiuNavigationEtaAnchor(
+        deadlineMs = nowMs + duration * 1000L,
+        remainingMeters = remaining,
+    )
+}
+
+/** Pure display projection: fixed arrival clock, countdown minutes clamped >= 0, retained distance. */
+internal fun niuNavigationEtaDisplay(
+    anchor: NiuNavigationEtaAnchor,
+    nowMs: Long,
+    timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+): NiuNavigationEtaDisplay {
+    val remainingMs = (anchor.deadlineMs - nowMs).coerceAtLeast(0L)
+    val minutesLong = remainingMs / 60_000L + if (remainingMs % 60_000L == 0L) 0L else 1L
+    val minutes = minutesLong.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val format = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT)
+    format.timeZone = timeZone
+    val arrival = format.format(java.util.Date(anchor.deadlineMs))
+    val meters = if (anchor.remainingMeters.isFinite()) anchor.remainingMeters.coerceAtLeast(0.0) else 0.0
+    val km = String.format(java.util.Locale.ROOT, "%.1f", meters / 1000.0)
+    return NiuNavigationEtaDisplay(
+        arrivalClock = arrival,
+        minutes = minutes,
+        remainingMeters = meters,
+        km = km,
+    )
+}
+
 internal data class NiuRideEtaSample(
     val elapsedMs: Long,
     val hasRecentFix: Boolean,

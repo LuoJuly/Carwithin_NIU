@@ -15,9 +15,19 @@ struct NiuSourceSmoke {
     let defaults = UserDefaults(suiteName: "NiuSourceSmoke-\(UUID().uuidString)")!
     expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "默认来源必须保持 CarPlay")
     expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard, .phoneScreen],
-           "来源顺序应为 CarPlay、独立地图、骑行仪表、手机整屏且 rawValue 不变")
+           "来源顺序应为 CarPlay、独立地图、骑行仪表、手机投屏且 rawValue 不变")
     expect(NiuProjectionSourceMode.liveMap.rawValue == "liveMap" &&
            NiuProjectionSourceMode.phoneScreen.rawValue == "phoneScreen", "来源 rawValue 必须保持不变")
+    expect(NiuProjectionSourceMode.phoneScreen.title == "手机投屏" &&
+           NiuProjectionSourceMode.phoneScreen.shortTitle == "投屏", "手机投屏标题与短标签")
+    expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
+           NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
+           NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
+    expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "启动地图" &&
+           NiuProjectionSourceMode.rideDashboard.startButtonTitle == "启动仪表" &&
+           NiuProjectionSourceMode.phoneScreen.startButtonTitle == "启动投屏" &&
+           NiuProjectionSourceMode.carPlay.startButtonTitle == "启动本机 CarPlay",
+           "启动按钮标题必须跟随当前来源")
     for mode in NiuProjectionSourceMode.allCases {
         NiuIndependentSettings.setSourceMode(mode, defaults: defaults)
         expect(NiuIndependentSettings.sourceMode(defaults: defaults) == mode, "来源选择应持久化 \(mode.rawValue)")
@@ -186,6 +196,73 @@ struct NiuSourceSmoke {
     expect(compactHUD.progressTrackTopY > compactHUD.speedBadgeRect.maxY &&
            compactHUD.progressTrackBottomY < 255 - compactHUD.inset,
            "进度轨道应在圆牌下方且离开底部署名区")
+    expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 58,
+           "345×255 紧凑导航卡片高 48，800×260 宽屏高 58")
+    let fullHDHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 1280, height: 520))
+    expect(fullHDHUD.navigationCardRect.height == 58 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
+           "1280×520 导航卡片高 58 且不越界")
+
+    // 3e-1. Apple 导航跟随：快照超时/回退策略与本地 WGS84 示意投影（无 GCJ/高德服务）。
+    expect(NiuAppleMapPolicy.reuseDistanceMeters(following: true) == 1.5 &&
+           NiuAppleMapPolicy.reuseDistanceMeters(following: false) == 8.0,
+           "Apple 跟随复用距离应缩到 1.5m，全览保持 8m")
+    expect(!NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 101.5) &&
+           NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 102.1) &&
+           !NiuAppleMapPolicy.isSnapshotStalled(startedAt: nil, now: 102.1),
+           "Apple 快照仅在有起点且超过超时阈值时判定停滞")
+    expect(!NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 101, requestToLatestDistanceMeters: 10) &&
+           NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 102.1, requestToLatestDistanceMeters: 5) &&
+           NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 101, requestToLatestDistanceMeters: 40),
+           "Apple 快照完成时超时或偏移过远应丢弃，避免旧回调覆盖远偏移骑行者")
+    expect(NiuAppleMapPolicy.nextBackoff(current: 0) == 2 &&
+           NiuAppleMapPolicy.nextBackoff(current: 2) == 4 &&
+           NiuAppleMapPolicy.nextBackoff(current: 8) == 15 &&
+           NiuAppleMapPolicy.nextBackoff(current: 15) == 15,
+           "Apple 快照失败/超时退避应递增并有上限")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(isBackgrounded: true, hasDisplayedBasemap: true))
+           == .schematic(.background), "Apple 导航后台必须显示实时路线示意")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(
+        hasDisplayedBasemap: true, foregroundFreshSnapshotPending: true))
+           == .schematic(.waitingForSnapshot), "回到前台等待新快照时不得继续显示旧快照/旧示意")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(hasDisplayedBasemap: true)) == .basemap,
+           "前台可用 Apple 底图时应继续显示真实底图")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(snapshotInFlight: true))
+           == .schematic(.waitingForSnapshot), "前台等待首个/新 Apple 快照时显示实时路线示意")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(isApplicationActive: false))
+           == .schematic(.waitingForSnapshot), "前台未激活时继续实时路线示意且不启动快照")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(snapshotBackoffPending: true))
+           == .schematic(.snapshotUnavailable), "Apple 快照退避期间显示不可用路线示意")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(isFollowing: false)) == .idle &&
+           NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(hasRoute: false)) == .idle &&
+           NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(hasLocation: false)) == .idle,
+           "非跟随/无路线/无真实定位不生成 Apple 副作用示意")
+    let schematicRider = NiuGeoPoint(latitude: 31.0, longitude: 121.0)
+    let schematicAnchor = NiuAmapStaticMapProjection.followingAnchor(width: 345, height: 255)
+    let riderScreen = NiuAppleRouteSchematic.screenPoint(for: schematicRider, rider: schematicRider,
+                                                          headingDegrees: 90, width: 345, height: 255)
+    expect(abs(riderScreen.x - schematicAnchor.x) < 0.001 &&
+           abs(riderScreen.y - schematicAnchor.y) < 0.001,
+           "Apple 路线示意中骑行者应位于跟随锚点")
+    let schematicNorthPoint = NiuGeoPoint(
+        latitude: schematicRider.latitude + 100 / NiuNavigationGeometry.metersPerDegreeLatitude,
+        longitude: schematicRider.longitude)
+    let northOffset = NiuAppleRouteSchematic.localOffsetMeters(from: schematicRider, to: schematicNorthPoint)
+    let schematicPxPerMeter = 255 / NiuAppleMapPolicy.schematicVisibleMeters
+    let schematicNorthScreen = NiuAppleRouteSchematic.screenPoint(for: schematicNorthPoint, rider: schematicRider,
+                                                                   headingDegrees: 0, width: 345, height: 255)
+    expect(abs(northOffset.x) < 0.001 && abs(northOffset.y + 100) < 0.5 &&
+           abs(schematicNorthScreen.x - schematicAnchor.x) < 0.001 &&
+           abs(schematicNorthScreen.y - (schematicAnchor.y - 100 * schematicPxPerMeter)) < 0.001,
+           "Apple 路线示意按真北局部米坐标朝向 0° 应朝屏幕上方且不做 GCJ 偏移")
+    let schematicEastPoint = NiuGeoPoint(
+        latitude: schematicRider.latitude,
+        longitude: schematicRider.longitude + 100 /
+            (NiuNavigationGeometry.metersPerDegreeLatitude * cos(schematicRider.latitude * .pi / 180)))
+    let schematicEastScreen = NiuAppleRouteSchematic.screenPoint(for: schematicEastPoint, rider: schematicRider,
+                                                                  headingDegrees: 90, width: 345, height: 255)
+    expect(abs(schematicEastScreen.x - schematicAnchor.x) < 0.001 &&
+           abs(schematicEastScreen.y - (schematicAnchor.y - 100 * schematicPxPerMeter)) < 0.001,
+           "Apple 路线示意朝向 90° 时正东应映射到屏幕上方")
 
     // 3f. 方向解析：目的地措辞优先，道路名中 left/right 不误判，直行/直走可见。
     expect(NiuNavigationGeometry.direction(for: "Your destination is on your left") == .destination,
@@ -455,6 +532,37 @@ struct NiuSourceSmoke {
     expect(abs(appleRemaining - etaGeometry.totalMeters / 2 * 3.6 / 25) < 0.01,
            "Apple remaining ETA uses remaining distance directly")
 
+    // Fixed navigation ETA anchor: countdown across GPS gaps, fixed arrival clock, clamp at zero.
+    let etaStart = 1_700_000_000.0
+    let plannedAnchor = NiuRouteEtaPresentation.plannedNavigationAnchor(
+        option: amapValidOption, geometry: etaGeometry, now: etaStart)!
+    expect(abs(plannedAnchor.deadlineEpochSeconds - (etaStart + 600)) < 0.01 &&
+           abs(plannedAnchor.remainingMeters - etaGeometry.totalMeters) < 0.01 &&
+           !plannedAnchor.estimated,
+           "planned navigation anchor uses full planned duration and distance")
+    let progressedAnchor = NiuRouteEtaPresentation.navigationAnchor(
+        option: amapValidOption, geometry: etaGeometry,
+        remainingMeters: etaGeometry.totalMeters / 2, speedKmh: 25, now: etaStart)!
+    expect(abs(progressedAnchor.deadlineEpochSeconds - (etaStart + 300)) < 0.01 &&
+           abs(progressedAnchor.remainingMeters - etaGeometry.totalMeters / 2) < 0.01,
+           "accepted on-route progress derives deadline from remaining fraction")
+    var utcCalendar = Calendar(identifier: .gregorian)
+    utcCalendar.timeZone = TimeZone(identifier: "UTC")!
+    let atStart = NiuRouteEtaPresentation.display(anchor: progressedAnchor, now: etaStart, calendar: utcCalendar)
+    let afterGap = NiuRouteEtaPresentation.display(anchor: progressedAnchor, now: etaStart + 130,
+                                                   calendar: utcCalendar)
+    expect(atStart.minutes == 5 && afterGap.minutes == 3 &&
+           atStart.arrival == afterGap.arrival &&
+           abs(afterGap.remainingMeters - progressedAnchor.remainingMeters) < 0.01,
+           "ETA counts down during GPS gaps with fixed arrival clock and retained distance")
+    let expired = NiuRouteEtaPresentation.display(anchor: progressedAnchor, now: etaStart + 900,
+                                                  calendar: utcCalendar)
+    expect(expired.minutes == 0 && expired.arrival == atStart.arrival && expired.km == afterGap.km,
+           "expired ETA clamps minutes at zero without changing arrival clock or fake movement")
+    expect(NiuRouteEtaPresentation.plannedNavigationAnchor(option: nil, geometry: etaGeometry,
+                                                           now: etaStart) == nil,
+           "missing route option never invents a planned ETA anchor")
+
     let rawDurationJSON = """
     {"status":"1","route":{"paths":[
       {"cost":{"duration":"bad"},"duration":321,"steps":[{"instruction":"raw fallback","polyline":"116.390000,39.908000;116.400000,39.908000"}]},
@@ -469,7 +577,7 @@ struct NiuSourceSmoke {
 
     // 3i-1c. Open-Meteo weather consent stays independent of AMap and old AMap weather keys.
     expect(!NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: false, hasFix: true, locationAuthorized: true),
-           "Open-Meteo weather is off without its explicit opt-in")
+           "Open-Meteo weather request is rejected while its switch is off")
     expect(NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: true, locationAuthorized: true) &&
            !NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: false, locationAuthorized: true) &&
            !NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: true, locationAuthorized: false),
@@ -479,20 +587,30 @@ struct NiuSourceSmoke {
            !NiuAmapConsentPolicy.amapRouteAllowed(provider: .amap, amapConsent: false, hasKey: true),
            "AMap routing consent stays scoped to AMap routes")
     let openMeteoDefaults = UserDefaults(suiteName: "NiuOpenMeteoConsent-\(UUID().uuidString)")!
+    expect(NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "Open-Meteo map/dashboard switches default on independently")
+    NiuRouteProviderSettings.setMapWeatherEnabled(false, defaults: openMeteoDefaults)
     expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
-           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
-           "Open-Meteo map/dashboard switches default off")
+           NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "explicit map off sticks while dashboard keeps default on")
     openMeteoDefaults.set(true, forKey: "niu.map.appleWeather.v1")
     openMeteoDefaults.set(true, forKey: "niu.dash.weather.v1")
     expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
-           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
            "previous AMap weather consent keys are never repurposed")
     NiuRouteProviderSettings.setMapWeatherEnabled(true, defaults: openMeteoDefaults)
     expect(NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
-           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
            "map Open-Meteo switch persists independently")
+    NiuDashWeatherSettings.setEnabled(false, defaults: openMeteoDefaults)
+    expect(NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "explicit dashboard off sticks while map stays on")
     NiuRouteProviderSettings.setMapWeatherEnabled(false, defaults: openMeteoDefaults)
-    expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults), "map weather switch can be turned off")
+    expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "map weather switch can be turned off independently")
     expect(NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: false, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
@@ -1017,14 +1135,15 @@ struct NiuSourceSmoke {
     expect(NiuMapAppearanceSettings.mode(defaults: mapModeDefaults) == .day &&
            mapModeDefaults.string(forKey: NiuMapAppearanceSettings.key) == "day",
            "地图日间模式应持久化且与仪表外观键分开")
-    expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults) == false,
-           "地图显示模式不得改写仪表天气开关")
+    expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults),
+           "地图显示模式不得改写仪表天气开关（默认开启）")
 
     let dashWeatherDefaults = UserDefaults(suiteName: "NiuDashWeatherSmoke-\(UUID().uuidString)")!
-    expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关默认关闭")
+    expect(NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关默认开启")
+    NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     dashWeatherDefaults.set(true, forKey: "niu.dash.weather.v1")
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults),
-           "旧高德仪表天气同意不迁移为 Open-Meteo 同意")
+           "旧高德仪表天气同意不迁移为 Open-Meteo 同意，显式关闭保持关闭")
     NiuDashWeatherSettings.setEnabled(true, defaults: dashWeatherDefaults)
     expect(NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关持久化")
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
@@ -1055,6 +1174,30 @@ private func mapRefreshInput(
         hasReusableSnapshot: hasReusableSnapshot,
         throttleReady: throttleReady,
         backoffReady: backoffReady
+    )
+}
+
+private func appleFollowingInput(
+    isFollowing: Bool = true,
+    hasRoute: Bool = true,
+    hasLocation: Bool = true,
+    isBackgrounded: Bool = false,
+    isApplicationActive: Bool = true,
+    hasDisplayedBasemap: Bool = false,
+    foregroundFreshSnapshotPending: Bool = false,
+    snapshotInFlight: Bool = false,
+    snapshotBackoffPending: Bool = false
+) -> NiuAppleFollowingFallbackInput {
+    NiuAppleFollowingFallbackInput(
+        isFollowing: isFollowing,
+        hasRoute: hasRoute,
+        hasLocation: hasLocation,
+        isBackgrounded: isBackgrounded,
+        isApplicationActive: isApplicationActive,
+        hasDisplayedBasemap: hasDisplayedBasemap,
+        foregroundFreshSnapshotPending: foregroundFreshSnapshotPending,
+        snapshotInFlight: snapshotInFlight,
+        snapshotBackoffPending: snapshotBackoffPending
     )
 }
 

@@ -195,6 +195,7 @@ internal fun NiuBleStreamDialog(
                             settings = settings,
                             protocolVersion = protocolVersion,
                             isActive = { engine.isActive(runGeneration) },
+                            fitEntireFrame = sourceAtStart == NiuStreamSource.CURRENT_VIDEO,
                         )
                     }.getOrElse {
                         NiuStreamPreparedOutcome(false, "本地准备或回环异常", null, null)
@@ -628,9 +629,16 @@ private fun niuBlePrepareAndLoopback(
     settings: NiuBleSettings,
     protocolVersion: Int,
     isActive: () -> Boolean,
+    fitEntireFrame: Boolean = false,
 ): NiuStreamPreparedOutcome {
     if (!isActive()) return NiuStreamPreparedOutcome(false, "已停止", null, null)
-    return when (val prepared = niuBlePrepareNavigationImage(raw, settings)) {
+    return when (
+        val prepared = niuBlePrepareNavigationImage(
+            raw,
+            settings,
+            fitEntireFrame = fitEntireFrame,
+        )
+    ) {
         is NiuBleImagePreparation.Failed ->
             NiuStreamPreparedOutcome(false, prepared.reason, null, null)
         is NiuBleImagePreparation.Ready -> {

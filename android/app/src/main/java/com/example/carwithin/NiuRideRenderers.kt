@@ -124,6 +124,7 @@ internal object NiuNavRenderer {
         weather: NiuWeather? = null,
         basemap: NiuBasemapTile? = null,
         etaAverageSpeedKmh: Double? = null,
+        navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -154,7 +155,8 @@ internal object NiuNavRenderer {
         drawProgressTrack(canvas, w, h, s, route, follow, palette)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn)
-        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, palette, nowMs, etaAverageSpeedKmh)
+        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, palette, nowMs, etaAverageSpeedKmh,
+            navigationEtaAnchor)
     }
 
     private fun drawMap(
@@ -800,18 +802,22 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         nowMs: Long,
         etaAverageSpeedKmh: Double?,
+        navigationEtaAnchor: NiuNavigationEtaAnchor?,
     ) {
         if (route == null) return
-        val stale = navigationActive && follow == null
-        val offRoute = navigationActive && follow?.offRoute == true
-        if (stale || offRoute) return
-        val duration = niuEffectiveDurationSeconds(
-            route = route,
-            navigationActive = navigationActive,
-            follow = follow,
-            movingAverageSpeedKmh = etaAverageSpeedKmh,
-        )
-        val useColumns = duration != null
+        val anchorDisplay = if (navigationActive) {
+            navigationEtaAnchor?.let { niuNavigationEtaDisplay(it, nowMs) }
+        } else null
+        val overviewDuration = if (!navigationActive) {
+            niuEffectiveDurationSeconds(
+                route = route,
+                navigationActive = false,
+                follow = null,
+                movingAverageSpeedKmh = null,
+            )
+        } else null
+        val useColumns = navigationActive || overviewDuration != null
+        val cardHeight = 58f * s
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
@@ -824,28 +830,47 @@ internal object NiuNavRenderer {
             textAlign = Paint.Align.CENTER
         }
         if (useColumns) {
-            val seconds = duration!!.coerceAtLeast(0)
-            val arrival = niuEtaClock(nowMs, seconds)
-            val minutes = ((seconds + 59) / 60).coerceAtLeast(if (seconds > 0) 1 else 0)
-            val meters = if (navigationActive && follow != null) follow.remainingMeters else route.totalMeters
-            val km = String.format(Locale.ROOT, "%.1f", meters.coerceAtLeast(0.0) / 1000.0)
+            val arrival: String
+            val minutesText: String
+            val km: String
+            if (navigationActive) {
+                if (anchorDisplay != null) {
+                    arrival = anchorDisplay.arrivalClock
+                    minutesText = anchorDisplay.minutes.toString()
+                    km = anchorDisplay.km
+                } else {
+                    // No session anchor yet (offline GPX without duration): placeholders only.
+                    arrival = "--"
+                    minutesText = "--"
+                    val meters = follow?.remainingMeters ?: route.totalMeters
+                    km = String.format(Locale.ROOT, "%.1f", meters.coerceAtLeast(0.0) / 1000.0)
+                }
+            } else {
+                val seconds = overviewDuration!!.coerceAtLeast(0)
+                arrival = niuEtaClock(nowMs, seconds)
+                minutesText = ((seconds + 59) / 60).coerceAtLeast(if (seconds > 0) 1 else 0).toString()
+                val meters = route.totalMeters
+                km = String.format(Locale.ROOT, "%.1f", meters.coerceAtLeast(0.0) / 1000.0)
+            }
             val colW = 46f * s
             val width = colW * 3f + 24f * s
-            val height = 42f * s
-            val rect = RectF(w - 12f * s - width, h - 12f * s - height, w - 12f * s, h - 12f * s)
+            val rect = RectF(w - 12f * s - width, h - 12f * s - cardHeight, w - 12f * s, h - 12f * s)
             drawOpaquePill(canvas, rect, 16f * s, s, palette)
-            val cols = listOf(Triple(arrival, "预计到达", 0), Triple(minutes.toString(), "分钟", 1), Triple(km, "公里", 2))
+            val valueMetrics = valuePaint.fontMetrics
+            val labelMetrics = labelPaint.fontMetrics
+            val valueHeight = valueMetrics.descent - valueMetrics.ascent
+            val labelHeight = labelMetrics.descent - labelMetrics.ascent
+            val gap = 1f * s
+            val contentTop = rect.centerY() - (valueHeight + gap + labelHeight) / 2f
+            val cols = listOf(Triple(arrival, "预计到达", 0), Triple(minutesText, "分钟", 1), Triple(km, "公里", 2))
             cols.forEach { (value, label, index) ->
                 val cx = rect.left + 12f * s + colW * index + colW / 2f
-                canvas.drawText(value, cx, rect.top + 19f * s, valuePaint)
-                canvas.drawText(label, cx, rect.top + 33f * s, labelPaint)
+                canvas.drawText(value, cx, contentTop - valueMetrics.ascent, valuePaint)
+                canvas.drawText(label, cx, contentTop + valueHeight + gap - labelMetrics.ascent, labelPaint)
             }
         } else {
-            val text = if (navigationActive && follow != null) {
-                "剩余 ${niuFormatDistance(follow.remainingMeters)}"
-            } else {
-                "全程 ${niuFormatDistance(route.totalMeters)}"
-            }
+            val meters = route.totalMeters
+            val text = "全程 ${niuFormatDistance(meters)}"
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = palette.textPrimary
                 typeface = Typeface.DEFAULT_BOLD
@@ -853,9 +878,10 @@ internal object NiuNavRenderer {
             }
             val shown = NiuDashboardRenderer.fitText(text, paint, w * 0.5f)
             val width = paint.measureText(shown) + 24f * s
-            val rect = RectF(w - 12f * s - width, h - 12f * s - 34f * s, w - 12f * s, h - 12f * s)
+            val rect = RectF(w - 12f * s - width, h - 12f * s - cardHeight, w - 12f * s, h - 12f * s)
             drawOpaquePill(canvas, rect, 17f * s, s, palette)
-            canvas.drawText(shown, rect.left + 12f * s, rect.top + 21f * s, paint)
+            val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
+            canvas.drawText(shown, rect.left + 12f * s, baseline, paint)
         }
     }
 
@@ -891,46 +917,47 @@ internal object NiuNavRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 11.5f * s
+            textSize = 23f * s
         }
-        val shown = NiuDashboardRenderer.fitText(label, paint, 80f * s)
-        val width = 26f * s + paint.measureText(shown) + 10f * s
+        val shown = NiuDashboardRenderer.fitText(label, paint, 160f * s)
+        val width = 72f * s + paint.measureText(shown)
         val right = w - 12f * s
         val left = right - width
         val nextCardRight = (86f + 198f) * s
-        val top = if (left < nextCardRight + 8f * s) (12f + 58f + 8f) * s else 12f * s
-        val height = 28f * s
+        val top = if (left < nextCardRight + 8f * s) (12f + 58f + 6f) * s else 12f * s
+        val height = 56f * s
         val rect = RectF(left, top, right, top + height)
-        drawOpaquePill(canvas, rect, 14f * s, s, palette)
-        val cx = rect.left + 14f * s
+        drawOpaquePill(canvas, rect, 28f * s, s, palette)
+        val cx = rect.left + 28f * s
         val cy = rect.centerY()
         val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.accentTeal
             style = Paint.Style.STROKE
-            strokeWidth = max(1.2f, 1.8f * s)
+            strokeWidth = max(2f, 3.6f * s)
             strokeCap = Paint.Cap.ROUND
         }
         val rainy = desc.contains("雨") || desc.contains("雪") || desc.contains("雷")
         val cloudy = desc.contains("云") || desc.contains("阴") || desc.contains("雾") || desc.contains("霾")
         if (rainy) {
-            canvas.drawLine(cx - 4f * s, cy + 1f * s, cx - 3f * s, cy + 4f * s, iconPaint)
-            canvas.drawLine(cx, cy + 1f * s, cx + 1f * s, cy + 4f * s, iconPaint)
-            canvas.drawLine(cx + 4f * s, cy + 1f * s, cx + 5f * s, cy + 4f * s, iconPaint)
-            canvas.drawCircle(cx, cy - 2f * s, 4f * s, iconPaint)
+            canvas.drawLine(cx - 8f * s, cy + 2f * s, cx - 6f * s, cy + 8f * s, iconPaint)
+            canvas.drawLine(cx, cy + 2f * s, cx + 2f * s, cy + 8f * s, iconPaint)
+            canvas.drawLine(cx + 8f * s, cy + 2f * s, cx + 10f * s, cy + 8f * s, iconPaint)
+            canvas.drawCircle(cx, cy - 4f * s, 8f * s, iconPaint)
         } else if (cloudy) {
-            canvas.drawCircle(cx - 2f * s, cy, 3f * s, iconPaint)
-            canvas.drawCircle(cx + 2f * s, cy + 0.5f * s, 3.5f * s, iconPaint)
-            canvas.drawLine(cx - 5f * s, cy + 3.5f * s, cx + 5f * s, cy + 3.5f * s, iconPaint)
+            canvas.drawCircle(cx - 4f * s, cy, 6f * s, iconPaint)
+            canvas.drawCircle(cx + 4f * s, cy + 1f * s, 7f * s, iconPaint)
+            canvas.drawLine(cx - 10f * s, cy + 7f * s, cx + 10f * s, cy + 7f * s, iconPaint)
         } else {
-            canvas.drawCircle(cx, cy, 3f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentTeal })
+            canvas.drawCircle(cx, cy, 6f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentTeal })
             for (i in 0 until 8) {
                 val angle = Math.toRadians(i * 45.0)
                 val dx = kotlin.math.cos(angle).toFloat()
                 val dy = kotlin.math.sin(angle).toFloat()
-                canvas.drawLine(cx + dx * 4.5f * s, cy + dy * 4.5f * s, cx + dx * 6f * s, cy + dy * 6f * s, iconPaint)
+                canvas.drawLine(cx + dx * 9f * s, cy + dy * 9f * s, cx + dx * 12f * s, cy + dy * 12f * s, iconPaint)
             }
         }
-        canvas.drawText(shown, rect.left + 24f * s, rect.top + 18.5f * s, paint)
+        val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
+        canvas.drawText(shown, rect.left + 48f * s, baseline, paint)
         return rect.bottom
     }
 

@@ -123,6 +123,7 @@ internal fun NiuSourcePreview(
             view.vehicleMode = nav.vehicleMode
             view.navigationActive = nav.navigationActive
             view.etaAverageSpeedKmh = nav.navigationAverageSpeedKmh
+            view.navigationEtaAnchor = nav.navigationEtaAnchor
             view.darkTheme = darkTheme
             view.mapDarkTheme = nav.mapAppearanceMode.isNight(darkTheme)
             view.dashOptions = dashOptions
@@ -263,6 +264,7 @@ private class NiuPreviewView(context: Context) : View(context) {
     var vehicleMode: NiuRideVehicleMode = NiuRideVehicleMode.BICYCLE
     var navigationActive: Boolean = false
     var etaAverageSpeedKmh: Double? = null
+    var navigationEtaAnchor: NiuNavigationEtaAnchor? = null
     var darkTheme: Boolean = true
     var mapDarkTheme: Boolean = true
     var dashOptions: NiuDashOptions = NiuDashOptions()
@@ -279,6 +281,7 @@ private class NiuPreviewView(context: Context) : View(context) {
                 target, width, height, route, stats, heading, gpsStatus, vehicleMode,
                 navigationActive, mapDarkTheme, routeAlternatives = routeAlternatives, weather = weather,
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
+                navigationEtaAnchor = navigationEtaAnchor,
             )
         } else {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)

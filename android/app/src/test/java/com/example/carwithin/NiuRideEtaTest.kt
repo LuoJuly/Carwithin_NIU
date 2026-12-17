@@ -292,4 +292,70 @@ class NiuRideEtaTest {
         assertNull(stopped.navigationAverageSpeedKmh)
         assertEquals(route, stopped.route)
     }
+
+    @Test fun navigationEtaAnchorCountsDownAcrossGapWithFixedArrivalAndClampsAtZero() {
+        val points = listOf(NiuGeoPoint(39.9000, 116.4000), NiuGeoPoint(39.9100, 116.4000))
+        val route = NiuRoute(
+            points, label = "route", mapLabel = "map", attribution = "a",
+            vehicleMode = NiuRideVehicleMode.BICYCLE, durationSeconds = 600,
+        )
+        val startMs = 1_700_000_000_000L
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val anchor = niuPlannedNavigationEtaAnchor(route, startMs)!!
+        assertEquals(startMs + 600_000L, anchor.deadlineMs)
+        assertEquals(route.totalMeters, anchor.remainingMeters, 0.01)
+        val atStart = niuNavigationEtaDisplay(anchor, startMs, utc)
+        assertEquals(niuEtaClock(startMs, 600, utc), atStart.arrivalClock)
+        assertEquals(10, atStart.minutes)
+        // Repeated redraws during a GPS gap keep the deadline/arrival fixed and count down only time.
+        val afterGap = niuNavigationEtaDisplay(anchor, startMs + 180_000L, utc)
+        assertEquals(atStart.arrivalClock, afterGap.arrivalClock)
+        assertEquals(7, afterGap.minutes)
+        assertEquals(anchor.remainingMeters, afterGap.remainingMeters, 0.0)
+        val expired = niuNavigationEtaDisplay(anchor, startMs + 900_000L, utc)
+        assertEquals(atStart.arrivalClock, expired.arrivalClock)
+        assertEquals(0, expired.minutes)
+        assertEquals(anchor.remainingMeters, expired.remainingMeters, 0.0)
+    }
+
+    @Test fun acceptedProgressUpdatesAnchorWhileOffRouteAndGpxDoNotInventEta() {
+        val points = listOf(NiuGeoPoint(39.9000, 116.4000), NiuGeoPoint(39.9100, 116.4000))
+        val route = NiuRoute(
+            points, label = "route", mapLabel = "map", attribution = "a",
+            vehicleMode = NiuRideVehicleMode.BICYCLE, durationSeconds = 600,
+        )
+        val startMs = 1_700_000_000_000L
+        val follow = niuFollowRoute(route, NiuGeoPoint(39.9050, 116.4000))!!
+        val anchor = niuProgressedNavigationEtaAnchor(route, follow, 36.0, startMs)!!
+        val expectedSeconds = niuEffectiveDurationSeconds(route, true, follow, 36.0)!!
+        assertEquals(startMs + expectedSeconds * 1000L, anchor.deadlineMs)
+        assertEquals(follow.remainingMeters, anchor.remainingMeters, 0.0)
+        assertNull(niuProgressedNavigationEtaAnchor(route, follow.copy(offRoute = true), 36.0, startMs))
+
+        val gpx = NiuRoute(points, label = "gpx", mapLabel = "m", attribution = "a")
+        assertNull(niuPlannedNavigationEtaAnchor(gpx, startMs))
+        val gpxFollow = niuFollowRoute(gpx, NiuGeoPoint(39.9050, 116.4000))!!
+        assertNull(niuProgressedNavigationEtaAnchor(gpx, gpxFollow, 36.0, startMs))
+    }
+
+    @Test fun navigationEtaAnchorResetsOnStopAndModeChangeButSurvivesCancel() {
+        val points = listOf(NiuGeoPoint(39.9000, 116.4000), NiuGeoPoint(39.9100, 116.4000))
+        val route = NiuRoute(
+            points, label = "route", mapLabel = "map", attribution = "a",
+            vehicleMode = NiuRideVehicleMode.BICYCLE, durationSeconds = 600,
+        )
+        val anchor = niuPlannedNavigationEtaAnchor(route, 1_700_000_000_000L)!!
+        val active = NiuNavigationState(
+            route = route,
+            planning = true,
+            navigationActive = true,
+            navigationEtaAnchor = anchor,
+        )
+        val cancelled = niuNavigationStateAfterCancel(active)
+        assertEquals(anchor, cancelled.navigationEtaAnchor)
+        val stopped = niuNavigationStateAfterStopNavigation(active)
+        assertNull(stopped.navigationEtaAnchor)
+        val switched = niuNavigationStateAfterModeChange(active, NiuRideVehicleMode.MOTORCYCLE, false)
+        assertNull(switched.navigationEtaAnchor)
+    }
 }

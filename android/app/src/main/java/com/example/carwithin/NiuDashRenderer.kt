@@ -870,7 +870,9 @@ private class DashDraw(
         val rows = listOf(2, 3, 4, 5).filter { show[it] }
         val tight = small && rows.isNotEmpty()
         val speedValue = niuDashSpeedValue(stats)
-        val socText = niuDashFormatInt(values.soc)
+        val socIsLastKnown = values.soc != null && values.socIsLastKnown
+        val socText = niuDashFormatInt(values.soc).let { if (socIsLastKnown) "↺$it" else it }
+        val socLabel = if (socIsLastKnown) "上次" else "电量"
         val rangeText = niuDashFormatInt(values.rangeKm)
         val vals = listOf(
             socText,
@@ -880,7 +882,7 @@ private class DashDraw(
             niuDashFormatDecimal(values.resistanceMOhm, 1),
             niuDashFormatMv(values.deltaMV),
         )
-        val labels = listOf("电量", "预计续航", "平均能耗", "电流", "电阻差", "压差")
+        val labels = listOf(socLabel, "预计续航", "平均能耗", "电流", "电阻差", "压差")
         val units = listOf("%", "km", "Wh/km", "A", "mΩ", "mV")
 
         if (scene != NIU_DASH_SCENE_BLACK) {
@@ -963,7 +965,7 @@ private class DashDraw(
             val span = min(176f, side * 1.55f)
             val valueSize = if (compact) 50f else 57f
             icon(0, side - 36f, 67f, 25f, green)
-            text("电量", side - 6f, 86f, 18f, 500, dim, Paint.Align.LEFT, maxWidth = 60f, minSize = 12f)
+            text(socLabel, side - 6f, 86f, 18f, 500, dim, Paint.Align.LEFT, maxWidth = 60f, minSize = 12f)
             valueUnitCentered(socText, "%", side, 150f, valueSize, 25f, 750, 650, green, green, span)
             chargeBar(side - span / 2f, 166f, span, 8f)
             val right = W - side
@@ -1020,7 +1022,7 @@ private class DashDraw(
                 if (show[0]) {
                     icon(0, side - 38f, cySide - 71f, 24f, green)
                     text(
-                        "电量", side - 6f, cySide - 52f, 20f, 500, dim, Paint.Align.LEFT,
+                        socLabel, side - 6f, cySide - 52f, 20f, 500, dim, Paint.Align.LEFT,
                         maxWidth = side + 45f, minSize = 12f,
                     )
                     valueUnitCentered(socText, "%", side, cySide + 33f, 63f, 30f, 750, 650, green, green, 144f)

@@ -109,6 +109,12 @@ enum NiuWifiLinkStartup {
 private final class NiuOutboundLink: @unchecked Sendable {
     private static let stopWait: TimeInterval = 0.5
 
+    enum StopWriteOutcome: Equatable {
+        case sent
+        case skipped
+        case abortedBeforeSend
+    }
+
     let socket: TailingSocket
     let generation: Int
 
@@ -179,16 +185,18 @@ private final class NiuOutboundLink: @unchecked Sendable {
         }
     }
 
-    /// 停止原连接：先禁止新写，有限等待已开始的整帧；成功则只写一次 STOP，超时强制关闭原 socket。
-    /// 断连、START 未完成或写过失败时不向可能损坏的流补发 STOP，也不声称仪表画面已恢复。
-    func finish(canSend: Bool, onLog: (String) -> Void) {
+    /// 停止原连接：先禁止新写，有限等待已开始的整帧；拿到写锁并确认可发后才 arm 确认窗口，
+    /// 随即最多写一次 STOP。返回 sent 表示 STOP 已写出，由调用方在限定时间内等待 06/08
+    /// 确认并负责关闭 socket；断连、写过失败或等待写锁超时时不向可能损坏的流补发 STOP。
+    func writeStopOnce(canSend: Bool, onLog: (String) -> Void,
+                       prepareStop: (() -> Bool)? = nil) -> StopWriteOutcome {
         let owner = stateLock.withLock { () -> Bool in
             guard !finishing else { return false }
             finishing = true
             acceptingWrites = false
             return true
         }
-        guard owner else { return }
+        guard owner else { return .skipped }
 
         guard writeLock.lock(before: Date(timeIntervalSinceNow: Self.stopWait)) else {
             stateLock.withLock {
@@ -197,28 +205,26 @@ private final class NiuOutboundLink: @unchecked Sendable {
             }
             socket.close()
             onLog("小牛投屏：结束通知等待旧写入超时，已强制关闭原连接，未发送结束通知，仪表画面恢复未知")
-            return
+            return .skipped
         }
-        defer {
-            writeLock.unlock()
-            socket.close()
-        }
+        defer { writeLock.unlock() }
         let state = stateLock.withLock { () -> (writeFailed: Bool, hardClosed: Bool, stopAttempted: Bool) in
             (writeFailed, hardClosed, stopAttempted)
         }
-        if state.stopAttempted || state.hardClosed { return }
+        if state.stopAttempted || state.hardClosed { return .skipped }
         guard canSend else {
             onLog("小牛投屏：连接已断开，未发送结束通知，仪表恢复状态未知")
-            return
+            return .skipped
         }
         if state.writeFailed {
             onLog("小牛投屏：视频写入已失败，未再发送结束通知，仪表恢复状态未知")
-            return
+            return .skipped
         }
+        if let prepareStop, !prepareStop() { return .abortedBeforeSend }
         stateLock.withLock { stopAttempted = true }
         do {
             try socket.write(NiuProtocol.end, timeout: 0.5)
-            onLog("小牛投屏：结束通知已写出，未确认仪表画面")
+            return .sent
         } catch {
             markWriteFailed()
             if let failure = error as? TailingError, case .timeout = failure {
@@ -226,7 +232,32 @@ private final class NiuOutboundLink: @unchecked Sendable {
             } else {
                 onLog("小牛投屏：结束通知写入失败，仪表恢复状态未知")
             }
+            return .skipped
         }
+    }
+
+    /// 结束确认等待期间仅允许补发心跳，不恢复视频写入，也不会重复发送 STOP。
+    func writeStopHeartbeat(timeout: TimeInterval) throws {
+        guard writeLock.lock(before: Date(timeIntervalSinceNow: timeout)) else {
+            throw TailingError.timeout(CWL("等待结束确认心跳写入"))
+        }
+        defer { writeLock.unlock() }
+        let allowed = stateLock.withLock { stopAttempted && !hardClosed && !writeFailed }
+        guard allowed else { throw TailingError.closed }
+        do {
+            try socket.write(NiuProtocol.handshake, timeout: timeout)
+        } catch {
+            markWriteFailed()
+            throw error
+        }
+    }
+
+    func close() {
+        stateLock.withLock {
+            hardClosed = true
+            acceptingWrites = false
+        }
+        socket.close()
     }
 }
 
@@ -361,6 +392,11 @@ final class NiuOutput: @unchecked Sendable {
         private var socketGeneration = 0
         private var closedGeneration = -1
         private var readerFailure: String?
+        /// 手机热点优雅停止按连接代次保留 draining/armed 状态，旧连接不影响新连接。
+        private var pendingStops: [Int: NiuStopWaitState] = [:]
+        /// 当前 socket 的读取线程是否已启动；只有 reader 存活才期待 06/08 确认。
+        private var readerGeneration: Int?
+        private var telemetry = NiuLiveResponseTelemetry()
         /// 当前连接的严格启动确认与心跳状态；只在新连接安装时重置。
         private var startGate = NiuStartAcknowledgementGate()
         private var heartbeat = NiuHeartbeatState()
@@ -735,6 +771,7 @@ final class NiuOutput: @unchecked Sendable {
                                               idleWriteInterval: settings.transport.idleHeartbeatWriteInterval,
                                               idleReadTimeout: NiuHeartbeatState.idleReadTimeout)
                 heartbeat.restart(at: now)
+                telemetry.reset()
                 responseLog = NiuResponseLogTracker()
                 didLogRuntimeHeartbeat = false
                 firstFrameWritten = false
@@ -753,24 +790,74 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private func markClosed(_ generation: Int) {
-            lock.withLock { if generation == socketGeneration { closedGeneration = generation } }
+        private func markClosed(_ generation: Int, at now: TimeInterval) {
+            var diagnostic: String?
+            lock.withLock {
+                guard generation == socketGeneration else { return }
+                let wasLive = !cancelled && link != nil
+                closedGeneration = generation
+                if wasLive, linkMode == .phoneHotspot {
+                    telemetry.noteDisconnect(at: now)
+                    diagnostic = telemetry.diagnostic(.disconnected, at: now)
+                }
+            }
+            if let diagnostic { onLog(diagnostic) }
         }
 
         private func isClosed(_ generation: Int) -> Bool {
             lock.withLock { closedGeneration == generation }
         }
 
-        /// 摘除当前连接并立即禁止它再开始新的整帧/心跳；返回的旧连接由调用方负责有限等待与结束。
-        private func takeLink() -> (link: NiuOutboundLink, canSend: Bool)? {
+        /// 必须在 Session 锁内调用：摘除当前连接并禁止新写；仅手机热点且 reader 仍存活时
+        /// 登记 draining 状态，让原 socket 的唯一读取线程在等待旧帧写完期间保持存活。
+        private func detachLinkLocked(graceful: Bool)
+            -> (link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool)? {
+            guard let current = link else { return nil }
+            current.beginClosing()
+            startGate.cancel()
+            link = nil
+            let canSend = closedGeneration != socketGeneration
+            let readerAlive = readerGeneration == current.generation
+            let expectsConfirmation = graceful &&
+                NiuStopWaitState.shouldConfirmGracefully(
+                    linkMode: linkMode, canSend: canSend, readerAlive: readerAlive)
+            if expectsConfirmation {
+                pendingStops[current.generation] = NiuStopWaitState(
+                    generation: current.generation)
+            }
+            socketGeneration &+= 1
+            return (current, canSend, expectsConfirmation)
+        }
+
+        private func detachForFinish(graceful: Bool)
+            -> (link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool)? {
+            lock.withLock { detachLinkLocked(graceful: graceful) }
+        }
+
+        private func armPendingStop(generation: Int) -> Bool {
             lock.withLock {
-                guard let current = link else { return nil }
-                current.beginClosing()
-                startGate.cancel()
-                link = nil
-                let canSend = closedGeneration != socketGeneration
-                socketGeneration &+= 1
-                return (current, canSend)
+                guard var pending = pendingStops[generation] else { return false }
+                let armed = pending.arm(generation: generation,
+                                        at: ProcessInfo.processInfo.systemUptime)
+                pendingStops[generation] = pending
+                return armed
+            }
+        }
+
+        private func clearPendingStop(_ generation: Int) {
+            lock.withLock { _ = pendingStops.removeValue(forKey: generation) }
+        }
+
+        private func takePendingStopOutcome(_ generation: Int) -> NiuStopWaitState.Result? {
+            lock.withLock { pendingStops.removeValue(forKey: generation)?.result }
+        }
+
+        private func failPendingStop(generation: Int, at now: TimeInterval) -> Bool {
+            lock.withLock {
+                guard var pending = pendingStops[generation] else { return false }
+                pending.noteDisconnect(generation: generation, at: now)
+                pendingStops[generation] = pending
+                return true
             }
         }
 
@@ -787,53 +874,81 @@ final class NiuOutput: @unchecked Sendable {
         private func startReader(_ socket: TailingSocket, generation: Int) {
             // Even in compatibility mode an explicit, validated refusal ends this attempt.
             DispatchQueue.global(qos: .utility).async { [self] in
-                do {
-                    while active {
-                        var frameBytes = 0
-                        var failureCategory: NiuResponseLogCategory?
-                        do {
-                            let header = try socket.readExactly(4, timeout: nil, waitForFirstByte: true,
-                                                                 progress: { frameBytes = $0 })
-                            guard header[0] == 0x5A, header[1] == 0xA5 else {
-                                failureCategory = .lengthMismatch
-                                throw TailingError.protocolFailure(CWL("小牛回包帧头错误"))
-                            }
-                            let length = Int(header[2]) << 8 | Int(header[3])
-                            guard length <= 4096 else {
-                                failureCategory = .lengthMismatch
-                                throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
-                            }
-                            let body = length > 0 ? try socket.readExactly(length, timeout: 5,
-                                progress: { frameBytes = 4 + $0 }) : Data()
-                            var frame = Data(capacity: 4 + length)
-                            frame.append(header)
-                            frame.append(body)
-                            handleResponse(frame, generation: generation)
-                        } catch TailingError.protocolFailure(let message) {
-                            recordReaderFailure(failureCategory ?? .lengthMismatch, generation: generation)
-                            // A malformed response does not imply that the write side is closed.
-                            lock.withLock { if generation == socketGeneration { readerFailure = message } }
-                        } catch TailingError.timeout(let operation) {
-                            recordReaderFailure(
-                                NiuResponseFrameLogClassifier.classifyReadFailure(bytesReceived: frameBytes),
-                                generation: generation)
-                            lock.withLock { if generation == socketGeneration { readerFailure = operation } }
-                        } catch TailingError.closed {
-                            if frameBytes > 0 {
-                                recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
-                                                    generation: generation)
-                            }
-                            markClosed(generation)
-                        } catch {
-                            if frameBytes > 0 {
-                                recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
-                                                    generation: generation)
-                            }
-                            markClosed(generation)
+                let started = lock.withLock { () -> Bool in
+                    guard !cancelled, socketGeneration == generation,
+                          closedGeneration != generation, link != nil else { return false }
+                    readerGeneration = generation
+                    return true
+                }
+                guard started else { return }
+                defer {
+                    lock.withLock { if readerGeneration == generation { readerGeneration = nil } }
+                }
+                // 仅当前连接代次仍有效，或该代次处于 draining/armed 停止等待时继续读取；
+                // 锁只用于判断，不能在持锁期间读取 socket。
+                while lock.withLock({ () -> Bool in
+                    if let pending = pendingStops[generation] { return pending.isPending }
+                    return !cancelled && socketGeneration == generation &&
+                        closedGeneration != generation && link != nil
+                }) {
+                    var frameBytes = 0
+                    var failureCategory: NiuResponseLogCategory?
+                    do {
+                        let header = try socket.readExactly(4, timeout: nil, waitForFirstByte: true,
+                                                             progress: { frameBytes = $0 })
+                        guard header[0] == 0x5A, header[1] == 0xA5 else {
+                            failureCategory = .lengthMismatch
+                            throw TailingError.protocolFailure(CWL("小牛回包帧头错误"))
                         }
+                        let length = Int(header[2]) << 8 | Int(header[3])
+                        guard length <= 4096 else {
+                            failureCategory = .lengthMismatch
+                            throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
+                        }
+                        let body = length > 0 ? try socket.readExactly(length, timeout: 5,
+                            progress: { frameBytes = 4 + $0 }) : Data()
+                        var frame = Data(capacity: 4 + length)
+                        frame.append(header)
+                        frame.append(body)
+                        handleResponse(frame, generation: generation)
+                    } catch TailingError.protocolFailure(let message) {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if failPendingStop(generation: generation, at: now) { return }
+                        recordReaderFailure(failureCategory ?? .lengthMismatch, generation: generation)
+                        // A malformed response does not imply that the write side is closed.
+                        let diagnostic = lock.withLock { () -> String? in
+                            guard generation == socketGeneration, !cancelled else { return nil }
+                            readerFailure = message
+                            guard linkMode == .phoneHotspot else { return nil }
+                            return telemetry.diagnostic(.readerFailure, at: now)
+                        }
+                        if let diagnostic { onLog(diagnostic) }
+                        return
+                    } catch TailingError.timeout(let operation) {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if failPendingStop(generation: generation, at: now) { return }
+                        recordReaderFailure(
+                            NiuResponseFrameLogClassifier.classifyReadFailure(bytesReceived: frameBytes),
+                            generation: generation)
+                        let diagnostic = lock.withLock { () -> String? in
+                            guard generation == socketGeneration, !cancelled else { return nil }
+                            readerFailure = operation
+                            guard linkMode == .phoneHotspot else { return nil }
+                            return telemetry.diagnostic(.readerFailure, at: now)
+                        }
+                        if let diagnostic { onLog(diagnostic) }
+                        return
+                    } catch {
+                        // EOF/错误意味着当前 socket 已永久关闭；停止等待中的旧代次只结束自身的确认等待。
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if failPendingStop(generation: generation, at: now) { return }
+                        if frameBytes > 0 {
+                            recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
+                                                generation: generation)
+                        }
+                        markClosed(generation, at: now)
+                        return
                     }
-                } catch {
-                    markClosed(generation)
                 }
             }
         }
@@ -845,8 +960,19 @@ final class NiuOutput: @unchecked Sendable {
             let now = ProcessInfo.processInfo.systemUptime
             var logLine: String?
             var validResponseRecorded = false
+            var handledByPendingStop = false
             lock.withLock {
+                if var pending = pendingStops[generation] {
+                    // 结束等待只接受该代次自己的严格 06/08；心跳、06/07、畸形帧不改变状态。
+                    pending.record(kind, generation: generation, at: now)
+                    pendingStops[generation] = pending
+                    handledByPendingStop = true
+                    return
+                }
                 guard generation == socketGeneration, !cancelled else { return }
+                if linkMode == .phoneHotspot {
+                    telemetry.record(kind, at: now)
+                }
                 startGate.record(kind, at: now,
                                  deadline: nxDirectCompatibility ? .infinity
                                      : NiuResponseFrameDecoder.acknowledgementDeadline)
@@ -866,6 +992,7 @@ final class NiuOutput: @unchecked Sendable {
                     logLine = responseLog.record(category, detail: detail, at: now)
                 }
             }
+            if handledByPendingStop { return }
             if let logLine { onLog(logLine) }
             if validResponseRecorded { emitRuntimeStatus() }
         }
@@ -881,6 +1008,7 @@ final class NiuOutput: @unchecked Sendable {
             var closeConnection = false
             var strictPending = false
             var timeoutDescription: String?
+            var telemetryDiagnostic: String?
             var logFirstRuntimeBeat = false
             lock.withLock {
                 guard generation == socketGeneration else {
@@ -903,6 +1031,10 @@ final class NiuOutput: @unchecked Sendable {
                         failure = CWL("仪表未在 {1} 秒内确认导航启动",
                                       [String(Int(NiuResponseFrameDecoder.acknowledgementDeadline))])
                         timeoutDescription = CWL("启动等待超时（严格确认未收到有效 06/07）")
+                        if linkMode == .phoneHotspot {
+                            telemetryDiagnostic = telemetry.diagnostic(
+                                .timeout(seconds: NiuResponseFrameDecoder.acknowledgementDeadline), at: now)
+                        }
                     case .cancelled:
                         // 深度刷新/停止主动取消：走 closed 路径，由现有重连逻辑处理。
                         closeConnection = true
@@ -923,6 +1055,10 @@ final class NiuOutput: @unchecked Sendable {
                               [firstFrameWritten ? CWL("运行期读保护") : CWL("启动等待读保护"),
                                String(Int(timeoutSeconds))])
                         : CWL("{1} 秒未收到有效回包", [String(Int(timeoutSeconds))])
+                    if linkMode == .phoneHotspot {
+                        telemetryDiagnostic = telemetry.diagnostic(
+                            .timeout(seconds: timeoutSeconds), at: now)
+                    }
                 }
                 if !strictPending, allowed, heartbeat.takeBeatIfDue(at: now) {
                     sendBeat = true
@@ -939,6 +1075,7 @@ final class NiuOutput: @unchecked Sendable {
                     let suffix = summary.map { " · \($0)" } ?? ""
                     onLog("小牛超时阶段：\(timeoutDescription) · \(failure)\(suffix)")
                 }
+                if let telemetryDiagnostic { onLog(telemetryDiagnostic) }
                 throw TailingError.protocolFailure(failure)
             }
             if sendBeat {
@@ -954,13 +1091,109 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func finishNavigation(asynchronously: Bool = false) {
-            guard let current = takeLink() else { return }
+            guard let current = detachForFinish(graceful: false) else { return }
             emitRuntimeStatus()
+            dispatchFinish(current, asynchronously: asynchronously)
+        }
+
+        private func dispatchFinish(_ detached: (link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool),
+                                    asynchronously: Bool) {
+            let link = detached.link
+            let canSend = detached.canSend
+            let expectsConfirmation = detached.expectsConfirmation
             let finish: @Sendable () -> Void = { [self] in
-                current.link.finish(canSend: current.canSend, onLog: onLog)
+                finishLink(link, canSend: canSend, expectsConfirmation: expectsConfirmation)
             }
             if asynchronously { DispatchQueue.global(qos: .userInitiated).async(execute: finish) }
             else { finish() }
+        }
+
+        /// 结束当前连接：05/08 最多写一次；仅手机热点在 reader 存活时后台有限等待有效 06/08，
+        /// 且必须等 STOP 真正写出（arm）后才开始计时/补心跳；其他模式保持原来的快速关闭。
+        private func finishLink(_ link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool) {
+            let generation = link.generation
+            let prepareStop: (() -> Bool)? = expectsConfirmation
+                ? { [self] in armPendingStop(generation: generation) }
+                : nil
+            let outcome = link.writeStopOnce(canSend: canSend, onLog: onLog,
+                                             prepareStop: prepareStop)
+            guard outcome == .sent else {
+                let pendingResult = takePendingStopOutcome(generation)
+                if outcome == .abortedBeforeSend {
+                    if pendingResult == .disconnected {
+                        onLog("小牛投屏：等待结束确认时连接断开，仪表恢复状态未知")
+                    } else {
+                        onLog("小牛投屏：结束通知未发送，仪表恢复状态未知")
+                    }
+                }
+                link.close()
+                return
+            }
+            guard expectsConfirmation else {
+                clearPendingStop(generation)
+                onLog("小牛投屏：结束通知已写出，未确认仪表画面")
+                link.close()
+                return
+            }
+            var finalState: NiuStopWaitState?
+            while true {
+                let now = ProcessInfo.processInfo.systemUptime
+                var sendHeartbeat = false
+                let outcome: NiuStopWaitState? = lock.withLock {
+                    guard var state = pendingStops[generation] else { return nil }
+                    state.evaluate(at: now)
+                    if state.isArmed, state.takeHeartbeatIfDue(at: now) {
+                        sendHeartbeat = true
+                    }
+                    if !state.isPending {
+                        pendingStops.removeValue(forKey: generation)
+                        return state
+                    }
+                    pendingStops[generation] = state
+                    return state
+                }
+                guard let state = outcome else { break }
+                if !state.isPending {
+                    finalState = state
+                    break
+                }
+                if sendHeartbeat {
+                    do {
+                        try link.writeStopHeartbeat(timeout: 2)
+                    } catch {
+                        let failedAt = ProcessInfo.processInfo.systemUptime
+                        lock.withLock {
+                            guard var pending = pendingStops[generation] else { return }
+                            pending.noteWriteFailed(generation: generation, at: failedAt)
+                            pendingStops[generation] = pending
+                        }
+                    }
+                    continue
+                }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            clearPendingStop(generation)
+            let result: NiuStopWaitState.Result = finalState?.result ?? .disconnected
+            switch result {
+            case .confirmed:
+                onLog("小牛投屏：结束确认已收到（有效 06/08 状态 0），未确认仪表画面已恢复")
+                if let state = finalState {
+                    let linger = state.lingerRemaining(at: ProcessInfo.processInfo.systemUptime)
+                    if linger > 0 { Thread.sleep(forTimeInterval: linger) }
+                }
+            case .refused(let status):
+                onLog("小牛投屏：仪表拒绝结束通知（06/08 状态 \(status)），仪表恢复状态未知")
+            case .timedOut:
+                let seconds = Int(NiuStopWaitState.waitTimeout)
+                onLog("小牛投屏：结束通知已写出，但 \(seconds) 秒内未收到有效 06/08 确认，仪表恢复状态未知")
+            case .disconnected:
+                onLog("小牛投屏：等待结束确认时连接断开，仪表恢复状态未知")
+            case .writeFailed:
+                onLog("小牛投屏：等待结束确认时心跳写入失败，仪表恢复状态未知")
+            case .pending:
+                onLog("小牛投屏：结束确认状态未知")
+            }
+            link.close()
         }
 
         private func prepareFirstPicture() -> H264EncodedFrame? {
@@ -1626,24 +1859,31 @@ final class NiuOutput: @unchecked Sendable {
 
         func cancel() {
             DispatchQueue.main.async { [mapSpeed] in mapSpeed.stop() }
-            lock.withLock {
+            // 在同一 Session 锁内完成取消标记与连接摘除/停止状态登记，避免 reader 提前退出或 pump 抢到旧连接。
+            let detached = lock.withLock {
                 cancelled = true
                 acceptingFrames = false
+                return detachLinkLocked(graceful: linkMode == .phoneHotspot)
             }
-            // 立即摘除原连接并禁止新写；有限等待旧整帧、一次 STOP 和超时强制关闭都在后台线程完成，
-            // 调用方（包括主线程）不等待 IO。
-            finishNavigation(asynchronously: true)
+            guard let detached else { return }
+            emitRuntimeStatus()
+            // 锁外后台执行：有限等待旧整帧、一次 STOP、确认等待和超时关闭都不阻塞 UI，也不持锁做 IO。
+            dispatchFinish(detached, asynchronously: true)
         }
 
         func close() {
-            lock.withLock {
+            let detached = lock.withLock {
                 cancelled = true
                 acceptingFrames = false
                 startGate.cancel()
                 blackScreenRecovery.reset()
+                return detachLinkLocked(graceful: linkMode == .phoneHotspot)
             }
-            // 结束旧连接不占用编码队列：超时关闭与 STOP 只在后台线程等待旧写。
-            finishNavigation(asynchronously: true)
+            if let detached {
+                emitRuntimeStatus()
+                // 结束旧连接不占用编码队列：超时关闭与 STOP 只在后台线程等待旧写。
+                dispatchFinish(detached, asynchronously: true)
+            }
             decoder?.invalidate()
             decoder = nil
             encoder?.invalidate()
@@ -1829,14 +2069,21 @@ struct NiuVideoSettings: Equatable {
     ///   严格确认保持旧路径：只发 05/07，收到有效 06/07 后才发视频，关闭主动心跳；
     /// - SPS 等级保持用户选择（默认自动），不再按帧率强制 2.2/3.0。
     ///
-    /// 其他车型和连接方式保持用户设置，避免影响已经实车出图的仪表 Wi-Fi / 热点 / U3 配置。
+    /// 手机热点会话始终要求严格有效 06/07 后才发视频（仅会话副本，不改保存设置或其他模式）。
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
-        guard usesNXDirectP2PProfile(for: linkMode) else { return self }
-        var copy = self
-        copy.transport = transport.adapted(for: linkMode, model: model)
-        copy.format = .timestampCountdown
-        copy.checksum = .crc16
-        return copy
+        if usesNXDirectP2PProfile(for: linkMode) {
+            var copy = self
+            copy.transport = transport.adapted(for: linkMode, model: model)
+            copy.format = .timestampCountdown
+            copy.checksum = .crc16
+            return copy
+        }
+        if linkMode == .phoneHotspot {
+            var copy = self
+            copy.transport = transport.adapted(for: linkMode, model: model)
+            return copy
+        }
+        return self
     }
 
     /// 设置摘要用它判断当前会话是否被 NX 直连临时覆盖（不写回存档）。
