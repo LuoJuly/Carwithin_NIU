@@ -121,8 +121,25 @@ struct NiuSourceSmoke {
     expect(NiuBroadcastSharedStore.isStopRequested(sessionID: UUID(uuidString: rawSession)!, defaults: storeDefaults),
            "显式停止向扩展发送会话停止标记")
 
+    // 7. 预览比例：按实际画面尺寸计算高度，拒绝无效尺寸。
+    let wide = NiuPreviewGeometry.aspectRatio(width: 800, height: 260)!
+    expect(abs(wide - 800.0 / 260.0) < 0.0001, "800×260 宽高比正确")
+    expect(abs(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: wide)! - 130) < 0.01,
+           "400pt 宽下 800×260 预览高度应为 130pt")
+    let ble = NiuPreviewGeometry.aspectRatio(width: 345, height: 255)!
+    expect(abs(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: ble)! - 400.0 * 255.0 / 345.0) < 0.01,
+           "400pt 宽下 345×255 预览按实际比例缩放")
+    let standard = NiuPreviewGeometry.aspectRatio(width: 1920, height: 1080)!
+    expect(abs(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: standard)! - 225) < 0.01,
+           "16:9 预览宽度 400pt 时高度为 225pt")
+    expect(NiuPreviewGeometry.aspectRatio(width: 0, height: 260) == nil, "零宽度无效")
+    expect(NiuPreviewGeometry.aspectRatio(width: 800, height: -1) == nil, "负高度无效")
+    expect(NiuPreviewGeometry.aspectRatio(width: .nan, height: 260) == nil, "NaN 无效")
+    expect(NiuPreviewGeometry.aspectRatio(for: .zero) == nil, "零尺寸无效")
+    expect(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: 0) == nil, "零比例无效")
+    expect(NiuPreviewGeometry.height(forWidth: .infinity, aspectRatio: wide) == nil, "无限宽度无效")
 
-        print("NiuSourceSmoke passed: source modes, ride stats, map bounds, AES-GCM IPC, loopback and shared store")
+        print("NiuSourceSmoke passed: source modes, ride stats, map bounds, AES-GCM IPC, loopback, shared store and preview geometry")
     }
 }
 

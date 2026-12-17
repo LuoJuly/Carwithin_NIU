@@ -1085,6 +1085,67 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
 // MARK: - App 内独立投屏面板（仅小牛输出显示）
 
+final class NiuAspectPreviewView: UIImageView {
+    private let collapsesWhenEmpty: Bool
+    private var aspectConstraint: NSLayoutConstraint?
+    private var zeroHeightConstraint: NSLayoutConstraint?
+    private var aspectRatio: CGFloat?
+
+    init(collapsesWhenEmpty: Bool) {
+        self.collapsesWhenEmpty = collapsesWhenEmpty
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        contentMode = .scaleAspectFit
+        backgroundColor = .black
+        if collapsesWhenEmpty {
+            let constraint = heightAnchor.constraint(equalToConstant: 0)
+            constraint.priority = UILayoutPriority(999)
+            constraint.isActive = true
+            zeroHeightConstraint = constraint
+            isHidden = true
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @discardableResult
+    func setAspectRatio(width: CGFloat, height: CGFloat) -> Bool {
+        guard let ratio = NiuPreviewGeometry.aspectRatio(width: width, height: height) else { return false }
+        apply(ratio: ratio)
+        return true
+    }
+
+    func updateImage(_ image: UIImage?) {
+        guard let image, let ratio = NiuPreviewGeometry.aspectRatio(for: image.size) else {
+            self.image = nil
+            if collapsesWhenEmpty { collapse() }
+            return
+        }
+        apply(ratio: ratio)
+        self.image = image
+        isHidden = false
+    }
+
+    private func apply(ratio: CGFloat) {
+        guard aspectRatio.map({ abs($0 - ratio) >= 0.0001 }) ?? true else { return }
+        aspectRatio = ratio
+        aspectConstraint?.isActive = false
+        zeroHeightConstraint?.isActive = false
+        let constraint = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 1 / ratio)
+        constraint.priority = UILayoutPriority(999)
+        constraint.isActive = true
+        aspectConstraint = constraint
+    }
+
+    private func collapse() {
+        aspectConstraint?.isActive = false
+        aspectConstraint = nil
+        aspectRatio = nil
+        zeroHeightConstraint?.isActive = true
+        isHidden = true
+    }
+}
+
 final class NiuIndependentPanelView: UIView {
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onOpenDetails: (() -> Void)?
@@ -1093,7 +1154,7 @@ final class NiuIndependentPanelView: UIView {
     private let modeControl: UISegmentedControl
     private let detailLabel = UILabel()
     private let statusLabel = UILabel()
-    private let previewView = UIImageView()
+    private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
     private let detailsButton = UIButton(type: .system)
     private let toggleButton = UIButton(type: .system)
     private(set) var selectedMode: NiuProjectionSourceMode = .carPlay
@@ -1138,12 +1199,8 @@ final class NiuIndependentPanelView: UIView {
         detailLabel.numberOfLines = 0
         detailLabel.adjustsFontForContentSizeCategory = true
         stack.addArrangedSubview(detailLabel)
-        previewView.contentMode = .scaleAspectFit
-        previewView.backgroundColor = .black
         previewView.layer.cornerRadius = 8
         previewView.clipsToBounds = true
-        previewView.isHidden = true
-        previewView.heightAnchor.constraint(equalToConstant: 120).isActive = true
         stack.addArrangedSubview(previewView)
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
@@ -1195,31 +1252,26 @@ final class NiuIndependentPanelView: UIView {
     }
 
     func updatePreview(_ image: UIImage?, status: String? = nil) {
-        if let image {
-            previewView.image = image
-            previewView.isHidden = false
-        } else {
-            previewView.image = nil
-            previewView.isHidden = true
-        }
-        if let status { statusLabel.text = status }
+        previewView.updateImage(image)
+        if let status, statusLabel.text != status { statusLabel.text = status }
     }
 }
 
 // MARK: - 独立投屏详情页（预览、地图控制、系统屏幕直播）
 
-final class NiuIndependentProjectionViewController: UIViewController, MKMapViewDelegate {
+final class NiuIndependentProjectionViewController: UIViewController, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     let coordinator: NiuIndependentCoordinator
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onRequestStart: (() -> Void)?
     var onRequestStop: (() -> Void)?
 
+    private let initialTargetSize: CGSize
     private let scroll = UIScrollView()
     private let stack = UIStackView()
     private let modeControl = UISegmentedControl(items: NiuProjectionSourceMode.allCases.map(\.title))
     private let detailLabel = UILabel()
     private let statusLabel = UILabel()
-    private let previewView = UIImageView()
+    private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: false)
     private let startButton = UIButton(type: .system)
     private let mapControls = UIStackView()
     private let searchField = UITextField()
@@ -1232,10 +1284,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let usableBroadcastExtensionID: String?
     private var selectedMode: NiuProjectionSourceMode
     private var previewImage: UIImage?
+    private var pendingSearchReveal = false
+    private var lastSearchViewportSize: CGSize = .zero
+    private var lastSearchFieldFrame: CGRect = .zero
 
-    init(coordinator: NiuIndependentCoordinator, mode: NiuProjectionSourceMode) {
+    init(coordinator: NiuIndependentCoordinator, mode: NiuProjectionSourceMode, initialTargetSize: CGSize) {
         self.coordinator = coordinator
         self.selectedMode = mode
+        self.initialTargetSize = initialTargetSize
         self.usableBroadcastExtensionID = NiuIndependentSettings.availableBroadcastExtensionIdentifier()
         super.init(nibName: nil, bundle: nil)
     }
@@ -1247,16 +1303,23 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         title = "小牛独立投屏"
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.endSearchEditing()
             self?.dismiss(animated: true)
         })
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        scroll.alwaysBounceVertical = true
         view.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         ])
+        let backgroundTap = UITapGestureRecognizer(target: self, action: #selector(handleBackgroundTap(_:)))
+        backgroundTap.cancelsTouchesInView = false
+        backgroundTap.delegate = self
+        view.addGestureRecognizer(backgroundTap)
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -1285,11 +1348,11 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         warning.textColor = .secondaryLabel
         warning.numberOfLines = 0
         stack.addArrangedSubview(warning)
-        previewView.contentMode = .scaleAspectFit
-        previewView.backgroundColor = .black
+        if !previewView.setAspectRatio(width: initialTargetSize.width, height: initialTargetSize.height) {
+            previewView.setAspectRatio(width: 16, height: 9)
+        }
         previewView.layer.cornerRadius = 12
         previewView.clipsToBounds = true
-        previewView.heightAnchor.constraint(equalTo: previewView.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
         stack.addArrangedSubview(previewView)
         statusLabel.font = .preferredFont(forTextStyle: .callout)
         statusLabel.textColor = .systemBlue
@@ -1304,12 +1367,17 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         searchField.borderStyle = .roundedRect
         searchField.returnKeyType = .search
         searchField.clearButtonMode = .whileEditing
+        searchField.delegate = self
+        searchField.inputAccessoryView = makeKeyboardToolbar()
+        searchField.addAction(UIAction { [weak self] _ in self?.beginSearchEditing() }, for: .editingDidBegin)
+        searchField.addAction(UIAction { [weak self] _ in self?.pendingSearchReveal = false }, for: .editingDidEnd)
         searchButton.configuration = .tinted()
         searchButton.configuration?.title = "搜索终点并规划骑行路线"
         searchButton.addAction(UIAction { [weak self] _ in self?.searchDestination() }, for: .touchUpInside)
         clearRouteButton.configuration = .tinted()
         clearRouteButton.configuration?.title = "清除终点/路线"
         clearRouteButton.addAction(UIAction { [weak self] _ in
+            self?.endSearchEditing()
             self?.coordinator.producer.clearDestination()
             self?.statusLabel.text = self?.coordinator.currentStatus
         }, for: .touchUpInside)
@@ -1355,6 +1423,24 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         refreshUI()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard searchField.isFirstResponder, !mapControls.isHidden else {
+            lastSearchViewportSize = .zero
+            lastSearchFieldFrame = .zero
+            return
+        }
+        let viewport = scroll.bounds.size
+        let fieldFrame = searchField.convert(searchField.bounds, to: scroll)
+        guard pendingSearchReveal || viewport != lastSearchViewportSize || fieldFrame != lastSearchFieldFrame else { return }
+        pendingSearchReveal = false
+        lastSearchViewportSize = viewport
+        lastSearchFieldFrame = fieldFrame
+        guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
+        let buttonFrame = searchButton.isHidden ? nil : searchButton.convert(searchButton.bounds, to: scroll)
+        revealActiveSearchField(fieldFrame: fieldFrame, buttonFrame: buttonFrame)
+    }
+
     private var previewTimer: Timer?
 
     override func viewWillAppear(_ animated: Bool) {
@@ -1363,14 +1449,20 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
             let image = self.coordinator.latestPreviewImage
-            if self.previewView.image !== image { self.previewView.image = image }
+            if self.previewView.image !== image { self.previewView.updateImage(image) }
+            let title: String
             if self.coordinator.isRunningIndependent && self.coordinator.activeMode == self.selectedMode {
-                self.statusLabel.text = self.coordinator.currentStatus
-                self.startButton.configuration?.title = "停止独立投屏"
+                let status = self.coordinator.currentStatus
+                if self.statusLabel.text != status { self.statusLabel.text = status }
+                title = "停止独立投屏"
             } else {
-                self.startButton.configuration?.title = "开始独立投屏"
+                title = "开始独立投屏"
             }
-            self.modeControl.isEnabled = !self.coordinator.isRunningIndependent
+            if self.startButton.configuration?.title != title {
+                self.startButton.configuration?.title = title
+            }
+            let enabled = !self.coordinator.isRunningIndependent
+            if self.modeControl.isEnabled != enabled { self.modeControl.isEnabled = enabled }
         }
         RunLoop.main.add(timer, forMode: .common)
         previewTimer = timer
@@ -1390,6 +1482,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private func modeChanged() {
         let modes = NiuProjectionSourceMode.allCases
         guard modes.indices.contains(modeControl.selectedSegmentIndex) else { return }
+        endSearchEditing()
         selectedMode = modes[modeControl.selectedSegmentIndex]
         NiuIndependentSettings.setSourceMode(selectedMode)
         onModeChange?(selectedMode)
@@ -1431,12 +1524,102 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func toggleStart() {
+        endSearchEditing()
         if coordinator.isRunningIndependent {
             onRequestStop?()
         } else if selectedMode.isIndependent {
             onRequestStart?()
         }
         refreshUI()
+    }
+
+    private func makeKeyboardToolbar() -> UIToolbar {
+        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 0, height: 44))
+        toolbar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissSearchKeyboard))
+        ]
+        toolbar.sizeToFit()
+        return toolbar
+    }
+
+    @objc private func dismissSearchKeyboard() {
+        endSearchEditing()
+    }
+
+    @objc private func handleBackgroundTap(_ gesture: UITapGestureRecognizer) {
+        guard searchField.isFirstResponder else { return }
+        endSearchEditing()
+    }
+
+    private func endSearchEditing() {
+        if searchField.markedTextRange != nil { searchField.unmarkText() }
+        view.endEditing(true)
+    }
+
+    private func beginSearchEditing() {
+        guard searchField.isFirstResponder else { return }
+        pendingSearchReveal = true
+        lastSearchViewportSize = .zero
+        lastSearchFieldFrame = .zero
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        guard pendingSearchReveal, !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
+        pendingSearchReveal = false
+        let fieldFrame = searchField.convert(searchField.bounds, to: scroll)
+        let buttonFrame = searchButton.isHidden ? nil : searchButton.convert(searchButton.bounds, to: scroll)
+        lastSearchViewportSize = scroll.bounds.size
+        lastSearchFieldFrame = fieldFrame
+        revealActiveSearchField(fieldFrame: fieldFrame, buttonFrame: buttonFrame)
+    }
+
+    private func revealActiveSearchField(fieldFrame: CGRect, buttonFrame: CGRect?) {
+        guard searchField.isFirstResponder, fieldFrame.width > 0, fieldFrame.height > 0 else { return }
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        guard visible.height > 0 else { return }
+        let padding = min(12, visible.height / 4)
+        let minY = visible.minY + padding
+        let maxY = visible.maxY - padding
+        var target = fieldFrame
+        if let buttonFrame {
+            let combined = fieldFrame.union(buttonFrame)
+            if combined.height <= maxY - minY { target = combined }
+        }
+        let currentOffsetY = scroll.contentOffset.y
+        let offsetY: CGFloat
+        if target.height > maxY - minY {
+            offsetY = fieldFrame.minY - padding - scroll.adjustedContentInset.top
+        } else if target.maxY > maxY {
+            offsetY = currentOffsetY + (target.maxY - maxY)
+        } else if target.minY < minY {
+            offsetY = currentOffsetY - (minY - target.minY)
+        } else {
+            return
+        }
+        let minOffsetY = -scroll.adjustedContentInset.top
+        let maxOffsetY = max(minOffsetY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        let clamped = min(max(offsetY, minOffsetY), maxOffsetY)
+        guard abs(clamped - currentOffsetY) > 0.5 else { return }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: clamped), animated: true)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        guard textField.markedTextRange == nil else { return false }
+        if (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            textField.resignFirstResponder()
+        } else {
+            searchDestination()
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var current = touch.view
+        while let view = current {
+            if view is UIControl || view is UITextView { return false }
+            current = view.superview
+        }
+        return true
     }
 
     private func searchDestination() {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreVideo
 import CryptoKit
 import Darwin
@@ -115,6 +116,26 @@ enum NiuIndependentSettings {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+// MARK: - 独立投屏预览比例（纯几何）
+
+enum NiuPreviewGeometry {
+    static func aspectRatio(width: CGFloat, height: CGFloat) -> CGFloat? {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        let ratio = width / height
+        guard ratio.isFinite, ratio > 0 else { return nil }
+        return ratio
+    }
+
+    static func aspectRatio(for size: CGSize) -> CGFloat? {
+        aspectRatio(width: size.width, height: size.height)
+    }
+
+    static func height(forWidth width: CGFloat, aspectRatio ratio: CGFloat) -> CGFloat? {
+        guard width.isFinite, width >= 0, ratio.isFinite, ratio > 0 else { return nil }
+        return width / ratio
+    }
 }
 
 // MARK: - 实时骑行数据（纯逻辑，无持久化）

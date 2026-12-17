@@ -9569,7 +9569,8 @@ extension ReceiverViewController {
             statusLabel.text = CWL("当前为 CarPlay 默认来源；选择独立来源后再打开独立控制页。")
             return
         }
-        let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode)
+        let targetSize = independentTargetSize(for: outputMode)
+        let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode, initialTargetSize: targetSize)
         controller.onModeChange = { [weak self] mode in
             guard let self, !self.running else { return }
             NiuIndependentSettings.setSourceMode(mode)
