@@ -83,7 +83,7 @@ internal class NiuIndependentSession(
                     throw IllegalStateException("需要位置权限：请先允许定位后再开始")
                 }
                 state(false, "正在订阅真实 GPS 定位…")
-                NiuRideTracker.start(context)
+                NiuRideTracker.setProjection(context, true)
                 NiuRideLocationService.stopRequest = { stop() }
                 NiuRideLocationService.start(context)
             }
@@ -289,8 +289,8 @@ internal class NiuIndependentSession(
                         }
                         NiuWifiSourceMode.NAVIGATION -> {
                             val stats = NiuRideTracker.stats.value
-                            val nav = NiuNavigationStore.state.value
                             NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
+                            val nav = NiuNavigationStore.state.value
                             NiuNavRenderer.render(
                                 canvas, width, height,
                                 nav.route,
@@ -303,6 +303,7 @@ internal class NiuIndependentSession(
                                 routeAlternatives = nav.alternatives,
                                 weather = nav.weather,
                                 basemap = nav.basemap,
+                                etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
                             )
                         }
                         NiuWifiSourceMode.DASHBOARD -> {
@@ -395,7 +396,8 @@ internal class NiuIndependentSession(
             } else {
                 NiuRideLocationService.stopRequest = null
                 NiuRideLocationService.stop(context)
-                NiuRideTracker.stop()
+                // Keep GPS/stats alive when the visible local preview still owns them.
+                NiuRideTracker.setProjection(context, false)
             }
             NiuNavigationStore.onIndependentProjectionStopped()
             onState(false, false, finalStatus, finalDetail)

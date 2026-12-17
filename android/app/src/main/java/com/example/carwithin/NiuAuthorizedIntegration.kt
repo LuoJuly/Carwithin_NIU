@@ -107,14 +107,31 @@ internal class NiuProjectionSessionCoordinator(
 
     override fun generation(): Long = if (boundGeneration > 0L) boundGeneration else -1L
 
-    override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? {
+    override fun queryProjectionInfo(timeoutMillis: Long): NiuVehicleProjectionInfo? =
+        queryProjectionInfoWith(timeoutMillis) { timeout ->
+            provider.requestProjectionStatus(timeout)
+        }
+
+    /** FX attempt polling uses only the attempt token and the fixed v21 projection query. */
+    fun queryFxProjectionInfo(token: Long, timeoutMillis: Long): NiuVehicleProjectionInfo? {
+        if (token <= 0L) return null
+        val fxSource = provider as? NiuHotspotAdapter ?: return null
+        return queryProjectionInfoWith(timeoutMillis) { timeout ->
+            fxSource.pollFxPhoneStatus(token, timeout)
+        }
+    }
+
+    private fun queryProjectionInfoWith(
+        timeoutMillis: Long,
+        readStatus: (Long) -> NiuAuthorizedProjectionStatusReply?,
+    ): NiuVehicleProjectionInfo? {
         val authorizedBefore = runCatching { provider.isAuthorized() }.getOrDefault(false)
         val generationBefore = runCatching { provider.activeGeneration() }.getOrDefault(-1L)
         if (stopped || !authorizedBefore || generationBefore != boundGeneration) {
             state = NiuProjectionSessionState.DISCONNECTED
             return null
         }
-        val reply = runCatching { provider.requestProjectionStatus(timeoutMillis) }.getOrNull()
+        val reply = runCatching { readStatus(timeoutMillis) }.getOrNull()
             ?: run {
                 state = NiuProjectionSessionState.DISCONNECTED
                 return null

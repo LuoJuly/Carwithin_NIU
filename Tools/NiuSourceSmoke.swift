@@ -374,6 +374,136 @@ struct NiuSourceSmoke {
     expect(unknownMotor.count == 1 && unknownMotor[0].notes?.contains("限行信息未知") == true &&
            unknownMotor[0].durationSeconds == 120, "未知限行应保留并警告，同时保留可用时长")
 
+    // 3i-1b. ETA 估算、距离/均速、AMap 时长回退与展示策略。
+    expect(NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: 10_000, speedKmh: 25) == 1440,
+           "10 km at 25 km/h must be 1440s")
+    expect(Int((NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: 22_400, speedKmh: 25)! / 60).rounded()) == 54 &&
+           Int((NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: 22_900, speedKmh: 25)! / 60).rounded()) == 55,
+           "22.4 km ≈ 54 min and 22.9 km ≈ 55 min at 25 km/h")
+    var etaEstimator = NiuRouteEtaEstimator()
+    expect(etaEstimator.effectiveSpeedKmh == 25 && !etaEstimator.hasLiveEstimate,
+           "pre-ride fallback must be 25 km/h")
+    func feedEta(_ estimator: inout NiuRouteEtaEstimator, start: TimeInterval, count: Int,
+                 speedMps: Double, startLatitude: Double) -> Double {
+        var latitude = startLatitude
+        for index in 0...count {
+            estimator.record(latitude: latitude, longitude: 121,
+                             timestamp: start + Double(index),
+                             speedMetersPerSecond: speedMps, horizontalAccuracy: 5)
+            if index < count { latitude += speedMps / 111_194.9266 }
+        }
+        return latitude
+    }
+    let afterMoving = feedEta(&etaEstimator, start: 100, count: 11, speedMps: 20 / 3.6, startLatitude: 31)
+    expect(etaEstimator.hasLiveEstimate && abs((etaEstimator.averageSpeedKmh ?? 0) - 20) < 0.2,
+           "moving average should adapt to real ~20 km/h")
+    let fiveKmEta = etaEstimator.estimatedDurationSeconds(distanceMeters: 5_000) ?? -1
+    expect(abs(fiveKmEta - 900) < 10, "5 km at actual ~20 km/h ≈ 900s")
+    // Stop time is excluded from moving average.
+    for offset in 1...5 {
+        etaEstimator.record(latitude: afterMoving, longitude: 121, timestamp: 111 + Double(offset),
+                            speedMetersPerSecond: 0, horizontalAccuracy: 5)
+    }
+    expect(abs((etaEstimator.averageSpeedKmh ?? 0) - 20) < 0.2, "stopped time must not lower average")
+    // Invalid/noisy/gap/duplicate/out-of-order samples never produce fake movement.
+    var noisyEta = NiuRouteEtaEstimator()
+    noisyEta.record(latitude: .nan, longitude: 121, timestamp: 1, speedMetersPerSecond: 5, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: .nan, speedMetersPerSecond: 5, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: 2, speedMetersPerSecond: .infinity, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: 3, speedMetersPerSecond: 5, horizontalAccuracy: 120)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: 4, speedMetersPerSecond: 0.2, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: 4, speedMetersPerSecond: 0.2, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31, longitude: 121, timestamp: 20, speedMetersPerSecond: 20 / 3.6, horizontalAccuracy: 5)
+    noisyEta.record(latitude: 31 + 0.00001, longitude: 121, timestamp: 21, speedMetersPerSecond: 20 / 3.6, horizontalAccuracy: 5)
+    expect(!noisyEta.hasLiveEstimate && noisyEta.effectiveSpeedKmh == 25,
+           "invalid/noisy/short samples keep 25 fallback")
+    var gapEta = NiuRouteEtaEstimator()
+    gapEta.record(latitude: 31, longitude: 121, timestamp: 1, speedMetersPerSecond: 20 / 3.6, horizontalAccuracy: 5)
+    gapEta.record(latitude: 31.01, longitude: 121, timestamp: 20, speedMetersPerSecond: 20 / 3.6, horizontalAccuracy: 5)
+    expect(!gapEta.hasLiveEstimate, "GPS gap > 8s must be ignored")
+    etaEstimator.reset()
+    expect(etaEstimator.effectiveSpeedKmh == 25 && !etaEstimator.hasLiveEstimate,
+           "reset restores pre-ride fallback")
+
+    let etaGeometry = NiuRouteGeometry(points: [NiuGeoPoint(latitude: 31, longitude: 121),
+                                                NiuGeoPoint(latitude: 31.2, longitude: 121)],
+                                       steps: [], expectedTravelTime: 600)!
+    let amapValidOption = NiuRouteOption(geometry: etaGeometry, name: nil, durationSeconds: 600,
+                                         notes: nil, provider: .amap)
+    let amapMissingOption = NiuRouteOption(geometry: etaGeometry, name: nil, durationSeconds: nil,
+                                           notes: nil, provider: .amap)
+    let appleOption = NiuRouteOption(geometry: etaGeometry, name: nil, durationSeconds: 100,
+                                     notes: nil, provider: .apple)
+    expect(!NiuRouteEtaPresentation.usesDistanceEstimate(amapValidOption) &&
+           NiuRouteEtaPresentation.optionDurationSeconds(amapValidOption, speedKmh: 25) == 600,
+           "valid AMap provider duration stays unchanged")
+    expect(NiuRouteEtaPresentation.usesDistanceEstimate(amapMissingOption) &&
+           abs((NiuRouteEtaPresentation.optionDurationSeconds(amapMissingOption, speedKmh: 25) ?? -1) -
+               etaGeometry.totalMeters * 3.6 / 25) < 0.01,
+           "missing AMap duration uses the same 25 km/h distance estimate")
+    expect(NiuRouteEtaPresentation.usesDistanceEstimate(appleOption) &&
+           abs((NiuRouteEtaPresentation.optionDurationSeconds(appleOption, speedKmh: 25) ?? -1) -
+               etaGeometry.totalMeters * 3.6 / 25) < 0.01,
+           "Apple route cards use distance estimate not provider duration")
+    let amapRemaining = NiuRouteEtaPresentation.remainingDurationSeconds(
+        option: amapValidOption, geometry: etaGeometry, remainingMeters: etaGeometry.totalMeters / 2,
+        speedKmh: 25) ?? -1
+    expect(abs(amapRemaining - 300) < 0.1, "valid AMap remaining duration scales by remaining fraction")
+    let appleRemaining = NiuRouteEtaPresentation.remainingDurationSeconds(
+        option: appleOption, geometry: etaGeometry, remainingMeters: etaGeometry.totalMeters / 2,
+        speedKmh: 25) ?? -1
+    expect(abs(appleRemaining - etaGeometry.totalMeters / 2 * 3.6 / 25) < 0.01,
+           "Apple remaining ETA uses remaining distance directly")
+
+    let rawDurationJSON = """
+    {"status":"1","route":{"paths":[
+      {"cost":{"duration":"bad"},"duration":321,"steps":[{"instruction":"raw fallback","polyline":"116.390000,39.908000;116.400000,39.908000"}]},
+      {"duration":"450","steps":[{"instruction":"string raw","polyline":"116.390000,39.908000;116.405000,39.908000"}]},
+      {"cost":{"duration":-5},"duration":999999999,"steps":[{"instruction":"invalid","polyline":"116.390000,39.908000;116.410000,39.908000"}]}
+    ]}}
+    """
+    let rawDurationRoutes = try NiuAmapWeb.parseRoutes(data: Data(rawDurationJSON.utf8), mode: .electrobike)
+    expect(rawDurationRoutes.count == 3 && rawDurationRoutes[0].durationSeconds == 321 &&
+           rawDurationRoutes[1].durationSeconds == 450 && rawDurationRoutes[2].durationSeconds == nil,
+           "AMap raw path.duration fallback accepts valid positive finite values and keeps invalid nil")
+
+    // 3i-1c. Weather-only Apple consent and local preview/background policies.
+    expect(NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
+                                                       appleWeatherEnabled: true, hasKey: true, hasLocation: true),
+           "Apple weather opt-in does not require AMap route consent")
+    expect(!NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: true,
+                                                        appleWeatherEnabled: false, hasKey: true, hasLocation: true),
+           "Apple weather remains off by default")
+    expect(!NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
+                                                        appleWeatherEnabled: true, hasKey: false, hasLocation: true) &&
+           !NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
+                                                        appleWeatherEnabled: true, hasKey: true, hasLocation: false),
+           "Apple weather requires stored key and real location")
+    expect(NiuAmapConsentPolicy.weatherRequestAllowed(provider: .amap, amapConsent: true,
+                                                       appleWeatherEnabled: false, hasKey: true, hasLocation: true) &&
+           !NiuAmapConsentPolicy.weatherRequestAllowed(provider: .amap, amapConsent: false,
+                                                        appleWeatherEnabled: true, hasKey: true, hasLocation: true),
+           "AMap weather still requires AMap consent")
+    expect(NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: true) &&
+           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: false, mode: .liveMap, settingOn: true) &&
+           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
+           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .phoneScreen, settingOn: true),
+           "background keep alive only when actually casting map/dashboard and setting on")
+    expect(NiuPreviewPolicy.supportsLocalPreview(.liveMap) && NiuPreviewPolicy.supportsLocalPreview(.rideDashboard) &&
+           !NiuPreviewPolicy.supportsLocalPreview(.carPlay) && !NiuPreviewPolicy.supportsLocalPreview(.phoneScreen),
+           "only map/dashboard have local preview")
+    expect(NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
+                                                      authorized: true, backgroundModeDeclared: true) &&
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
+                                                       authorized: false, backgroundModeDeclared: true) &&
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
+                                                       authorized: true, backgroundModeDeclared: false) &&
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .phoneScreen,
+                                                       authorized: true, backgroundModeDeclared: true) &&
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: false, running: true, mode: .rideDashboard,
+                                                       authorized: true, backgroundModeDeclared: true),
+           "background location only for enabled authorized map/dashboard cast with plist mode")
+
     // 3i-2. 高德天气 URL/解析与底部来源标签。
     let regeoURL = NiuAmapWeb.regeoURL(locationWgs84: searchOrigin, key: "k")!
     let regeoComponents = URLComponents(url: regeoURL, resolvingAgainstBaseURL: false)!

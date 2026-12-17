@@ -724,6 +724,78 @@ struct NiuBLEProjectionSmoke {
             check(secondTx.receive(state21) == assembled &&
                   firstTx.receive(Data(state21.dropFirst(10))) == assembled,
                   "21 partial buffers stay isolated")
+            // NX Pro / FX Pro 2025 phone-hotspot compatibility wire vectors.
+            let fxConfig = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")
+            check(fxConfig?.frame == packet21("5aa50023133c333334343f333334343d33333919e8be1be2c83e33333b9495969798999a9b4796"),
+                  "compat phone setup exact 0x13 TLV order/length/checksum")
+            check(fxConfig?.protocolVersion == 21 && fxConfig?.fxPhoneCompatibility == true &&
+                  fxConfig?.isQuery == false, "compat setup always uses 5A A5 protocol 21")
+            check(NiuHotspot20.configureFXPhone(ssid: "test", password: "short") == nil &&
+                  NiuHotspot20.configureFXPhone(ssid: String(repeating: "a", count: 33),
+                                                 password: "abcdefgh") == nil &&
+                  NiuHotspot20.configureFXPhone(ssid: "test\u{0}", password: "abcdefgh") == nil,
+                  "compat setup keeps SSID/password validation")
+            let fxSetup = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")!
+            check(fxSetup.receive(busy21) == Data() && fxSetup.channelOccupied &&
+                  fxSetup.result == .wifiOccupied, "compat setup rejects occupied channel")
+            let fxSetup2 = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")!
+            check(fxSetup2.receive(ack21) == Data([1]) && fxSetup2.result == .success &&
+                  fxSetup2.receive(ack21) == nil, "compat setup requires explicit 0x93 success ACK")
+            let fxQuery = NiuHotspot20.queryFXPhone()
+            check(fxQuery.frame == packet21("5aa50006014333890596") &&
+                  fxQuery.protocolVersion == 21 && fxQuery.fxPhoneCompatibility == true &&
+                  fxQuery.isQuery == true, "compat projection query fixed ordinary field")
+            check(fxQuery.receive(state21) == assembled, "compat query accepts 40-byte NW status")
+            check(NiuHotspot20.fxPreparationSpacing == 0.2 &&
+                  NiuHotspot20.fxStatusPollInterval == 1 &&
+                  NiuHotspot20.fxStatusPollBudget == 18, "compat timing constants")
+            let prep = NiuHotspot20.fxPreparationFrames()
+            check(prep == [
+                packet21("5aa5000a027333829e49aaf8bc96"),
+                packet21("5aa5000901773338743350e296"),
+                packet21("5aa500180173338073343c74333b43333343333943333a43333fc096"),
+                packet21("5aa500180173338073343c74333b43333343333943333a43333fc096"),
+            ], "compat read-only preparation query vectors/lengths")
+            let challengeKey = "0123456789abcdef"
+            let challengePlain = "11223344556677889900aabbccddeeff"
+            let challengeCipher = try! NiuKqiCrypto.aes(challengePlain, key: challengeKey, decrypt: false)
+            let challengeBody = "012500" + challengeCipher
+            let challenge = packet21(challengeBody + NiuKqiCrypto.checksum(challengeBody))
+            let echoPlain = "11223344" + String(repeating: "00", count: 12)
+            let echoCipher = try! NiuKqiCrypto.aes(echoPlain, key: challengeKey, decrypt: false)
+            let echoBody = "01a500" + echoCipher
+            let expectedEcho = packet21(echoBody + NiuKqiCrypto.checksum(echoBody))
+            check(challenge == packet21("012500859cd2dd184f0f4269fd3930a814e8f91a") &&
+                  expectedEcho == packet21("01a500b519c159d8eadf4ecc466324851b94b3fd"),
+                  "secondary challenge dense key vector")
+            check(NiuHotspotSecondaryChallenge.isValidChallenge(challenge) &&
+                  NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: challengeKey) == expectedEcho &&
+                  expectedEcho.count == 20, "secondary 01 25 echoes first four plaintext bytes")
+            check(NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: nil) == nil &&
+                  NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: "bad") == nil,
+                  "secondary challenge rejects missing/invalid session key")
+            var badChallenge = challenge
+            badChallenge[19] ^= 1
+            check(!NiuHotspotSecondaryChallenge.isValidChallenge(badChallenge) &&
+                  NiuHotspotSecondaryChallenge.reply(to: badChallenge, sessionKey: challengeKey) == nil &&
+                  NiuHotspotSecondaryChallenge.reply(to: Data(challenge.dropLast()), sessionKey: challengeKey) == nil,
+                  "secondary challenge rejects bad checksum/length")
+            var gate = NiuHotspotChallengeGate()
+            let secondPlain = "a1b2c3d4eeff00112233445566778899"
+            let secondCipher = try! NiuKqiCrypto.aes(secondPlain, key: challengeKey, decrypt: false)
+            let secondBody = "012500" + secondCipher
+            let secondChallenge = packet21(secondBody + NiuKqiCrypto.checksum(secondBody))
+            check(gate.record(challenge) && !gate.record(challenge) && !gate.isLimitReached &&
+                  gate.record(secondChallenge) && gate.isLimitReached && !gate.record(Data([1])),
+                  "challenge gate allows two distinct valid challenges, rejects duplicate/extra")
+            gate.reset()
+            check(!gate.isLimitReached && gate.accepted.isEmpty && gate.record(challenge),
+                  "challenge gate resets per new attempt")
+            let partialOp = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")!
+            check(!partialOp.hasPartialResponse && partialOp.receive(Data(ack21.prefix(4))) == nil &&
+                  partialOp.hasPartialResponse, "partial ACK is tracked before timeout")
+            check(partialOp.receive(Data(ack21.dropFirst(4))) == Data([1]) && partialOp.result == .success,
+                  "partial ACK resumes to explicit success")
             let channel = NiuWindPhotoChannel(context: wind, mtu: 512, key: negotiated)
             check(NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 501) == 501 &&
                   NiuWindPhotoChannel.payloadLimit(mtu: 512, observed: 509, userLimit: 300) == 300 &&

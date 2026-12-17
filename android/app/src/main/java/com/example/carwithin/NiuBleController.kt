@@ -94,23 +94,213 @@ internal class NiuBleController(
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
 
-    private class HotspotExchange(val op: NiuHotspot20, val valid: () -> Boolean) {
+    private class HotspotExchange(
+        val op: NiuHotspot20,
+        val owner: NiuLiveConnectionContext,
+        val fxCompatiblePoll: Boolean,
+        val valid: () -> Boolean,
+    ) {
         val done = java.util.concurrent.CountDownLatch(1)
         @Volatile var cancelled = false
         var written = false
         var reply: ByteArray? = null
         var result: ByteArray? = null
     }
-    @Volatile private var hotspotPending: HotspotExchange? = null
 
-    fun hotspotIdle(owner: NiuLiveConnectionContext) = hotspotPending == null &&
+    private class FxHotspotTask(
+        val owner: NiuLiveConnectionContext,
+        val deadline: Long,
+        val contextValid: () -> Boolean,
+    ) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        @Volatile var cancelled = false
+        @Volatile var outcome: NiuFxHotspotOutcome? = null
+        var session: NiuFxHotspotSetupSession? = null
+        var attempt: FxHotspotAttemptState? = null
+        var pendingRunnable: Runnable? = null
+        var writeInFlight = false
+        var inFlightFrame: ByteArray? = null
+        fun valid(): Boolean = contextValid() && android.os.SystemClock.elapsedRealtime() < deadline
+    }
+
+    /**
+     * Bounded compatibility-attempt state retained from the setup exchange through its
+     * read-only polling phase so one additional distinct 01 25 challenge can be answered.
+     */
+    private class FxHotspotAttemptState(
+        val owner: NiuLiveConnectionContext,
+        val guard: NiuFxHotspotChallengeGuard,
+        val sessionKey: () -> String?,
+        private val baseValid: () -> Boolean,
+    ) {
+        @Volatile var ended = false
+        fun valid(): Boolean = !ended && baseValid()
+    }
+    @Volatile private var hotspotPending: HotspotExchange? = null
+    @Volatile private var fxHotspotPending: FxHotspotTask? = null
+    private var hotspotWriteInFlight = false
+    private var fxHotspotAttempt: FxHotspotAttemptState? = null
+    private var fxLateChallengeWriteInFlight = false
+    private var fxLateChallengeFrame: ByteArray? = null
+    private val fxLateChallengeQueue = ArrayDeque<ByteArray>()
+
+    private fun wipeFxLateChallengeQueue() {
+        while (fxLateChallengeQueue.isNotEmpty()) fxLateChallengeQueue.removeFirst().fill(0)
+    }
+
+    private fun clearFxHotspotAttemptOnMain(expected: FxHotspotAttemptState? = null) {
+        if (expected != null && fxHotspotAttempt !== expected) return
+        val old = fxHotspotAttempt
+        fxHotspotAttempt = null
+        old?.ended = true
+        old?.guard?.clear()
+        wipeFxLateChallengeQueue()
+    }
+
+    /** Releases the attempt-scoped late-challenge responder; an already-started write callback is still consumed. */
+    fun endFxHotspotAttempt(owner: NiuLiveConnectionContext) {
+        val action = Runnable {
+            val pending = fxHotspotPending
+            if (pending != null && pending.owner.sameAs(owner) && pending.owner.generation == owner.generation) {
+                pending.attempt?.let { attempt ->
+                    attempt.ended = true
+                    attempt.guard.clear()
+                }
+            }
+            val attempt = fxHotspotAttempt ?: return@Runnable
+            if (!attempt.owner.sameAs(owner) || attempt.owner.generation != owner.generation) return@Runnable
+            clearFxHotspotAttemptOnMain(attempt)
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) action.run() else main.post(action)
+    }
+
+    /** Sends a queued late challenge response only when no primary/query write is active. */
+    private fun trySendFxLateChallengeOnMain() {
+        if (fxLateChallengeWriteInFlight) return
+        val attempt = fxHotspotAttempt
+        if (attempt == null) {
+            wipeFxLateChallengeQueue()
+            return
+        }
+        if (!attempt.valid()) {
+            clearFxHotspotAttemptOnMain(attempt)
+            return
+        }
+        if (fxLateChallengeQueue.isEmpty()) return
+        if (fxHotspotPending != null || hotspotPending != null || hotspotWriteInFlight) return
+        val link = gatt ?: return
+        val characteristic = txCharacteristic ?: return
+        if (mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
+            kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
+            navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight) return
+        val frame = fxLateChallengeQueue.removeFirst()
+        val limit = niuBleAcknowledgedWriteLimit(observedMtu)
+        if (limit <= 0 || frame.size > limit) {
+            frame.fill(0)
+            wipeFxLateChallengeQueue()
+            return
+        }
+        val copy = frame.copyOf()
+        frame.fill(0)
+        fxLateChallengeFrame?.fill(0)
+        fxLateChallengeFrame = copy
+        if (!writeBusinessFrame(link, characteristic, copy)) {
+            copy.fill(0)
+            fxLateChallengeFrame = null
+            wipeFxLateChallengeQueue()
+            diagnostics.writeFailed("网络二次校验响应")
+            return
+        }
+        fxLateChallengeWriteInFlight = true
+        diagnostics.submitted("网络二次校验响应", copy.size)
+    }
+
+    /** Exclusive-busy guard used by legacy operations and other callers' begin checks. */
+    fun hotspotIdle(owner: NiuLiveConnectionContext) = hotspotPending == null && fxHotspotPending == null &&
         liveConnectionContext()?.sameAs(owner) == true && mutableState.value.liveAuthorization?.generation == owner.generation
 
+    /**
+     * Live/authorized check for the owning FX compatibility chain while its own setup task
+     * or authenticated FX tcpHost poll is in flight. Other owners, legacy polls, concurrent
+     * transactions and cancelled/expired work remain excluded; begin checks still use the
+     * exclusive [hotspotIdle] guard.
+     */
+    fun hotspotSetupLive(owner: NiuLiveConnectionContext): Boolean {
+        val liveOwner = liveConnectionContext()?.sameAs(owner) == true
+        val liveGeneration = mutableState.value.liveAuthorization?.generation == owner.generation
+        val setup = fxHotspotPending
+        val poll = hotspotPending
+        val now = android.os.SystemClock.elapsedRealtime()
+        val kind = when {
+            setup != null && poll == null -> NiuHotspotPendingKind.FX_SETUP
+            setup == null && poll != null ->
+                if (poll.fxCompatiblePoll) NiuHotspotPendingKind.FX_POLL else NiuHotspotPendingKind.OTHER
+            setup == null && poll == null -> NiuHotspotPendingKind.NONE
+            else -> NiuHotspotPendingKind.OTHER
+        }
+        val active = when (kind) {
+            NiuHotspotPendingKind.FX_SETUP -> {
+                val task = setup
+                task != null && !task.cancelled &&
+                    task.owner.sameAs(owner) && task.owner.generation == owner.generation &&
+                    now < task.deadline
+            }
+            NiuHotspotPendingKind.FX_POLL -> {
+                val task = poll
+                task != null && task.fxCompatiblePoll && !task.cancelled &&
+                    task.owner.sameAs(owner) && task.owner.generation == owner.generation &&
+                    task.valid()
+            }
+            else -> false
+        }
+        val owned = when (kind) {
+            NiuHotspotPendingKind.FX_SETUP -> setup?.owner?.sameAs(owner) == true &&
+                setup?.owner?.generation == owner.generation
+            NiuHotspotPendingKind.FX_POLL -> poll?.owner?.sameAs(owner) == true &&
+                poll?.owner?.generation == owner.generation
+            else -> false
+        }
+        return niuFxHotspotSetupLiveAllowed(
+            ownerMatches = liveOwner,
+            generationMatches = liveGeneration,
+            pendingKind = kind,
+            pendingOwnedByOwner = owned,
+            pendingActiveUnexpiredAuthorized = active,
+        )
+    }
+
     // Only the IO caller waits. GATT ownership and callbacks stay serialized on main.
-    fun exchangeHotspot(owner: NiuLiveConnectionContext, op: NiuHotspot20, timeout: Long, authorized: () -> Boolean): ByteArray? {
-        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0 || owner.protocolVersion != op.protocolVersion) return null
+    fun exchangeHotspot(owner: NiuLiveConnectionContext, op: NiuHotspot20, timeout: Long, authorized: () -> Boolean): ByteArray? =
+        exchangeHotspotInternal(owner, op, timeout, authorized, allowFxProtocol21Query = false, closeOnTimeout = true)
+
+    /** Fixed v21 projection query for FX phone-hotspot attempts, even on a negotiated v20 link. */
+    fun exchangeFxHotspotQuery(
+        owner: NiuLiveConnectionContext,
+        op: NiuHotspot20,
+        timeout: Long,
+        authorized: () -> Boolean,
+    ): ByteArray? {
+        if (!op.isQuery || op.protocolVersion != 21 || owner.protocolVersion !in setOf(20, 21)) return null
+        return exchangeHotspotInternal(
+            owner, op, timeout, authorized, allowFxProtocol21Query = true, closeOnTimeout = false,
+        )
+    }
+
+    private fun exchangeHotspotInternal(
+        owner: NiuLiveConnectionContext,
+        op: NiuHotspot20,
+        timeout: Long,
+        authorized: () -> Boolean,
+        allowFxProtocol21Query: Boolean,
+        closeOnTimeout: Boolean,
+    ): ByteArray? {
+        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0) return null
+        val protocolOk = owner.protocolVersion == op.protocolVersion ||
+            (allowFxProtocol21Query && owner.protocolVersion in setOf(20, 21) &&
+                op.protocolVersion == 21 && op.isQuery)
+        if (!protocolOk) return null
         val deadline = android.os.SystemClock.elapsedRealtime() + timeout
-        val task = HotspotExchange(op) {
+        val task = HotspotExchange(op, owner, allowFxProtocol21Query) {
             authorized() && liveConnectionContext()?.sameAs(owner) == true &&
                 mutableState.value.liveAuthorization?.generation == owner.generation &&
                 android.os.SystemClock.elapsedRealtime() < deadline
@@ -123,7 +313,10 @@ internal class NiuBleController(
                 task.done.countDown()
                 return@post
             }
+            fxHotspotAttempt?.let { attempt -> if (!attempt.valid()) clearFxHotspotAttemptOnMain(attempt) }
+            trySendFxLateChallengeOnMain()
             if (task.cancelled || !task.valid() || !hotspotIdle(owner) || link == null || characteristic == null ||
+                hotspotWriteInFlight || fxLateChallengeWriteInFlight || fxLateChallengeQueue.isNotEmpty() ||
                 mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
                 kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
                 navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight) {
@@ -132,15 +325,29 @@ internal class NiuBleController(
             }
             hotspotPending = task
             if (!writeBusinessFrame(link, characteristic, op.frame.copyOf())) finishHotspot(null)
-            else diagnostics.submitted(if (op.isQuery) "网络状态查询" else "车辆 Wi-Fi 配网", op.frame.size)
+            else {
+                hotspotWriteInFlight = true
+                diagnostics.submitted(if (op.isQuery) "网络状态查询" else "车辆 Wi-Fi 配网", op.frame.size)
+            }
         }
         try {
             return if (task.done.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)) task.result else null
         } finally {
             task.cancelled = true
-            main.post {
-                // No transaction number. Retire a timed-out link before another operation.
-                if (hotspotPending === task) closeGattOnMain()
+            if (closeOnTimeout) {
+                main.post {
+                    // No transaction number. Retire a timed-out link before another operation.
+                    if (hotspotPending === task) closeGattOnMain()
+                }
+            } else {
+                // FX polling: retire the timed-out query without closing the live BLE session;
+                // late replies are ignored because no pending task remains.
+                val retired = java.util.concurrent.CountDownLatch(1)
+                main.post {
+                    if (hotspotPending === task) finishHotspot(null)
+                    retired.countDown()
+                }
+                retired.await(1, java.util.concurrent.TimeUnit.SECONDS)
             }
         }
     }
@@ -155,6 +362,217 @@ internal class NiuBleController(
             else -> if (task.op.channelOccupied) "车辆报告 Wi-Fi 通道被占用" else "网络业务未确认"
         })
         task.done.countDown()
+        if (gatt != null && !hotspotWriteInFlight && hotspotPending == null) {
+            trySendFxLateChallengeOnMain()
+        }
+    }
+
+    private fun fxHotspotOutcomeLog(outcome: NiuFxHotspotOutcome): String = when (outcome) {
+        NiuFxHotspotOutcome.Acked -> "已收到热点配置回执"
+        NiuFxHotspotOutcome.AckAbsentAfterWrite -> "已写入手机热点配置但未收到回执，仅待只读核实"
+        NiuFxHotspotOutcome.WifiOccupied -> "车辆报告 Wi-Fi 通道被占用"
+        NiuFxHotspotOutcome.BluetoothOccupied -> "车辆报告蓝牙通道被占用"
+        is NiuFxHotspotOutcome.StatusCode -> "热点配置状态码 ${outcome.code}"
+        is NiuFxHotspotOutcome.Abnormal -> "热点配置异常回执"
+        NiuFxHotspotOutcome.Rejected -> "网络业务未确认"
+    }
+
+    /**
+     * FX Pro 2025 compatibility transaction: read-only preparation frames spaced 200 ms,
+     * one credential write, optional single 01 25 secondary challenge response, then wait
+     * for 0x93 without ever retransmitting the credential. A successful write with no ACK
+     * only returns [NiuFxHotspotOutcome.AckAbsentAfterWrite] for later read-only polling.
+     */
+    fun exchangeFxHotspot(
+        owner: NiuLiveConnectionContext,
+        plan: NiuFxHotspotPlan,
+        timeout: Long,
+        authorized: () -> Boolean,
+        sessionKey: () -> String?,
+    ): NiuFxHotspotOutcome {
+        if (Looper.myLooper() == Looper.getMainLooper() || timeout <= 0 ||
+            owner.protocolVersion !in setOf(20, 21) || !authorized() || sessionKey() == null ||
+            fxHotspotPending != null || hotspotPending != null ||
+            liveConnectionContext()?.sameAs(owner) != true ||
+            mutableState.value.liveAuthorization?.generation != owner.generation) {
+            return NiuFxHotspotOutcome.Rejected
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeout
+        val contextValid: () -> Boolean = {
+            authorized() && liveConnectionContext()?.sameAs(owner) == true &&
+                mutableState.value.liveAuthorization?.generation == owner.generation
+        }
+        val task = FxHotspotTask(owner, deadline, contextValid)
+        val guard = NiuFxHotspotChallengeGuard()
+        val session = NiuFxHotspotSetupSession(plan, sessionKey, contextValid, challengeGuard = guard)
+        task.session = session
+        task.attempt = FxHotspotAttemptState(owner, guard, sessionKey, contextValid)
+        main.post {
+            val link = gatt
+            val characteristic = txCharacteristic
+            if (task.cancelled || !task.valid() || fxHotspotPending != null || hotspotPending != null ||
+                hotspotWriteInFlight || fxLateChallengeWriteInFlight || fxLateChallengeQueue.isNotEmpty() ||
+                link == null || characteristic == null ||
+                mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
+                kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
+                navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight) {
+                finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                return@post
+            }
+            val limit = niuBleAcknowledgedWriteLimit(observedMtu)
+            if (limit <= 0 || plan.setupFrame.size > limit || plan.prepFrames.any { it.size > limit }) {
+                diagnostics.record("网络请求超过当前蓝牙单次写入上限，未发送")
+                finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                return@post
+            }
+            clearFxHotspotAttemptOnMain()
+            fxHotspotPending = task
+            executeFxHotspotActionsOnMain(task, session.start())
+        }
+        try {
+            if (task.done.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                return task.outcome ?: NiuFxHotspotOutcome.Rejected
+            }
+            val finalized = java.util.concurrent.CountDownLatch(1)
+            main.post {
+                if (fxHotspotPending === task) {
+                    if (!task.contextValid()) {
+                        finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                    } else {
+                        val actions = session.onTimeout()
+                        val outcome = actions.filterIsInstance<NiuFxHotspotAction.Finish>().lastOrNull()?.outcome
+                            ?: NiuFxHotspotOutcome.Rejected
+                        finishFxHotspotTask(task, outcome, closeGatt = outcome != NiuFxHotspotOutcome.AckAbsentAfterWrite)
+                    }
+                } else if (task.outcome == null) {
+                    finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                }
+                finalized.countDown()
+            }
+            finalized.await(2_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return task.outcome ?: NiuFxHotspotOutcome.Rejected
+        } finally {
+            task.cancelled = true
+            main.post {
+                task.pendingRunnable?.let { main.removeCallbacks(it) }
+                task.pendingRunnable = null
+                if (fxHotspotPending === task && task.outcome == null) {
+                    finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                }
+            }
+        }
+    }
+
+    private fun executeFxHotspotActionsOnMain(
+        task: FxHotspotTask,
+        actions: List<NiuFxHotspotAction>,
+    ) {
+        val session = task.session ?: return
+        for (action in actions) {
+            if (fxHotspotPending !== task || task.cancelled) return
+            when (action) {
+                is NiuFxHotspotAction.Write -> {
+                    if (!task.valid() || !sendFxHotspotFrameOnMain(task, action.kind, action.frame)) {
+                        val next = session.onWriteCompleted(false)
+                        val outcome = next.filterIsInstance<NiuFxHotspotAction.Finish>().lastOrNull()?.outcome
+                            ?: NiuFxHotspotOutcome.Rejected
+                        finishFxHotspotTask(task, outcome)
+                    }
+                    return
+                }
+                is NiuFxHotspotAction.DelayedWrite -> {
+                    val runnable = Runnable {
+                        if (fxHotspotPending !== task || task.cancelled) return@Runnable
+                        task.pendingRunnable = null
+                        if (!task.valid()) {
+                            finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                            return@Runnable
+                        }
+                        if (!session.markWriteStarted(action.kind)) {
+                            finishFxHotspotTask(task, session.result ?: NiuFxHotspotOutcome.Rejected)
+                            return@Runnable
+                        }
+                        if (!sendFxHotspotFrameOnMain(task, action.kind, action.frame)) {
+                            executeFxHotspotActionsOnMain(task, session.onWriteCompleted(false))
+                        }
+                    }
+                    task.pendingRunnable = runnable
+                    main.postDelayed(runnable, action.delayMs)
+                    return
+                }
+                is NiuFxHotspotAction.Finish -> {
+                    finishFxHotspotTask(task, action.outcome)
+                    return
+                }
+            }
+        }
+    }
+
+    private fun sendFxHotspotFrameOnMain(
+        task: FxHotspotTask,
+        kind: NiuFxHotspotWriteKind,
+        frame: ByteArray,
+    ): Boolean {
+        if (fxHotspotPending !== task || task.cancelled || !task.valid() || task.writeInFlight) return false
+        val link = gatt ?: return false
+        val characteristic = txCharacteristic ?: return false
+        if (mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
+            kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
+            navigationSession != null || txGate.isBound || notifyOperationActive || cccdWriteInFlight ||
+            hotspotPending != null) return false
+        val copy = frame.copyOf()
+        task.inFlightFrame = copy
+        if (!writeBusinessFrame(link, characteristic, copy)) {
+            copy.fill(0)
+            task.inFlightFrame = null
+            return false
+        }
+        task.writeInFlight = true
+        diagnostics.submitted(when (kind) {
+            NiuFxHotspotWriteKind.PREPARATION -> "网络准备查询"
+            NiuFxHotspotWriteKind.SETUP -> "车辆 Wi-Fi 配网"
+            NiuFxHotspotWriteKind.CHALLENGE -> "网络二次校验响应"
+        }, copy.size)
+        return true
+    }
+
+    private fun finishFxHotspotTask(
+        task: FxHotspotTask,
+        outcome: NiuFxHotspotOutcome,
+        closeGatt: Boolean = false,
+    ) {
+        if (task.outcome != null) {
+            task.done.countDown()
+            return
+        }
+        task.outcome = outcome
+        task.pendingRunnable?.let { main.removeCallbacks(it) }
+        task.pendingRunnable = null
+        task.session?.discard()
+        task.inFlightFrame?.fill(0)
+        task.inFlightFrame = null
+        task.writeInFlight = false
+        val wasPending = fxHotspotPending === task
+        if (wasPending) fxHotspotPending = null
+        val attempt = task.attempt
+        if (outcome == NiuFxHotspotOutcome.Acked || outcome == NiuFxHotspotOutcome.AckAbsentAfterWrite) {
+            if (attempt != null && attempt.valid()) {
+                clearFxHotspotAttemptOnMain()
+                fxHotspotAttempt = attempt
+            } else if (attempt != null) {
+                attempt.ended = true
+                attempt.guard.clear()
+            }
+        } else if (attempt != null) {
+            if (fxHotspotAttempt === attempt) clearFxHotspotAttemptOnMain(attempt)
+            else {
+                attempt.ended = true
+                attempt.guard.clear()
+            }
+        }
+        diagnostics.record(fxHotspotOutcomeLog(outcome))
+        task.done.countDown()
+        if (closeGatt && wasPending) closeGattOnMain()
     }
 
     private var kqiAuth: NiuKqiAuthSession? = null
@@ -415,7 +833,7 @@ internal class NiuBleController(
         session: NiuBleAuthorizedNavigationSession,
     ) {
         main.post {
-            if (hotspotPending != null) return@post
+            if (hotspotPending != null || fxHotspotPending != null) return@post
             val transport = NiuAuthorizedIntegration.boundImageTransport()
             val availability = NiuAuthorizedIntegration.imageAvailability()
             if (!niuKqiCanAttachAuthorizedSession(
@@ -486,7 +904,7 @@ internal class NiuBleController(
             callback(NiuKqiAuthResult.Failed("写特征未绑定"))
             return@post
         }
-        if (hotspotPending != null || txWriteInFlight || txGate.isBound) {
+        if (hotspotPending != null || fxHotspotPending != null || txWriteInFlight || txGate.isBound) {
             callback(NiuKqiAuthResult.Failed("导航写入占用中，请稍后重试"))
             return@post
         }
@@ -515,6 +933,7 @@ internal class NiuBleController(
         main.post {
             val link = gatt ?: return@post
             if (navigationSession !== session) return@post
+            if (fxHotspotPending != null || hotspotPending != null) return@post
             if (!session.isBoundTo(connectionToken)) return@post
             if (!notifyTracker.state.listening) return@post
             if (txWriteInFlight) return@post
@@ -966,11 +1385,45 @@ internal class NiuBleController(
                 main.post {
                     if (!generation.isCurrent(token) || gatt !== this@NiuBleController.gatt) return@post
                     if (characteristic !== txCharacteristic) return@post
-                    hotspotPending?.let { task ->
-                        if (status != BluetoothGatt.GATT_SUCCESS || !task.valid()) finishHotspot(null)
-                        else {
-                            task.written = true
-                            task.reply?.let { finishHotspot(it) }
+                    if (fxLateChallengeWriteInFlight) {
+                        fxLateChallengeWriteInFlight = false
+                        fxLateChallengeFrame?.fill(0)
+                        fxLateChallengeFrame = null
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            diagnostics.writeFailed("网络二次校验响应 · 状态码 $status")
+                        }
+                        trySendFxLateChallengeOnMain()
+                        return@post
+                    }
+                    fxHotspotPending?.let { task ->
+                        if (task.writeInFlight) {
+                            task.writeInFlight = false
+                            task.inFlightFrame?.fill(0)
+                            task.inFlightFrame = null
+                            val actions = if (status != BluetoothGatt.GATT_SUCCESS || !task.valid()) {
+                                task.session?.onWriteCompleted(false)
+                            } else {
+                                task.session?.onWriteCompleted(true)
+                            }
+                            executeFxHotspotActionsOnMain(
+                                task,
+                                actions ?: listOf(NiuFxHotspotAction.Finish(NiuFxHotspotOutcome.Rejected)),
+                            )
+                        }
+                        return@post
+                    }
+                    if (hotspotWriteInFlight) {
+                        hotspotWriteInFlight = false
+                        val task = hotspotPending
+                        if (task != null) {
+                            if (status != BluetoothGatt.GATT_SUCCESS || !task.valid()) finishHotspot(null)
+                            else {
+                                task.written = true
+                                task.reply?.let { finishHotspot(it) }
+                            }
+                        }
+                        if (hotspotPending == null && !hotspotWriteInFlight) {
+                            trySendFxLateChallengeOnMain()
                         }
                         return@post
                     }
@@ -1046,6 +1499,50 @@ internal class NiuBleController(
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
+            fxHotspotPending?.let { task ->
+                if (task.valid()) {
+                    val session = task.session
+                    val actions = if (session == null) {
+                        listOf(NiuFxHotspotAction.Finish(NiuFxHotspotOutcome.Rejected))
+                    } else {
+                        runCatching { session.onNotification(value.copyOf()) }
+                            .getOrElse { listOf(NiuFxHotspotAction.Finish(NiuFxHotspotOutcome.Rejected)) }
+                    }
+                    executeFxHotspotActionsOnMain(task, actions)
+                } else if (!task.contextValid()) {
+                    finishFxHotspotTask(task, NiuFxHotspotOutcome.Rejected)
+                } else {
+                    // Deadline elapsed while the authorized context is still alive; classify as
+                    // timeout (only a confirmed setup write with no ACK becomes read-only pending).
+                    val session = task.session
+                    val outcome = session?.onTimeout()?.filterIsInstance<NiuFxHotspotAction.Finish>()
+                        ?.lastOrNull()?.outcome ?: NiuFxHotspotOutcome.Rejected
+                    finishFxHotspotTask(
+                        task, outcome, closeGatt = outcome != NiuFxHotspotOutcome.AckAbsentAfterWrite,
+                    )
+                }
+                return@post
+            }
+            fxHotspotAttempt?.let { attempt ->
+                if (NiuFxHotspotProtocol.isChallengeFrame(value)) {
+                    if (!attempt.valid()) {
+                        clearFxHotspotAttemptOnMain(attempt)
+                        return@post
+                    }
+                    val response = attempt.guard.answer(value, attempt.sessionKey())
+                    if (response != null) {
+                        if (fxLateChallengeWriteInFlight ||
+                            fxLateChallengeQueue.size >= NIU_FX_HOTSPOT_MAX_CHALLENGES
+                        ) {
+                            response.fill(0)
+                        } else {
+                            fxLateChallengeQueue.addLast(response)
+                            trySendFxLateChallengeOnMain()
+                        }
+                    }
+                    return@post
+                }
+            }
             hotspotPending?.let { task ->
                 if (task.valid() && task.reply == null) {
                     task.reply = runCatching { task.op.receive(value) }.getOrElse { byteArrayOf() }
@@ -1390,7 +1887,7 @@ internal class NiuBleController(
             callback(NiuInstructionResult.Failed("写特征未绑定"))
             return@post
         }
-        if (hotspotPending != null || txWriteInFlight || txGate.isBound) {
+        if (hotspotPending != null || fxHotspotPending != null || txWriteInFlight || txGate.isBound) {
             callback(NiuInstructionResult.Failed("导航写入占用中"))
             return@post
         }
@@ -1549,6 +2046,13 @@ internal class NiuBleController(
     }
 
     private fun closeGattOnMain() {
+        clearFxHotspotAttemptOnMain()
+        wipeFxLateChallengeQueue()
+        fxLateChallengeWriteInFlight = false
+        fxLateChallengeFrame?.fill(0)
+        fxLateChallengeFrame = null
+        hotspotWriteInFlight = false
+        fxHotspotPending?.let { finishFxHotspotTask(it, NiuFxHotspotOutcome.Rejected) }
         finishHotspot(null)
         if (gatt != null) diagnostics.record("关闭 GATT 连接")
         resetNotificationOnMain()

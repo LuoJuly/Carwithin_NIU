@@ -158,7 +158,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 if (NiuKqiCredentialVault.current() !== credentials) return null
                 return synchronized(lock) { if (authorized && !closed) photoKey else null }
             }
-            val business = NiuPhoneHotspot20(
+            val legacy = NiuPhoneHotspot20(
                 credentials.vehicleLabel ?: credentials.bleName ?: credentials.maskedMac(), context.generation,
                 ::key, { controller.hotspotIdle(context) },
                 protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
@@ -167,6 +167,25 @@ internal class NiuKqiAuthorizedSdkSession(
             ) { operation, timeout ->
                 controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }
+            val business: NiuHotspotBusiness = NiuFxPhoneHotspot(
+                legacy = legacy,
+                exchangeSetup = { plan, timeout, stillValid ->
+                    controller.exchangeFxHotspot(
+                        context,
+                        plan,
+                        timeout,
+                        authorized = { key() != null && stillValid() },
+                        sessionKey = ::key,
+                    )
+                },
+                readFxStatus = { operation, timeout ->
+                    controller.exchangeFxHotspotQuery(context, operation, timeout) { key() != null }
+                },
+                sessionKey = ::key,
+                negotiatedProtocolVersion = context.protocolVersion,
+                operationAllowed = { controller.hotspotSetupLive(context) },
+                endAttempt = { controller.endFxHotspotAttempt(context) },
+            )
             if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
         }
         return runCatching {

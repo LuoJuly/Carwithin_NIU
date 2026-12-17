@@ -20,7 +20,8 @@ internal class NiuHotspot20 private constructor(
     companion object {
         private fun checked(body: ByteArray) = body + body.sum().toByte()
 
-        private fun bigFrame(command: Int, payload: ByteArray): NiuHotspot20 {
+        /** Raw protocol-21 5A A5 frame; callers must never log or cache credential payloads. */
+        internal fun bigFrameBytes(command: Int, payload: ByteArray): ByteArray {
             val length = payload.size + 3
             val frame = ByteArray(length + 4)
             frame[0] = 0x5a
@@ -32,8 +33,11 @@ internal class NiuHotspot20 private constructor(
             payload.fill(0)
             frame[frame.lastIndex - 1] = frame.sum().toByte()
             frame[frame.lastIndex] = 0x96.toByte()
-            return NiuHotspot20(frame, null, 21, command == 1)
+            return frame
         }
+
+        private fun bigFrame(command: Int, payload: ByteArray): NiuHotspot20 =
+            NiuHotspot20(bigFrameBytes(command, payload), null, 21, command == 1)
 
         fun configure(profile: NiuJoinProfile, protocolVersion: Int = 20, vehicleNetwork: Boolean = false): NiuHotspot20 {
             require(protocolVersion == 20 || protocolVersion == 21)

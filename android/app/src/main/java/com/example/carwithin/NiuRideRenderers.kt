@@ -167,8 +167,11 @@ internal object NiuNavRenderer {
         "当前模式：${mode.title} · 路线：${route?.label ?: "无路线"}"
 
     internal fun attributionText(route: NiuRoute?, basemapDrawn: Boolean): String {
-        if (route == null) return "路线示意（无底图） · 在线路线规划需用户明确同意；GPX 仅使用所选轨迹"
-        if (basemapDrawn) return "底图与路线数据来自高德地图 Web 服务"
+        if (basemapDrawn) {
+            return if (route == null) "底图数据来自高德地图 Web 服务"
+            else "底图与路线数据来自高德地图 Web 服务"
+        }
+        if (route == null) return "本地预览 · 需有效定位、自己的高德 Key 与在线同意后显示底图"
         val detail = route.attribution.replace("路线示意（无底图） · ", "").trim()
         return if (detail.isBlank()) "路线示意（无底图）" else "路线示意（无底图） · $detail"
     }
@@ -195,6 +198,7 @@ internal object NiuNavRenderer {
         routeAlternatives: List<NiuRoute> = emptyList(),
         weather: NiuWeather? = null,
         basemap: NiuBasemapTile? = null,
+        etaAverageSpeedKmh: Double? = null,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -203,14 +207,19 @@ internal object NiuNavRenderer {
         val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
         val follow = niuFollowRoute(route, position)
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
-        val basemapUsable = basemap != null && route != null && route.vehicleMode != null &&
-            basemap.isFollowing == navigationActive &&
-            (!navigationActive || (position != null && niuBasemapCovers(basemap, position, 0.02)))
+        val basemapUsable = basemap != null && (
+            if (route == null) {
+                position != null && basemap.isFollowing && niuBasemapCovers(basemap, position, 0.02)
+            } else {
+                route.vehicleMode != null && basemap.isFollowing == navigationActive &&
+                    (!navigationActive || (position != null && niuBasemapCovers(basemap, position, 0.02)))
+            }
+        )
 
         canvas.drawColor(palette.mapBackground)
         val basemapDrawn = drawMap(
-            canvas, w, h, s, route, stats, headingDeg, position, follow, navigationActive, palette, alternatives,
-            if (basemapUsable) basemap else null,
+            canvas, w, h, s, route, stats, headingDeg, status, position, follow, navigationActive, palette,
+            alternatives, if (basemapUsable) basemap else null,
         )
 
         drawSpeedCard(canvas, w, h, s, stats, palette)
@@ -220,7 +229,7 @@ internal object NiuNavRenderer {
         drawProgressTrack(canvas, w, h, s, route, follow, palette)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn)
-        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, palette, nowMs)
+        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, palette, nowMs, etaAverageSpeedKmh)
     }
 
     private fun drawMap(
@@ -231,6 +240,7 @@ internal object NiuNavRenderer {
         route: NiuRoute?,
         stats: NiuRideStats,
         headingDeg: Double?,
+        status: String,
         position: NiuGeoPoint?,
         follow: NiuRouteFollow?,
         navigationActive: Boolean,
@@ -239,17 +249,33 @@ internal object NiuNavRenderer {
         basemap: NiuBasemapTile?,
     ): Boolean {
         if (route == null || route.points.size < 2) {
+            if (route == null && basemap != null && position != null) {
+                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap)
+                return true
+            }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = palette.textSecondary
                 textAlign = Paint.Align.CENTER
-                textSize = 18f * s
+                textSize = 15f * s
+                typeface = Typeface.DEFAULT_BOLD
             }
-            canvas.drawText(
-                NiuDashboardRenderer.fitText(route?.label ?: "尚未规划路线", paint, w * 0.72f),
-                w / 2f,
-                h * 0.5f,
-                paint,
-            )
+            val message = when {
+                route != null -> route.label
+                position != null -> "已定位 · 等待高德底图\n需自己的 Key 与在线同意"
+                status.isNotBlank() && !status.startsWith("定位已停止") -> status
+                else -> "尚未规划路线\n规划后显示路线，或允许定位后查看当前位置"
+            }
+            val lines = message.split('\n')
+            val startY = h * 0.5f - (lines.size - 1) * 11f * s
+            lines.forEachIndexed { index, line ->
+                canvas.drawText(
+                    NiuDashboardRenderer.fitText(line, paint, w * 0.82f),
+                    w / 2f,
+                    startY + index * 22f * s,
+                    paint,
+                )
+            }
+            if (position != null) drawRider(canvas, w / 2f, h * 0.68f, s, palette)
             return false
         }
         if (basemap != null && route.vehicleMode != null) {
@@ -268,6 +294,53 @@ internal object NiuNavRenderer {
             drawOverviewMap(canvas, w, h, s, route, position, palette, alternatives)
         }
         return false
+    }
+
+    private fun drawPreRouteBasemap(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        s: Float,
+        stats: NiuRideStats,
+        headingDeg: Double?,
+        position: NiuGeoPoint,
+        palette: NiuNavPalette,
+        tile: NiuBasemapTile,
+    ) {
+        val heading = niuNavigationHeadingDeg(stats, headingDeg, null) ?: 0.0
+        val posGcj = niuWgs84ToGcj02(position)
+        val posW = niuProjectMercator(posGcj, tile.zoom)
+        val centerW = niuProjectMercator(tile.centerGcj, tile.zoom)
+        val centerX = w / 2f
+        val centerY = h * 0.68f
+        val dxWorld = centerW.x - posW.x
+        val dyWorld = centerW.y - posW.y
+        val mpp = niuMercatorMetersPerPixel(posGcj.latitude, tile.zoom)
+        val k = niuBasemapFollowScale(
+            width = w,
+            height = h,
+            tileWidthPx = tile.widthPx,
+            tileHeightPx = tile.heightPx,
+            metersPerPixel = mpp,
+            desiredSpanMeters = niuBasemapDesiredSpanMeters(stats.speedKmh),
+            dxWorldPx = dxWorld,
+            dyWorldPx = dyWorld,
+        )
+        canvas.save()
+        canvas.translate(centerX, centerY)
+        canvas.rotate((-heading).toFloat())
+        val imageRect = RectF(
+            ((dxWorld - tile.widthPx / 2.0) * k).toFloat(),
+            ((dyWorld - tile.heightPx / 2.0) * k).toFloat(),
+            ((dxWorld + tile.widthPx / 2.0) * k).toFloat(),
+            ((dyWorld + tile.heightPx / 2.0) * k).toFloat(),
+        )
+        canvas.drawBitmap(tile.bitmap, null, imageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+        if (palette.mapBackground == 0xFF070B12.toInt()) {
+            canvas.drawRect(imageRect, Paint().apply { color = 0x66000000 })
+        }
+        canvas.restore()
+        drawRider(canvas, centerX, centerY, s, palette)
     }
 
     private fun drawOverviewBasemap(
@@ -796,12 +869,18 @@ internal object NiuNavRenderer {
         navigationActive: Boolean,
         palette: NiuNavPalette,
         nowMs: Long,
+        etaAverageSpeedKmh: Double?,
     ) {
         if (route == null) return
         val stale = navigationActive && follow == null
         val offRoute = navigationActive && follow?.offRoute == true
         if (stale || offRoute) return
-        val duration = route.durationSeconds
+        val duration = niuEffectiveDurationSeconds(
+            route = route,
+            navigationActive = navigationActive,
+            follow = follow,
+            movingAverageSpeedKmh = etaAverageSpeedKmh,
+        )
         val useColumns = duration != null
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
@@ -815,12 +894,7 @@ internal object NiuNavRenderer {
             textAlign = Paint.Align.CENTER
         }
         if (useColumns) {
-            val remainingFraction = if (navigationActive && follow != null && follow.totalMeters > 1e-6) {
-                (follow.remainingMeters / follow.totalMeters).coerceIn(0.0, 1.0)
-            } else if (navigationActive) 0.0 else 1.0
-            val seconds = if (navigationActive && follow != null) {
-                (duration!! * remainingFraction).toInt().coerceAtLeast(0)
-            } else duration!!
+            val seconds = duration!!.coerceAtLeast(0)
             val arrival = niuEtaClock(nowMs, seconds)
             val minutes = ((seconds + 59) / 60).coerceAtLeast(if (seconds > 0) 1 else 0)
             val meters = if (navigationActive && follow != null) follow.remainingMeters else route.totalMeters
@@ -948,7 +1022,8 @@ internal object NiuNavRenderer {
         val left = 42f * s
         val maxWidth = (w - etaReserve - 8f * s - left).coerceAtLeast(32f * s)
         canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, h - 36f * s, paint)
-        val provider = niuMapProviderName(route) ?: return
+        val provider = niuMapProviderName(route) ?: if (basemapDrawn) "高德地图" else null
+        if (provider == null) return
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD

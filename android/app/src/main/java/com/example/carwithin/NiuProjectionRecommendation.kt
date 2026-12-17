@@ -25,6 +25,21 @@ internal data class NiuProjectionRecommendation(
         }
 
         fun suggest(label: String?, panel: String?, flags: Map<String, Boolean>): NiuProjectionRecommendation {
+            val otherVisibleCapabilities = listOf(
+                "cast_navigation",
+                "wifi_navigation",
+                "bluetooth_pic_navigation",
+                "p2p_navigation",
+                "sup_conf_network",
+                "dashboard_ble",
+            )
+            if (flags["bluetooth_navigation"] == true &&
+                otherVisibleCapabilities.none { flags[it] == true }) {
+                return NiuProjectionRecommendation(
+                    "不支持",
+                    "当前车辆仅支持蓝牙导航提示，不支持画面投屏。",
+                )
+            }
             val direct = flags["p2p_navigation"] == true
             val wifi = flags["wifi_navigation"]
             if (direct && wifi == false) {
@@ -48,19 +63,26 @@ internal data class NiuProjectionRecommendation(
                 (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val defaults = NiuSettings.defaultFor(candidate)
-                    if (panel != null && panel != "${defaults.width}×${defaults.height}") {
+                    val acceptedPanels = if (niuPhoneHotspotCompatibilityModel(candidate)) {
+                        // These panels report 800×480 while the new output preset is 800×336.
+                        setOf("800×480", "800×336")
+                    } else {
+                        setOf("${defaults.width}×${defaults.height}")
+                    }
+                    if (panel != null && panel !in acceptedPanels) {
                         "云端分辨率与预设不同，请按实际仪表手动选择。"
                     } else null
                 }
+            }
+            if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
+                return NiuProjectionRecommendation("手机热点",
+                    "开启手机热点；NX Pro 2025 / FX Pro 2025 默认使用手机热点兼容配网流程，推荐预设 800×336 · 15 FPS · 1 Mbps；授权后在本机确认发送。请勿同时启动两路投屏。",
+                    candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {
                 return NiuProjectionRecommendation("已配置网络",
                     "手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。",
                     candidate, NiuConnectionMode.CONFIGURED_NETWORK)
-            }
-            if (reason == null && candidate == InstrumentModel.NIU_FX_PRO_2025) {
-                return NiuProjectionRecommendation("手机热点（试配）",
-                    "开启手机热点，授权后尝试车辆 Wi-Fi 配网。请勿同时启动两路投屏。", candidate)
             }
             val route = if (candidate == InstrumentModel.NIU_OS_FIVE && !direct) "手动选择" else title
             return NiuProjectionRecommendation(route, reason ?: hint, candidate.takeIf { reason == null })

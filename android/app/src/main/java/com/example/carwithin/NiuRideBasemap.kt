@@ -110,6 +110,15 @@ internal fun niuBasemapEligible(
 ): Boolean = route != null && route.vehicleMode != null && onlineConsent && sessionKey.isNotBlank() &&
     !planning && !planningGpx
 
+/** Pre-route local preview: may load the current-position follow basemap before any route exists. */
+internal fun niuBasemapPreRouteEligible(
+    hasValidPosition: Boolean,
+    sessionKey: String,
+    onlineConsent: Boolean,
+    planning: Boolean,
+    planningGpx: Boolean,
+): Boolean = hasValidPosition && sessionKey.isNotBlank() && onlineConsent && !planning && !planningGpx
+
 internal fun niuBasemapOverviewScale(outWidth: Float, outHeight: Float, tileWidth: Int, tileHeight: Int): Float {
     val w = outWidth.coerceAtLeast(1f)
     val h = outHeight.coerceAtLeast(1f)

@@ -827,6 +827,16 @@ internal object NiuAmap {
         val viaRoad: String? = null,
     )
 
+    private fun validDurationSeconds(value: Any?): Int? =
+        value?.toString()?.trim()?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?.let { kotlin.math.round(it).toInt() }
+
+    /** Respect path.cost.duration or path.duration; preserve raw null when both are unusable. */
+    private fun parseDurationSeconds(path: JSONObject): Int? =
+        validDurationSeconds(path.optJSONObject("cost")?.opt("duration"))
+            ?: validDurationSeconds(path.opt("duration"))
+
     private fun parsePathGeometry(path: JSONObject): ParsedPath? {
         val stepsJson = path.optJSONArray("steps") ?: return null
         val points = ArrayList<NiuGeoPoint>()
@@ -943,8 +953,7 @@ internal object NiuAmap {
         for ((parsed, restrictionNote) in chosen) {
             val dedupeKey = parsed.points.joinToString(";") { "${Math.round(it.latitude * 1e5)},${Math.round(it.longitude * 1e5)}" }
             if (!seen.add(dedupeKey)) continue
-            val duration = parsed.path.optJSONObject("cost")?.opt("duration")?.toString()?.trim()?.toDoubleOrNull()
-                ?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it).toInt() }
+            val duration = parseDurationSeconds(parsed.path)
             result.add(NiuRoute(
                 points = parsed.points,
                 steps = parsed.steps,

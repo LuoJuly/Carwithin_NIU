@@ -28,6 +28,34 @@ internal object NiuRideTracker {
     private var listener: LocationListener? = null
     private var appContext: Context? = null
     private var lastPoint: NiuGeoPoint? = null
+    @Volatile private var localPreviewRequested = false
+    @Volatile private var projectionRequested = false
+    private val requestLock = Any()
+
+    /** Local foreground page preview hold; never stops a real independent projection's GPS. */
+    fun setLocalPreview(context: Context, active: Boolean) {
+        synchronized(requestLock) {
+            localPreviewRequested = active
+            syncRequestedLocked(context)
+        }
+    }
+
+    /** Independent projection hold; stopping projection preserves an active local preview without resetting GPS. */
+    fun setProjection(context: Context, active: Boolean) {
+        synchronized(requestLock) {
+            projectionRequested = active
+            syncRequestedLocked(context)
+        }
+    }
+
+    private fun syncRequestedLocked(context: Context) {
+        val app = context.applicationContext
+        when {
+            (localPreviewRequested || projectionRequested) && hasPermission(app) -> start(app)
+            !localPreviewRequested && !projectionRequested -> stop()
+            !hasPermission(app) -> stop() // never keep GPS updates without permission
+        }
+    }
     private val ticker = object : Runnable {
         override fun run() {
             if (listener == null) return
@@ -150,6 +178,10 @@ internal object NiuRideTracker {
     fun currentValidPosition(): NiuGeoPoint? = _stats.value.position
 
     fun stop() {
+        synchronized(requestLock) {
+            localPreviewRequested = false
+            projectionRequested = false
+        }
         main.post {
             unpublishOnly()
             synchronized(accumulatorLock) {

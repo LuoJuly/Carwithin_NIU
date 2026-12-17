@@ -12,7 +12,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.graphics.Bitmap
@@ -427,12 +426,13 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN }
+    private enum class Page { HOME, SETTINGS, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
+        var independentParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var niuPresetParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
         var supportParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
@@ -445,6 +445,12 @@ class MainActivity : ComponentActivity() {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
             Page.NIU_NETWORK, Page.NIU_VIDEO -> if (outputParent == Page.SETTINGS) 3 else 2
+            Page.NIU_INDEPENDENT -> when (independentParent) {
+                Page.HOME -> 1
+                Page.OUTPUT -> if (outputParent == Page.SETTINGS) 3 else 2
+                Page.NIU_VIDEO -> if (outputParent == Page.SETTINGS) 4 else 3
+                else -> 1
+            }
             Page.SETTINGS, Page.FULLSCREEN -> 1
             Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> 2
             Page.NIU_PRESETS -> if (niuPresetParent == Page.OUTPUT) (if (outputParent == Page.SETTINGS) 3 else 2) else 2
@@ -461,6 +467,12 @@ class MainActivity : ComponentActivity() {
         var releaseError by remember { mutableStateOf<String?>(null) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+        val niuControl = rememberNiuIndependentControl(
+            service = service,
+            onStartCarLife = { service != null && startLocalCarLife(service) },
+            onStopCarLife = { service?.stopCarLife() },
+            loadSavedKey = niuIndependentModelEligible(state.model),
+        )
         var editingArea by remember(state.model) { mutableStateOf(false) }
         val niuPageActions = remember(page, state.model) { NiuSettingsPageActions() }
         LaunchedEffect(service, state.model) {
@@ -624,6 +636,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun back() {
+            if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> Page.SETTINGS
                 Page.LOGS -> Page.DIAGNOSTICS
@@ -635,6 +648,7 @@ class MainActivity : ComponentActivity() {
                 Page.COFFEE, Page.THANKS -> if (page != supportRoot) supportRoot else supportParent
                 Page.OUTPUT -> outputParent
                 Page.NIU_NETWORK, Page.NIU_VIDEO -> Page.OUTPUT
+                Page.NIU_INDEPENDENT -> independentParent
                 else -> Page.HOME
             }
         }
@@ -644,24 +658,14 @@ class MainActivity : ComponentActivity() {
             (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
         val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
-        // Keep Home eligible for Back while the preview's input method belongs to the virtual display.
-        val previewFocusFlag = if (inFullscreen) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        // Normal fullscreen stays focusable for Back even with the virtual IME; Home and fullscreen
+        // use FLAG_ALT_FOCUSABLE_IM. PiP keeps the existing non-focusable overlay behavior.
+        val previewFocusFlag = if (inFullscreen && floatingPreview) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             else WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         DisposableEffect(preserveVirtualIme, previewFocusFlag) {
             if (preserveVirtualIme) window.addFlags(previewFocusFlag)
             onDispose {
                 if (preserveVirtualIme) window.clearFlags(previewFocusFlag)
-            }
-        }
-        val fullscreenLandscape = page == Page.FULLSCREEN && !floatingPreview && service != null && state.width >= state.height
-        DisposableEffect(fullscreenLandscape) {
-            requestedOrientation = if (fullscreenLandscape) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-            onDispose {
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
         if (inFullscreen) {
@@ -679,15 +683,33 @@ class MainActivity : ComponentActivity() {
                     BatteryOverlay(card, Modifier.fillMaxSize())
                 }
                 if (!floatingPreview) {
-                    TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding()) {
-                        Text("‹ 完成", color = UiColor.White)
+                    Button(
+                        onClick = { back() },
+                        modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(12.dp)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = UiColor(0xD9111827),
+                            contentColor = UiColor.White,
+                        ),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("退出全屏", fontWeight = FontWeight.Bold)
                     }
                     if (state.carLifeRunning && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                        TextButton(onClick = {
-                            openFloatingWindow(state)
-                        }, modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding()) {
-                            Text("悬浮窗", color = UiColor.White)
-                        }
+                        Button(
+                            onClick = { openFloatingWindow(state) },
+                            modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(12.dp)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = UiColor(0xCC111827),
+                                contentColor = UiColor.White,
+                            ),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) { Text("悬浮窗", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -703,6 +725,7 @@ class MainActivity : ComponentActivity() {
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "连接方式"
                             Page.NIU_VIDEO -> "Wi-Fi 输出设置"
+                            Page.NIU_INDEPENDENT -> "小牛独立投屏"
                             Page.NIU_PRESETS -> "车型预设"
                             Page.VEHICLES -> "车辆配对"
                             Page.VEHICLE_NAME -> "车辆名称与按钮"
@@ -738,6 +761,8 @@ class MainActivity : ComponentActivity() {
                             Page.NIU_NETWORK, Page.NIU_VIDEO -> NavigationButton(Icons.Outlined.Check, "保存",
                                 Modifier.align(Alignment.CenterEnd), primary = true,
                                 enabled = niuPageActions.canSave) { niuPageActions.save?.invoke() }
+                            Page.NIU_INDEPENDENT -> NavigationButton(Icons.Outlined.Check, "完成",
+                                Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
                             Page.COFFEE, Page.THANKS -> NavigationButton(Icons.Outlined.Info, "名单说明",
                                 Modifier.align(Alignment.CenterEnd)) { page = Page.SUPPORT_INFO }
                             else -> Unit
@@ -774,7 +799,12 @@ class MainActivity : ComponentActivity() {
                                         openPresets = { bleConnection = false; presetPicker = true },
                                         bleConnection = bleConnection, closeBle = { bleConnection = false },
                                         homePanel = { if (page == Page.HOME) homePanel(state.pictureReady) },
-                                        preset = selectedPreset)
+                                        preset = selectedPreset,
+                                        niuControl = niuControl,
+                                        onOpenNiuIndependent = {
+                                            independentParent = Page.HOME
+                                            page = Page.NIU_INDEPENDENT
+                                        })
                                 }
                                 Page.OUTPUT -> if (service != null) Output(service, state,
                                     openNiuPresets = {
@@ -783,6 +813,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     openNiuNetwork = { page = Page.NIU_NETWORK },
                                     openNiuVideo = { page = Page.NIU_VIDEO },
+                                    openNiuIndependent = {
+                                        independentParent = Page.OUTPUT
+                                        page = Page.NIU_INDEPENDENT
+                                    },
                                     openDisplayArea = { editingArea = true },
                                     onOpenBle = { presetPicker = true })
                                 Page.NIU_NETWORK -> if (service != null) {
@@ -795,11 +829,13 @@ class MainActivity : ComponentActivity() {
                                             editingArea = true
                                             page = Page.OUTPUT
                                         },
-                                        onStartCarLife = {
-                                            if (startLocalCarLife(service, resumeExisting = true)) {
-                                                page = Page.HOME
-                                            }
+                                        onOpenIndependent = {
+                                            independentParent = Page.NIU_VIDEO
+                                            page = Page.NIU_INDEPENDENT
                                         })
+                                }
+                                Page.NIU_INDEPENDENT -> if (service != null) {
+                                    NiuIndependentPage(service, state, niuControl)
                                 }
                                 Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = niuPresetParent }
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
@@ -1301,8 +1337,13 @@ class MainActivity : ComponentActivity() {
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
         openPresets: () -> Unit, preset: NiuBlePreset?,
         bleConnection: Boolean, closeBle: () -> Unit, homePanel: @Composable () -> Unit,
+        niuControl: NiuIndependentControl, onOpenNiuIndependent: () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
+        val independent by service.niuIndependentState.collectAsState()
+        val independentActive = independent.running || independent.pending
+        val independentEligible = niuIndependentModelEligible(state.model)
+        val selectedSource = niuControl.selected
         Group {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1349,16 +1390,33 @@ class MainActivity : ComponentActivity() {
                 }
                 Button(
                     onClick = {
-                        if (state.carLifeRunning) { closeBle(); service.stopCarLife() }
-                        else startLocalCarLife(service)
+                        when {
+                            independentActive -> { closeBle(); niuControl.stopOrCancel() }
+                            state.carLifeRunning -> { closeBle(); service.stopCarLife() }
+                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> {
+                                closeBle()
+                                niuControl.requestStartSelected()
+                            }
+                            else -> startLocalCarLife(service)
+                        }
                     },
+                    enabled = independentActive || state.carLifeRunning || !niuControl.busyOther,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(15.dp),
                 ) {
-                    Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
+                    Icon(if (independentActive || state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
                         else Icons.Outlined.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
+                    Text(
+                        when {
+                            independent.pending -> "取消等待"
+                            independent.running -> "停止独立投屏"
+                            state.carLifeRunning -> "停止 CarLife"
+                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> "开始独立投屏"
+                            else -> "启动本机 CarLife"
+                        },
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 if (fullAmapEnabled && state.carLifeRunning) {
                     // The car host may bring its own desktop back; this returns to the phone map without ending guidance.
@@ -1509,6 +1567,9 @@ class MainActivity : ComponentActivity() {
                     Text("连接设置")
                 }
             }
+        }
+        if (independentEligible) {
+            NiuIndependentHomeCard(service, niuControl, onOpenNiuIndependent)
         }
     }
 
@@ -1717,6 +1778,7 @@ class MainActivity : ComponentActivity() {
     private fun Output(
         service: ProjectionService, state: ProjectionState,
         openNiuPresets: () -> Unit = {}, openNiuNetwork: () -> Unit = {}, openNiuVideo: () -> Unit = {},
+        openNiuIndependent: () -> Unit = {},
         openDisplayArea: () -> Unit = {}, onOpenBle: () -> Unit = {},
     ) {
         if (state.model == InstrumentModel.NIU_BLE) {
@@ -2142,13 +2204,13 @@ class MainActivity : ComponentActivity() {
                 Setting(
                     SettingsSymbols.Monitor,
                     if (independentActive) Orange else IconTeal,
-                    "独立输出源",
+                    "小牛独立投屏",
                     "${independent.mode.title} · " + when {
                         independent.pending -> "等待 Wi-Fi 入网/路由"
                         independent.running -> "运行中"
                         else -> independent.status.take(28)
                     },
-                ) { openNiuVideo() }
+                ) { openNiuIndependent() }
                 Rule()
                 Setting(SettingsSymbols.Sliders, Gray, "Wi-Fi 输出设置",
                     niu.shortSummary(state.model),
@@ -2179,8 +2241,8 @@ class MainActivity : ComponentActivity() {
                     if (independent.pending) "取消等待独立源 Wi-Fi/路由" else "停止小牛独立源",
                 ) { service.stopIndependentNiuSource() }
                 Rule()
-                Setting(SettingsSymbols.Sliders, Gray, "打开独立源与导航设置",
-                    "切换来源、手机预览、导航/GPX 与重连说明") { openNiuVideo() }
+                Setting(SettingsSymbols.Sliders, Gray, "打开独立投屏画面/控制",
+                    "切换来源、本机预览、导航/GPX 与重连说明") { openNiuIndependent() }
             } else {
                 Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
                 Rule()

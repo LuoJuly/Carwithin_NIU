@@ -41,6 +41,11 @@ internal data class NiuNavigationState(
     val weather: NiuWeather? = null,
     val basemap: NiuBasemapTile? = null,
     val basemapStatus: String? = null,
+    /** This navigation's time-weighted moving speed; null until ~10s valid movement. */
+    val navigationAverageSpeedKmh: Double? = null,
+    /** Redacted persistence feedback for the AMap key field only. */
+    val keyStorageNotice: String? = null,
+    val keyStorageFailed: Boolean = false,
 )
 
 internal data class NiuRecentDestination(
@@ -370,6 +375,7 @@ internal fun niuNavigationStateAfterModeChange(
         weather = null,
         basemap = null,
         basemapStatus = null,
+        navigationAverageSpeedKmh = null,
     )
 }
 
@@ -380,7 +386,12 @@ internal fun niuNavigationStateAfterStopNavigation(current: NiuNavigationState):
         autoReplanInFlight = false,
         autoReplanNotice = null,
         message = "已结束导航：返回路线总览并保留路线",
+        navigationAverageSpeedKmh = null,
     )
+
+/** Background UI lifecycle must not cancel active or pending independent projection state. */
+internal fun niuIndependentProjectionOwnsNavigation(running: Boolean, pending: Boolean): Boolean =
+    running || pending
 
 internal fun niuNavigationStateAfterCancel(current: NiuNavigationState): NiuNavigationState =
     if (!current.planning) current
@@ -407,12 +418,14 @@ internal object NiuNavigationStore {
     private val _state = MutableStateFlow(NiuNavigationState())
     val state: StateFlow<NiuNavigationState> = _state.asStateFlow()
     @Volatile private var sessionKey: String = ""
+    private val keyLock = Any()
     @Volatile private var onlinePending: Boolean = false
     private val replanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var replanGeneration = 0L
     private var weatherGeneration = 0L
     private var weatherFetchedAtMs = 0L
     @Volatile private var weatherInFlight = false
+    private val keyEditGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val basemapLock = Any()
     private var basemapGeneration = 0L
     @Volatile private var basemapInFlight = false
@@ -423,6 +436,7 @@ internal object NiuNavigationStore {
     private var overviewCameraKey: Any? = null
     @Volatile private var navigationUiVisible = false
     private val replanTracker = NiuAutoReplanTracker()
+    private val etaTracker = NiuRideMovingSpeedTracker()
 
     fun setNavigationUiVisible(visible: Boolean) {
         navigationUiVisible = visible
@@ -469,21 +483,89 @@ internal object NiuNavigationStore {
         if (clear) _state.update { it.copy(weather = null) }
     }
 
-    /** Session-memory only; never written to preferences, backup, or logs. */
+    /** Memory copy only; persistence is explicit through the user-edit helpers below. */
     fun sessionKey(): String = sessionKey
 
     fun rememberSessionKey(key: String) {
-        sessionKey = key.trim().take(128)
+        val normalized = niuNormalizeAmapKey(key)
+        synchronized(keyLock) { sessionKey = normalized }
     }
 
+    private fun setKeyStorageNotice(notice: String, failed: Boolean) {
+        _state.update { it.copy(keyStorageNotice = notice, keyStorageFailed = failed) }
+    }
+
+    /** User input/paste/clear: memory updates immediately; encrypted persistence is async latest-wins. */
+    fun updateSessionKeyInput(context: Context, raw: String) {
+        val normalized = niuNormalizeAmapKey(raw)
+        val generation = synchronized(keyLock) {
+            val next = keyEditGeneration.incrementAndGet()
+            sessionKey = normalized
+            next
+        }
+        if (normalized.isEmpty()) {
+            // Clearing the field must stop current online work immediately.
+            cancelOnlineRequestsForInputChange()
+            NiuAmapKeyStore.deleteAsync(context) { ok ->
+                if (keyEditGeneration.get() != generation) return@deleteAsync
+                setKeyStorageNotice(
+                    if (ok) "已清空输入框并永久删除本机 Key。"
+                    else "删除本机 Key 失败，请重试。",
+                    failed = !ok,
+                )
+            }
+        } else {
+            NiuAmapKeyStore.saveAsync(context, normalized) { ok ->
+                if (keyEditGeneration.get() != generation) return@saveAsync
+                setKeyStorageNotice(
+                    if (ok) "Key 已加密保存到本机，重启后自动恢复；勾选在线同意后才会联网。"
+                    else "Key 加密保存失败：本次仅在内存中使用，请检查系统后重试。",
+                    failed = !ok,
+                )
+            }
+            if (_state.value.onlineConsent) refreshBasemap(context)
+        }
+    }
+
+    /** Loads encrypted key off the main thread; never enables online consent automatically. */
+    fun restoreSavedSessionKey(context: Context): String {
+        val generation = keyEditGeneration.get()
+        val result = NiuAmapKeyStore.load(context)
+        // Serialize the apply with edits/deletes: a delete/return must never be overwritten by restore.
+        synchronized(keyLock) {
+            if (keyEditGeneration.get() != generation) return sessionKey
+            return when (result) {
+                NiuAmapKeyLoadResult.Missing -> sessionKey
+                is NiuAmapKeyLoadResult.Restored -> {
+                    if (sessionKey.isBlank()) sessionKey = result.key
+                    val current = sessionKey
+                    if (current.isNotEmpty()) {
+                        setKeyStorageNotice(
+                            "已从本机恢复 Key；勾选在线同意后才会联网。",
+                            failed = false,
+                        )
+                        if (_state.value.onlineConsent) refreshBasemap(context)
+                    }
+                    current
+                }
+                NiuAmapKeyLoadResult.Failed -> {
+                    setKeyStorageNotice("本机保存的 Key 读取失败，请重新输入。", failed = true)
+                    sessionKey
+                }
+            }
+        }
+    }
+
+    /** Session-only forget: service/process cleanup must not delete the persisted key. */
     fun forgetSessionKey() {
-        sessionKey = ""
+        synchronized(keyLock) { sessionKey = "" }
         cancelAutoReplan()
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
         val wasOnline = cancelOnlineForPrivacyChange()
+        val motorRoute = _state.value.route?.vehicleMode == NiuRideVehicleMode.MOTORCYCLE
+        if (motorRoute) etaTracker.reset()
         _state.update { state ->
-            val motorRoute = state.route?.vehicleMode == NiuRideVehicleMode.MOTORCYCLE
             val hadPlate = state.motorcyclePlate.isNotEmpty() || state.motorcyclePlateConsent
             if (wasOnline || motorRoute || hadPlate) {
                 state.copy(
@@ -497,8 +579,26 @@ internal object NiuNavigationStore {
                     message = if (wasOnline || motorRoute) "已清除 Key 与待处理请求；请重新规划路线" else state.message,
                     motorcyclePlate = "",
                     motorcyclePlateConsent = false,
+                    navigationAverageSpeedKmh = if (motorRoute) null else state.navigationAverageSpeedKmh,
                 )
             } else state
+        }
+    }
+
+    /** Explicit user clear: session cleanup plus permanent deletion of the saved ciphertext. */
+    fun forgetSessionKey(context: Context) {
+        val generation: Long
+        synchronized(keyLock) {
+            generation = keyEditGeneration.incrementAndGet()
+            sessionKey = ""
+        }
+        forgetSessionKey()
+        NiuAmapKeyStore.deleteAsync(context) { ok ->
+            if (keyEditGeneration.get() != generation) return@deleteAsync
+            setKeyStorageNotice(
+                if (ok) "已永久删除本机 Key；重启后不会恢复。" else "删除本机 Key 失败，请重试。",
+                failed = !ok,
+            )
         }
     }
 
@@ -563,6 +663,7 @@ internal object NiuNavigationStore {
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
         cancelOnlineForPrivacyChange()
+        etaTracker.reset()
         _state.update { niuNavigationStateAfterModeChange(it, mode, announce) }
     }
 
@@ -693,6 +794,7 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
+        etaTracker.reset()
         val token = requests.next()
         onlinePending = true
         // Clear any old route immediately so stale guidance is never shown under the new request.
@@ -708,6 +810,7 @@ internal object NiuNavigationStore {
                 onlineConsent = true,
                 error = null,
                 message = "正在规划${mode.title}路线…",
+                navigationAverageSpeedKmh = null,
             )
         }
         try {
@@ -773,11 +876,13 @@ internal object NiuNavigationStore {
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
         val token = requests.next()
+        etaTracker.reset()
         _state.update {
             it.copy(
                 route = null, alternatives = emptyList(), selectedRouteIndex = 0, routeDestination = null,
                 planning = true, planningGpx = true, navigationActive = false, onlineConsent = false, error = null,
                 message = "正在读取 GPX 路线…",
+                navigationAverageSpeedKmh = null,
             )
         }
         try {
@@ -828,6 +933,7 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
+        etaTracker.reset()
         _state.update {
             it.copy(
                 route = null,
@@ -844,12 +950,14 @@ internal object NiuNavigationStore {
                 message = "已清除路线",
                 motorcyclePlate = "",
                 motorcyclePlateConsent = false,
+                navigationAverageSpeedKmh = null,
             )
         }
     }
 
     fun startNavigation() {
         resetReplanTracker()
+        etaTracker.reset()
         _state.update { state ->
             val route = state.route
             if (route == null || route.points.size < 2 || state.planning) return@update state
@@ -857,6 +965,7 @@ internal object NiuNavigationStore {
                 navigationActive = true,
                 autoReplanNotice = null,
                 message = "已开始导航：跟随真实定位，航向朝上",
+                navigationAverageSpeedKmh = null,
             )
         }
     }
@@ -866,6 +975,7 @@ internal object NiuNavigationStore {
         cancelWeather(clear = true)
         cancelBasemap(clear = true)
         replanTracker.cancel()
+        etaTracker.reset()
         _state.update { niuNavigationStateAfterStopNavigation(it) }
     }
 
@@ -877,12 +987,14 @@ internal object NiuNavigationStore {
         cancelAutoReplan()
         cancelBasemap(clear = true)
         replanTracker.resetProgress()
+        etaTracker.reset()
         _state.update {
             it.copy(
                 route = it.alternatives[index],
                 selectedRouteIndex = index,
                 autoReplanNotice = null,
                 message = "已切换为路线 ${index + 1}",
+                navigationAverageSpeedKmh = null,
             )
         }
     }
@@ -903,19 +1015,26 @@ internal object NiuNavigationStore {
         _state.update { it.copy(autoReplanMeters = meters) }
     }
 
-    fun setOnlineConsent(granted: Boolean) {
+    fun setOnlineConsent(granted: Boolean, context: Context? = null) {
         if (!granted) {
             cancelAutoReplan()
             cancelWeather(clear = true)
             cancelBasemap(clear = true)
         }
         _state.update { it.copy(onlineConsent = granted) }
+        if (granted && context != null) refreshBasemap(context)
+    }
+
+    fun refreshBasemap(context: Context) {
+        requestBasemapIfNeeded(context.applicationContext, NiuRideTracker.stats.value, SystemClock.elapsedRealtime())
     }
 
     fun setWeatherConsent(granted: Boolean) {
         if (!granted) cancelWeather(clear = true)
         _state.update { it.copy(weatherConsent = granted) }
     }
+
+    fun refreshBasemapForCurrentPosition(context: Context) = refreshBasemap(context)
 
     private fun resetReplanTracker() {
         replanTracker.optionMeters = _state.value.autoReplanMeters
@@ -928,6 +1047,29 @@ internal object NiuNavigationStore {
         val snapshot = _state.value
         val route = snapshot.route
         val position = stats.takeIf { it.hasRecentFix }?.position
+        // Key samples by the actual fix timestamp so repeated observations of one fix are not distinct samples.
+        val sampleElapsedMs = if (stats.hasRecentFix && stats.fixAgeMs != null) {
+            (elapsedMs - stats.fixAgeMs).coerceAtLeast(0L)
+        } else elapsedMs
+        val etaSample = NiuRideEtaSample(
+            elapsedMs = sampleElapsedMs,
+            hasRecentFix = stats.hasRecentFix && position != null,
+            position = position,
+            accuracyMeters = stats.accuracyMeters,
+        )
+        if (snapshot.navigationActive && route != null) {
+            val average = etaTracker.offer(etaSample)
+            if (snapshot.navigationAverageSpeedKmh != average) {
+                _state.update { current ->
+                    if (current.navigationActive) current.copy(navigationAverageSpeedKmh = average) else current
+                }
+            }
+        } else {
+            etaTracker.reset()
+            if (snapshot.navigationAverageSpeedKmh != null) {
+                _state.update { it.copy(navigationAverageSpeedKmh = null) }
+            }
+        }
         replanTracker.optionMeters = snapshot.autoReplanMeters
         val eligible = snapshot.navigationActive && route != null && route.vehicleMode != null &&
             snapshot.onlineConsent && sessionKey().isNotBlank() && !snapshot.planning &&
@@ -935,13 +1077,9 @@ internal object NiuNavigationStore {
         if (!eligible) {
             replanTracker.resetProgress()
         } else {
-            val follow = if (route != null && position != null) niuFollowRoute(route, position) else null
+            val follow = if (position != null) niuFollowRoute(route, position) else null
             val distance = follow?.distanceFromRouteMeters ?: Double.MAX_VALUE
             val accuracy = stats.accuracyMeters ?: Float.NaN
-            // Key samples by the actual fix timestamp so repeated observations of one fix are not distinct samples.
-            val sampleElapsedMs = if (stats.hasRecentFix && stats.fixAgeMs != null) {
-                (elapsedMs - stats.fixAgeMs).coerceAtLeast(0L)
-            } else elapsedMs
             val trigger = replanTracker.onSample(NiuReplanSample(
                 elapsedMs = sampleElapsedMs,
                 distanceMeters = distance,
@@ -990,7 +1128,11 @@ internal object NiuNavigationStore {
             val snapshot = _state.value
             val route = snapshot.route
             val key = sessionKey()
-            if (!niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)) {
+            val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
+            val routeEligible = niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
+            val preRouteEligible = route == null &&
+                niuBasemapPreRouteEligible(position != null, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
+            if (!routeEligible && !preRouteEligible) {
                 if (snapshot.basemap != null || snapshot.basemapStatus != null || basemapRetryJob != null) {
                     basemapGeneration++
                     basemapInFlight = false
@@ -1005,12 +1147,19 @@ internal object NiuNavigationStore {
                 }
                 return
             }
-            val activeRoute = route ?: return
+            val activeRoute = route
             val active = snapshot.navigationActive
-            val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
             val tile = snapshot.basemap
             val camera: NiuBasemapCamera
-            if (active) {
+            if (activeRoute == null) {
+                val followPosition = position ?: return
+                val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
+                camera = followCamera
+                if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
+                    tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
+                    niuBasemapCovers(tile, followPosition, 0.28)
+                ) return
+            } else if (active) {
                 val followPosition = position ?: return
                 val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
                 camera = followCamera
@@ -1048,7 +1197,8 @@ internal object NiuNavigationStore {
             lastBasemapRequestAtMs = elapsedMs
             basemapRetryJob?.cancel()
             basemapRetryJob = null
-            val mode = activeRoute.vehicleMode
+            val preRouteRequest = activeRoute == null
+            val mode = activeRoute?.vehicleMode
             val destination = snapshot.routeDestination
             val activeAtRequest = active
             replanScope.launch {
@@ -1069,10 +1219,14 @@ internal object NiuNavigationStore {
                         if (token != basemapGeneration) return@launch
                         basemapInFlight = false
                         val current = _state.value
-                        if (sessionKey() == key && current.onlineConsent && current.route?.vehicleMode == mode &&
-                            current.route?.vehicleMode != null && current.navigationActive == activeAtRequest &&
-                            (activeAtRequest || current.routeDestination == destination)
-                        ) {
+                        val matches = if (preRouteRequest) {
+                            current.route == null && current.onlineConsent
+                        } else {
+                            current.route?.vehicleMode == mode && current.route?.vehicleMode != null &&
+                                current.navigationActive == activeAtRequest &&
+                                (activeAtRequest || current.routeDestination == destination)
+                        }
+                        if (sessionKey() == key && current.onlineConsent && matches) {
                             _state.update {
                                 it.copy(
                                     basemap = NiuBasemapTile(
@@ -1081,7 +1235,7 @@ internal object NiuNavigationStore {
                                         zoom = camera.zoom,
                                         widthPx = camera.widthPx,
                                         heightPx = camera.heightPx,
-                                        isFollowing = activeAtRequest,
+                                        isFollowing = if (preRouteRequest) true else activeAtRequest,
                                     ),
                                     basemapStatus = null,
                                 )
@@ -1093,9 +1247,17 @@ internal object NiuNavigationStore {
                         if (token == basemapGeneration) {
                             basemapInFlight = false
                             basemapErrorBackoffUntilMs = SystemClock.elapsedRealtime() + NIU_BASEMAP_ERROR_BACKOFF_MS
-                            _state.update {
-                                if (it.route == null || it.route.vehicleMode == null) it
-                                else it.copy(basemapStatus = "高德底图暂不可用，已显示路线示意")
+                            _state.update { current ->
+                                val preRouteError = current.route == null && current.onlineConsent &&
+                                    sessionKey() == key
+                                if ((current.route == null && !preRouteError) ||
+                                    (current.route != null && current.route?.vehicleMode == null)
+                                ) current
+                                else current.copy(
+                                    basemapStatus = if (preRouteError) {
+                                        "高德底图暂不可用：请检查网络、Key 或配额"
+                                    } else "高德底图暂不可用，已显示路线示意",
+                                )
                             }
                         }
                     }

@@ -424,8 +424,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
     var resolution: NiuResolution? {
         switch self {
         case .nxtHyper260: return .w260
-        case .nxtHyper336, .nxtMaster2025: return .w336
-        case .niuOS800x480, .nxPro2025, .fxPro2025: return .w800
+        case .nxtHyper336, .nxPro2025, .fxPro2025, .nxtMaster2025: return .w336
+        case .niuOS800x480: return .w800
         case .niuOS480x192, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
@@ -439,8 +439,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("800×480 · 小牛 NX 风速 Pro 2026 5 寸（NIU OS 兼容）")
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
-        case .fxPro2025: return CWL("800×480 · 小牛 FX Pro 2025 5 寸（试配）")
-        case .nxPro2025: return CWL("800×480 · 小牛 NX Pro 2025 5 寸（试配）")
+        case .fxPro2025: return CWL("800×336 · 小牛 FX Pro 2025 5 寸（试配）")
+        case .nxPro2025: return CWL("800×336 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（试配）")
         case .custom: return CWL("自定义尺寸…")
@@ -454,8 +454,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 默认 60 FPS / 6 Mbps · 车型预设使用时间戳＋倒计数＋CRC16 · 未实车出图")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .fxPro2025: return CWL("手机热点 · 800×480 · 10 FPS / 源 30 / 1 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 3.1 · 独立发送 SPS/PPS · 未实车验证")
+        case .fxPro2025: return CWL("手机热点 · 800×336 · 15 FPS / 源 30 / 1 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .nxPro2025: return CWL("手机热点 · 800×336 · 15 FPS / 源 30 / 1 Mbps · High 3.1 · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -600,14 +600,14 @@ extension NiuPreset {
     /// 严格导航启动确认、心跳 3 秒、超时 10 秒、回包日志关闭。用户可逐项覆盖。
     var modelTransportDefaults: NiuModelTransportDefaults? {
         if self == .fxPro2025 {
-            return NiuModelTransportDefaults(frameRate: 10, sourceFrameRate: 30, bitrateMbps: 1,
+            return NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
                                              keyframeIntervalSeconds: 1, format: .timestampCountdown,
                                              strictStart: true, periodicHeartbeat: true,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15,
                                              responseLogging: true)
         }
         if self == .nxPro2025 {
-            return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
+            return NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
                                              keyframeIntervalSeconds: 1, format: .timestampCountdown,
                                              strictStart: true, periodicHeartbeat: false,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
@@ -1838,6 +1838,14 @@ struct NiuProjectionRecommendation: Equatable {
     static func suggest(label: String?, panel: String?, flags: [String: Bool]) -> Self {
         let direct = flags["p2p_navigation"] == true
         let wifi = flags["wifi_navigation"]
+        let visibleProjectionFlags = ["cast_navigation", "wifi_navigation", "bluetooth_pic_navigation",
+                                      "p2p_navigation", "sup_conf_network", "dashboard_ble"]
+        if flags["bluetooth_navigation"] == true,
+           !visibleProjectionFlags.contains(where: { flags[$0] == true }) {
+            return Self(title: CWL("不支持"),
+                        guidance: CWL("当前车辆仅支持蓝牙导航提示，不支持画面投屏。"),
+                        preset: nil)
+        }
         if direct && wifi == false {
             return Self(title: CWL("手动选择"), guidance: CWL("直连和 Wi-Fi 导航配置不一致，请核对实际仪表。"), preset: nil)
         }
@@ -1862,17 +1870,22 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: direct ? title : CWL("手动选择"),
                         guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
         }
-        if let panel, panel != candidate.resolution?.title {
-            return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
+        if let panel {
+            let compatibilityPanel = candidate.modelIdentity?.usesPhoneHotspotCompatibility == true &&
+                (panel == "800×480" || panel == "800×336")
+            if !compatibilityPanel, panel != candidate.resolution?.title {
+                return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
+            }
+        }
+        if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
+            return Self(title: CWL("手机热点（兼容模式）"),
+                        guidance: NiuPhoneHotspotCompatibility.guidance,
+                        preset: candidate, preferredMode: .phoneHotspot)
         }
         if !direct, flags["sup_conf_network"] == true {
             return Self(title: CWL("已配置网络"),
                         guidance: CWL("手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。"),
                         preset: candidate, preferredMode: .joinedNetwork)
-        }
-        if candidate == .fxPro2025 {
-            return Self(title: CWL("手机热点（试配）"),
-                        guidance: CWL("开启手机热点，授权后尝试车辆 Wi-Fi 配网。请勿同时启动两路投屏。"), preset: candidate)
         }
         let hint = direct ? CWL("iPhone 需在系统设置中手动加入仪表已开放的直连网络。") : CWL("请先让手机加入仪表热点。")
         return Self(title: title, guidance: hint, preset: candidate)
@@ -1949,6 +1962,45 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .wifiDirectP2P:
             return CWL("仪表是 Wi-Fi Direct（P2P）主设备，视频走 11119。iOS 不创建 P2P 群组。若仪表已开放兼容的 Wi-Fi 网络，可绑定预设请求加入，或在系统设置手动连接。仪表 IP 留空时默认使用 192.168.1.1。NX 风速 Pro 2026 直连时使用严格启动、时间戳＋倒计数和 CRC16。")
         }
+    }
+}
+
+extension NiuWifiLinkMode {
+    /// Model-aware guidance keeps legacy copy for all other models and shows
+    /// the manual iPhone hotspot compatibility instructions for NX Pro / FX Pro 2025.
+    func guidance(for model: NiuModelIdentity?) -> String {
+        if NiuPhoneHotspotCompatibility.applies(model: model, mode: self) {
+            return NiuPhoneHotspotCompatibility.guidance
+        }
+        return guidance
+    }
+}
+
+/// Shared phone-hotspot compatibility policy for NX Pro 2025 and FX Pro 2025.
+/// It never promotes other models, P2P mode, dashboard Wi-Fi or configured
+/// networks, and never changes transport/model-specific video defaults.
+enum NiuPhoneHotspotCompatibility {
+    static let pollBudget: TimeInterval = 18
+    static let pollInterval: TimeInterval = 1
+
+    static let setupInstruction = CWL("小牛 NX Pro / FX Pro 2025 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
+    static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需车辆明确确认、上报有效 IPv4、TCP 11119 就绪且本机热点路由匹配；超时不会视为成功，也不会自动重发密码。")
+    static let guidance = CWL("开启 iPhone 个人热点，在「车辆 Wi-Fi 配网」里确认发送热点信息，等待仪表加入。")
+
+    static func applies(model: NiuModelIdentity?, mode: NiuWifiLinkMode) -> Bool {
+        mode == .phoneHotspot && model?.usesPhoneHotspotCompatibility == true
+    }
+
+    static func defaultMode(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
+        model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
+    }
+
+    /// Fresh model selection defaults to phone hotspot only for these two
+    /// models; an explicit preferred mode still wins as a manual override.
+    static func selectedMode(model: NiuModelIdentity?,
+                             preferredMode: NiuWifiLinkMode? = nil) -> NiuWifiLinkMode? {
+        guard model?.usesPhoneHotspotCompatibility == true else { return preferredMode }
+        return preferredMode ?? .phoneHotspot
     }
 }
 
@@ -2866,10 +2918,20 @@ enum NiuBleAbnormalReply {
 }
 
 enum NiuNetworkWaitRoute {
-    case hotspot, tcp
-    var budget: TimeInterval { self == .tcp ? 15 : 20 }
+    case hotspot, tcp, phoneHotspotCompatibility
+    var budget: TimeInterval {
+        switch self {
+        case .tcp: return 15
+        case .hotspot: return 20
+        case .phoneHotspotCompatibility: return NiuPhoneHotspotCompatibility.pollBudget
+        }
+    }
     func delay(first: Bool) -> TimeInterval {
-        self == .tcp ? (first ? 2 : 0.5) : 1
+        switch self {
+        case .tcp: return first ? 2 : 0.5
+        case .hotspot: return 1
+        case .phoneHotspotCompatibility: return NiuPhoneHotspotCompatibility.pollInterval
+        }
     }
 }
 
@@ -4648,14 +4710,29 @@ protocol NiuHotspotBusiness: AnyObject {
     var generation: UInt32 { get }
     var vehicleName: String { get }
     var supportsVehicleNetwork: Bool? { get }
+    var supportsPhoneHotspotCompatibility: Bool { get }
     var authorized: Bool { get }
     var navigationIdle: Bool { get }
     func startHotConfig(_ profile: NiuNetworkProfile, type: Int, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void)
+    func startPhoneHotspotCompatibility(_ profile: NiuNetworkProfile, generation: UInt32,
+                                        completion: @escaping (NiuNetworkReply) -> Void)
     func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
                              completion: @escaping (NiuNetworkReply) -> Void)
     func readHotspotStatus(generation: UInt32, completion: @escaping (Data?) -> Void)
     func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void)
+    func readPhoneHotspotCompatibilityStatus(generation: UInt32, completion: @escaping (Data?) -> Void)
+}
+
+extension NiuHotspotBusiness {
+    var supportsPhoneHotspotCompatibility: Bool { false }
+    func startPhoneHotspotCompatibility(_ profile: NiuNetworkProfile, generation: UInt32,
+                                        completion: @escaping (NiuNetworkReply) -> Void) {
+        startHotConfig(profile, type: 1, generation: generation, completion: completion)
+    }
+    func readPhoneHotspotCompatibilityStatus(generation: UInt32, completion: @escaping (Data?) -> Void) {
+        readTCPStatus(type: 1, generation: generation, completion: completion)
+    }
 }
 
 final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSetup {
@@ -4669,8 +4746,9 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     /// Wait route bound to the actual submission branch chosen for this setup
     /// attempt. A dashboard AP submission must keep polling the TCP status even
     /// when the vehicle also declares vehicle-network support.
-    private enum SubmittedBranch { case dashboard, phoneHotspotConfig, vehicleNetwork }
+    private enum SubmittedBranch { case dashboard, phoneHotspotConfig, phoneHotspotCompatibility, vehicleNetwork }
     private var submittedBranch: SubmittedBranch?
+    var isPhoneHotspotCompatibilityAttempt: Bool { submittedBranch == .phoneHotspotCompatibility }
     private func reserve(timeout: TimeInterval) -> UUID? {
         let now = ProcessInfo.processInfo.systemUptime
         guard activeRequest == nil || now >= expiresAt else { return nil }
@@ -4705,6 +4783,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     var networkWaitRoute: NiuNetworkWaitRoute {
         switch submittedBranch {
         case .some(.vehicleNetwork): return .hotspot
+        case .some(.phoneHotspotCompatibility): return .phoneHotspotCompatibility
         case .some(.phoneHotspotConfig), .some(.dashboard): return .tcp
         case .none: return network == true ? .hotspot : .tcp
         }
@@ -4753,7 +4832,26 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
             guard let self, self.finish(token) else { return }
             completion(self.supportsSetup(mode) ? result : .rejected)
         }
-        if network == true {
+        if mode == .phoneHotspot, link.supportsPhoneHotspotCompatibility {
+            // Selected at request time and scoped to this attempt. Phone
+            // hotspot compatibility uses the fixed 5A A5 frame/query route for
+            // NX Pro / FX Pro 2025 even when vehicle-network capability is true.
+            submittedBranch = .phoneHotspotCompatibility
+            link.startPhoneHotspotCompatibility(profile, generation: generation) { [weak self] result in
+                guard let self, self.finish(token) else { return }
+                switch result {
+                case .observing:
+                    // Only the bounded read-only verification path (successful
+                    // write, no ACK/error/malformed/partial, session valid) uses
+                    // observing; it is never auto-approved as accepted.
+                    completion(self.supportsSetup(mode) ? .observing : .rejected)
+                case .reusing:
+                    completion(.rejected)
+                default:
+                    completion(self.supportsSetup(mode) ? result : .rejected)
+                }
+            }
+        } else if network == true {
             submittedBranch = .vehicleNetwork
             link.startVehicleNetwork(profile, generation: generation, completion: reply)
         } else {
@@ -4826,6 +4924,8 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         switch networkWaitRoute {
         case .hotspot: link.readHotspotStatus(generation: generation, completion: reply)
         case .tcp: link.readTCPStatus(type: 1, generation: generation, completion: reply)
+        case .phoneHotspotCompatibility:
+            link.readPhoneHotspotCompatibilityStatus(generation: generation, completion: reply)
         }
     }
 }
@@ -5090,6 +5190,17 @@ enum NiuPresetStore {
                                   migratedFromTimestampExperimental: true)
             }
             if let preset = NiuPreset(rawValue: raw) {
+                // A saved explicit NX Pro / FX Pro 2025 identity always wins over
+                // a generic 800×336 or NXT Ultra preset that may have been written
+                // by an older size-only selection. Keep the saved size untouched;
+                // the experimental model loader restores the stored resolution.
+                if let model = NiuModelStore.load(defaults: defaults),
+                   model.usesPhoneHotspotCompatibility, preset != model.preset {
+                    let resolved = model.preset
+                    defaults.set(resolved.rawValue, forKey: key)
+                    return LoadResult(preset: resolved, migratedFromLegacyNX: false,
+                                      migratedFromTimestampExperimental: false)
+                }
                 return LoadResult(preset: preset, migratedFromLegacyNX: false,
                                   migratedFromTimestampExperimental: false)
             }
@@ -5130,6 +5241,9 @@ enum NiuModelIdentity: String, Equatable, Sendable {
 
     /// 该车型要求直连 P2P 会话：严格启动、时间戳＋倒计数＋CRC16、关闭主动心跳。
     var requiresDirectP2P: Bool { self == .nxWindPro2026 }
+
+    /// NX Pro 2025 与 FX Pro 2025 默认使用手机热点兼容配网流程。
+    var usesPhoneHotspotCompatibility: Bool { self == .nxPro2025 || self == .fxPro2025 }
 }
 
 enum NiuModelStore {

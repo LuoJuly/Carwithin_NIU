@@ -64,9 +64,11 @@ class NiuSettingsTest {
     fun nxPro2025DefaultsAreIndependentOfSizeAndP2p() {
         val nx = InstrumentModel.NIU_NX_PRO_2025
         val settings = NiuSettings.defaultFor(nx)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
-        assertEquals(20, settings.effectiveFps())
-        assertEquals(2_000_000, settings.effectiveBitrate)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
+        assertEquals(800, settings.width)
+        assertEquals(336, settings.height)
+        assertEquals(15, settings.effectiveFps())
+        assertEquals(1_000_000, settings.effectiveBitrate)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
         val options = settings.toStreamOptions()
         assertTrue(options.strictNavigation() && options.checksum() && options.fragmentedWrite())
@@ -79,6 +81,93 @@ class NiuSettingsTest {
         assertEquals(settings, NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), settings, nx))
         assertFalse(settings.sanitizedFor(model).toStreamOptions().separateParameterSets())
         assertFalse(NiuSettings.defaultFor(model).toStreamOptions().separateParameterSets())
+    }
+
+    @Test
+    fun fxPro2025NewDefaultsUse800x33615Fps1MbpsAndPreserveOldOrCustomSettings() {
+        val fx = InstrumentModel.NIU_FX_PRO_2025
+        val nx = InstrumentModel.NIU_NX_PRO_2025
+        for (candidate in listOf(nx, fx)) {
+            val defaults = NiuSettings.defaultFor(candidate)
+            assertEquals(800, defaults.width)
+            assertEquals(336, defaults.height)
+            assertEquals(15, defaults.fps)
+            assertFalse(defaults.autoBitrate)
+            assertEquals(1, defaults.fixedMbps)
+            assertEquals(1_000_000, defaults.effectiveBitrate)
+            assertEquals(1, defaults.gopSeconds)
+            assertEquals(NiuPresetKind.STANDARD, defaults.preset)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
+            assertTrue(defaults.strictNavigation)
+            assertEquals(NiuSourceFrameRate.FPS30, defaults.sourceFrameRate)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
+            assertNull(defaults.validationMessage(candidate))
+            // New standard round-trips without becoming a custom preset.
+            val roundTrip = NiuSettingsCodec.decode(NiuSettingsCodec.encode(defaults), defaults, candidate)
+            assertEquals(NiuPresetKind.STANDARD, roundTrip.preset)
+            assertEquals(800, roundTrip.width)
+            assertEquals(336, roundTrip.height)
+            assertEquals(15, roundTrip.fps)
+            assertEquals(1, roundTrip.fixedMbps)
+
+            // Reset/default restores 800×336 / 15 FPS / 1 Mbps while keeping manual network fields.
+            val custom = NiuSettings.customFor(candidate, 640, 384, defaults.copy(
+                connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
+                configuredIpOverride = "10.0.0.5", fps = 30, fixedMbps = 4,
+            ))
+            val reset = NiuSettings.standardFor(candidate, custom)
+            assertEquals(NiuPresetKind.STANDARD, reset.preset)
+            assertEquals(800, reset.width)
+            assertEquals(336, reset.height)
+            assertEquals(15, reset.fps)
+            assertEquals(1, reset.fixedMbps)
+            assertNull(reset.validationMessage(candidate))
+            assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, reset.connectionMode)
+            assertEquals("10.0.0.5", reset.configuredIpOverride)
+
+            // Previous saved old defaults (800×480) and saved custom sizes are never overwritten.
+            for (version in listOf(1, 2)) {
+                val legacy = """
+                    {"v":$version,"preset":"STANDARD","w":800,"h":480,"fps":20,"auto":false,"mbps":2,
+                     "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+                     "motion":true,"checksum":true,"level":31,"format":"TIMESTAMP_COUNTDOWN","ip":""}
+                """.trimIndent()
+                val decoded = NiuSettingsCodec.decode(legacy, defaults, candidate)
+                assertEquals(NiuPresetKind.CUSTOM, decoded.preset)
+                assertEquals(800, decoded.width)
+                assertEquals(480, decoded.height)
+                assertEquals(20, decoded.fps)
+                assertEquals(2, decoded.fixedMbps)
+            }
+            val customJson = NiuSettingsCodec.encode(custom.copy(width = 480, height = 192))
+            val decodedCustom = NiuSettingsCodec.decode(customJson, defaults, candidate)
+            assertEquals(NiuPresetKind.CUSTOM, decodedCustom.preset)
+            assertEquals(480, decodedCustom.width)
+            assertEquals(192, decodedCustom.height)
+        }
+        // FX-specific strict/heartbeat/merge and NX/other model defaults stay untouched.
+        val fxDefaults = NiuSettings.defaultFor(fx)
+        assertTrue(fxDefaults.heartbeatEnabled)
+        assertEquals(3, fxDefaults.heartbeatIntervalSeconds)
+        assertEquals(15, fxDefaults.heartbeatTimeoutSeconds)
+        assertTrue(fxDefaults.replyLogging)
+        assertTrue(fxDefaults.toStreamOptions().sendParameterSetsOnChange())
+        assertFalse(NiuSettings.defaultFor(nx).heartbeatEnabled)
+        assertEquals(31, NiuSettings.defaultFor(nx).spsLevel)
+        assertFalse(NiuSettings.defaultFor(nx).toStreamOptions().sendParameterSetsOnChange())
+        // Physical profiles used by capability panels remain 800×480.
+        assertEquals(800, nx.profile!!.width())
+        assertEquals(480, nx.profile!!.height())
+        assertEquals(800, fx.profile!!.width())
+        assertEquals(480, fx.profile!!.height())
+        // Other models keep their previous video defaults.
+        assertEquals(480, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).height)
+        assertEquals(60, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).fps)
+        assertEquals(6, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).fixedMbps)
+        assertEquals(260, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
+        assertEquals(800, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).width)
+        assertEquals(336, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).height)
+        assertEquals(15, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).fps)
     }
 
     @Test
@@ -750,6 +839,37 @@ class NiuSettingsTest {
         assertFalse(injected.toStreamOptions().keyframeMergeEnabled())
         // Sanitizing FX settings for another model keeps its switch off.
         assertFalse(enabled.sanitizedFor(other).keyframeMergeEnabled)
+    }
+
+    @Test
+    fun nxAndFxPhoneHotspotDefaultsKeepManualChoicesAcrossReloadAndLeaveOthersUnchanged() {
+        for (candidate in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
+            val defaults = NiuSettings.defaultFor(candidate)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
+            for (mode in listOf(
+                NiuConnectionMode.DASHBOARD_WIFI,
+                NiuConnectionMode.CONFIGURED_NETWORK,
+                NiuConnectionMode.PHONE_HOTSPOT,
+                NiuConnectionMode.WIFI_DIRECT_P2P,
+            )) {
+                val saved = defaults.copy(connectionMode = mode)
+                assertEquals(mode, NiuSettingsCodec.decode(NiuSettingsCodec.encode(saved), defaults, candidate).connectionMode)
+                // Standard/default reset preserves the user's manual network mode.
+                assertEquals(mode, NiuSettings.standardFor(candidate, saved).connectionMode)
+            }
+            val legacy = NiuSettingsCodec.decode(
+                """{"v":2,"preset":"STANDARD","w":800,"h":480}""", defaults, candidate,
+            )
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, legacy.connectionMode)
+        }
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
+            NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).connectionMode)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+            NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026).connectionMode)
     }
 
     @Test

@@ -856,7 +856,7 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var detail: String {
         switch self {
         case .apple: return "使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。"
-        case .amap: return "使用高德静态底图、搜索、路线与天气（Web 服务）；Key 仅保存在本次运行内存，不落盘、不记录。失败时显示路线示意。"
+        case .amap: return "使用高德静态底图、搜索、路线与天气（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。"
         }
     }
 }
@@ -901,6 +901,7 @@ enum NiuRouteProviderSettings {
     static let providerKey = "niu.map.routeProvider.v1"
     static let amapVehicleKey = "niu.map.amapVehicle.v1"
     static let amapConsentKey = "niu.map.amapConsent.v1"
+    static let appleWeatherKey = "niu.map.appleWeather.v1"
 
     static func provider(defaults: UserDefaults = .standard) -> NiuRouteProvider {
         defaults.string(forKey: providerKey).flatMap(NiuRouteProvider.init(rawValue:)) ?? .apple
@@ -919,6 +920,48 @@ enum NiuRouteProviderSettings {
     }
     static func setAmapConsent(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: amapConsentKey)
+    }
+    static func appleWeatherEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: appleWeatherKey)
+    }
+    static func setAppleWeatherEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: appleWeatherKey)
+    }
+}
+
+/// Explicit, per-purpose consent policy: AMap routing/search still requires AMap
+/// consent; Apple + weather-only opt-in sends only the current location to AMap
+/// for regeo/weather and never sends Apple routes, destination or keywords.
+enum NiuPreviewPolicy {
+    static func supportsLocalPreview(_ mode: NiuProjectionSourceMode) -> Bool {
+        mode == .liveMap || mode == .rideDashboard
+    }
+
+    static func allowsBackgroundLocation(requested: Bool, running: Bool,
+                                         mode: NiuProjectionSourceMode, authorized: Bool,
+                                         backgroundModeDeclared: Bool) -> Bool {
+        requested && running && supportsLocalPreview(mode) && authorized && backgroundModeDeclared
+    }
+
+    static func allowsBackgroundKeepAlive(casting: Bool, mode: NiuProjectionSourceMode,
+                                          settingOn: Bool) -> Bool {
+        casting && supportsLocalPreview(mode) && settingOn
+    }
+}
+
+enum NiuAmapConsentPolicy {
+    static func weatherRequestAllowed(provider: NiuRouteProvider, amapConsent: Bool,
+                                      appleWeatherEnabled: Bool, hasKey: Bool,
+                                      hasLocation: Bool) -> Bool {
+        guard hasKey, hasLocation else { return false }
+        switch provider {
+        case .amap: return amapConsent
+        case .apple: return appleWeatherEnabled
+        }
+    }
+
+    static func amapRouteAllowed(provider: NiuRouteProvider, amapConsent: Bool, hasKey: Bool) -> Bool {
+        provider == .amap && amapConsent && hasKey
     }
 }
 
@@ -1559,6 +1602,14 @@ enum NiuAmapWeb {
         return result
     }
 
+    static let maximumRouteDurationSeconds: TimeInterval = 7 * 24 * 60 * 60
+
+    static func parseRouteDuration(_ value: Any?) -> TimeInterval? {
+        guard let raw = doubleValue(value), raw.isFinite, raw > 0,
+              raw <= maximumRouteDurationSeconds else { return nil }
+        return TimeInterval(raw.rounded())
+    }
+
     static func parseRoutes(data: Data, mode: NiuAmapVehicleMode) throws -> [NiuRouteOption] {
         guard data.count <= maximumResponseBytes,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -1580,9 +1631,10 @@ enum NiuAmapWeb {
             guard let parsed = parsePathGeometry(path) else { continue }
             var duration: TimeInterval?
             if let cost = path["cost"] as? [String: Any],
-               let rawDuration = doubleValue(cost["duration"]),
-               rawDuration.isFinite, rawDuration > 0 {
-                duration = TimeInterval(rawDuration.rounded())
+               let parsedCostDuration = parseRouteDuration(cost["duration"]) {
+                duration = parsedCostDuration
+            } else if let parsedPathDuration = parseRouteDuration(path["duration"]) {
+                duration = parsedPathDuration
             }
             var notes: [String] = []
             if mode == .motor {
@@ -1715,6 +1767,135 @@ enum NiuRouteOptionSelection {
     static func selected(in options: [NiuRouteOption], index: Int) -> NiuRouteOption? {
         guard options.indices.contains(index) else { return nil }
         return options[index]
+    }
+}
+
+/// Foundation-only cycling ETA estimator. Pre-ride uses 25 km/h; while
+/// following it adapts to this ride's time-weighted actual moving average
+/// (distance over valid moving time, never instantaneous speed). No persistence.
+struct NiuRouteEtaEstimator: Equatable, Sendable {
+    static let defaultSpeedKmh = 25.0
+    static let minimumAverageSpeedKmh = 3.0
+    static let maximumAverageSpeedKmh = 80.0
+    static let minimumMovingSpeedKmh = 1.0
+    static let maximumInstantSpeedKmh = 80.0
+    static let maximumAccuracyMeters = 50.0
+    static let maximumGapSeconds = 8.0
+    static let minimumMovingSeconds = 10.0
+    static let minimumPairDistanceMeters = 0.5
+
+    private struct Sample: Equatable, Sendable {
+        let point: NiuGeoPoint
+        let timestamp: TimeInterval
+        let speedKmh: Double?
+    }
+
+    private var last: Sample?
+    private var movingMeters = 0.0
+    private var movingSeconds = 0.0
+
+    var hasLiveEstimate: Bool { averageSpeedKmh != nil }
+
+    var averageSpeedKmh: Double? {
+        guard movingSeconds >= Self.minimumMovingSeconds, movingMeters.isFinite,
+              movingMeters > 0 else { return nil }
+        let average = movingMeters / movingSeconds * 3.6
+        guard average.isFinite, average >= Self.minimumAverageSpeedKmh,
+              average <= Self.maximumAverageSpeedKmh else { return nil }
+        return average
+    }
+
+    var effectiveSpeedKmh: Double { averageSpeedKmh ?? Self.defaultSpeedKmh }
+
+    mutating func reset() {
+        last = nil
+        movingMeters = 0
+        movingSeconds = 0
+    }
+
+    mutating func record(_ fix: NiuLocationFix) {
+        record(latitude: fix.latitude, longitude: fix.longitude, timestamp: fix.timestamp,
+               speedMetersPerSecond: fix.speedMetersPerSecond,
+               horizontalAccuracy: fix.horizontalAccuracy)
+    }
+
+    mutating func record(latitude: Double, longitude: Double, timestamp: TimeInterval,
+                         speedMetersPerSecond: Double? = nil,
+                         horizontalAccuracy: Double? = nil) {
+        guard latitude.isFinite, longitude.isFinite,
+              abs(latitude) <= 90, abs(longitude) <= 180, timestamp.isFinite else { return }
+        if let horizontalAccuracy {
+            guard horizontalAccuracy.isFinite, horizontalAccuracy >= 0,
+                  horizontalAccuracy <= Self.maximumAccuracyMeters else { return }
+        }
+        var measuredKmh: Double?
+        if let speedMetersPerSecond {
+            guard speedMetersPerSecond.isFinite, speedMetersPerSecond >= 0 else { return }
+            let kmh = speedMetersPerSecond * 3.6
+            guard kmh <= Self.maximumInstantSpeedKmh else { return }
+            measuredKmh = kmh
+        }
+        let current = Sample(point: NiuGeoPoint(latitude: latitude, longitude: longitude),
+                             timestamp: timestamp, speedKmh: measuredKmh)
+        guard let previous = last else {
+            last = current
+            return
+        }
+        let dt = timestamp - previous.timestamp
+        guard dt > 0 else { return }
+        last = current
+        guard dt <= Self.maximumGapSeconds else { return }
+        let distance = NiuNavigationGeometry.distanceMeters(from: previous.point, to: current.point)
+        guard distance.isFinite, distance >= Self.minimumPairDistanceMeters else { return }
+        let geometryKmh = distance / dt * 3.6
+        guard geometryKmh.isFinite, geometryKmh <= Self.maximumInstantSpeedKmh else { return }
+        // Prefer trusted measured speed for moving/stop classification; the ETA
+        // itself still comes from accumulated geometry distance over moving time.
+        let judgedKmh = measuredKmh ?? previous.speedKmh ?? geometryKmh
+        guard judgedKmh.isFinite, judgedKmh >= Self.minimumMovingSpeedKmh,
+              judgedKmh <= Self.maximumInstantSpeedKmh else { return }
+        movingMeters += distance
+        movingSeconds += dt
+    }
+
+    static func estimatedDurationSeconds(distanceMeters: Double,
+                                         speedKmh: Double = NiuRouteEtaEstimator.defaultSpeedKmh) -> TimeInterval? {
+        guard distanceMeters.isFinite, distanceMeters >= 0,
+              speedKmh.isFinite, speedKmh > 0 else { return nil }
+        return distanceMeters * 3.6 / speedKmh
+    }
+
+    func estimatedDurationSeconds(distanceMeters: Double) -> TimeInterval? {
+        Self.estimatedDurationSeconds(distanceMeters: distanceMeters, speedKmh: effectiveSpeedKmh)
+    }
+}
+
+enum NiuRouteEtaPresentation {
+    static func usesDistanceEstimate(_ option: NiuRouteOption) -> Bool {
+        if option.provider == .amap, let duration = option.durationSeconds,
+           duration.isFinite, duration > 0 { return false }
+        return true
+    }
+
+    static func optionDurationSeconds(_ option: NiuRouteOption,
+                                      speedKmh: Double = NiuRouteEtaEstimator.defaultSpeedKmh) -> TimeInterval? {
+        if option.provider == .amap, let duration = option.durationSeconds,
+           duration.isFinite, duration > 0 { return duration }
+        return NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: option.geometry.totalMeters,
+                                                             speedKmh: speedKmh)
+    }
+
+    static func remainingDurationSeconds(option: NiuRouteOption?, geometry: NiuRouteGeometry,
+                                         remainingMeters: Double,
+                                         speedKmh: Double = NiuRouteEtaEstimator.defaultSpeedKmh) -> TimeInterval? {
+        let remaining = remainingMeters.isFinite ? max(0, remainingMeters) : 0
+        if let option, option.provider == .amap, let duration = option.durationSeconds,
+           duration.isFinite, duration > 0 {
+            guard geometry.totalMeters.isFinite, geometry.totalMeters > 0 else { return 0 }
+            let fraction = min(1, max(0, remaining / geometry.totalMeters))
+            return duration * fraction
+        }
+        return NiuRouteEtaEstimator.estimatedDurationSeconds(distanceMeters: remaining, speedKmh: speedKmh)
     }
 }
 

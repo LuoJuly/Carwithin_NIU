@@ -7996,6 +7996,10 @@ final class NiuHotspot20 {
     private let key: String?
     let protocolVersion: Int
     let isQuery: Bool
+    /// True only for the explicit NX Pro / FX Pro 2025 phone-hotspot
+    /// compatibility flow. It uses the 5A A5 wire format even when the
+    /// negotiated BLE session itself is still v20.
+    let fxPhoneCompatibility: Bool
     private var received = Data()
     private var pending21 = Data()
     private var terminal = false
@@ -8004,13 +8008,15 @@ final class NiuHotspot20 {
         self.key = key
         self.protocolVersion = 20
         self.isQuery = key != nil
+        self.fxPhoneCompatibility = false
         self.frame = Data(body + [body.reduce(UInt8(0), &+)])
     }
 
-    private init(command: UInt8, payload: [UInt8]) {
+    private init(command: UInt8, payload: [UInt8], fxPhoneCompatibility: Bool = false) {
         key = nil
         protocolVersion = 21
         isQuery = command == 1
+        self.fxPhoneCompatibility = fxPhoneCompatibility
         let length = payload.count + 3
         var bytes: [UInt8] = [0x5a, 0xa5, UInt8(length >> 8), UInt8(truncatingIfNeeded: length), command]
         bytes += payload.map { $0 &+ 0x33 }
@@ -8042,6 +8048,49 @@ final class NiuHotspot20 {
         return writeFrame(body, protocolVersion: protocolVersion)
     }
 
+    /// NX Pro / FX Pro 2025 phone-hotspot compatibility setup. Always uses the
+    /// v2.1 5A A5 0x13 frame, even when the authorized session stays on v20.
+    /// TLV order is fixed: 9=1, 12=1, 10=SSID, 11=password; no tag 13.
+    static func configureFXPhone(ssid: String, password: String) -> NiuHotspot20? {
+        guard (1...32).contains(ssid.utf8.count), !ssid.utf8.contains(0),
+              (8...63).contains(password.utf8.count),
+              password.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
+            [tag, 0, 0, UInt8(value.count)] + value
+        }
+        var body = field(9, [1])
+        body += field(12, [1])
+        body += field(10, Array(ssid.utf8))
+        body += field(11, Array(password.utf8))
+        return NiuHotspot20(command: 0x13, payload: body, fxPhoneCompatibility: true)
+    }
+
+    /// Fixed compatibility projection query (ordinary field, never CAN) in
+    /// 5A A5 form: 5aa50006014333890596.
+    static func queryFXPhone() -> NiuHotspot20 {
+        NiuHotspot20(command: 1, payload: [0x10, 0, 0x56], fxPhoneCompatibility: true)
+    }
+
+    /// Read-only WiFi preparation queries sent before the single credential
+    /// write. Lengths use the existing 5A A5 big-frame rule (payload + 3).
+    static let fxPreparationSpacing: TimeInterval = 0.2
+    static let fxStatusPollInterval: TimeInterval = 1
+    static let fxStatusPollBudget: TimeInterval = 18
+
+    static func fxPreparationFrames() -> [Data] {
+        let frames: [(UInt8, String)] = [
+            (2, "40004f6b1677c5"),
+            (1, "44000541001d"),
+            (1, "40004d40010941000810000010000610000710000c"),
+            (1, "40004d40010941000810000010000610000710000c"),
+        ]
+        return frames.map { item in
+            NiuHotspot20(command: item.0,
+                         payload: NiuKqiCrypto.hexToBytes(item.1),
+                         fxPhoneCompatibility: true).frame
+        }
+    }
+
     private static func writeFrame(_ body: [UInt8], protocolVersion: Int) -> NiuHotspot20? {
         if protocolVersion == 21 { return NiuHotspot20(command: 0x13, payload: body) }
         guard protocolVersion == 20 else { return nil }
@@ -8059,7 +8108,12 @@ final class NiuHotspot20 {
         return NiuHotspot20([1, 0x21, 0] + NiuKqiCrypto.hexToBytes(cipher), key: key)
     }
 
-    func clearFrame() { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
+    func clearFrame() {
+        guard !frame.isEmpty else { return }
+        frame.resetBytes(in: frame.startIndex..<frame.endIndex)
+    }
+
+    var hasPartialResponse: Bool { !pending21.isEmpty || !received.isEmpty }
 
     private func reject21() -> Data? {
         pending21 = Data()
@@ -8184,6 +8238,61 @@ final class NiuHotspot20 {
         }
         terminal = false
         return nil
+    }
+}
+
+/// Pure v2 secondary challenge (01 25) response helper. The caller must supply
+/// only the already-verified, currently bound session key; this code never
+/// falls back to a BLE password or any default key and never logs frames.
+struct NiuHotspotChallengeGate: Equatable, Sendable {
+    static let maximumChallenges = 2
+    private(set) var accepted: [Data] = []
+
+    var isLimitReached: Bool { accepted.count >= Self.maximumChallenges }
+    func isDuplicate(_ data: Data) -> Bool { accepted.contains(data) }
+    mutating func reset() { accepted.removeAll() }
+    mutating func record(_ data: Data) -> Bool {
+        guard !isLimitReached, !isDuplicate(data) else { return false }
+        accepted.append(data)
+        return true
+    }
+}
+
+enum NiuHotspotSecondaryChallenge {
+    static let challengeCode: UInt8 = 0x25
+    static let replyCode: UInt8 = 0xa5
+
+    static func isCandidate(_ data: Data) -> Bool {
+        data.count == 20 && data[data.startIndex] == 0x01 &&
+            data[data.startIndex + 1] == challengeCode &&
+            data[data.startIndex + 2] == 0x00
+    }
+
+    static func isValidChallenge(_ data: Data) -> Bool {
+        guard isCandidate(data) else { return false }
+        return NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex([UInt8](data)))
+    }
+
+    static func reply(to data: Data, sessionKey: String?) -> Data? {
+        guard let sessionKey, !sessionKey.isEmpty,
+              (try? NiuKqiCrypto.keyData(sessionKey).count) == 16,
+              isValidChallenge(data) else { return nil }
+        let bytes = [UInt8](data)
+        let cipherHex = NiuKqiCrypto.bytesToHex(Array(bytes[3..<19]))
+        guard let plainHex = try? NiuKqiCrypto.aes(cipherHex, key: sessionKey, decrypt: true),
+              plainHex.count == 32 else { return nil }
+        let plain = NiuKqiCrypto.hexToBytes(plainHex)
+        guard plain.count == 16 else { return nil }
+        let echo = Array(plain.prefix(4)) + [UInt8](repeating: 0, count: 12)
+        guard let sealedHex = try? NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(echo),
+                                                     key: sessionKey, decrypt: false),
+              sealedHex.count == 32 else { return nil }
+        let sealed = NiuKqiCrypto.hexToBytes(sealedHex)
+        guard sealed.count == 16 else { return nil }
+        var reply = Data([0x01, replyCode, 0x00])
+        reply.append(contentsOf: sealed)
+        reply.append(reply.reduce(UInt8(0), &+))
+        return reply
     }
 }
 

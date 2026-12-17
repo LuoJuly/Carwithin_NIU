@@ -1309,18 +1309,38 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private final class NetworkRequest {
         let op: NiuHotspot20
         let owner: NiuPhoneHotspot20
-        let deadline: TimeInterval
+        let timeout: TimeInterval
+        var deadline: TimeInterval
         let completion: (Data?) -> Void
         var written = false
         var reply: Data?
+        var timeoutWorkItem: DispatchWorkItem?
+        let preparationFrames: [Data]
+        var nextPreparationIndex = 0
+        var awaitingPreparationWrite = false
+        var primaryWriteSent = false
+        var secondaryChallengeHandled = false
+        var secondaryChallengeWriteInFlight = false
+        var pendingSecondaryChallenges: [Data] = []
+        var malformedResponse = false
+        var timedOutDuringChallengeWrite = false
+        var hasDeferredFinish = false
+        var deferredFinishResult: Data?
         init(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval, completion: @escaping (Data?) -> Void) {
             self.op = op
             self.owner = owner
+            self.timeout = timeout
             self.deadline = ProcessInfo.processInfo.systemUptime + timeout
             self.completion = completion
+            self.preparationFrames = op.fxPhoneCompatibility && !op.isQuery
+                ? NiuHotspot20.fxPreparationFrames() : []
         }
     }
     private var pendingNetwork: NetworkRequest?
+    private var pendingFXChallengeWrite = false
+    private var pendingStandaloneFXChallenges: [Data] = []
+    private var networkWriteInFlight = false
+    private var abandonedWriteCallbacks = 0
     fileprivate func networkIdle(_ owner: NiuPhoneHotspot20) -> Bool {
         liveHotspot?.link === owner && liveSessionBindingMatches() &&
             kqiAuth == nil && instructionPending == nil && navigationProvider == nil &&
@@ -1336,8 +1356,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(nil)
             return
         }
-        guard pendingNetwork == nil, owner.authorized, networkIdle(owner),
-              op.protocolVersion == owner.protocolVersion, niuMatch?.protocolVersion == owner.protocolVersion,
+        let negotiated = niuMatch?.protocolVersion
+        let protocolMatches: Bool
+        if op.fxPhoneCompatibility {
+            protocolMatches = op.protocolVersion == 21 && [20, 21].contains(owner.protocolVersion) &&
+                negotiated == owner.protocolVersion
+        } else {
+            protocolMatches = op.protocolVersion == owner.protocolVersion && negotiated == owner.protocolVersion
+        }
+        let compatibilityPermitted = !op.fxPhoneCompatibility ||
+            (owner.fxPhoneHotspotAttemptActive && owner.fxPhoneHotspotModelStillSelected)
+        guard pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
+              abandonedWriteCallbacks == 0, owner.authorized, networkIdle(owner),
+              protocolMatches, compatibilityPermitted,
               (op.isQuery || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
               let tx = transmitCharacteristic, tx.properties.contains(.write),
               op.frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
@@ -1347,26 +1378,184 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let task = NetworkRequest(op, owner: owner, timeout: timeout, completion: completion)
         pendingNetwork = task
-        peer.writeValue(op.frame, for: tx, type: .withResponse)
-        op.clearFrame()
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak task] in
+        if op.fxPhoneCompatibility && !op.isQuery && !task.preparationFrames.isEmpty {
+            // Preparation writes are read-only WiFi queries; only the final
+            // credential frame contains the SSID/password, and it is written once.
+            let total = Double(task.preparationFrames.count) * NiuHotspot20.fxPreparationSpacing + timeout + 2
+            task.deadline = ProcessInfo.processInfo.systemUptime + total
+            scheduleNetworkTimeout(task, after: total)
+            writeNextFXSetupStep(task)
+        } else {
+            task.primaryWriteSent = true
+            networkWriteInFlight = true
+            peer.writeValue(op.frame, for: tx, type: .withResponse)
+            op.clearFrame()
+            scheduleNetworkTimeout(task, after: timeout)
+        }
+    }
+
+    private func scheduleNetworkTimeout(_ task: NetworkRequest, after delay: TimeInterval) {
+        task.timeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak task] in
             guard let self, let task, self.pendingNetwork === task else { return }
+            if task.secondaryChallengeWriteInFlight || self.pendingFXChallengeWrite {
+                // Never clear the active transaction while a challenge write is
+                // still awaiting its callback; finish after that callback.
+                task.timedOutDuringChallengeWrite = true
+                return
+            }
+            if task.op.fxPhoneCompatibility, !task.op.isQuery,
+               task.primaryWriteSent, task.written, task.reply == nil,
+               !task.malformedResponse, task.pendingSecondaryChallenges.isEmpty,
+               !task.awaitingPreparationWrite, !self.networkWriteInFlight,
+               !task.op.hasPartialResponse,
+               task.owner.fxPhoneHotspotModelStillSelected, task.owner.authorized,
+               self.liveHotspot?.link === task.owner, self.liveSessionBindingMatches(),
+               self.notificationPhase == .listening, self.notificationEpoch == connectionEpoch,
+               self.connectedPeripheral?.state == .connected,
+               self.allowNetworkSubmission?() == true {
+                // Confirmed successful write, no ACK/error/malformed/partial
+                // response and no pending write: allow read-only verification
+                // without fabricating acceptance or retrying credentials.
+                task.owner.noteFXSetupWriteTimedOutWithoutResponse()
+                self.finishNetwork(nil)
+                return
+            }
             // No transaction identifier. Retire this connection before another request.
-            self.central?.cancelPeripheralConnection(peer)
+            if let peer = self.connectedPeripheral {
+                self.central?.cancelPeripheralConnection(peer)
+            }
             self.stopLiveVehicleSession()
             self.finishNetwork(nil)
         }
+        task.timeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func writeNextFXSetupStep(_ task: NetworkRequest) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task else { return }
+        guard liveHotspot?.link === task.owner, task.owner.authorized,
+              task.owner.fxPhoneHotspotModelStillSelected,
+              networkIdle(task.owner), liveSessionBindingMatches(),
+              allowNetworkSubmission?() == true,
+              let peer = connectedPeripheral, peer.state == .connected,
+              let tx = transmitCharacteristic, tx.properties.contains(.write),
+              notificationPhase == .listening, notificationEpoch == connectionEpoch,
+              ProcessInfo.processInfo.systemUptime < task.deadline else {
+            finishNetwork(nil)
+            return
+        }
+        if task.nextPreparationIndex < task.preparationFrames.count {
+            let frame = task.preparationFrames[task.nextPreparationIndex]
+            task.nextPreparationIndex += 1
+            guard frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+                finishNetwork(nil)
+                return
+            }
+            task.awaitingPreparationWrite = true
+            networkWriteInFlight = true
+            peer.writeValue(frame, for: tx, type: .withResponse)
+            return
+        }
+        let frame = task.op.frame
+        guard !frame.isEmpty, frame.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+            finishNetwork(nil)
+            return
+        }
+        task.primaryWriteSent = true
+        task.awaitingPreparationWrite = false
+        let now = ProcessInfo.processInfo.systemUptime
+        task.deadline = now + task.timeout
+        scheduleNetworkTimeout(task, after: task.timeout)
+        networkWriteInFlight = true
+        peer.writeValue(frame, for: tx, type: .withResponse)
+        task.op.clearFrame()
+    }
+
+    private func respondToSecondaryChallenge(_ task: NetworkRequest, _ challenge: Data) {
+        precondition(Thread.isMainThread)
+        guard pendingNetwork === task, task.op.fxPhoneCompatibility,
+              task.primaryWriteSent, task.secondaryChallengeHandled == false,
+              !task.secondaryChallengeWriteInFlight, !pendingFXChallengeWrite,
+              !task.owner.hasAnsweredFXChallenge(challenge), !task.owner.fxChallengeLimitReached,
+              task.owner.fxPhoneHotspotModelStillSelected,
+              liveHotspot?.link === task.owner, task.owner.authorized,
+              liveSessionBindingMatches(), networkIdle(task.owner),
+              let peer = connectedPeripheral, peer.state == .connected,
+              let tx = transmitCharacteristic, tx.properties.contains(.write),
+              notificationPhase == .listening, notificationEpoch == connectionEpoch else {
+            finishNetwork(nil)
+            return
+        }
+        guard let reply = task.owner.takeFXSecondaryChallengeReply(challenge) else {
+            // A valid challenge without a matching authenticated session key
+            // or a repeated unanswered challenge must never proceed.
+            finishNetwork(nil)
+            return
+        }
+        guard reply.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+            finishNetwork(nil)
+            return
+        }
+        task.secondaryChallengeHandled = true
+        task.secondaryChallengeWriteInFlight = true
+        networkWriteInFlight = true
+        peer.writeValue(reply, for: tx, type: .withResponse)
+    }
+
+    private func finishNetworkIfReady(_ task: NetworkRequest) {
+        guard pendingNetwork === task, let reply = task.reply,
+              !task.secondaryChallengeWriteInFlight, !networkWriteInFlight,
+              task.pendingSecondaryChallenges.isEmpty, !task.hasDeferredFinish else { return }
+        finishNetwork(reply)
     }
 
     private func finishNetwork(_ result: Data?) {
         guard let task = pendingNetwork else { return }
+        if task.secondaryChallengeWriteInFlight {
+            task.hasDeferredFinish = true
+            task.deferredFinishResult = result
+            return
+        }
         pendingNetwork = nil
+        if networkWriteInFlight {
+            // A GATT write callback may still arrive for the abandoned frame.
+            abandonedWriteCallbacks += 1
+            networkWriteInFlight = false
+        }
+        task.timeoutWorkItem?.cancel()
+        task.timeoutWorkItem = nil
+        task.op.clearFrame()
+        task.pendingSecondaryChallenges.removeAll()
+        task.secondaryChallengeHandled = false
+        task.hasDeferredFinish = false
+        task.deferredFinishResult = nil
         guard result != nil, liveHotspot?.link === task.owner, task.owner.authorized,
               liveSessionBindingMatches(), ProcessInfo.processInfo.systemUptime < task.deadline else {
             task.completion(nil)
             return
         }
         task.completion(result)
+    }
+
+    private func abandonPendingNetwork() {
+        if networkWriteInFlight {
+            abandonedWriteCallbacks += 1
+            networkWriteInFlight = false
+        }
+        pendingFXChallengeWrite = false
+        pendingStandaloneFXChallenges.removeAll()
+        guard let task = pendingNetwork else { return }
+        pendingNetwork = nil
+        task.timeoutWorkItem?.cancel()
+        task.timeoutWorkItem = nil
+        task.op.clearFrame()
+        task.pendingSecondaryChallenges.removeAll()
+        task.secondaryChallengeWriteInFlight = false
+        task.hasDeferredFinish = false
+        task.deferredFinishResult = nil
+        task.completion(nil)
     }
     private var liveValidatedAddress: String?
     private var lastLoggedLiveTraceSequence = 0
@@ -3731,6 +3920,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetNotificationState(disable: Bool) {
+        if pendingNetwork != nil || pendingFXChallengeWrite {
+            abandonPendingNetwork()
+        }
         if instructionPending != nil {
             finishInstruction(.failed("连接已断开或通知已重置"))
         }
@@ -6330,6 +6522,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func finishConnectionState(reason: Int = 0) {
+        if pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight {
+            abandonPendingNetwork()
+        }
+        abandonedWriteCallbacks = 0
+        networkWriteInFlight = false
+        pendingFXChallengeWrite = false
+        pendingStandaloneFXChallenges.removeAll()
         pendingOutputJPEG = nil
         onConfirmedJPEG?(nil)
         appendDiagnosticLog(.disconnected(code: reason))
@@ -6746,10 +6945,78 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
         if let request = pendingNetwork {
+            if request.op.fxPhoneCompatibility {
+                guard request.primaryWriteSent else {
+                    // Preparation replies are unrelated to the credential setup.
+                    return
+                }
+                if let value = characteristic.value,
+                   NiuHotspotSecondaryChallenge.isCandidate(value) {
+                    guard NiuHotspotSecondaryChallenge.isValidChallenge(value) else {
+                        // Malformed challenge: never answer and never treat as ACK.
+                        request.malformedResponse = true
+                        return
+                    }
+                    // Deduplicate duplicates and enforce the per-attempt cap;
+                    // never let a new distinct challenge interrupt an in-flight
+                    // write or overwrite an already queued one.
+                    if request.owner.hasAnsweredFXChallenge(value) ||
+                        request.pendingSecondaryChallenges.contains(value) ||
+                        request.owner.fxChallengeLimitReached {
+                        return
+                    }
+                    if request.secondaryChallengeWriteInFlight || !request.written {
+                        // Queue distinct valid challenges for serialized delivery
+                        // after the current write callback completes, capped at
+                        // the per-attempt maximum including already answered ones.
+                        if request.owner.fxChallengeCount + request.pendingSecondaryChallenges.count
+                            < NiuHotspotChallengeGate.maximumChallenges {
+                            request.pendingSecondaryChallenges.append(value)
+                        }
+                        return
+                    }
+                    if request.secondaryChallengeHandled {
+                        return
+                    }
+                    respondToSecondaryChallenge(request, value)
+                    return
+                }
+                if request.reply == nil, let value = characteristic.value {
+                    request.reply = request.op.receive(value)
+                    finishNetworkIfReady(request)
+                }
+                return
+            }
             if request.reply == nil, let value = characteristic.value {
                 request.reply = request.op.receive(value)
                 if request.written, let reply = request.reply { finishNetwork(reply) }
             }
+            return
+        }
+        if let value = characteristic.value, kqiAuth == nil, instructionPending == nil,
+           abandonedWriteCallbacks == 0,
+           let owner = liveHotspot?.link as? NiuPhoneHotspot20,
+           owner.fxPhoneHotspotModelStillSelected, owner.authorized, owner.navigationIdle,
+           NiuHotspotSecondaryChallenge.isValidChallenge(value),
+           !owner.hasAnsweredFXChallenge(value), !owner.fxChallengeLimitReached,
+           liveSessionBindingMatches() {
+            guard !pendingStandaloneFXChallenges.contains(value) else { return }
+            if pendingFXChallengeWrite {
+                // Serialize one additional distinct challenge behind the
+                // currently in-flight standalone reply.
+                if pendingStandaloneFXChallenges.isEmpty {
+                    pendingStandaloneFXChallenges.append(value)
+                }
+                return
+            }
+            guard !networkWriteInFlight, pendingStandaloneFXChallenges.isEmpty,
+                  let peer = connectedPeripheral, peer.state == .connected,
+                  let tx = transmitCharacteristic, tx.properties.contains(.write),
+                  let reply = owner.takeFXSecondaryChallengeReply(value),
+                  reply.count <= peer.maximumWriteValueLength(for: .withResponse) else { return }
+            pendingFXChallengeWrite = true
+            networkWriteInFlight = true
+            peer.writeValue(reply, for: tx, type: .withResponse)
             return
         }
         if instructionPending != nil, let value = characteristic.value {
@@ -6797,11 +7064,93 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         precondition(Thread.isMainThread)
+        if abandonedWriteCallbacks > 0, characteristic === transmitCharacteristic,
+           connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
+            abandonedWriteCallbacks -= 1
+            return
+        }
         if let request = pendingNetwork, characteristic === transmitCharacteristic,
            connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
-            guard error == nil else { finishNetwork(nil); return }
+            networkWriteInFlight = false
+            guard error == nil else {
+                request.secondaryChallengeWriteInFlight = false
+                request.secondaryChallengeHandled = false
+                finishNetwork(nil)
+                return
+            }
+            if request.awaitingPreparationWrite {
+                request.awaitingPreparationWrite = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + NiuHotspot20.fxPreparationSpacing) { [weak self, weak request] in
+                    guard let self, let request, self.pendingNetwork === request else { return }
+                    self.writeNextFXSetupStep(request)
+                }
+                return
+            }
+            if request.op.fxPhoneCompatibility {
+                if !request.written {
+                    request.written = true
+                    if !request.pendingSecondaryChallenges.isEmpty {
+                        let challenge = request.pendingSecondaryChallenges.removeFirst()
+                        respondToSecondaryChallenge(request, challenge)
+                    }
+                    finishNetworkIfReady(request)
+                    return
+                }
+                guard request.secondaryChallengeWriteInFlight else {
+                    finishNetworkIfReady(request)
+                    return
+                }
+                request.secondaryChallengeWriteInFlight = false
+                request.secondaryChallengeHandled = false
+                if request.timedOutDuringChallengeWrite {
+                    request.timedOutDuringChallengeWrite = false
+                    finishNetwork(nil)
+                    return
+                }
+                if request.hasDeferredFinish {
+                    let deferred = request.deferredFinishResult
+                    request.hasDeferredFinish = false
+                    request.deferredFinishResult = nil
+                    finishNetwork(deferred)
+                    return
+                }
+                if !request.pendingSecondaryChallenges.isEmpty {
+                    let challenge = request.pendingSecondaryChallenges.removeFirst()
+                    respondToSecondaryChallenge(request, challenge)
+                    return
+                }
+                finishNetworkIfReady(request)
+                return
+            }
             request.written = true
             if let reply = request.reply { finishNetwork(reply) }
+            return
+        }
+        if pendingNetwork == nil, pendingFXChallengeWrite, characteristic === transmitCharacteristic,
+           connectedPeripheral === peripheral, notificationEpoch == connectionEpoch {
+            pendingFXChallengeWrite = false
+            networkWriteInFlight = false
+            guard error == nil else {
+                pendingStandaloneFXChallenges.removeAll()
+                return
+            }
+            guard !pendingStandaloneFXChallenges.isEmpty else { return }
+            let next = pendingStandaloneFXChallenges.removeFirst()
+            guard abandonedWriteCallbacks == 0,
+                  let owner = liveHotspot?.link as? NiuPhoneHotspot20,
+                  owner.fxPhoneHotspotModelStillSelected, owner.authorized, owner.navigationIdle,
+                  liveSessionBindingMatches(),
+                  !owner.hasAnsweredFXChallenge(next), !owner.fxChallengeLimitReached,
+                  let peer = connectedPeripheral, peer.state == .connected,
+                  let tx = transmitCharacteristic, tx.properties.contains(.write),
+                  let reply = owner.takeFXSecondaryChallengeReply(next),
+                  reply.count <= peer.maximumWriteValueLength(for: .withResponse) else {
+                pendingStandaloneFXChallenges.removeAll()
+                return
+            }
+            pendingFXChallengeWrite = true
+            networkWriteInFlight = true
+            peer.writeValue(reply, for: tx, type: .withResponse)
             return
         }
         if instructionPending != nil, characteristic === transmitCharacteristic {
@@ -8042,8 +8391,37 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     let generation: UInt32
     let vehicleName: String
     let supportsVehicleNetwork: Bool?
+    private var fxPhoneHotspotAttempt = false
+    private var fxSelectedModel: NiuModelIdentity?
+    private var fxChallengeGate = NiuHotspotChallengeGate()
+    private var fxTimedOutWithoutResponse = false
     var authorized: Bool { host != nil && key() != nil }
     var navigationIdle: Bool { host?.networkIdle(self) == true }
+    var fxPhoneHotspotAttemptActive: Bool { fxPhoneHotspotAttempt }
+    var fxPhoneHotspotModelStillSelected: Bool {
+        let current = NiuModelStore.load()
+        return fxPhoneHotspotAttempt && current == fxSelectedModel &&
+            current?.usesPhoneHotspotCompatibility == true
+    }
+    var fxChallengeLimitReached: Bool { fxChallengeGate.isLimitReached }
+    var fxChallengeCount: Int { fxChallengeGate.accepted.count }
+    var supportsPhoneHotspotCompatibility: Bool {
+        [20, 21].contains(protocolVersion) &&
+            NiuPhoneHotspotCompatibility.applies(model: NiuModelStore.load(), mode: .phoneHotspot)
+    }
+    fileprivate func hasAnsweredFXChallenge(_ challenge: Data) -> Bool {
+        fxChallengeGate.isDuplicate(challenge)
+    }
+    fileprivate func noteFXSetupWriteTimedOutWithoutResponse() {
+        fxTimedOutWithoutResponse = true
+    }
+    fileprivate func takeFXSecondaryChallengeReply(_ challenge: Data) -> Data? {
+        guard fxPhoneHotspotModelStillSelected, authorized, navigationIdle, let secret = key(),
+              let reply = NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: secret),
+              fxChallengeGate.record(challenge)
+        else { return nil }
+        return reply
+    }
 
     init(host: NiuBluetoothViewController, generation: UInt32, name: String,
          protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool?, key: @escaping () -> String?) {
@@ -8062,17 +8440,95 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         // numbers must not be mapped into it. Phone hotspot carries
         // sup_conf_network=false while unknown capability stays rejected.
         guard type == 1, supportsVehicleNetwork == false else { completion(.rejected); return }
+        fxPhoneHotspotAttempt = false
+        fxSelectedModel = nil
+        fxChallengeGate.reset()
+        fxTimedOutWithoutResponse = false
         submit(profile, generation: generation, completion: completion)
+    }
+
+    func startPhoneHotspotCompatibility(_ profile: NiuNetworkProfile, generation: UInt32,
+                                        completion: @escaping (NiuNetworkReply) -> Void) {
+        guard supportsVehicleNetwork != nil, supportsPhoneHotspotCompatibility,
+              profile.valid, !profile.password.isEmpty,
+              generation == self.generation, authorized, navigationIdle else {
+            fxPhoneHotspotAttempt = false
+            completion(.rejected)
+            return
+        }
+        // Deliberately skip the legacy status preflight: compatibility setup
+        // does not require an already-valid idle snapshot, but it still
+        // requires an authorized session and a genuinely idle navigation slot.
+        fxSelectedModel = NiuModelStore.load()
+        fxPhoneHotspotAttempt = true
+        fxChallengeGate.reset()
+        fxTimedOutWithoutResponse = false
+        guard let host,
+              let write = NiuHotspot20.configureFXPhone(ssid: profile.ssid, password: profile.password)
+        else {
+            fxPhoneHotspotAttempt = false
+            completion(.rejected)
+            return
+        }
+        host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
+            guard let self else { completion(.rejected); return }
+            if reply == nil, self.fxTimedOutWithoutResponse,
+               self.authorized, self.navigationIdle, generation == self.generation {
+                self.fxTimedOutWithoutResponse = false
+                // Successful write with no ACK/error/refusal/partial response:
+                // read-only verification only; never fabricate acceptance.
+                completion(.observing)
+                return
+            }
+            self.fxTimedOutWithoutResponse = false
+            guard reply != nil, self.authorized, self.navigationIdle,
+                  generation == self.generation else {
+                self.fxPhoneHotspotAttempt = false
+                completion(.rejected)
+                return
+            }
+            // Only the explicit 0x93 success ACK may approve this request; a
+            // successful GATT write without it is never accepted.
+            switch write.result {
+            case .success:
+                let accepted = reply == Data([1])
+                if !accepted { self.fxPhoneHotspotAttempt = false }
+                completion(accepted ? .accepted : .rejected)
+            case .statusCode(let code):
+                self.fxPhoneHotspotAttempt = false
+                completion(.statusCode(code))
+            case .wifiOccupied:
+                self.fxPhoneHotspotAttempt = false
+                completion(.channelOccupied)
+            case .bluetoothOccupied:
+                self.fxPhoneHotspotAttempt = false
+                completion(.bluetoothOccupied)
+            case .abnormalCode(let code):
+                self.fxPhoneHotspotAttempt = false
+                completion(.abnormal(code))
+            default:
+                self.fxPhoneHotspotAttempt = false
+                completion(.rejected)
+            }
+        }
     }
 
     func startVehicleNetwork(_ profile: NiuNetworkProfile, generation: UInt32,
                              completion: @escaping (NiuNetworkReply) -> Void) {
         guard supportsVehicleNetwork == true else { completion(.rejected); return }
+        fxPhoneHotspotAttempt = false
+        fxSelectedModel = nil
+        fxChallengeGate.reset()
+        fxTimedOutWithoutResponse = false
         submit(profile, generation: generation, completion: completion)
     }
 
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
         guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
+        fxPhoneHotspotAttempt = false
+        fxSelectedModel = nil
+        fxChallengeGate.reset()
+        fxTimedOutWithoutResponse = false
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
             guard let self, let host = self.host, self.authorized, self.navigationIdle,
                   generation == self.generation, let data else { completion(.rejected); return }
@@ -8171,6 +8627,19 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
             guard let self, self.authorized, self.navigationIdle,
                   generation == self.generation else { completion(nil); return }
+            completion(data?.count == 40 ? data : nil)
+        }
+    }
+    func readPhoneHotspotCompatibilityStatus(generation: UInt32,
+                                             completion: @escaping (Data?) -> Void) {
+        guard let host, fxPhoneHotspotModelStillSelected, [20, 21].contains(protocolVersion),
+              generation == self.generation, authorized else { completion(nil); return }
+        let read = NiuHotspot20.queryFXPhone()
+        host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
+            guard let self, self.authorized, self.fxPhoneHotspotAttempt,
+                  self.navigationIdle, generation == self.generation else {
+                completion(nil); return
+            }
             completion(data?.count == 40 ? data : nil)
         }
     }

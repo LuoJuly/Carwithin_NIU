@@ -86,6 +86,12 @@ internal val niuNewSessionModels = setOf(
     InstrumentModel.NIU_U3_2026,
 )
 
+/** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
+internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
+    InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025 -> 800 to 336
+    else -> model.profile?.let { it.width() to it.height() } ?: (800 to 480)
+}
+
 internal object NiuResolutionRules {
     /** Returns null when the size is allowed; otherwise a short Chinese reason. */
     fun validationMessage(width: Int, height: Int): String? {
@@ -352,9 +358,7 @@ internal data class NiuSettings(
 
     /** Applies safe fallbacks so a stale/corrupt preference can never break a session. */
     fun sanitizedFor(model: InstrumentModel): NiuSettings {
-        val modelProfile = model.profile
-        val modelWidth = modelProfile?.width() ?: 800
-        val modelHeight = modelProfile?.height() ?: 480
+        val (modelWidth, modelHeight) = niuModelDefaultVideoSize(model)
         var next = this
 
         next = when (next.preset) {
@@ -446,19 +450,20 @@ internal data class NiuSettings(
 
     companion object {
         fun defaultFor(model: InstrumentModel): NiuSettings {
-            val profile = requireNotNull(model.profile) { "小牛设置需要仪表预设" }
+            requireNotNull(model.profile) { "小牛设置需要仪表预设" }
+            val (width, height) = niuModelDefaultVideoSize(model)
             val u3Reference = model in niuNewSessionModels
             val nxProReference = model == InstrumentModel.NIU_OS_FIVE
             val nx25 = model == InstrumentModel.NIU_NX_PRO_2025
             val fx25 = model == InstrumentModel.NIU_FX_PRO_2025
             val strict = u3Reference || nxProReference || nx25 || fx25
             return NiuSettings(
-                width = profile.width(),
-                height = profile.height(),
+                width = width,
+                height = height,
                 preset = NiuPresetKind.STANDARD,
-                fps = if (fx25) 10 else if (nx25) 20 else if (u3Reference) 15 else 60,
+                fps = if (u3Reference || nx25 || fx25) 15 else 60,
                 autoBitrate = false,
-                fixedMbps = if (nx25) 2 else if (u3Reference || fx25) 1 else 6,
+                fixedMbps = if (u3Reference || nx25 || fx25) 1 else 6,
                 quality = NiuQuality.EXTREME,
                 gopSeconds = 1,
                 fragmentedWrite = true,
@@ -472,12 +477,10 @@ internal data class NiuSettings(
                 } else {
                     NiuPacketFormat.COUNTDOWN
                 },
-                connectionMode = if (fx25) {
-                    NiuConnectionMode.PHONE_HOTSPOT
-                } else if (nxProReference) {
-                    NiuConnectionMode.WIFI_DIRECT_P2P
-                } else {
-                    NiuConnectionMode.DASHBOARD_WIFI
+                connectionMode = when {
+                    niuPhoneHotspotCompatibilityModel(model) -> NiuConnectionMode.PHONE_HOTSPOT
+                    nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
+                    else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
                 strictNavigation = strict,
                 heartbeatEnabled = !nxProReference && !nx25,
@@ -564,13 +567,14 @@ internal object NiuSettingsCodec {
             "NX2025" -> NiuPresetKind.CUSTOM
             else -> enumValue(storedPreset, fallback.preset)
         }
-        val modelWidth = model.profile?.width() ?: fallback.width
-        val modelHeight = model.profile?.height() ?: fallback.height
+        val (modelWidth, modelHeight) = niuModelDefaultVideoSize(model)
         val storedWidth = json.optInt("w", fallback.width)
         val storedHeight = json.optInt("h", fallback.height)
-        // The NXT Hyper default moved from 800×336 to 800×260. Version 1/2 files
-        // that still say STANDARD keep their saved 800×336 (or any other size) as CUSTOM.
-        val preset = if (model == InstrumentModel.NIU_NXT_HYPER
+        // Defaults that moved (NXT Hyper -> 800×260, NX/FX Pro 2025 -> 800×336) keep any
+        // previous saved size/frame rate as CUSTOM instead of overwriting the user's choice.
+        val movedDefault = model == InstrumentModel.NIU_NXT_HYPER ||
+            model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025
+        val preset = if (movedDefault
             && json.optInt("v", 1) in 1..2
             && selectedPreset == NiuPresetKind.STANDARD
             && json.has("w") && json.has("h")

@@ -57,6 +57,7 @@ internal fun NiuNetworkSettingsPage(
     onSaved: () -> Unit,
 ) {
     val model = state.model
+    val fxPhone = niuPhoneHotspotCompatibilityModel(model)
     val initial = remember(model) { service.niuSettings(model) }
     var draft by remember(model) { mutableStateOf(initial) }
     var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
@@ -173,6 +174,11 @@ internal fun NiuNetworkSettingsPage(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 NiuConnectionMode.PHONE_HOTSPOT -> {
+                    if (fxPhone) Text(
+                        "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：优先点击「推荐：创建临时热点」，由系统为本次配网创建临时热点；系统不支持、定位关闭或已有热点占用时，也可在系统设置手动开启个人热点，并在下方填写名称和密码。仍可手动切回仪表 Wi-Fi 或已配置网络。确认后仅通过已授权蓝牙发送一次，等待仪表入网后按本次上报的 IPv4 与本机热点路由连接现有 TCP 11119。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     OutlinedTextField(
                         value = hotspotText,
                         onValueChange = { value ->
@@ -219,7 +225,9 @@ internal fun NiuNetworkSettingsPage(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val temp = tempHotspot
                         if (temp !is NiuTempHotspotStatus.Starting && temp !is NiuTempHotspotStatus.Ready) {
-                            TextButton(enabled = !locked, onClick = { startTempHotspot() }) { Text("创建临时热点") }
+                            TextButton(enabled = !locked, onClick = { startTempHotspot() }) {
+                                Text(if (fxPhone) "推荐：创建临时热点" else "创建临时热点")
+                            }
                         }
                         if (temp is NiuTempHotspotStatus.Starting || temp is NiuTempHotspotStatus.Ready) {
                             TextButton(onClick = {
@@ -336,7 +344,7 @@ internal fun NiuVideoSettingsPage(
     actions: NiuSettingsPageActions,
     onSaved: () -> Unit,
     onSavedEditArea: () -> Unit,
-    onStartCarLife: () -> Unit = {},
+    onOpenIndependent: () -> Unit = {},
 ) {
     val model = state.model
     val initial = remember(model) { service.niuSettings(model) }
@@ -441,9 +449,12 @@ internal fun NiuVideoSettingsPage(
         actions.save = { if (commit()) onSaved() }
     }
 
-    Group {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-            NiuWifiSourceSection(service, state, onStartCarLife)
+    if (niuIndependentModelEligible(state.model)) {
+        Group("小牛独立投屏") {
+            Setting(
+                SettingsSymbols.Monitor, IconTeal, "打开独立投屏画面/控制",
+                subtitle = "切换来源、本机预览、导航/GPX 与语音"
+            ) { onOpenIndependent() }
         }
     }
     Group {
@@ -604,6 +615,11 @@ internal fun NiuVideoSettingsPage(
                 Text("建议尺寸，未实车验证；可继续在下方编辑宽度和高度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (niuPhoneHotspotCompatibilityModel(model)) {
+                Text("NX Pro 2025 / FX Pro 2025 新默认预设：800×336 · 15 FPS · 1 Mbps；已保存的旧尺寸与自定义会保留在下方。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary)
             }
             Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
