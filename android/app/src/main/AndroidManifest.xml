@@ -23,6 +23,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
     <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <package android:name="com.autonavi.minimap" />
         <package android:name="com.oplus.ocar" />
         <package android:name="com.baidu.carlife.oppo" />

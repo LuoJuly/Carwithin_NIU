@@ -53,6 +53,7 @@ class NiuRideModesTest {
         assertTrue(bicycle.startsWith("https://restapi.amap.com/v5/direction/bicycling?"))
         assertTrue(bicycle.contains("key=test-key"))
         assertTrue(bicycle.contains("strategy=0"))
+        assertEquals("3", queryParam(bicycle, "alternative_route"))
         assertEquals("polyline,cost,navi", queryParam(bicycle, "show_fields"))
         assertEquals(expectedOrigin, queryParam(bicycle, "origin"))
         assertEquals(expectedDestination, queryParam(bicycle, "destination"))
@@ -63,12 +64,14 @@ class NiuRideModesTest {
         val electrobike = NiuAmap.directionUrl(NiuRideVehicleMode.ELECTRIC_BICYCLE, "test-key", origin, destination, "京A12345")
         assertTrue(electrobike.startsWith("https://restapi.amap.com/v5/direction/electrobike?"))
         assertFalse(electrobike.contains("strategy="))
+        assertEquals("3", queryParam(electrobike, "alternative_route"))
         assertFalse(URLDecoder.decode(electrobike, "UTF-8").contains("plate="))
         assertEquals("polyline,cost,navi", queryParam(electrobike, "show_fields"))
 
         val motorNoPlate = NiuAmap.directionUrl(NiuRideVehicleMode.MOTORCYCLE, "test-key", origin, destination, null)
         assertTrue(motorNoPlate.startsWith("https://restapi.amap.com/v5/direction/motor?"))
-        assertFalse(motorNoPlate.contains("strategy="))
+        assertEquals("10", queryParam(motorNoPlate, "strategy"))
+        assertEquals("1", queryParam(motorNoPlate, "alternative_route"))
         assertFalse(URLDecoder.decode(motorNoPlate, "UTF-8").contains("plate="))
         assertEquals(expectedOrigin, queryParam(motorNoPlate, "origin"))
 

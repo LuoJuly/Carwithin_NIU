@@ -11,7 +11,7 @@ class NiuWifiIndependentTest {
     @Test fun sourceModesKeepCarLifeDefault() {
         assertEquals(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.entries.first())
         assertEquals(4, NiuWifiSourceMode.entries.size)
-        assertEquals(listOf("CarLife（原有，默认）", "手机整屏", "独立导航", "骑行仪表"),
+        assertEquals(listOf("CarLife（原有，默认）", "独立地图", "骑行仪表", "手机整屏"),
             NiuWifiSourceMode.entries.map { it.title })
         assertTrue(NiuWifiSourceMode.entries.all { it.summary.isNotBlank() })
     }
@@ -89,12 +89,16 @@ class NiuWifiIndependentTest {
         assertEquals(55.6, mid.progressMeters, 2.0)
         assertTrue(mid.progressFraction in 0.15f..0.25f)
         assertFalse(mid.offRoute)
-        assertEquals("直行 111 米", mid.nextInstruction)
+        assertEquals("右转 170 米", mid.nextInstruction)
+        assertEquals(NiuManeuver.RIGHT, mid.nextManeuver)
+        assertEquals(55.4, mid.nextStepRemainingMeters!!, 2.0)
+        assertEquals(0.0, mid.segmentBearingDeg!!, 1.0)
         assertTrue(mid.remainingMeters < route.totalMeters)
 
         val second = niuFollowRoute(route, NiuGeoPoint(39.9010, 116.4010))!!
         assertTrue(second.progressMeters > 111.0)
         assertEquals("右转 170 米", second.nextInstruction)
+        assertEquals(NiuManeuver.RIGHT, second.nextManeuver)
         assertFalse(second.offRoute)
 
         val off = niuFollowRoute(route, NiuGeoPoint(39.9100, 116.4000))!!

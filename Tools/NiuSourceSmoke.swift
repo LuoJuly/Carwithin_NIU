@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -13,6 +14,10 @@ struct NiuSourceSmoke {
     // 1. 来源选择：默认 CarPlay，可持久化切换。
     let defaults = UserDefaults(suiteName: "NiuSourceSmoke-\(UUID().uuidString)")!
     expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "默认来源必须保持 CarPlay")
+    expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard, .phoneScreen],
+           "来源顺序应为 CarPlay、独立地图、骑行仪表、手机整屏且 rawValue 不变")
+    expect(NiuProjectionSourceMode.liveMap.rawValue == "liveMap" &&
+           NiuProjectionSourceMode.phoneScreen.rawValue == "phoneScreen", "来源 rawValue 必须保持不变")
     for mode in NiuProjectionSourceMode.allCases {
         NiuIndependentSettings.setSourceMode(mode, defaults: defaults)
         expect(NiuIndependentSettings.sourceMode(defaults: defaults) == mode, "来源选择应持久化 \(mode.rawValue)")
@@ -53,6 +58,531 @@ struct NiuSourceSmoke {
     let lonScale = cos(region.center.latitude * .pi / 180)
     expect(abs((region.longitudeDelta * lonScale) / region.latitudeDelta - 2.0) < 0.02, "范围宽高比应匹配目标")
     expect(NiuMapBounds.fitted(points: [], aspectRatio: 1) == nil, "无真实坐标不生成区域")
+
+    // 3b. 宽屏（800×260）路线范围：同时覆盖起点/终点/折点，宽高比匹配目标。
+    let routeSamples = [
+        NiuGeoPoint(latitude: 39.90, longitude: 116.30),
+        NiuGeoPoint(latitude: 39.93, longitude: 116.42),
+        NiuGeoPoint(latitude: 39.88, longitude: 116.48)
+    ]
+    let wideRouteAspect = 800.0 / 260.0
+    let wideRouteRegion = NiuMapBounds.fitted(points: routeSamples, aspectRatio: wideRouteAspect)!
+    let routeMinLat = routeSamples.map(\.latitude).min()!
+    let routeMaxLat = routeSamples.map(\.latitude).max()!
+    let routeMinLon = routeSamples.map(\.longitude).min()!
+    let routeMaxLon = routeSamples.map(\.longitude).max()!
+    expect(wideRouteRegion.center.latitude - wideRouteRegion.latitudeDelta / 2 <= routeMinLat &&
+           wideRouteRegion.center.latitude + wideRouteRegion.latitudeDelta / 2 >= routeMaxLat &&
+           wideRouteRegion.center.longitude - wideRouteRegion.longitudeDelta / 2 <= routeMinLon &&
+           wideRouteRegion.center.longitude + wideRouteRegion.longitudeDelta / 2 >= routeMaxLon,
+           "800×260 路线范围必须同时覆盖起点、终点与折点")
+    let wideRouteLonScale = max(0.2, cos(wideRouteRegion.center.latitude * .pi / 180))
+    expect(abs((wideRouteRegion.longitudeDelta * wideRouteLonScale) / wideRouteRegion.latitudeDelta - wideRouteAspect) < 0.02,
+           "800×260 路线范围宽高比应匹配目标")
+
+    // 3c. 地图刷新决策：静止超过 8 秒但已授权时，显式刷新仍立即请求快照并按退避重试；普通跟随不伪造实时。
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput()) == .requestSnapshot,
+           "GPS 过期但显式刷新待处理且已授权时应请求完整地图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(backoffReady: false)) == .waitForBackoff,
+           "过期显式刷新应遵守现有退避")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(explicitRefreshPending: false)) == .idle,
+           "过期且无显式刷新时不应重复绘制普通地图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(locationAuthorized: false)) == .idle,
+           "定位权限被拒绝后不得继续请求地图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(snapshotInFlight: true)) == .idle,
+           "已有快照在途时不得并发请求")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(hasReusableSnapshot: true)) == .requestSnapshot,
+           "显式刷新不得复用失效缓存冒充新路线")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: false, explicitRefreshPending: false,
+        hasReusableSnapshot: true, throttleReady: false)) == .reuseCachedSnapshot,
+        "新鲜定位且缓存有效时应复用快照，不重复请求")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: false, explicitRefreshPending: false,
+        hasReusableSnapshot: false, throttleReady: false)) == .idle,
+        "普通跟随节流未到不请求地图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: false, explicitRefreshPending: false,
+        hasReusableSnapshot: false, throttleReady: true)) == .requestSnapshot,
+        "新鲜定位且节流就绪可请求地图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(hasAcceptedLocation: false)) == .idle,
+           "没有上次有效定位时不得请求地图")
+
+    // 3d. 导航几何：东/北航向、0/360 环绕抖动、前方偏移、真实路线投影与下一动作。
+    let origin = NiuGeoPoint(latitude: 0, longitude: 0)
+    let eastBearing = NiuNavigationGeometry.bearingDegrees(
+        from: origin, to: NiuGeoPoint(latitude: 0, longitude: 0.001))!
+    expect(abs(eastBearing - 90) < 1, "向东航向应约为 90°")
+    let northBearing = NiuNavigationGeometry.bearingDegrees(
+        from: origin, to: NiuGeoPoint(latitude: 0.001, longitude: 0))!
+    expect(northBearing < 1 || northBearing > 359, "向北航向应约为 0°/360°")
+    expect(NiuNavigationGeometry.normalizedHeading(-1) == 359, "负航向应归一化到 0..<360")
+    expect(NiuNavigationGeometry.resolvedHeading(previous: 359, candidate: 1) == 359,
+           "0/360 附近小抖动不应翻转朝向")
+    expect(abs(NiuNavigationGeometry.resolvedHeading(previous: 350, candidate: 10) - 10) < 0.0001,
+           "跨 0/360 的真实转向应正确解析")
+    let aheadNorth = NiuNavigationGeometry.offsetCoordinate(
+        from: NiuGeoPoint(latitude: 31, longitude: 121), headingDegrees: 0, distanceMeters: 55)
+    expect(aheadNorth.latitude > 31 && abs(aheadNorth.longitude - 121) < 1e-9,
+           "朝北前方偏移应增加纬度且保持经度")
+    let aheadEast = NiuNavigationGeometry.offsetCoordinate(
+        from: NiuGeoPoint(latitude: 31, longitude: 121), headingDegrees: 90, distanceMeters: 55)
+    expect(aheadEast.longitude > 121 && abs(aheadEast.latitude - 31) < 1e-9,
+           "朝东前方偏移应增加经度且保持纬度")
+
+    let navPoints = [
+        NiuGeoPoint(latitude: 31.0, longitude: 121.0),
+        NiuGeoPoint(latitude: 31.0, longitude: 121.002),
+        NiuGeoPoint(latitude: 31.0, longitude: 121.004),
+        NiuGeoPoint(latitude: 31.0, longitude: 121.006)
+    ]
+    let navSteps = [
+        NiuRouteStepInput(distanceMeters: 300, instruction: "沿主路向东直行"),
+        NiuRouteStepInput(distanceMeters: 100, instruction: "左转进入台山溪西路"),
+        NiuRouteStepInput(distanceMeters: 100, instruction: "   "),
+        NiuRouteStepInput(distanceMeters: 100, instruction: "右转进入终点道路")
+    ]
+    let navRoute = NiuRouteGeometry(points: navPoints, steps: navSteps, expectedTravelTime: 600)!
+    let navStart = navRoute.progress(at: navPoints[0])!
+    expect(!navStart.isDegenerate && navStart.traveledMeters < 1, "路线起点行进距离应接近 0")
+    expect(abs(navStart.totalMeters - 572) < 10, "路线总长应来自真实折线几何")
+    expect(abs((navStart.segmentBearingDegrees ?? -1) - 90) < 1, "路线最近非零线段前向航向应约为东向 90°")
+    let firstManeuver = navRoute.upcomingManeuver(traveledMeters: navStart.traveledMeters)!
+    expect(firstManeuver.instruction == "左转进入台山溪西路", "下一动作应来自累计 step 起点")
+    expect(abs(firstManeuver.distanceMeters - 300) < 1, "到下一动作距离应按累计 step 起点计算")
+    expect(firstManeuver.direction == .left, "左转指令应识别为左转")
+    let navMid = navRoute.progress(at: navPoints[2])!
+    expect(navMid.traveledMeters > navStart.traveledMeters && navMid.fraction > 0.5 && navMid.fraction < 0.8,
+           "中段投影应推进沿路线进度")
+    let advancedManeuver = navRoute.upcomingManeuver(traveledMeters: navMid.traveledMeters)!
+    expect(advancedManeuver.instruction == "右转进入终点道路" && advancedManeuver.direction == .right,
+           "已通过和空指令步骤应跳过并推进到下一步")
+    expect(navRoute.upcomingManeuver(traveledMeters: navRoute.totalMeters + 1) == nil,
+           "走完全程后不应再有转向步骤")
+    expect(NiuNavigationGeometry.direction(for: "沿路骑行") == .unknown,
+           "无法判断方向的指令不应臆造左右转")
+    let degenerateRoute = NiuRouteGeometry(points: [NiuGeoPoint(latitude: 31, longitude: 121)],
+                                           steps: [], expectedTravelTime: 60)!
+    let degenerateProgress = degenerateRoute.progress(at: NiuGeoPoint(latitude: 31, longitude: 121))!
+    expect(degenerateProgress.isDegenerate && degenerateProgress.totalMeters == 0 &&
+           degenerateProgress.fraction == 0 && degenerateProgress.segmentBearingDegrees == nil,
+           "单点退化路线不得除零或虚构方向")
+    expect(degenerateRoute.upcomingManeuver(traveledMeters: 0) == nil,
+           "无步骤路线应回退到到达目的地")
+
+    // 3e. HUD 布局：800×260 精确尺寸；345×255 紧凑适配不越界/不重叠。
+    let wideHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 800, height: 260))
+    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 64, height: 64),
+           "800×260 速度圆牌应为 64×64 @ (12,12)")
+    expect(wideHUD.navigationCardRect == CGRect(x: 86, y: 15, width: 198, height: 58),
+           "800×260 导航卡片应为 198×58 且与圆牌垂直居中")
+    let compactHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 345, height: 255))
+    expect(compactHUD.speedBadgeRect.minX == 10 &&
+           compactHUD.speedBadgeRect.maxX < compactHUD.navigationCardRect.minX,
+           "345 宽布局圆牌与卡片间距为 8")
+    expect(compactHUD.navigationCardRect.maxX <= 345 - compactHUD.inset &&
+           compactHUD.navigationCardRect.maxY <= 255,
+           "345 宽布局卡片不得越界")
+    expect(compactHUD.progressTrackTopY > compactHUD.speedBadgeRect.maxY &&
+           compactHUD.progressTrackBottomY < 255 - compactHUD.inset,
+           "进度轨道应在圆牌下方且离开底部署名区")
+
+    // 3f. 方向解析：目的地措辞优先，道路名中 left/right 不误判，直行/直走可见。
+    expect(NiuNavigationGeometry.direction(for: "Your destination is on your left") == .destination,
+           "目的地在左侧应视为到达提示而非左转")
+    expect(NiuNavigationGeometry.direction(for: "目的地在左侧") == .destination, "中文目的地在左侧不应误判为左转")
+    expect(NiuNavigationGeometry.direction(for: "沿 Left Road 直行") == .straight, "道路名中的 left 不应误判为左转")
+    expect(NiuNavigationGeometry.direction(for: "Turn right onto Left Fork Road") == .right,
+           "右转进入含 Left 的路名仍应识别为右转")
+    expect(NiuNavigationGeometry.direction(for: "直走进入公园路") == .straight, "直走应显示直行指引")
+    expect(firstManeuver.stepIndex == 1 && abs(firstManeuver.startDistanceMeters - 300) < 0.001,
+           "下一动作应携带真实 step 索引与起点距离")
+
+    // 3g. 最近目的地：本机保存、坐标去重、同名不同点保留、上限 10、删除与清空。
+    let recentsDefaults = UserDefaults(suiteName: "NiuRecentsSmoke-\(UUID().uuidString)")!
+    for index in 0..<12 {
+        let item = NiuRecentDestination(name: "地点\(index)", area: "区域\(index)",
+                                        latitude: 31.0 + Double(index) * 0.01, longitude: 121.0)
+        NiuRecentDestinationsStore.record(item, defaults: recentsDefaults)
+    }
+    var savedRecents = NiuRecentDestinationsStore.load(defaults: recentsDefaults)
+    expect(savedRecents.count == NiuRecentDestinationsStore.maximumCount, "最近目的地最多保存 10 条")
+    expect(savedRecents.first?.name == "地点11", "新记录应排在最前")
+    let duplicateNear = NiuRecentDestination(name: "地点11-近邻", area: nil, latitude: 31.0 + 11 * 0.01 + 0.00004, longitude: 121.0)
+    savedRecents = NiuRecentDestinationsStore.record(duplicateNear, defaults: recentsDefaults)
+    expect(savedRecents.count == 10 && savedRecents.first?.name == "地点11-近邻", "约 10 米内同坐标应去重并置顶")
+    expect(savedRecents.first?.area == "区域11", "同坐标重记缺少区域时应保留已有区域")
+    let sameNameElsewhere = NiuRecentDestination(name: "地点11-近邻", area: nil, latitude: 30.0, longitude: 120.0)
+    savedRecents = NiuRecentDestinationsStore.record(sameNameElsewhere, defaults: recentsDefaults)
+    expect(savedRecents.count == 10 &&
+           savedRecents.filter { $0.name == "地点11-近邻" }.count == 2,
+           "同名不同坐标应保留为不同最近目的地")
+    let removedRecent = savedRecents[0]
+    savedRecents = NiuRecentDestinationsStore.remove(removedRecent, defaults: recentsDefaults)
+    expect(savedRecents.count == 9 && !savedRecents.contains { $0.id == removedRecent.id }, "删除应按记录移除")
+    _ = NiuRecentDestinationsStore.clear(defaults: recentsDefaults)
+    expect(NiuRecentDestinationsStore.load(defaults: recentsDefaults).isEmpty, "清空应移除本机最近目的地")
+
+    // 3h. 语音播报策略：200m/40m 阶段、到达 <15m、字符串 key 去重、过期/偏航静默。
+    let leftManeuver = NiuUpcomingManeuver(instruction: "左转进入台山溪西路", distanceMeters: 150, direction: .left,
+                                           stepIndex: 1, startDistanceMeters: 300)
+    let farVoice = NiuVoiceGuidancePolicy.decision(maneuver: leftManeuver, distanceToDestinationMeters: 500,
+                                                   isStale: false, isOffRoute: false)
+    expect(farVoice?.stage == .far && farVoice?.languageCode == "zh-CN" &&
+           farVoice?.text.contains("150") == true && farVoice?.token == "1|3000|0",
+           "200 米接近阶段应播报真实距离与中文指令")
+    let nearManeuver = NiuUpcomingManeuver(instruction: "左转进入台山溪西路", distanceMeters: 30, direction: .left,
+                                           stepIndex: 1, startDistanceMeters: 300)
+    let nearVoice = NiuVoiceGuidancePolicy.decision(maneuver: nearManeuver, distanceToDestinationMeters: 500,
+                                                    isStale: false, isOffRoute: false)
+    expect(nearVoice?.stage == .near && nearVoice?.token == "1|3000|1", "40 米阶段 key 应区分阶段避免重复")
+    expect(NiuVoiceGuidancePolicy.decision(maneuver: leftManeuver, distanceToDestinationMeters: 500,
+                                           isStale: true, isOffRoute: false) == nil,
+           "定位过期时不得播报")
+    expect(NiuVoiceGuidancePolicy.decision(maneuver: leftManeuver, distanceToDestinationMeters: 500,
+                                           isStale: false, isOffRoute: true) == nil,
+           "偏航时不得播报")
+    let arrivalVoice = NiuVoiceGuidancePolicy.decision(maneuver: leftManeuver, distanceToDestinationMeters: 10,
+                                                       isStale: false, isOffRoute: false)
+    expect(arrivalVoice?.stage == .arrival && arrivalVoice?.token == "arrival", "距真实终点 15 米内应仅到达播报一次")
+    expect(NiuVoiceGuidancePolicy.decision(maneuver: nil, distanceToDestinationMeters: 100,
+                                           isStale: false, isOffRoute: false) == nil,
+           "无下一步且未到终点时不播报")
+    let farManeuver = NiuUpcomingManeuver(instruction: "Left turn", distanceMeters: 250, direction: .left,
+                                          stepIndex: 0, startDistanceMeters: 0)
+    expect(NiuVoiceGuidancePolicy.decision(maneuver: farManeuver, distanceToDestinationMeters: 500,
+                                           isStale: false, isOffRoute: false) == nil,
+           "超过 200 米不应提前播报")
+    let englishManeuver = NiuUpcomingManeuver(instruction: "Turn left", distanceMeters: 100, direction: .left,
+                                              stepIndex: 0, startDistanceMeters: 0)
+    let englishVoice = NiuVoiceGuidancePolicy.decision(maneuver: englishManeuver, distanceToDestinationMeters: 400,
+                                                       isStale: false, isOffRoute: false)
+    expect(englishVoice?.languageCode == "en-US" && englishVoice?.text.contains("100") == true,
+           "英文指令应使用英文语音与真实距离")
+    expect(NiuNavigationGeometry.direction(for: "直行") == .straight && NiuNavigationGeometry.direction(for: "continue straight") == .straight,
+           "直行/continue straight 应显示直行指引")
+
+    // 3i. 高德坐标/URL/解析：GCJ02 往返、URL 参数、备选路线、摩托限行与缺失时长。
+    let wgsBeijing = NiuGeoPoint(latitude: 39.908, longitude: 116.397)
+    let gcjBeijing = NiuAmapCoordinate.wgs84ToGcj02(wgsBeijing)
+    expect(abs(gcjBeijing.latitude - wgsBeijing.latitude) > 0.0005 &&
+           abs(gcjBeijing.longitude - wgsBeijing.longitude) > 0.0005, "中国境内 WGS84→GCJ02 应产生偏移")
+    let roundTripBeijing = NiuAmapCoordinate.gcj02ToWgs84(gcjBeijing)
+    expect(abs(roundTripBeijing.latitude - wgsBeijing.latitude) < 0.0002 &&
+           abs(roundTripBeijing.longitude - wgsBeijing.longitude) < 0.0002, "GCJ02→WGS84 往返误差应足够小")
+    let outsideChina = NiuGeoPoint(latitude: 48.8566, longitude: 2.3522)
+    expect(NiuAmapCoordinate.wgs84ToGcj02(outsideChina) == outsideChina, "境外坐标不应应用 GCJ02 偏移")
+
+    let poiURL = NiuAmapWeb.poiSearchURL(keywords: "天安门", key: " test-key ")!
+    let poiComponents = URLComponents(url: poiURL, resolvingAgainstBaseURL: false)!
+    let poiQuery = Dictionary(uniqueKeysWithValues: (poiComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(poiURL.scheme == "https" && poiURL.host == "restapi.amap.com" && poiURL.path == "/v3/place/text",
+           "高德地点搜索应使用 HTTPS restapi.amap.com/v3/place/text")
+    expect(poiQuery["key"] == "test-key" && poiQuery["keywords"] == "天安门" &&
+           poiQuery["offset"] == "10" && poiQuery["extensions"] == "base", "高德地点搜索参数应完整且去除 Key 空白")
+    expect(NiuAmapWeb.poiSearchURL(keywords: "  ", key: "k") == nil &&
+           NiuAmapWeb.poiSearchURL(keywords: "x", key: "  ") == nil, "空关键词或空 Key 不得构造 URL")
+
+    let searchOrigin = NiuGeoPoint(latitude: 39.908, longitude: 116.397)
+    let searchDestination = NiuGeoPoint(latitude: 39.918, longitude: 116.407)
+    let bicycleURL = NiuAmapWeb.directionURL(mode: .bicycle, key: "k", originWgs84: searchOrigin,
+                                             destinationWgs84: searchDestination)!
+    let bicycleComponents = URLComponents(url: bicycleURL, resolvingAgainstBaseURL: false)!
+    let bicycleQuery = Dictionary(uniqueKeysWithValues: (bicycleComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(bicycleURL.path == "/v5/direction/bicycling" && bicycleQuery["strategy"] == "0" &&
+           bicycleQuery["alternative_route"] == "3" && bicycleQuery["show_fields"] == "polyline,cost,navi",
+           "自行车路线 URL 应包含 strategy=0、alternative_route=3 与 polyline,cost,navi")
+    expect(bicycleQuery["origin"] == NiuAmapWeb.formattingGcj02(searchOrigin) &&
+           bicycleQuery["destination"] == NiuAmapWeb.formattingGcj02(searchDestination),
+           "高德路线起终点应按 GCJ02 经纬度发送")
+    let electroURL = NiuAmapWeb.directionURL(mode: .electrobike, key: "k", originWgs84: searchOrigin,
+                                             destinationWgs84: searchDestination)!
+    let electroQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: electroURL, resolvingAgainstBaseURL: false)!.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(electroURL.path == "/v5/direction/electrobike" && electroQuery["alternative_route"] == "3" &&
+           electroQuery["strategy"] == nil, "电动自行车路线 URL 应使用 alternative_route=3")
+    let motorURL = NiuAmapWeb.directionURL(mode: .motor, key: "k", originWgs84: searchOrigin,
+                                           destinationWgs84: searchDestination)!
+    let motorQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: motorURL, resolvingAgainstBaseURL: false)!.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(motorURL.path == "/v5/direction/motor" && motorQuery["alternative_route"] == "1" &&
+           motorQuery["plate"] == nil, "摩托车路线 URL 应使用 alternative_route=1 且不发送号牌")
+
+    let poiJSON = """
+    {"status":"1","pois":[{"name":"天安门","address":"东城区","location":"116.397000,39.908000"}]}
+    """
+    let parsedPois = try NiuAmapWeb.parsePois(data: Data(poiJSON.utf8))
+    expect(parsedPois.count == 1 && parsedPois[0].name == "天安门" && parsedPois[0].area == "东城区" &&
+           abs(parsedPois[0].coordinate.latitude - 39.908) < 0.01, "高德 POI 解析应保留名称/区域并转回 WGS84")
+    do {
+        _ = try NiuAmapWeb.parsePois(data: Data("{\"status\":\"0\"}".utf8))
+        expect(false, "高德错误状态必须拒绝")
+    } catch {}
+    let routeJSON = """
+    {"status":"1","route":{"paths":[
+      {"cost":{"duration":"600"},"steps":[
+        {"instruction":"沿长安街向东骑行","road":"长安街","polyline":"116.390000,39.908000;116.400000,39.908000"},
+        {"instruction":"左转进入台山溪西路","road":"台山溪西路","polyline":"116.400000,39.908000;116.400000,39.918000"}
+      ]},
+      {"cost":{"duration":"720"},"steps":[
+        {"instruction":"直行绕过公园","polyline":"116.390000,39.908000;116.410000,39.908000;116.410000,39.918000"}
+      ]},
+      {"steps":[{"instruction":"无时长路线","polyline":"116.390000,39.908000;116.405000,39.918000"}]}
+    ]}}
+    """
+    let amapRoutes = try NiuAmapWeb.parseRoutes(data: Data(routeJSON.utf8), mode: .electrobike)
+    expect(amapRoutes.count == 3, "应解析所有有效高德备选路径")
+    expect(amapRoutes[0].provider == .amap && amapRoutes[0].name == "长安街" &&
+           amapRoutes[0].durationSeconds == 600 && amapRoutes[1].durationSeconds == 720,
+           "高德路线顺序、道路名与 duration 应保留")
+    expect(amapRoutes[2].durationSeconds == nil, "缺少 cost.duration 时不得编造时长")
+    expect(amapRoutes[0].geometry.points.count >= 3 && amapRoutes[0].geometry.steps.count == 2,
+           "高德路线几何与步骤应有效解析")
+    expect(amapRoutes[0].geometry.upcomingManeuver(traveledMeters: 0)?.instruction == "左转进入台山溪西路",
+           "高德步骤起点距离应与几何行进距离对齐")
+    let distinctRoutes = NiuRouteOption.distinct([amapRoutes[1], amapRoutes[0], amapRoutes[1]])
+    expect(distinctRoutes.map(\.durationSeconds) == [720, 600], "备选路线去重应保留原 provider 顺序")
+    expect(NiuRouteOptionSelection.selected(in: distinctRoutes, index: 1)?.durationSeconds == 600 &&
+           NiuRouteOptionSelection.selected(in: distinctRoutes, index: 9) == nil, "路线选择应按索引返回对应路线")
+    expect(NiuRouteOptionSelection.normalizedIndex(-2, count: 2) == 0 &&
+           NiuRouteOptionSelection.normalizedIndex(9, count: 2) == 1 &&
+           NiuRouteOptionSelection.normalizedIndex(3, count: 0) == 0, "路线选择索引应安全钳制")
+    let motorJSON = """
+    {"status":"1","route":{"paths":[
+      {"restriction":"1","cost":{"duration":"300"},"steps":[{"instruction":"受限","polyline":"116.390000,39.908000;116.400000,39.908000"}]},
+      {"restriction":"0","cost":{"duration":"400"},"steps":[{"instruction":"合法摩托路线","polyline":"116.390000,39.908000;116.405000,39.908000"}]}
+    ]}}
+    """
+    let motorRoutes = try NiuAmapWeb.parseRoutes(data: Data(motorJSON.utf8), mode: .motor)
+    expect(motorRoutes.count == 1 && motorRoutes[0].geometry.steps.first?.instruction == "合法摩托路线" &&
+           motorRoutes[0].notes?.contains("未提交号牌") == true, "摩托车应跳过 restriction=1 并提示未提交号牌")
+    let allRestrictedJSON = """
+    {"status":"1","route":{"paths":[
+      {"restriction":"1","steps":[{"instruction":"受限","polyline":"116.390000,39.908000;116.400000,39.908000"}]}
+    ]}}
+    """
+    do {
+        _ = try NiuAmapWeb.parseRoutes(data: Data(allRestrictedJSON.utf8), mode: .motor)
+        expect(false, "全部摩托车路线受限时必须报错")
+    } catch let error as NiuAmapWebError {
+        expect(error == .restrictedRoute, "全部受限应报告 restrictedRoute")
+    }
+    let unknownRestrictionJSON = """
+    {"status":"1","route":{"paths":[
+      {"cost":{"duration":"120"},"steps":[{"instruction":"未知限行路线","polyline":"116.390000,39.908000;116.400000,39.908000"}]}
+    ]}}
+    """
+    let unknownMotor = try NiuAmapWeb.parseRoutes(data: Data(unknownRestrictionJSON.utf8), mode: .motor)
+    expect(unknownMotor.count == 1 && unknownMotor[0].notes?.contains("限行信息未知") == true &&
+           unknownMotor[0].durationSeconds == 120, "未知限行应保留并警告，同时保留可用时长")
+
+    // 3i-2. 高德天气 URL/解析与底部来源标签。
+    let regeoURL = NiuAmapWeb.regeoURL(locationWgs84: searchOrigin, key: "k")!
+    let regeoComponents = URLComponents(url: regeoURL, resolvingAgainstBaseURL: false)!
+    let regeoQuery = Dictionary(uniqueKeysWithValues: (regeoComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(regeoURL.scheme == "https" && regeoURL.host == "restapi.amap.com" &&
+           regeoURL.path == "/v3/geocode/regeo" && regeoQuery["location"] == NiuAmapWeb.formattingGcj02(searchOrigin) &&
+           regeoQuery["extensions"] == "base" && regeoQuery["key"] == "k", "天气逆地理 URL 应使用 GCJ02 位置与 base 扩展")
+    let weatherBaseURL = NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "base")!
+    let weatherAllURL = NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "all")!
+    let weatherBaseComponents = URLComponents(url: weatherBaseURL, resolvingAgainstBaseURL: false)!
+    let weatherAllComponents = URLComponents(url: weatherAllURL, resolvingAgainstBaseURL: false)!
+    let weatherBaseQuery = Dictionary(uniqueKeysWithValues: (weatherBaseComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    let weatherAllQuery = Dictionary(uniqueKeysWithValues: (weatherAllComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(weatherBaseURL.path == "/v3/weather/weatherInfo" && weatherBaseQuery["city"] == "110101" &&
+           weatherBaseQuery["extensions"] == "base" && weatherAllQuery["extensions"] == "all",
+           "天气 URL 应区分 realtime base 与预报 all 扩展")
+    expect(NiuAmapWeb.regeoURL(locationWgs84: searchOrigin, key: " ") == nil &&
+           NiuAmapWeb.weatherURL(city: "", key: "k", extensions: "base") == nil &&
+           NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "bad") == nil,
+           "非法天气 URL 参数应拒绝")
+    let regeoJSON = """
+    {"status":"1","regeocode":{"addressComponent":{"adcode":"110101"}}}
+    """
+    let parsedAdcode = try NiuAmapWeb.parseAdcode(data: Data(regeoJSON.utf8))
+    expect(parsedAdcode == "110101", "高德逆地理应解析 adcode")
+    let weatherBaseJSON = """
+    {"status":"1","lives":[{"city":"北京市","weather":"晴","temperature":"24"}]}
+    """
+    let parsedWeather = try NiuAmapWeb.parseWeatherBase(data: Data(weatherBaseJSON.utf8))
+    expect(parsedWeather.city == "北京市" && parsedWeather.condition == "晴" &&
+           parsedWeather.temperature == "24", "高德实时天气应解析城市/天气/温度")
+    let weatherForecastJSON = """
+    {"status":"1","forecasts":[{"casts":[{"daytemp":"27","nighttemp":"18"}]}]}
+    """
+    let parsedForecast = try NiuAmapWeb.parseWeatherForecast(data: Data(weatherForecastJSON.utf8))
+    expect(parsedForecast.dayTemp == "27" && parsedForecast.nightTemp == "18", "高德天气预报应解析白天/夜间温度")
+    do {
+        _ = try NiuAmapWeb.parseWeatherBase(data: Data("{\"status\":\"0\"}".utf8))
+        expect(false, "错误天气状态必须拒绝")
+    } catch {}
+    expect(NiuMapAttributionLabel.label(for: .amap) == "高德地图" &&
+           NiuMapAttributionLabel.label(for: .apple) == "Apple Map" &&
+           NiuMapAttributionLabel.gpx == "GPX", "底部来源标签必须精确区分高德地图、Apple Map 与 GPX")
+
+    // 3i-3. 高德静态底图 URL、Web Mercator 投影与跟随旋转投影。
+    let gcjCenter = NiuGeoPoint(latitude: 39.908, longitude: 116.397)
+    let staticMapURL = NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 16,
+                                                width: 800, height: 260, key: " test-key ")!
+    let staticComponents = URLComponents(url: staticMapURL, resolvingAgainstBaseURL: false)!
+    let staticQuery = Dictionary(uniqueKeysWithValues: (staticComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    expect(staticMapURL.scheme == "https" && staticMapURL.host == "restapi.amap.com" &&
+           staticMapURL.path == "/v3/staticmap", "高德静态底图应使用 HTTPS restapi.amap.com/v3/staticmap")
+    expect(staticQuery["location"] == "116.397000,39.908000" && staticQuery["zoom"] == "16" &&
+           staticQuery["size"] == "800*260" && staticQuery["scale"] == "1" && staticQuery["key"] == "test-key",
+           "静态底图参数应含六位小数 GCJ 中心、zoom、size、scale 与 key")
+    expect(staticQuery["traffic"] == nil && staticQuery["markers"] == nil,
+           "静态底图不得请求路况或标记参数")
+    expect(NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 0, width: 800, height: 260, key: "k") == nil &&
+           NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 18, width: 800, height: 260, key: "k") == nil &&
+           NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 16, width: 0, height: 260, key: "k") == nil &&
+           NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 16, width: 1025, height: 260, key: "k") == nil &&
+           NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 16, width: 800, height: 260, key: " ") == nil,
+           "静态底图应拒绝 zoom/size/空 Key 等非法参数")
+
+    let worldOrigin = NiuAmapStaticMapProjection.worldPoint(forGcj02: NiuGeoPoint(latitude: 0, longitude: 0), zoom: 1)!
+    expect(abs(worldOrigin.x - 256) < 0.0001 && abs(worldOrigin.y - 256) < 0.0001,
+           "Web Mercator zoom1 时 (0,0) 应位于世界像素中心 (256,256)")
+    let worldZ16 = NiuAmapStaticMapProjection.worldPoint(forWGS84: searchOrigin, zoom: 16)!
+    let worldZ17 = NiuAmapStaticMapProjection.worldPoint(forWGS84: searchOrigin, zoom: 17)!
+    expect(abs(worldZ17.x - worldZ16.x * 2) < 0.001 && abs(worldZ17.y - worldZ16.y * 2) < 0.001,
+           "zoom+1 时世界像素坐标应翻倍")
+    let gcjDirect = NiuAmapStaticMapProjection.worldPoint(forGcj02: searchOrigin, zoom: 17)!
+    expect(abs(worldZ17.x - gcjDirect.x) > 0.1 || abs(worldZ17.y - gcjDirect.y) > 0.1,
+           "WGS84 投影前必须转换为 GCJ02")
+    let clampedNorth = NiuAmapStaticMapProjection.worldPoint(forGcj02: NiuGeoPoint(latitude: 90, longitude: 0), zoom: 1)!
+    expect(clampedNorth.y >= 0 && clampedNorth.y < 0.01, "高纬投影应钳制到 Web Mercator 有效范围")
+
+    let fitPoints = [NiuGeoPoint(latitude: 31.0, longitude: 121.0),
+                     NiuGeoPoint(latitude: 31.02, longitude: 121.04)]
+    let viewport = NiuAmapStaticMapProjection.fittedViewport(pointsWGS84: fitPoints, width: 800, height: 260, padding: 24)!
+    expect((1...17).contains(viewport.zoom), "总览适配 zoom 应在 1..17")
+    for point in fitPoints {
+        let mapped = viewport.screenPoint(forWGS84: point)!
+        expect(mapped.x >= 24 - 0.5 && mapped.x <= 800 - 24 + 0.5 &&
+               mapped.y >= 24 - 0.5 && mapped.y <= 260 - 24 + 0.5,
+               "总览适配应把全部坐标放入带 padding 的实际请求尺寸")
+    }
+    let viewportCenterWorld = NiuAmapStaticMapProjection.worldPoint(forGcj02: viewport.centerGcj02, zoom: viewport.zoom)!
+    expect(abs((viewportCenterWorld.x - viewport.originWorldX) - 400) < 0.01 &&
+           abs((viewportCenterWorld.y - viewport.originWorldY) - 130) < 0.01,
+           "总览中心应位于请求图像正中")
+    expect(NiuAmapStaticMapProjection.fittedViewport(pointsWGS84: [], width: 800, height: 260) == nil,
+           "无坐标不得生成静态底图范围")
+
+    expect(NiuAmapStaticMapProjection.followingZoom(latitude: 60, targetHeightPixels: 260, speedKmh: 0) == 16 &&
+           (1...17).contains(NiuAmapStaticMapProjection.followingZoom(latitude: 31, targetHeightPixels: 255, speedKmh: 25)),
+           "跟随即时 zoom 应按纬度/可见高度选择并保持在有效范围")
+    let anchor = NiuAmapStaticMapProjection.followingAnchor(width: 345, height: 255)
+    expect(abs(anchor.x - 172.5) < 0.001 && abs(anchor.y - 255 * 0.68) < 0.001,
+           "跟随时骑行者应位于 (0.5w, 0.68h)")
+    let riderWorld = NiuMapProjectedPoint(x: 1000, y: 2000)
+    let affineNorth = NiuAmapStaticMapProjection.followingAffine(riderWorld: riderWorld, headingDegrees: 0, anchor: anchor)
+    let northWorld = NiuMapProjectedPoint(x: 1000, y: 1950)
+    let northScreen = affineNorth.apply(northWorld)
+    expect(abs(northScreen.x - anchor.x) < 0.001 && abs(northScreen.y - (anchor.y - 50)) < 0.001,
+           "heading=0 时正北应映射到屏幕上方向")
+    let eastWorld = NiuMapProjectedPoint(x: 1050, y: 2000)
+    let eastScreen = affineNorth.apply(eastWorld)
+    expect(abs(eastScreen.x - (anchor.x + 50)) < 0.001 && abs(eastScreen.y - anchor.y) < 0.001,
+           "heading=0 时正东应映射到屏幕右侧")
+    let affineEast = NiuAmapStaticMapProjection.followingAffine(riderWorld: riderWorld, headingDegrees: 90, anchor: anchor)
+    let forwardEast = affineEast.apply(eastWorld)
+    expect(abs(forwardEast.x - anchor.x) < 0.001 && abs(forwardEast.y - (anchor.y - 50)) < 0.001,
+           "heading=90 时前进方向应朝屏幕上方")
+    let inverseNorth = NiuAmapStaticMapProjection.followingWorldPoint(forScreen: northScreen, riderWorld: riderWorld,
+                                                                      headingDegrees: 0, anchor: anchor)
+    expect(abs(inverseNorth.x - northWorld.x) < 0.001 && abs(inverseNorth.y - northWorld.y) < 0.001,
+           "屏幕到世界坐标反投影应可逆")
+    let coverRiderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: searchOrigin, zoom: 17)!
+    expect(NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 800, targetHeight: 260,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, margin: 8), "1024 方形底图应覆盖旋转后的目标区域")
+    expect(!NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 0, targetWidth: 800, targetHeight: 260,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x + 1000, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, margin: 8), "接近底图边缘时必须判定需要重取")
+
+    // 3i-4. 输出尺寸大于 1024 的总览等比缩放请求，以及 1024×600 跟随缩放后旋转覆盖。
+    let wideRequest = NiuAmapStaticMapProjection.requestDimensions(outputWidth: 1920, outputHeight: 1080)!
+    expect(wideRequest.width == 1024 && wideRequest.height == 576 &&
+           abs(wideRequest.scaleX - 1.875) < 0.0001 && abs(wideRequest.scaleY - 1.875) < 0.0001,
+           "1920×1080 总览请求应等比缩到 1024×576 并以同一倍率放大绘制")
+    let normalRequest = NiuAmapStaticMapProjection.requestDimensions(outputWidth: 800, outputHeight: 260)!
+    expect(normalRequest.width == 800 && normalRequest.height == 260 &&
+           normalRequest.scaleX == 1 && normalRequest.scaleY == 1,
+           "800×260 总览请求保持原尺寸与单位倍率")
+    let followScale = NiuAmapStaticMapProjection.followingPixelsPerWorldPixel(
+        latitude: searchOrigin.latitude, zoom: 17, targetWidth: 1024, targetHeight: 600, speedKmh: 0)
+    expect(followScale > 1 &&
+           followScale >= hypot(0.5 * 1024, 0.68 * 600) / 410 - 0.0001,
+           "跟随缩放应至少满足 1024×600 旋转后的覆盖下界")
+    expect(!NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: 1, margin: 2),
+        "单位倍率无法覆盖 1024×600 旋转目标")
+    expect(NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale, margin: 2),
+        "缩放投影后 1024×600 旋转目标应被底图覆盖")
+    expect(NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale, margin: 55),
+        "1024×600 缩放投影应留出预取边缘余量")
+    let scaledAffine = NiuAmapStaticMapProjection.followingAffine(riderWorld: riderWorld, headingDegrees: 0,
+                                                                  anchor: anchor, scale: 2)
+    let scaledEast = scaledAffine.apply(eastWorld)
+    expect(abs(scaledEast.x - (anchor.x + 100)) < 0.001 && abs(scaledEast.y - anchor.y) < 0.001,
+           "显式倍率应同时作用于投影与图像")
+    let scaledInverse = NiuAmapStaticMapProjection.followingWorldPoint(forScreen: scaledEast, riderWorld: riderWorld,
+                                                                       headingDegrees: 0, anchor: anchor, scale: 2)
+    expect(abs(scaledInverse.x - eastWorld.x) < 0.001 && abs(scaledInverse.y - eastWorld.y) < 0.001,
+           "缩放投影反算应保持可逆")
+
+    // 3j. 偏航自动重算策略：连续 5 秒、精度≤25m、在途单飞、30 秒冷却、失败保留冷却、重置条件。
+    var replanState = NiuOffRouteReplanState()
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 100, fix: 99.5, distance: 60), state: &replanState),
+           "首次偏航不得立即触发重算")
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 102, fix: 101.5, distance: 70), state: &replanState),
+           "连续偏航不足 5 秒不得触发")
+    expect(NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 105, fix: 104.5, distance: 70), state: &replanState),
+           "连续偏航满 5 秒且精度合格应触发起重算")
+    expect(replanState.inFlight && abs(replanState.cooldownUntil - 135) < 0.001, "触发后应单飞并记录 30 秒冷却")
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 106, fix: 105.5, distance: 70), state: &replanState),
+           "重算在途不得并发请求")
+    NiuOffRouteReplanPolicy.finishRequest(success: false, state: &replanState)
+    expect(!replanState.inFlight && replanState.cooldownUntil >= 135, "重算失败应结束在途并保留原冷却")
+    var cooldownSamples: [(Double, Double)] = [(110, 109.5), (118, 117.5), (126, 125.5), (134, 133.5)]
+    for (now, fix) in cooldownSamples {
+        expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: now, fix: fix, distance: 70), state: &replanState),
+               "30 秒冷却内不得再次重算")
+    }
+    expect(NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 135, fix: 134.5, distance: 70), state: &replanState),
+           "冷却结束且持续偏航后允许再次重算")
+    NiuOffRouteReplanPolicy.finishRequest(success: false, state: &replanState)
+
+    var resetState = NiuOffRouteReplanState()
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 100, fix: 99.5, distance: 60), state: &resetState)
+    expect(resetState.outsideSince != nil, "偏航样本应开始计时")
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 102, fix: 101.5, distance: 40), state: &resetState)
+    expect(resetState.outsideSince == nil, "回到阈值内应重置连续偏航计时")
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 103, fix: 102.5, distance: 80), state: &resetState)
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 104, fix: 103.5, accuracy: 30, distance: 80), state: &resetState)
+    expect(resetState.outsideSince == nil, "精度超过 25m 应重置")
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 105, fix: 99, distance: 80), state: &resetState)
+    expect(resetState.outsideSince == nil, "过旧定位样本应重置")
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 106, fix: 105.5, distance: 80), state: &resetState)
+    _ = NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 120, fix: 119.5, distance: 80), state: &resetState)
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 122, fix: 121.5, distance: 80), state: &resetState) &&
+           resetState.outsideSince == 120, "长时间无新样本应重置连续偏航计时")
+    var offState = NiuOffRouteReplanState()
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 200, fix: 199.5, distance: 500, threshold: 0), state: &offState) &&
+           offState.outsideSince == nil, "关闭自动重算时不得触发")
+    var staleState = NiuOffRouteReplanState()
+    expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 200, fix: 199.5, distance: 500, stale: true), state: &staleState) &&
+           staleState.outsideSince == nil, "定位过期时不得触发重算")
 
     // 4. 帧 IPC：AES-GCM 密文、随机 nonce、错误密钥/篡改/会话拒绝。
     let secret = Data((0..<32).map { UInt8($0) })
@@ -139,8 +669,46 @@ struct NiuSourceSmoke {
     expect(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: 0) == nil, "零比例无效")
     expect(NiuPreviewGeometry.height(forWidth: .infinity, aspectRatio: wide) == nil, "无限宽度无效")
 
-        print("NiuSourceSmoke passed: source modes, ride stats, map bounds, AES-GCM IPC, loopback, shared store and preview geometry")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/weather/staticmap projection, replan policy, AES-GCM IPC, loopback, shared store and preview geometry")
     }
+}
+
+private func mapRefreshInput(
+    hasAcceptedLocation: Bool = true,
+    hasFix: Bool = true,
+    signalLost: Bool = true,
+    locationAuthorized: Bool = true,
+    explicitRefreshPending: Bool = true,
+    snapshotInFlight: Bool = false,
+    hasReusableSnapshot: Bool = false,
+    throttleReady: Bool = false,
+    backoffReady: Bool = true
+) -> NiuMapRefreshInput {
+    NiuMapRefreshInput(
+        hasAcceptedLocation: hasAcceptedLocation,
+        hasFix: hasFix,
+        signalLost: signalLost,
+        locationAuthorized: locationAuthorized,
+        explicitRefreshPending: explicitRefreshPending,
+        snapshotInFlight: snapshotInFlight,
+        hasReusableSnapshot: hasReusableSnapshot,
+        throttleReady: throttleReady,
+        backoffReady: backoffReady
+    )
+}
+
+private func offRouteInput(
+    now: TimeInterval,
+    fix: TimeInterval,
+    accuracy: Double = 8,
+    distance: Double,
+    threshold: Double = 50,
+    following: Bool = true,
+    stale: Bool = false
+) -> NiuOffRouteReplanInput {
+    NiuOffRouteReplanInput(now: now, fixTimestamp: fix, horizontalAccuracy: accuracy,
+                           distanceFromRouteMeters: distance, thresholdMeters: threshold,
+                           isFollowing: following, isStale: stale)
 }
 
 private extension Array where Element == UInt8 {

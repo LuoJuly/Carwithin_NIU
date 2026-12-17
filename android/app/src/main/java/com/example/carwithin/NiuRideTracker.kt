@@ -142,6 +142,7 @@ internal object NiuRideTracker {
         val snapshot = synchronized(accumulatorLock) { accumulator.snapshot(SystemClock.elapsedRealtime()) }
         _stats.value = snapshot
         if (!snapshot.hasRecentFix && listener != null) {
+            _heading.value = null
             _status.value = "等待最近 5 秒内的有效定位（精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）"
         }
     }

@@ -2,13 +2,19 @@ package com.example.carwithin
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 internal data class NiuNavigationState(
     val route: NiuRoute? = null,
@@ -21,7 +27,314 @@ internal data class NiuNavigationState(
     /** Session-memory only; never persisted, backed up or logged. */
     val motorcyclePlate: String = "",
     val motorcyclePlateConsent: Boolean = false,
+    val navigationActive: Boolean = false,
+    val voiceEnabled: Boolean = false,
+    val recentDestinations: List<NiuRecentDestination> = emptyList(),
+    val alternatives: List<NiuRoute> = emptyList(),
+    val selectedRouteIndex: Int = 0,
+    val routeDestination: NiuGeoPoint? = null,
+    val autoReplanMeters: Int = NIU_REPLAN_DEFAULT_METERS,
+    val autoReplanInFlight: Boolean = false,
+    val autoReplanNotice: String? = null,
+    val onlineConsent: Boolean = false,
+    val weatherConsent: Boolean = false,
+    val weather: NiuWeather? = null,
+    val basemap: NiuBasemapTile? = null,
+    val basemapStatus: String? = null,
 )
+
+internal data class NiuRecentDestination(
+    val name: String,
+    val address: String,
+    val latitude: Double,
+    val longitude: Double,
+) {
+    val location: NiuGeoPoint get() = NiuGeoPoint(latitude, longitude)
+    val locationKey: String get() = niuLocationKey(latitude, longitude)
+    fun toPoi(): NiuPoi = NiuPoi(id = "recent", name = name, address = address, location = location)
+}
+
+internal const val NIU_RECENT_DESTINATIONS_COLLAPSED = 3
+internal const val NIU_RECENT_DESTINATIONS_LIMIT = 10
+
+internal fun niuLocationKey(latitude: Double, longitude: Double): String =
+    "${Math.round(latitude * 1_000_000.0)},${Math.round(longitude * 1_000_000.0)}"
+
+internal fun niuRecentDestinationFromPoi(poi: NiuPoi): NiuRecentDestination? {
+    if (!poi.location.isValid) return null
+    return NiuRecentDestination(
+        name = poi.name.trim().take(120).ifBlank { "未命名地点" },
+        address = poi.address.trim().take(200),
+        latitude = poi.location.latitude,
+        longitude = poi.location.longitude,
+    )
+}
+
+internal fun niuAddRecentDestination(
+    existing: List<NiuRecentDestination>,
+    destination: NiuRecentDestination,
+    limit: Int = NIU_RECENT_DESTINATIONS_LIMIT,
+): List<NiuRecentDestination> {
+    if (limit <= 0 || !destination.location.isValid) return existing.take(limit.coerceAtLeast(0))
+    val key = destination.locationKey
+    return (listOf(destination) + existing.filterNot { it.locationKey == key }).take(limit)
+}
+
+internal fun niuDeleteRecentDestination(
+    existing: List<NiuRecentDestination>,
+    target: NiuRecentDestination,
+): List<NiuRecentDestination> = existing.filterNot { it.locationKey == target.locationKey }
+
+internal object NiuRecentDestinationStore {
+    private const val PREFS = "niu_ride_recent_destinations"
+    private const val KEY_ITEMS = "items"
+
+    fun load(context: Context): List<NiuRecentDestination> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_ITEMS, null) ?: return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(raw)
+            val out = ArrayList<NiuRecentDestination>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val lat = item.optDouble("latitude", Double.NaN)
+                val lon = item.optDouble("longitude", Double.NaN)
+                val point = NiuGeoPoint(lat, lon)
+                if (!point.isValid) continue
+                out.add(NiuRecentDestination(
+                    name = item.optString("name").trim().take(120).ifBlank { "未命名地点" },
+                    address = item.optString("address").trim().take(200),
+                    latitude = lat,
+                    longitude = lon,
+                ))
+                if (out.size >= NIU_RECENT_DESTINATIONS_LIMIT) break
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun save(context: Context, items: List<NiuRecentDestination>) {
+        val array = org.json.JSONArray()
+        items.take(NIU_RECENT_DESTINATIONS_LIMIT).forEach { item ->
+            array.put(org.json.JSONObject()
+                .put("name", item.name)
+                .put("address", item.address)
+                .put("latitude", item.latitude)
+                .put("longitude", item.longitude))
+        }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ITEMS, array.toString()).apply()
+    }
+
+    fun add(context: Context, current: List<NiuRecentDestination>, poi: NiuPoi): List<NiuRecentDestination> {
+        val destination = niuRecentDestinationFromPoi(poi) ?: return current
+        val next = niuAddRecentDestination(current, destination)
+        save(context, next)
+        return next
+    }
+
+    fun delete(context: Context, current: List<NiuRecentDestination>, target: NiuRecentDestination): List<NiuRecentDestination> {
+        val next = niuDeleteRecentDestination(current, target)
+        save(context, next)
+        return next
+    }
+
+    fun clear(context: Context): List<NiuRecentDestination> {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(KEY_ITEMS).apply()
+        return emptyList()
+    }
+}
+
+internal object NiuVoicePrefs {
+    private const val PREFS = "niu_ride_navigation"
+    private const val KEY_VOICE = "voice_enabled"
+    private const val KEY_REPLAN = "auto_replan_meters"
+
+    fun enabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VOICE, false)
+
+    fun select(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_VOICE, enabled).apply()
+    }
+
+    fun autoReplanMeters(context: Context): Int =
+        normalizeNiuAutoReplanMeters(
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_REPLAN, NIU_REPLAN_DEFAULT_METERS)
+        )
+
+    fun selectAutoReplan(context: Context, meters: Int) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_REPLAN, normalizeNiuAutoReplanMeters(meters)).apply()
+    }
+}
+
+internal const val NIU_REPLAN_DEFAULT_METERS = 50
+internal const val NIU_REPLAN_MIN_ACCURACY_M = 25f
+internal const val NIU_REPLAN_SUSTAIN_MS = 5_000L
+internal const val NIU_REPLAN_MAX_FIX_GAP_MS = 4_000L
+internal const val NIU_REPLAN_COOLDOWN_MS = 30_000L
+internal val NIU_REPLAN_OPTIONS = listOf(0, 30, 50, 100)
+
+internal fun normalizeNiuAutoReplanMeters(raw: Int): Int =
+    if (raw in NIU_REPLAN_OPTIONS) raw else NIU_REPLAN_DEFAULT_METERS
+
+internal data class NiuReplanSample(
+    val elapsedMs: Long,
+    val distanceMeters: Double,
+    val accuracyMeters: Float,
+    val hasRecentFix: Boolean,
+)
+
+internal class NiuAutoReplanTracker {
+    var optionMeters: Int = NIU_REPLAN_DEFAULT_METERS
+        set(value) {
+            val next = normalizeNiuAutoReplanMeters(value)
+            if (field != next) {
+                field = next
+                resetProgress()
+            }
+        }
+    private var offSinceMs: Long? = null
+    private var lastSampleMs: Long? = null
+    private var cooldownUntilMs: Long = 0L
+    private var lastAcceptedMs: Long? = null
+    var inFlight: Boolean = false
+        private set
+
+    fun resetProgress() {
+        offSinceMs = null
+        lastSampleMs = null
+        lastAcceptedMs = null
+    }
+
+    fun cancel() {
+        inFlight = false
+        cooldownUntilMs = 0L
+        resetProgress()
+    }
+
+    /** Returns true at most once per sustained off-route episode; caller must finish or fail via complete(). */
+    fun onSample(sample: NiuReplanSample): Boolean {
+        if (lastAcceptedMs == sample.elapsedMs) return false
+        lastAcceptedMs = sample.elapsedMs
+        if (optionMeters <= 0 || inFlight) return false
+        val validAccuracy = sample.accuracyMeters.isFinite() && sample.accuracyMeters > 0f &&
+            sample.accuracyMeters <= NIU_REPLAN_MIN_ACCURACY_M
+        if (!sample.hasRecentFix || !validAccuracy || !sample.distanceMeters.isFinite()) {
+            offSinceMs = null
+            lastSampleMs = sample.elapsedMs
+            return false
+        }
+        val previous = lastSampleMs
+        lastSampleMs = sample.elapsedMs
+        if (previous != null && (sample.elapsedMs < previous || sample.elapsedMs - previous > NIU_REPLAN_MAX_FIX_GAP_MS)) {
+            offSinceMs = null
+            return false
+        }
+        if (sample.distanceMeters > optionMeters) {
+            if (sample.elapsedMs < cooldownUntilMs) {
+                offSinceMs = null
+                return false
+            }
+            val start = offSinceMs ?: sample.elapsedMs.also { offSinceMs = it }
+            if (sample.elapsedMs - start >= NIU_REPLAN_SUSTAIN_MS) {
+                offSinceMs = null
+                inFlight = true
+                return true
+            }
+        } else {
+            offSinceMs = null
+        }
+        return false
+    }
+
+    fun complete(nowElapsedMs: Long, success: Boolean) {
+        inFlight = false
+        cooldownUntilMs = nowElapsedMs + NIU_REPLAN_COOLDOWN_MS
+        resetProgress()
+    }
+}
+
+internal fun niuSystemDark(context: Context): Boolean =
+    (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+internal const val NIU_VOICE_APPROACH_FAR_METERS = 200.0
+internal const val NIU_VOICE_APPROACH_NEAR_METERS = 40.0
+internal const val NIU_VOICE_ARRIVAL_METERS = 15.0
+
+internal data class NiuVoiceInput(
+    val enabled: Boolean,
+    val navigationActive: Boolean,
+    val permissionGranted: Boolean,
+    val hasRecentFix: Boolean,
+    val route: NiuRoute?,
+    val follow: NiuRouteFollow?,
+    val endpointDistanceMeters: Double? = null,
+)
+
+internal data class NiuVoiceCue(val key: String, val text: String)
+
+/** Pure speech gate/dedup planner. Never speaks in renderers; callers own the TTS lifecycle. */
+internal class NiuVoiceGuide {
+    private var routeRef: NiuRoute? = null
+    private val spoken = HashSet<String>()
+    private var arrivalSpoken = false
+
+    fun reset() {
+        routeRef = null
+        spoken.clear()
+        arrivalSpoken = false
+    }
+
+    fun next(input: NiuVoiceInput): NiuVoiceCue? {
+        if (!input.enabled || !input.navigationActive || !input.permissionGranted) {
+            reset()
+            return null
+        }
+        if (!input.hasRecentFix) return null
+        val route = input.route
+        if (route == null) {
+            reset()
+            return null
+        }
+        if (route !== routeRef) {
+            routeRef = route
+            spoken.clear()
+            arrivalSpoken = false
+        }
+        val follow = input.follow ?: return null
+        if (follow.offRoute) return null
+        val endpointDistance = input.endpointDistanceMeters
+        if (follow.remainingMeters <= NIU_VOICE_ARRIVAL_METERS &&
+            endpointDistance != null && endpointDistance.isFinite() && endpointDistance <= NIU_VOICE_ARRIVAL_METERS
+        ) {
+            if (!arrivalSpoken && route.points.size >= 2) {
+                arrivalSpoken = true
+                return NiuVoiceCue("arrival", "您已到达目的地")
+            }
+            return null
+        }
+        val instruction = follow.nextInstruction?.trim().orEmpty()
+        if (instruction.isEmpty()) return null
+        val maneuver = follow.nextManeuver ?: return null
+        if (maneuver == NiuManeuver.ARRIVE) return null
+        val stepIndex = follow.nextStepIndex ?: return null
+        val distance = follow.nextStepRemainingMeters ?: return null
+        val prefix = "step:$stepIndex"
+        return when {
+            distance <= NIU_VOICE_APPROACH_NEAR_METERS && spoken.add("$prefix:near") ->
+                NiuVoiceCue("$prefix:near", "前方${distance.coerceAtLeast(1.0).toInt()}米，$instruction")
+            distance <= NIU_VOICE_APPROACH_FAR_METERS && spoken.add("$prefix:far") ->
+                NiuVoiceCue("$prefix:far", "前方${distance.coerceAtLeast(1.0).toInt()}米，$instruction")
+            else -> null
+        }
+    }
+}
 
 internal fun niuNavigationStateAfterModeChange(
     current: NiuNavigationState,
@@ -48,8 +361,26 @@ internal fun niuNavigationStateAfterModeChange(
         vehicleMode = newMode,
         motorcyclePlate = "",
         motorcyclePlateConsent = false,
+        navigationActive = false,
+        alternatives = if (nextRoute == null) emptyList() else listOf(nextRoute),
+        selectedRouteIndex = 0,
+        routeDestination = if (nextRoute == null) null else current.routeDestination,
+        autoReplanInFlight = false,
+        autoReplanNotice = null,
+        weather = null,
+        basemap = null,
+        basemapStatus = null,
     )
 }
+
+internal fun niuNavigationStateAfterStopNavigation(current: NiuNavigationState): NiuNavigationState =
+    if (!current.navigationActive) current
+    else current.copy(
+        navigationActive = false,
+        autoReplanInFlight = false,
+        autoReplanNotice = null,
+        message = "已结束导航：返回路线总览并保留路线",
+    )
 
 internal fun niuNavigationStateAfterCancel(current: NiuNavigationState): NiuNavigationState =
     if (!current.planning) current
@@ -77,6 +408,66 @@ internal object NiuNavigationStore {
     val state: StateFlow<NiuNavigationState> = _state.asStateFlow()
     @Volatile private var sessionKey: String = ""
     @Volatile private var onlinePending: Boolean = false
+    private val replanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var replanGeneration = 0L
+    private var weatherGeneration = 0L
+    private var weatherFetchedAtMs = 0L
+    @Volatile private var weatherInFlight = false
+    private val basemapLock = Any()
+    private var basemapGeneration = 0L
+    @Volatile private var basemapInFlight = false
+    private var lastBasemapRequestAtMs = 0L
+    private var basemapErrorBackoffUntilMs = 0L
+    private var basemapRetryJob: Job? = null
+    private var overviewCameraCache: NiuBasemapCamera? = null
+    private var overviewCameraKey: Any? = null
+    @Volatile private var navigationUiVisible = false
+    private val replanTracker = NiuAutoReplanTracker()
+
+    fun setNavigationUiVisible(visible: Boolean) {
+        navigationUiVisible = visible
+    }
+
+    /** Invalidates in-flight basemap work and delayed retries without discarding the shown tile. */
+    fun cancelBasemapRequests() {
+        synchronized(basemapLock) {
+            basemapGeneration++
+            basemapInFlight = false
+            basemapRetryJob?.cancel()
+            basemapRetryJob = null
+        }
+    }
+
+    /** Called from the independent projection worker when it stops; keep requesting only if a screen is visible. */
+    fun onIndependentProjectionStopped() {
+        if (!navigationUiVisible) cancelBasemapRequests()
+    }
+
+    private fun cancelBasemap(clear: Boolean) {
+        synchronized(basemapLock) {
+            basemapGeneration++
+            basemapInFlight = false
+            basemapErrorBackoffUntilMs = 0L
+            basemapRetryJob?.cancel()
+            basemapRetryJob = null
+            overviewCameraCache = null
+            overviewCameraKey = null
+            if (clear) _state.update { it.copy(basemap = null, basemapStatus = null) }
+        }
+    }
+
+    private fun cancelAutoReplan() {
+        replanGeneration++
+        replanTracker.cancel()
+        _state.update { it.copy(autoReplanInFlight = false, autoReplanNotice = null) }
+    }
+
+    private fun cancelWeather(clear: Boolean) {
+        weatherGeneration++
+        weatherFetchedAtMs = 0L
+        weatherInFlight = false
+        if (clear) _state.update { it.copy(weather = null) }
+    }
 
     /** Session-memory only; never written to preferences, backup, or logs. */
     fun sessionKey(): String = sessionKey
@@ -87,6 +478,9 @@ internal object NiuNavigationStore {
 
     fun forgetSessionKey() {
         sessionKey = ""
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         val wasOnline = cancelOnlineForPrivacyChange()
         _state.update { state ->
             val motorRoute = state.route?.vehicleMode == NiuRideVehicleMode.MOTORCYCLE
@@ -95,6 +489,10 @@ internal object NiuNavigationStore {
                 state.copy(
                     route = if (motorRoute) null else state.route,
                     planning = if (wasOnline) false else state.planning,
+                    navigationActive = if (motorRoute) false else state.navigationActive,
+                    alternatives = if (motorRoute) emptyList() else state.alternatives,
+                    routeDestination = if (motorRoute) null else state.routeDestination,
+                    onlineConsent = false,
                     error = null,
                     message = if (wasOnline || motorRoute) "已清除 Key 与待处理请求；请重新规划路线" else state.message,
                     motorcyclePlate = "",
@@ -131,13 +529,17 @@ internal object NiuNavigationStore {
 
     /** Key edits or consent revocation cancel online work and discard stale search results. */
     fun cancelOnlineRequestsForInputChange() {
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         val wasOnline = cancelOnlineForPrivacyChange()
         _state.update { state ->
             when {
-                wasOnline -> state.copy(
+                wasOnline || state.onlineConsent -> state.copy(
                     planning = false,
                     planningGpx = false,
                     pois = emptyList(),
+                    onlineConsent = false,
                     message = null,
                     error = null,
                 )
@@ -157,6 +559,9 @@ internal object NiuNavigationStore {
 
     private fun switchVehicleMode(mode: NiuRideVehicleMode, announce: Boolean) {
         // Cancel only pending online work; an in-flight offline GPX load is allowed to finish.
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         cancelOnlineForPrivacyChange()
         _state.update { niuNavigationStateAfterModeChange(it, mode, announce) }
     }
@@ -190,6 +595,9 @@ internal object NiuNavigationStore {
     }
 
     private fun invalidateForPlateChange() {
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         val wasOnline = cancelOnlineForPrivacyChange()
         _state.update { state ->
             val motorRoute = state.route?.vehicleMode == NiuRideVehicleMode.MOTORCYCLE
@@ -198,6 +606,9 @@ internal object NiuNavigationStore {
                     route = if (motorRoute) null else state.route,
                     planning = if (wasOnline) false else state.planning,
                     planningGpx = if (wasOnline) false else state.planningGpx,
+                    navigationActive = if (motorRoute) false else state.navigationActive,
+                    alternatives = if (motorRoute) emptyList() else state.alternatives,
+                    routeDestination = if (motorRoute) null else state.routeDestination,
                     error = null,
                     message = "号牌信息已更改，已取消待处理请求并清除旧摩托车路线；请重新规划",
                 )
@@ -279,38 +690,61 @@ internal object NiuNavigationStore {
         val plate = snapshot.motorcyclePlate
         val plateConsent = snapshot.motorcyclePlateConsent
         rememberSessionKey(key)
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         val token = requests.next()
         onlinePending = true
         // Clear any old route immediately so stale guidance is never shown under the new request.
         _state.update {
             it.copy(
                 route = null,
+                alternatives = emptyList(),
+                selectedRouteIndex = 0,
+                routeDestination = null,
                 planning = true,
                 planningGpx = false,
+                navigationActive = false,
+                onlineConsent = true,
                 error = null,
                 message = "正在规划${mode.title}路线…",
             )
         }
         try {
-            val route = withContext(Dispatchers.IO) {
-                NiuAmap.planRoute(app, key, mode, origin, poi.location, consent, plate, plateConsent)
+            val routes = withContext(Dispatchers.IO) {
+                NiuAmap.planRouteAlternatives(app, key, mode, origin, poi.location, consent, plate, plateConsent)
             }
+            if (!routes.isNotEmpty()) throw NiuAmapException("高德路线规划失败：未找到可用路线")
             if (!requests.isCurrent(token)) return
             onlinePending = false
+            val route = routes.first()
+            val updatedRecents = NiuRecentDestinationStore.add(app, _state.value.recentDestinations, poi)
             _state.update {
                 val success = buildString {
-                    append("已规划到「${poi.name}」的${mode.title}路线；断网后仍可沿已规划路线导航")
+                    append("已规划到「${poi.name}」的${mode.title}路线")
+                    if (routes.size > 1) append("（共 ${routes.size} 条可选）")
+                    append("；断网后仍可沿已规划路线导航")
                     route.restrictionNote?.takeIf { note -> note.isNotBlank() }?.let { note -> append("。").append(note) }
                 }
                 it.copy(
                     route = route,
+                    alternatives = routes,
+                    selectedRouteIndex = 0,
+                    routeDestination = poi.location,
                     planning = false,
                     planningGpx = false,
+                    navigationActive = false,
+                    onlineConsent = true,
+                    recentDestinations = updatedRecents,
                     pois = emptyList(),
                     error = null,
+                    autoReplanNotice = null,
                     message = success,
                 )
             }
+            maybeRefreshWeather(app, force = true)
+            resetReplanTracker()
+            requestBasemapIfNeeded(app, NiuRideTracker.stats.value, SystemClock.elapsedRealtime())
         } catch (cancelled: CancellationException) {
             if (requests.isCurrent(token)) {
                 onlinePending = false
@@ -335,9 +769,16 @@ internal object NiuNavigationStore {
         val app = context.applicationContext
         if (_state.value.planning) return
         onlinePending = false
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         val token = requests.next()
         _state.update {
-            it.copy(route = null, planning = true, planningGpx = true, error = null, message = "正在读取 GPX 路线…")
+            it.copy(
+                route = null, alternatives = emptyList(), selectedRouteIndex = 0, routeDestination = null,
+                planning = true, planningGpx = true, navigationActive = false, onlineConsent = false, error = null,
+                message = "正在读取 GPX 路线…",
+            )
         }
         try {
             val route = withContext(Dispatchers.IO) {
@@ -350,8 +791,14 @@ internal object NiuNavigationStore {
             _state.update {
                 it.copy(
                     route = route,
+                    alternatives = listOf(route),
+                    selectedRouteIndex = 0,
+                    routeDestination = null,
                     planning = false,
                     planningGpx = false,
+                    navigationActive = false,
+                    onlineConsent = false,
+                    weather = null,
                     pois = emptyList(),
                     error = null,
                     message = "已加载 GPX 路线：${route.points.size} 个轨迹点（仅路线模式，无转向提示）",
@@ -378,18 +825,416 @@ internal object NiuNavigationStore {
     fun clearRoute() {
         requests.cancel()
         onlinePending = false
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
         _state.update {
             it.copy(
                 route = null,
+                alternatives = emptyList(),
+                selectedRouteIndex = 0,
+                routeDestination = null,
                 pois = emptyList(),
                 planning = false,
                 planningGpx = false,
+                navigationActive = false,
+                onlineConsent = false,
                 error = null,
+                autoReplanNotice = null,
                 message = "已清除路线",
                 motorcyclePlate = "",
                 motorcyclePlateConsent = false,
             )
         }
+    }
+
+    fun startNavigation() {
+        resetReplanTracker()
+        _state.update { state ->
+            val route = state.route
+            if (route == null || route.points.size < 2 || state.planning) return@update state
+            state.copy(
+                navigationActive = true,
+                autoReplanNotice = null,
+                message = "已开始导航：跟随真实定位，航向朝上",
+            )
+        }
+    }
+
+    fun stopNavigation() {
+        cancelAutoReplan()
+        cancelWeather(clear = true)
+        cancelBasemap(clear = true)
+        replanTracker.cancel()
+        _state.update { niuNavigationStateAfterStopNavigation(it) }
+    }
+
+    fun selectRouteVariant(index: Int) {
+        val state = _state.value
+        if (state.navigationActive) return
+        if (index !in state.alternatives.indices) return
+        if (state.selectedRouteIndex == index && state.route === state.alternatives[index]) return
+        cancelAutoReplan()
+        cancelBasemap(clear = true)
+        replanTracker.resetProgress()
+        _state.update {
+            it.copy(
+                route = it.alternatives[index],
+                selectedRouteIndex = index,
+                autoReplanNotice = null,
+                message = "已切换为路线 ${index + 1}",
+            )
+        }
+    }
+
+    fun setAutoReplanOption(context: Context, meters: Int) {
+        val next = normalizeNiuAutoReplanMeters(meters)
+        if (_state.value.autoReplanMeters == next) return
+        NiuVoicePrefs.selectAutoReplan(context, next)
+        if (next == 0) cancelAutoReplan()
+        else replanTracker.optionMeters = next
+        replanTracker.resetProgress()
+        _state.update { it.copy(autoReplanMeters = next, autoReplanInFlight = false, autoReplanNotice = null) }
+    }
+
+    fun restoreAutoReplanOption(context: Context) {
+        val meters = NiuVoicePrefs.autoReplanMeters(context)
+        replanTracker.optionMeters = meters
+        _state.update { it.copy(autoReplanMeters = meters) }
+    }
+
+    fun setOnlineConsent(granted: Boolean) {
+        if (!granted) {
+            cancelAutoReplan()
+            cancelWeather(clear = true)
+            cancelBasemap(clear = true)
+        }
+        _state.update { it.copy(onlineConsent = granted) }
+    }
+
+    fun setWeatherConsent(granted: Boolean) {
+        if (!granted) cancelWeather(clear = true)
+        _state.update { it.copy(weatherConsent = granted) }
+    }
+
+    private fun resetReplanTracker() {
+        replanTracker.optionMeters = _state.value.autoReplanMeters
+        replanTracker.resetProgress()
+    }
+
+    /** Called from foreground GPS observers only; never from renderers. */
+    fun onTrackerSample(context: Context, stats: NiuRideStats, elapsedMs: Long) {
+        val app = context.applicationContext
+        val snapshot = _state.value
+        val route = snapshot.route
+        val position = stats.takeIf { it.hasRecentFix }?.position
+        replanTracker.optionMeters = snapshot.autoReplanMeters
+        val eligible = snapshot.navigationActive && route != null && route.vehicleMode != null &&
+            snapshot.onlineConsent && sessionKey().isNotBlank() && !snapshot.planning &&
+            snapshot.routeDestination != null && !snapshot.planningGpx
+        if (!eligible) {
+            replanTracker.resetProgress()
+        } else {
+            val follow = if (route != null && position != null) niuFollowRoute(route, position) else null
+            val distance = follow?.distanceFromRouteMeters ?: Double.MAX_VALUE
+            val accuracy = stats.accuracyMeters ?: Float.NaN
+            // Key samples by the actual fix timestamp so repeated observations of one fix are not distinct samples.
+            val sampleElapsedMs = if (stats.hasRecentFix && stats.fixAgeMs != null) {
+                (elapsedMs - stats.fixAgeMs).coerceAtLeast(0L)
+            } else elapsedMs
+            val trigger = replanTracker.onSample(NiuReplanSample(
+                elapsedMs = sampleElapsedMs,
+                distanceMeters = distance,
+                accuracyMeters = accuracy,
+                hasRecentFix = stats.hasRecentFix && position != null,
+            ))
+            if (trigger) startAutoReplan(app, snapshot, position, elapsedMs)
+            if (snapshot.navigationActive && stats.hasRecentFix && position != null && snapshot.weatherConsent &&
+                snapshot.onlineConsent && route?.vehicleMode != null &&
+                elapsedMs - weatherFetchedAtMs >= 30 * 60 * 1000L
+            ) {
+                maybeRefreshWeather(app, force = false, freshPosition = position, nowElapsedMs = elapsedMs)
+            }
+        }
+        // Overview basemap must be requested even while not following.
+        requestBasemapIfNeeded(app, stats, elapsedMs)
+    }
+
+    private fun scheduleBasemapRetryLocked(app: Context, waitMs: Long) {
+        val token = basemapGeneration
+        basemapRetryJob?.cancel()
+        basemapRetryJob = replanScope.launch {
+            delay(waitMs.coerceAtLeast(100L))
+            var proceed = false
+            synchronized(basemapLock) {
+                if (token == basemapGeneration) {
+                    basemapRetryJob = null
+                    proceed = true
+                }
+            }
+            if (proceed) {
+                requestBasemapIfNeeded(app, NiuRideTracker.stats.value, SystemClock.elapsedRealtime(), token)
+            }
+        }
+    }
+
+    private fun requestBasemapIfNeeded(
+        context: Context,
+        stats: NiuRideStats,
+        elapsedMs: Long,
+        expectedGeneration: Long? = null,
+    ) {
+        val app = context.applicationContext
+        synchronized(basemapLock) {
+            if (expectedGeneration != null && expectedGeneration != basemapGeneration) return
+            val snapshot = _state.value
+            val route = snapshot.route
+            val key = sessionKey()
+            if (!niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)) {
+                if (snapshot.basemap != null || snapshot.basemapStatus != null || basemapRetryJob != null) {
+                    basemapGeneration++
+                    basemapInFlight = false
+                    basemapErrorBackoffUntilMs = 0L
+                    basemapRetryJob?.cancel()
+                    basemapRetryJob = null
+                    overviewCameraCache = null
+                    overviewCameraKey = null
+                    if (snapshot.basemap != null || snapshot.basemapStatus != null) {
+                        _state.update { it.copy(basemap = null, basemapStatus = null) }
+                    }
+                }
+                return
+            }
+            val activeRoute = route ?: return
+            val active = snapshot.navigationActive
+            val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
+            val tile = snapshot.basemap
+            val camera: NiuBasemapCamera
+            if (active) {
+                val followPosition = position ?: return
+                val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
+                camera = followCamera
+                if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
+                    tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
+                    niuBasemapCovers(tile, followPosition, 0.28)
+                ) return
+            } else {
+                val routes = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else listOf(activeRoute)
+                val cacheKey: Any = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else activeRoute
+                val cached = if (overviewCameraKey === cacheKey) overviewCameraCache else null
+                val overview = cached ?: niuBasemapOverviewCamera(routes)?.also {
+                    overviewCameraCache = it
+                    overviewCameraKey = cacheKey
+                } ?: return
+                camera = overview
+                if (tile != null && !tile.isFollowing && tile.zoom == camera.zoom &&
+                    tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
+                    niuBasemapTileMatchesOverview(tile, camera)
+                ) return
+            }
+            if (basemapInFlight) return
+            val errorWait = basemapErrorBackoffUntilMs - elapsedMs
+            if (errorWait > 0L) {
+                // Honor cooldown on the next genuine visible sample instead of self-scheduling retries.
+                return
+            }
+            val throttleWait = lastBasemapRequestAtMs + NIU_BASEMAP_MIN_INTERVAL_MS - elapsedMs
+            if (throttleWait > 0L) {
+                scheduleBasemapRetryLocked(app, throttleWait)
+                return
+            }
+            val token = ++basemapGeneration
+            basemapInFlight = true
+            lastBasemapRequestAtMs = elapsedMs
+            basemapRetryJob?.cancel()
+            basemapRetryJob = null
+            val mode = activeRoute.vehicleMode
+            val destination = snapshot.routeDestination
+            val activeAtRequest = active
+            replanScope.launch {
+                try {
+                    val bytes = NiuAmap.fetchStaticMap(app, key, camera.centerGcj, camera.zoom, camera.widthPx, camera.heightPx)
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth != camera.widthPx || bounds.outHeight != camera.heightPx) {
+                        throw NiuAmapException("高德底图尺寸不匹配")
+                    }
+                    val options = android.graphics.BitmapFactory.Options().apply {
+                        inSampleSize = 1
+                        inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                    }
+                    val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                        ?: throw NiuAmapException("高德底图解码失败")
+                    synchronized(basemapLock) {
+                        if (token != basemapGeneration) return@launch
+                        basemapInFlight = false
+                        val current = _state.value
+                        if (sessionKey() == key && current.onlineConsent && current.route?.vehicleMode == mode &&
+                            current.route?.vehicleMode != null && current.navigationActive == activeAtRequest &&
+                            (activeAtRequest || current.routeDestination == destination)
+                        ) {
+                            _state.update {
+                                it.copy(
+                                    basemap = NiuBasemapTile(
+                                        bitmap = bitmap,
+                                        centerGcj = camera.centerGcj,
+                                        zoom = camera.zoom,
+                                        widthPx = camera.widthPx,
+                                        heightPx = camera.heightPx,
+                                        isFollowing = activeAtRequest,
+                                    ),
+                                    basemapStatus = null,
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    synchronized(basemapLock) {
+                        if (token == basemapGeneration) {
+                            basemapInFlight = false
+                            basemapErrorBackoffUntilMs = SystemClock.elapsedRealtime() + NIU_BASEMAP_ERROR_BACKOFF_MS
+                            _state.update {
+                                if (it.route == null || it.route.vehicleMode == null) it
+                                else it.copy(basemapStatus = "高德底图暂不可用，已显示路线示意")
+                            }
+                        }
+                    }
+                } finally {
+                    synchronized(basemapLock) {
+                        if (token == basemapGeneration) basemapInFlight = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startAutoReplan(
+        app: Context,
+        snapshot: NiuNavigationState,
+        origin: NiuGeoPoint?,
+        elapsedMs: Long,
+    ) {
+        val destination = snapshot.routeDestination
+        val key = sessionKey()
+        if (origin == null || destination == null || key.isBlank() || !snapshot.onlineConsent) {
+            replanTracker.complete(elapsedMs, success = false)
+            return
+        }
+        val mode = snapshot.vehicleMode
+        val plate = snapshot.motorcyclePlate
+        val plateConsent = snapshot.motorcyclePlateConsent
+        val token = ++replanGeneration
+        _state.update { it.copy(autoReplanInFlight = true, autoReplanNotice = "偏航持续，正在自动重新规划…") }
+        replanScope.launch {
+            try {
+                val routes = withContext(Dispatchers.IO) {
+                    NiuAmap.planRouteAlternatives(app, key, mode, origin, destination, true, plate, plateConsent)
+                }
+                val now = SystemClock.elapsedRealtime()
+                val current = _state.value
+                if (token != replanGeneration || !current.navigationActive || current.route?.vehicleMode != mode ||
+                    current.routeDestination != destination || !current.onlineConsent || sessionKey() != key ||
+                    routes.isEmpty()
+                ) {
+                    if (token == replanGeneration) replanTracker.complete(now, success = false)
+                    return@launch
+                }
+                replanTracker.complete(now, success = true)
+                cancelBasemap(clear = true)
+                _state.update {
+                    it.copy(
+                        route = routes.first(),
+                        alternatives = routes,
+                        selectedRouteIndex = 0,
+                        autoReplanInFlight = false,
+                        autoReplanNotice = "已自动重新规划路线",
+                        error = null,
+                        message = "已自动重新规划到目的地的${mode.title}路线",
+                    )
+                }
+                maybeRefreshWeather(app, force = true, freshPosition = origin, nowElapsedMs = now)
+            } catch (cancelled: CancellationException) {
+                if (token == replanGeneration) replanTracker.complete(SystemClock.elapsedRealtime(), success = false)
+                throw cancelled
+            } catch (failure: Exception) {
+                val now = SystemClock.elapsedRealtime()
+                if (token != replanGeneration) return@launch
+                replanTracker.complete(now, success = false)
+                val detail = failure.message?.takeIf { it.isNotBlank() } ?: "请稍后重试"
+                _state.update {
+                    if (!it.navigationActive) it
+                    else it.copy(
+                        autoReplanInFlight = false,
+                        autoReplanNotice = "自动重新规划失败，已保留当前路线：$detail",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun maybeRefreshWeather(
+        app: Context,
+        force: Boolean,
+        freshPosition: NiuGeoPoint? = null,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        val snapshot = _state.value
+        val route = snapshot.route ?: return
+        val key = sessionKey()
+        if (!snapshot.weatherConsent || !snapshot.onlineConsent || key.isBlank() ||
+            route.vehicleMode == null || snapshot.planningGpx
+        ) return
+        if (!force && nowElapsedMs - weatherFetchedAtMs < 30 * 60 * 1000L) return
+        val position = freshPosition ?: NiuRideTracker.stats.value.takeIf { it.hasRecentFix }?.position ?: return
+        if (weatherInFlight) return
+        val token = ++weatherGeneration
+        val mode = route.vehicleMode
+        val destination = snapshot.routeDestination
+        weatherInFlight = true
+        replanScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NiuAmap.fetchWeather(app, key, position, true)
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (token == weatherGeneration) {
+                    weatherFetchedAtMs = now
+                    val current = _state.value
+                    if (current.weatherConsent && current.onlineConsent && sessionKey() == key &&
+                        current.route?.vehicleMode == mode && current.routeDestination == destination
+                    ) {
+                        _state.update { it.copy(weather = result) }
+                    }
+                }
+            } catch (_: Exception) {
+                if (token == weatherGeneration) weatherFetchedAtMs = SystemClock.elapsedRealtime()
+            } finally {
+                if (token == weatherGeneration) weatherInFlight = false
+            }
+        }
+    }
+
+    fun restoreRecentDestinations(context: Context) {
+        val stored = NiuRecentDestinationStore.load(context)
+        _state.update { it.copy(recentDestinations = stored) }
+    }
+
+    fun deleteRecentDestination(context: Context, destination: NiuRecentDestination) {
+        _state.update { it.copy(recentDestinations = NiuRecentDestinationStore.delete(context, it.recentDestinations, destination)) }
+    }
+
+    fun clearRecentDestinations(context: Context) {
+        _state.update { it.copy(recentDestinations = NiuRecentDestinationStore.clear(context)) }
+    }
+
+    fun restoreVoicePreference(context: Context) {
+        val enabled = NiuVoicePrefs.enabled(context)
+        _state.update { if (it.voiceEnabled == enabled) it else it.copy(voiceEnabled = enabled) }
+    }
+
+    fun setVoiceEnabled(context: Context, enabled: Boolean) {
+        NiuVoicePrefs.select(context, enabled)
+        _state.update { it.copy(voiceEnabled = enabled) }
     }
 
     fun clearPois() {

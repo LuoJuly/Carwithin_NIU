@@ -289,12 +289,20 @@ internal class NiuIndependentSession(
                         }
                         NiuWifiSourceMode.NAVIGATION -> {
                             val stats = NiuRideTracker.stats.value
+                            val nav = NiuNavigationStore.state.value
+                            NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
                             NiuNavRenderer.render(
                                 canvas, width, height,
-                                NiuNavigationStore.state.value.route,
+                                nav.route,
                                 stats,
                                 NiuRideTracker.heading.value,
                                 NiuRideTracker.status.value,
+                                nav.vehicleMode,
+                                nav.navigationActive,
+                                niuSystemDark(context),
+                                routeAlternatives = nav.alternatives,
+                                weather = nav.weather,
+                                basemap = nav.basemap,
                             )
                         }
                         NiuWifiSourceMode.DASHBOARD -> {
@@ -389,6 +397,7 @@ internal class NiuIndependentSession(
                 NiuRideLocationService.stop(context)
                 NiuRideTracker.stop()
             }
+            NiuNavigationStore.onIndependentProjectionStopped()
             onState(false, false, finalStatus, finalDetail)
         }
     }

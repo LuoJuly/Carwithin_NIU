@@ -24,6 +24,67 @@ internal const val NIU_FIX_MAX_AGE_MS = 5_000L
 internal const val NIU_FIX_MAX_ACCURACY_M = 50f
 internal const val NIU_MAX_IMPLIED_SPEED_MPS = 40.0
 internal const val NIU_OFF_ROUTE_METERS = 40.0
+internal const val NIU_NAV_VIEW_METERS = 300.0
+internal const val NIU_MOVING_SPEED_KMH = 2.0
+
+internal enum class NiuManeuver { STRAIGHT, LEFT, RIGHT, UTURN, ARRIVE }
+
+/** Classifies only explicit maneuvers; route-only/GPX text yields null instead of an invented turn. */
+internal fun niuManeuverFor(instruction: String?): NiuManeuver? {
+    val text = instruction?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val lower = text.lowercase(Locale.ROOT)
+    return when {
+        lower.contains("掉头") || lower.contains("调头") || lower.contains("u-turn") || lower.contains("uturn") ->
+            NiuManeuver.UTURN
+        lower.contains("到达") || lower.contains("抵达") || lower.contains("终点") || lower.contains("arrive") ->
+            NiuManeuver.ARRIVE
+        lower.contains("左转") || lower.contains("向左") || lower.contains("靠左") || lower.contains("左前方") ||
+            lower.contains("turn left") || lower.contains("keep left") -> NiuManeuver.LEFT
+        lower.contains("右转") || lower.contains("向右") || lower.contains("靠右") || lower.contains("右前方") ||
+            lower.contains("turn right") || lower.contains("keep right") -> NiuManeuver.RIGHT
+        lower.contains("直行") || lower.contains("直走") || lower.contains("向前") || lower.contains("straight") ||
+            lower.contains("continue") -> NiuManeuver.STRAIGHT
+        else -> null
+    }
+}
+
+internal data class NiuLocalOffsetMeters(val east: Double, val north: Double)
+
+internal fun niuLocalOffsetMeters(origin: NiuGeoPoint, point: NiuGeoPoint): NiuLocalOffsetMeters {
+    val mPerDegLat = 111_132.0
+    val mPerDegLon = 111_320.0 * kotlin.math.cos(Math.toRadians(origin.latitude))
+    return NiuLocalOffsetMeters(
+        (point.longitude - origin.longitude) * mPerDegLon,
+        (point.latitude - origin.latitude) * mPerDegLat,
+    )
+}
+
+internal fun niuNavigationHeadingDeg(stats: NiuRideStats, headingDeg: Double?, follow: NiuRouteFollow?): Double? {
+    if (!stats.hasRecentFix) return null
+    val speed = stats.speedKmh
+    val moving = speed != null && speed.isFinite() && speed >= NIU_MOVING_SPEED_KMH
+    if (moving && headingDeg != null && headingDeg.isFinite()) {
+        return ((headingDeg % 360.0) + 360.0) % 360.0
+    }
+    return follow?.segmentBearingDeg
+}
+
+internal fun niuFormatDistance(meters: Double): String =
+    if (meters.isFinite() && meters >= 1000.0) String.format(Locale.ROOT, "%.1f km", meters / 1000.0)
+    else String.format(Locale.ROOT, "%.0f m", meters.coerceAtLeast(0.0))
+
+internal fun niuFormatMinutes(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return if (safe >= 3600) String.format(Locale.ROOT, "%d 小时 %d 分钟", safe / 3600, (safe % 3600) / 60)
+    else "${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+}
+
+internal fun niuEtaClock(nowMs: Long, remainingSeconds: Int, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+    val format = java.text.SimpleDateFormat("HH:mm", Locale.ROOT)
+    format.timeZone = timeZone
+    return format.format(java.util.Date(nowMs + remainingSeconds.coerceAtLeast(0) * 1000L))
+}
 
 internal fun niuDistanceMeters(a: NiuGeoPoint, b: NiuGeoPoint): Double {
     val lat1 = Math.toRadians(a.latitude)
@@ -176,6 +237,7 @@ internal class NiuRoute(
     val vehicleMode: NiuRideVehicleMode? = null,
     val durationSeconds: Int? = null,
     val restrictionNote: String? = null,
+    val viaRoad: String? = null,
 ) {
     val cumulativeMeters: DoubleArray = DoubleArray(points.size).also { values ->
         for (i in 1 until points.size) {
@@ -196,46 +258,76 @@ internal data class NiuRouteFollow(
     val progressFraction: Float,
     val nextInstruction: String?,
     val nextStepRemainingMeters: Double?,
+    val nextManeuver: NiuManeuver? = null,
+    val nextStepIndex: Int? = null,
+    val segmentBearingDeg: Double? = null,
 )
 
 internal fun niuFollowRoute(
     route: NiuRoute?,
     position: NiuGeoPoint?,
     offRouteThresholdMeters: Double = NIU_OFF_ROUTE_METERS,
+    previousProgressMeters: Double? = null,
 ): NiuRouteFollow? {
     if (route == null || position == null || route.points.size < 2) return null
     var bestDistance = Double.MAX_VALUE
     var bestPoint = route.points.first()
     var bestProgress = 0.0
-    for (i in 0 until route.points.size - 1) {
-        val a = route.points[i]
-        val b = route.points[i + 1]
-        val latRad = Math.toRadians((a.latitude + b.latitude) / 2.0)
-        val mPerDegLat = 111_132.0
-        val mPerDegLon = 111_320.0 * kotlin.math.cos(latRad)
-        val bx = (b.longitude - a.longitude) * mPerDegLon
-        val by = (b.latitude - a.latitude) * mPerDegLat
-        val px = (position.longitude - a.longitude) * mPerDegLon
-        val py = (position.latitude - a.latitude) * mPerDegLat
-        val len2 = bx * bx + by * by
-        val t = if (len2 <= 1e-9) 0.0 else ((px * bx + py * by) / len2).coerceIn(0.0, 1.0)
-        val dx = px - bx * t
-        val dy = py - by * t
-        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
-        if (distance < bestDistance) {
-            bestDistance = distance
-            bestPoint = NiuGeoPoint(
-                a.latitude + (b.latitude - a.latitude) * t,
-                a.longitude + (b.longitude - a.longitude) * t,
-            )
-            val segment = route.cumulativeMeters[i + 1] - route.cumulativeMeters[i]
-            bestProgress = route.cumulativeMeters[i] + segment * t
+    var bestBearing: Double? = null
+    fun scan(forwardOnly: Boolean) {
+        for (i in 0 until route.points.size - 1) {
+            if (forwardOnly && previousProgressMeters != null &&
+                route.cumulativeMeters[i + 1] + 25.0 < previousProgressMeters) continue
+            val a = route.points[i]
+            val b = route.points[i + 1]
+            val latRad = Math.toRadians((a.latitude + b.latitude) / 2.0)
+            val mPerDegLat = 111_132.0
+            val mPerDegLon = 111_320.0 * kotlin.math.cos(latRad)
+            val bx = (b.longitude - a.longitude) * mPerDegLon
+            val by = (b.latitude - a.latitude) * mPerDegLat
+            val px = (position.longitude - a.longitude) * mPerDegLon
+            val py = (position.latitude - a.latitude) * mPerDegLat
+            val len2 = bx * bx + by * by
+            val t = if (len2 <= 1e-9) 0.0 else ((px * bx + py * by) / len2).coerceIn(0.0, 1.0)
+            val dx = px - bx * t
+            val dy = py - by * t
+            val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestPoint = NiuGeoPoint(
+                    a.latitude + (b.latitude - a.latitude) * t,
+                    a.longitude + (b.longitude - a.longitude) * t,
+                )
+                val segment = route.cumulativeMeters[i + 1] - route.cumulativeMeters[i]
+                bestProgress = route.cumulativeMeters[i] + segment * t
+                bestBearing = if (len2 > 1e-9) niuBearingDegrees(a, b) else null
+            }
+        }
+    }
+    scan(true)
+    if (bestDistance == Double.MAX_VALUE) scan(false)
+    if (bestBearing == null) {
+        for (i in 0 until route.points.size - 1) {
+            if (niuDistanceMeters(route.points[i], route.points[i + 1]) > 0.01) {
+                bestBearing = niuBearingDegrees(route.points[i], route.points[i + 1]); break
+            }
         }
     }
     val total = route.totalMeters
     val progress = bestProgress.coerceIn(0.0, total)
     val remaining = (total - progress).coerceAtLeast(0.0)
-    val nextStep = route.steps.firstOrNull { it.instruction.isNotBlank() && it.endDistanceMeters > progress + 0.5 }
+    val indexed = route.steps.withIndex().filter { it.value.instruction.isNotBlank() }
+    val upcoming = indexed.firstOrNull { it.value.startDistanceMeters > progress + 0.5 }
+    val current = if (upcoming == null) indexed.firstOrNull {
+        it.value.startDistanceMeters <= progress + 0.5 && it.value.endDistanceMeters > progress + 0.5
+    } else null
+    val chosen = upcoming ?: current
+    val nextInstruction = chosen?.value?.instruction
+    val nextRemaining = when {
+        upcoming != null -> (upcoming.value.startDistanceMeters - progress).coerceAtLeast(0.0)
+        current != null -> (current.value.endDistanceMeters - progress).coerceAtLeast(0.0)
+        else -> null
+    }
     return NiuRouteFollow(
         matchedPoint = bestPoint,
         progressMeters = progress,
@@ -244,8 +336,11 @@ internal fun niuFollowRoute(
         offRoute = bestDistance > offRouteThresholdMeters,
         distanceFromRouteMeters = bestDistance,
         progressFraction = if (total > 0.0) (progress / total).toFloat().coerceIn(0f, 1f) else 0f,
-        nextInstruction = nextStep?.instruction,
-        nextStepRemainingMeters = nextStep?.let { (it.endDistanceMeters - progress).coerceAtLeast(0.0) },
+        nextInstruction = nextInstruction,
+        nextStepRemainingMeters = nextRemaining,
+        nextManeuver = niuManeuverFor(nextInstruction),
+        nextStepIndex = chosen?.index,
+        segmentBearingDeg = bestBearing,
     )
 }
 
@@ -480,10 +575,14 @@ internal object NiuAmap {
             append("&origin=").append(enc(formatGcj02(originWgs84)))
             append("&destination=").append(enc(formatGcj02(destinationWgs84)))
             append("&show_fields=polyline,cost,navi")
-            if (mode == NiuRideVehicleMode.BICYCLE) append("&strategy=0")
-            if (mode == NiuRideVehicleMode.MOTORCYCLE) {
-                val trimmedPlate = plate?.trim().orEmpty()
-                if (trimmedPlate.isNotEmpty()) append("&plate=").append(enc(trimmedPlate))
+            when (mode) {
+                NiuRideVehicleMode.BICYCLE -> append("&strategy=0&alternative_route=3")
+                NiuRideVehicleMode.ELECTRIC_BICYCLE -> append("&alternative_route=3")
+                NiuRideVehicleMode.MOTORCYCLE -> {
+                    append("&strategy=10&alternative_route=1")
+                    val trimmedPlate = plate?.trim().orEmpty()
+                    if (trimmedPlate.isNotEmpty()) append("&plate=").append(enc(trimmedPlate))
+                }
             }
         }
         return "https://$HOST/v5/direction/${mode.apiPath}?$params"
@@ -498,7 +597,7 @@ internal object NiuAmap {
         return plate?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    private fun openConnection(context: android.content.Context, urlText: String): HttpURLConnection {
+    private fun openConnection(context: android.content.Context, urlText: String, timeoutMs: Int = 8_000): HttpURLConnection {
         val url = URL(urlText)
         if (url.protocol != "https" || !url.host.equals(HOST, ignoreCase = true) || (url.port != -1 && url.port != 443)) {
             throw NiuAmapException("拒绝向非高德地址发送请求")
@@ -514,16 +613,16 @@ internal object NiuAmap {
         val connection = network.openConnection(url) as? HttpURLConnection
             ?: throw NiuAmapException("无法建立 HTTPS 连接")
         connection.instanceFollowRedirects = false
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 8_000
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "application/json")
         return connection
     }
 
-    private fun getJson(context: android.content.Context, url: String): String {
+    private fun getJson(context: android.content.Context, url: String, timeoutMs: Int = 8_000): String {
         val connection = try {
-            openConnection(context, url)
+            openConnection(context, url, timeoutMs)
         } catch (error: NiuAmapException) {
             throw error
         } catch (_: Exception) {
@@ -567,11 +666,22 @@ internal object NiuAmap {
         consent: Boolean,
         plate: String? = null,
         plateConsent: Boolean = false,
-    ): NiuRoute {
+    ): NiuRoute = planRouteAlternatives(context, key, mode, origin, destination, consent, plate, plateConsent).first()
+
+    fun planRouteAlternatives(
+        context: android.content.Context,
+        key: String,
+        mode: NiuRideVehicleMode,
+        origin: NiuGeoPoint,
+        destination: NiuGeoPoint,
+        consent: Boolean,
+        plate: String? = null,
+        plateConsent: Boolean = false,
+    ): List<NiuRoute> {
         if (!consent) throw NiuAmapException("未同意向高德发送当前位置与目的地")
         val transmitPlate = effectivePlateForRequest(mode, plate, plateConsent)
         val json = getJson(context, directionUrl(mode, key, origin, destination, transmitPlate))
-        return parseDirection(json, mode, plateSubmitted = transmitPlate != null)
+        return parseDirectionAlternatives(json, mode, plateSubmitted = transmitPlate != null)
     }
 
     fun planBicycling(
@@ -714,17 +824,24 @@ internal object NiuAmap {
         val path: JSONObject,
         val points: List<NiuGeoPoint>,
         val steps: List<NiuRouteStep>,
+        val viaRoad: String? = null,
     )
 
     private fun parsePathGeometry(path: JSONObject): ParsedPath? {
         val stepsJson = path.optJSONArray("steps") ?: return null
         val points = ArrayList<NiuGeoPoint>()
         val steps = ArrayList<NiuRouteStep>()
+        var viaRoad: String? = null
         var distanceAlong = 0.0
         for (i in 0 until stepsJson.length()) {
             val step = stepsJson.optJSONObject(i) ?: continue
             val stepPoints = polylinePoints(step.opt("polyline"))
             if (stepPoints.isEmpty()) continue
+            val road = step.optString("road_name").trim().ifBlank { step.optString("road").trim() }
+            if (road.isNotEmpty()) {
+                if (viaRoad == null) viaRoad = road
+                else if (!viaRoad.contains(road)) viaRoad = "$viaRoad · $road"
+            }
             val startDistance = if (points.isEmpty()) 0.0 else distanceAlong
             for (p in stepPoints) {
                 if (points.lastOrNull() != p) {
@@ -742,7 +859,7 @@ internal object NiuAmap {
             }
         }
         if (points.size < 2) return null
-        return ParsedPath(path, points, steps)
+        return ParsedPath(path, points, steps, viaRoad?.take(80))
     }
 
     private fun selectMotorcyclePath(
@@ -781,43 +898,205 @@ internal object NiuAmap {
         return selected to notes.takeIf { it.isNotEmpty() }?.joinToString("；")
     }
 
-    fun parseDirection(json: String, mode: NiuRideVehicleMode, plateSubmitted: Boolean = false): NiuRoute {
+    fun parseDirection(json: String, mode: NiuRideVehicleMode, plateSubmitted: Boolean = false): NiuRoute =
+        parseDirectionAlternatives(json, mode, plateSubmitted).first()
+
+    /** Returns all distinct usable paths from one AMap response, without any extra request. */
+    fun parseDirectionAlternatives(json: String, mode: NiuRideVehicleMode, plateSubmitted: Boolean = false): List<NiuRoute> {
         val root = parseStatusRoot(json, "路线规划", mode)
         val routeObj = root.optJSONObject("route") ?: throw NiuAmapException("高德路线规划失败：返回内容不完整")
         val paths = routeObj.optJSONArray("paths") ?: throw NiuAmapException("高德路线规划失败：返回内容不完整")
         if (paths.length() == 0) throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
-        val parsed: ParsedPath
-        val restrictionNote: String?
+        val chosen = ArrayList<Pair<ParsedPath, String?>>()
         if (mode == NiuRideVehicleMode.MOTORCYCLE) {
-            val chosen = selectMotorcyclePath(paths, mode, plateSubmitted)
-            parsed = chosen.first
-            restrictionNote = chosen.second
+            val unrestricted = ArrayList<ParsedPath>()
+            val unknown = ArrayList<ParsedPath>()
+            var sawRestricted = false
+            for (i in 0 until paths.length()) {
+                val path = paths.optJSONObject(i) ?: continue
+                val restriction = parseRestriction(path)
+                if (restriction == 1) { sawRestricted = true; continue }
+                val parsed = parsePathGeometry(path) ?: continue
+                if (restriction == 0) unrestricted.add(parsed) else unknown.add(parsed)
+            }
+            val selected = if (unrestricted.isNotEmpty()) unrestricted else unknown
+            if (selected.isEmpty()) {
+                if (sawRestricted) throw NiuAmapException("高德路线规划失败：找到的摩托车路线均受限行约束，无法导航")
+                throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
+            }
+            for (parsed in selected) {
+                val notes = ArrayList<String>()
+                if (parseRestriction(parsed.path) == null) notes.add("限行信息未知，请自行确认限行")
+                if (!plateSubmitted) notes.add("未提供号牌，未按号牌校验")
+                chosen.add(parsed to notes.takeIf { it.isNotEmpty() }?.joinToString("；"))
+            }
         } else {
-            var firstUsable: ParsedPath? = null
             for (i in 0 until paths.length()) {
                 val candidate = paths.optJSONObject(i) ?: continue
-                firstUsable = parsePathGeometry(candidate)
-                if (firstUsable != null) break
+                val parsed = parsePathGeometry(candidate) ?: continue
+                chosen.add(parsed to null)
             }
-            parsed = firstUsable ?: throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
-            restrictionNote = null
+            if (chosen.isEmpty()) throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
         }
-        val duration = parsed.path.optJSONObject("cost")?.opt("duration")?.toString()?.trim()?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it).toInt() }
-        return NiuRoute(
-            points = parsed.points,
-            steps = parsed.steps,
-            label = mode.routeLabel,
-            mapLabel = "路线示意（无底图）",
-            attribution = ATTRIBUTION,
-            vehicleMode = mode,
-            durationSeconds = duration,
-            restrictionNote = restrictionNote,
-        )
+        val result = ArrayList<NiuRoute>()
+        val seen = HashSet<String>()
+        for ((parsed, restrictionNote) in chosen) {
+            val dedupeKey = parsed.points.joinToString(";") { "${Math.round(it.latitude * 1e5)},${Math.round(it.longitude * 1e5)}" }
+            if (!seen.add(dedupeKey)) continue
+            val duration = parsed.path.optJSONObject("cost")?.opt("duration")?.toString()?.trim()?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it).toInt() }
+            result.add(NiuRoute(
+                points = parsed.points,
+                steps = parsed.steps,
+                label = mode.routeLabel,
+                mapLabel = "路线示意（无底图）",
+                attribution = ATTRIBUTION,
+                vehicleMode = mode,
+                durationSeconds = duration,
+                restrictionNote = restrictionNote,
+                viaRoad = parsed.viaRoad,
+            ))
+        }
+        if (result.isEmpty()) throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
+        return result
     }
 
     fun parseBicycling(json: String): NiuRoute = parseDirection(json, NiuRideVehicleMode.BICYCLE)
+
+    fun regeoUrl(key: String, locationWgs84: NiuGeoPoint): String {
+        require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
+        require(locationWgs84.isValid) { "坐标无效" }
+        return "https://$HOST/v3/geocode/regeo?location=${enc(formatGcj02(locationWgs84))}&extensions=base&key=${enc(key.trim())}"
+    }
+
+    fun weatherUrl(key: String, adcode: String, extensions: String): String {
+        require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
+        val code = adcode.trim()
+        require(code.isNotEmpty()) { "行政区编码无效" }
+        require(extensions == "base" || extensions == "all") { "天气扩展类型无效" }
+        return "https://$HOST/v3/weather/weatherInfo?city=${enc(code)}&extensions=$extensions&key=${enc(key.trim())}"
+    }
+
+    fun parseRegeoAdcode(json: String): String? = runCatching {
+        val root = JSONObject(json)
+        if (root.optString("status") != "1") return@runCatching null
+        root.optJSONObject("regeocode")?.optJSONObject("addressComponent")
+            ?.optString("adcode")?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    fun parseWeather(baseJson: String, allJson: String): NiuWeather? = runCatching {
+        val base = JSONObject(baseJson)
+        if (base.optString("status") != "1") return@runCatching null
+        val live = base.optJSONArray("lives")?.optJSONObject(0) ?: return@runCatching null
+        val district = live.optString("city").trim()
+        val weather = live.optString("weather").trim()
+        val temperature = live.optString("temperature").trim()
+        if (weather.isEmpty() && temperature.isEmpty()) return@runCatching null
+        var dayTemp: String? = null
+        var nightTemp: String? = null
+        runCatching {
+            val all = JSONObject(allJson)
+            if (all.optString("status") == "1") {
+                val cast = all.optJSONArray("forecasts")?.optJSONObject(0)?.optJSONArray("casts")?.optJSONObject(0)
+                dayTemp = cast?.optString("daytemp")?.trim()?.takeIf { it.isNotEmpty() }
+                nightTemp = cast?.optString("nighttemp")?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        NiuWeather(district, weather, temperature, dayTemp, nightTemp)
+    }.getOrNull()
+
+    fun staticMapUrl(key: String, centerGcj: NiuGeoPoint, zoom: Int, width: Int, height: Int): String {
+        require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
+        require(centerGcj.isValid) { "坐标无效" }
+        require(zoom in 1..17) { "缩放级别无效" }
+        require(width in 1..1024 && height in 1..1024 && width * height <= 1024 * 1024) { "底图尺寸无效" }
+        val location = String.format(Locale.US, "%.6f,%.6f", centerGcj.longitude, centerGcj.latitude)
+        return "https://$HOST/v3/staticmap?location=${enc(location)}&zoom=$zoom&size=$width*$height&scale=1&key=${enc(key.trim())}"
+    }
+
+    fun fetchStaticMap(
+        context: android.content.Context,
+        key: String,
+        centerGcj: NiuGeoPoint,
+        zoom: Int,
+        width: Int,
+        height: Int,
+        maxBytes: Int = 4 * 1024 * 1024,
+    ): ByteArray {
+        val url = try {
+            staticMapUrl(key, centerGcj, zoom, width, height)
+        } catch (_: Exception) {
+            throw NiuAmapException("高德底图请求参数无效")
+        }
+        val connection = try {
+            openConnection(context, url, timeoutMs = 6_000)
+        } catch (error: NiuAmapException) {
+            throw error
+        } catch (_: Exception) {
+            throw NiuAmapException("无法准备高德底图 HTTPS 请求")
+        }
+        try {
+            val code = try {
+                connection.responseCode
+            } catch (_: Exception) {
+                throw NiuAmapException("高德底图连接失败或超时")
+            }
+            if (code in 300..399) throw NiuAmapException("高德底图返回重定向，已拒绝")
+            if (code !in 200..299) throw NiuAmapException("高德底图服务暂不可用（HTTP $code）")
+            val contentType = connection.contentType.orEmpty().lowercase(Locale.ROOT)
+            if (!contentType.startsWith("image/") || contentType.contains("svg")) {
+                throw NiuAmapException("高德底图响应不是图片")
+            }
+            val stream = try {
+                connection.inputStream
+            } catch (_: Exception) {
+                throw NiuAmapException("读取高德底图失败")
+            } ?: throw NiuAmapException("读取高德底图失败")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16_384)
+            var total = 0
+            stream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) throw NiuAmapException("高德底图响应过大")
+                    out.write(buffer, 0, read)
+                }
+            }
+            val bytes = out.toByteArray()
+            if (bytes.size < 16) throw NiuAmapException("高德底图响应为空")
+            val first = bytes.firstOrNull { !it.toInt().toChar().isWhitespace() }?.toInt()?.toChar()
+            if (first == '<' || first == '{' || first == '[') {
+                throw NiuAmapException("高德底图响应格式无效")
+            }
+            return bytes
+        } catch (error: NiuAmapException) {
+            throw error
+        } catch (_: Exception) {
+            throw NiuAmapException("读取高德底图失败")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun fetchWeather(context: android.content.Context, key: String, locationWgs84: NiuGeoPoint, consent: Boolean): NiuWeather {
+        if (!consent) throw NiuAmapException("未同意发送当前位置用于本地天气")
+        val regeo = getJson(context, regeoUrl(key, locationWgs84), timeoutMs = 5_000)
+        val adcode = parseRegeoAdcode(regeo) ?: throw NiuAmapException("本地天气位置解析失败")
+        val base = getJson(context, weatherUrl(key, adcode, "base"), timeoutMs = 5_000)
+        val all = runCatching { getJson(context, weatherUrl(key, adcode, "all"), timeoutMs = 5_000) }.getOrDefault("")
+        return parseWeather(base, all) ?: throw NiuAmapException("本地天气数据不可用")
+    }
 }
+
+internal data class NiuWeather(
+    val district: String,
+    val weather: String,
+    val temperature: String,
+    val dayTemp: String? = null,
+    val nightTemp: String? = null,
+)
 
 internal fun niuReadBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()
