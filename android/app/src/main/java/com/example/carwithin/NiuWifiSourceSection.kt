@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -64,6 +68,7 @@ internal fun NiuWifiSourceSection(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val independent by service.niuIndependentState.collectAsState()
+    val navState by NiuNavigationStore.state.collectAsState()
     var selected by remember { mutableStateOf(NiuWifiSourcePrefs.selected(context)) }
     var permissionTick by remember { mutableStateOf(0) }
     var previewWanted by remember { mutableStateOf(false) }
@@ -148,6 +153,9 @@ internal fun NiuWifiSourceSection(
         }
     }
 
+    LaunchedEffect(Unit) {
+        NiuNavigationStore.restoreVehicleMode(NiuRideModePrefs.selected(context))
+    }
     LaunchedEffect(selected, permissionTick, previewWanted, independent.running) {
         if (!gpsMode) {
             if (!independent.running) NiuRideTracker.stop()
@@ -197,6 +205,7 @@ internal fun NiuWifiSourceSection(
                         if (selected == NiuWifiSourceMode.NAVIGATION && mode != NiuWifiSourceMode.NAVIGATION) {
                             NiuNavigationStore.cancelPending()
                             NiuNavigationStore.clearPois()
+                            NiuNavigationStore.clearMotorcyclePlate()
                         }
                         selected = mode
                         localMessage = null
@@ -231,10 +240,14 @@ internal fun NiuWifiSourceSection(
                     },
                 )
             }
-            Text("定位预览仅用于本页预览与路线规划；可先请求权限并规划路线，不会自动启动投屏。离开页面或退到后台会停止预览；停止发送后不会自动重启定位。",
+            Text("预览与规划不会自动连接仪表；离开页面或退到后台会停止预览。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("手机预览 · ${if (selected == NiuWifiSourceMode.NAVIGATION) "独立导航" else "骑行仪表"}",
                 style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            if (selected == NiuWifiSourceMode.NAVIGATION) {
+                Text(NiuNavRenderer.previewLabel(navState.vehicleMode, navState.route),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             NiuSourcePreview(service, state, selected, Modifier.fillMaxWidth())
             if (selected == NiuWifiSourceMode.NAVIGATION) NiuNavigationControls(scope)
         }
@@ -291,77 +304,166 @@ private fun NiuNavigationControls(scope: kotlinx.coroutines.CoroutineScope) {
     var keywords by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
+    val mode = nav.vehicleMode
     val gpxLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { NiuNavigationStore.loadGpx(context, uri) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text("独立导航设置", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        Text("离线 GPX 路线无需网络或 Key；在线搜索与骑行规划须由你勾选明确同意后，使用自带 Key 通过 HTTPS 发送至高德 Web 服务。可先开启定位预览并规划路线，不会自动连接或启动仪表投屏。",
+        Text("离线 GPX 无需网络或 Key。在线搜索与规划需勾选同意后使用自带 Key 请求高德服务。切换路线类型会取消未完成的在线请求并清除在线路线。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("路线类型", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
+            NiuRideVehicleMode.entries.forEach { candidate ->
+                val active = mode == candidate
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = active,
+                            onClick = {
+                                if (!active) {
+                                    NiuNavigationStore.selectVehicleMode(candidate)
+                                    NiuRideModePrefs.select(context, candidate)
+                                }
+                            },
+                            role = Role.RadioButton,
+                        )
+                        .padding(vertical = 2.dp),
+                ) {
+                    RadioButton(selected = active, onClick = null)
+                    Text(
+                        candidate.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        Text("电轻摩、电摩请选择摩托车。需单独开通高德摩托车服务（付费），也可用手机整屏投送地图。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+            OutlinedTextField(
+                value = nav.motorcyclePlate,
+                onValueChange = { NiuNavigationStore.updateMotorcyclePlate(it) },
+                label = { Text("摩托车号牌（可选，仅本次使用）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (nav.motorcyclePlate.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = nav.motorcyclePlateConsent,
+                        onCheckedChange = { NiuNavigationStore.setMotorcyclePlateConsent(it) },
+                    )
+                    Text("我同意规划摩托车路线时将号牌发送给高德地图，仅用于限行校验。",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                }
+                if (!nav.motorcyclePlateConsent) {
+                    Text("未同意时不会发送号牌，也不按号牌校验限行。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { NiuNavigationStore.clearMotorcyclePlate() }) { Text("清除号牌") }
+            }
+        }
         OutlinedButton(
             onClick = { gpxLauncher.launch(arrayOf("*/*")) },
             enabled = !nav.planning,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("选择 GPX 轨迹/路线（SAF，离线）") }
+        ) { Text("选择 GPX 路线（离线）") }
         OutlinedTextField(
             value = key,
-            onValueChange = { key = it.trim().take(128) },
-            label = { Text("高德 Web 服务 Key（用户自备，仅本次应用运行内存保存，不写入磁盘/备份/日志）") },
+            onValueChange = {
+                val next = it.trim().take(128)
+                if (next != key) {
+                    key = next
+                    NiuNavigationStore.cancelOnlineRequestsForInputChange()
+                }
+            },
+            label = { Text("高德 Web 服务 Key（自备，仅内存）") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = keywords,
-                onValueChange = { keywords = it.take(80) },
-                label = { Text("目的地关键词") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-                value = city,
-                onValueChange = { city = it.take(40) },
-                label = { Text("城市（可选）") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        Text("Key 仅保存在本次运行内存，不写入磁盘或日志。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(
+            value = keywords,
+            onValueChange = { keywords = it.take(80) },
+            label = { Text("目的地关键词") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = city,
+            onValueChange = { city = it.take(40) },
+            label = { Text("城市（可选）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = consent, onCheckedChange = { consent = it })
-            Text("我同意在搜索/规划时把搜索词、当前位置与目的地通过 HTTPS 发送至高德地图 Web 服务（仅 restapi.amap.com）。",
-                style = MaterialTheme.typography.bodySmall)
+            Checkbox(
+                checked = consent,
+                onCheckedChange = { checked ->
+                    if (checked != consent) {
+                        consent = checked
+                        NiuNavigationStore.cancelOnlineRequestsForInputChange()
+                    }
+                },
+            )
+            Text("我同意在搜索/规划时把搜索词、当前位置与目的地发送给高德地图服务。",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(
                 onClick = {
                     NiuNavigationStore.rememberSessionKey(key)
                     scope.launch { NiuNavigationStore.search(context, key, keywords, city, consent) }
                 },
                 enabled = consent && key.isNotBlank() && keywords.isNotBlank() && !nav.planning,
-            ) { Text("搜索目的地（高德）") }
+                modifier = Modifier.weight(1f),
+            ) { Text("搜索目的地") }
             TextButton(onClick = {
                 NiuNavigationStore.forgetSessionKey()
                 key = ""
             }) { Text("清除 Key") }
         }
+        if (nav.planning) {
+            Text("正在处理…", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { NiuNavigationStore.cancelPending() }) { Text("取消") }
+        }
         nav.pois.forEach { poi ->
             TextButton(
                 onClick = { scope.launch { NiuNavigationStore.planTo(context, key, poi, consent) } },
-                enabled = consent && !nav.planning,
+                enabled = consent && key.isNotBlank() && !nav.planning,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("规划到：${poi.name}${if (poi.address.isNotBlank()) " · ${poi.address}" else ""}") }
         }
-        if (nav.planning) Text("正在处理…", style = MaterialTheme.typography.bodySmall)
         nav.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         nav.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         nav.route?.let { route ->
             val total = if (route.totalMeters >= 1000.0) String.format(java.util.Locale.ROOT, "%.1f km", route.totalMeters / 1000.0)
             else String.format(java.util.Locale.ROOT, "%.0f m", route.totalMeters)
-            Text("${route.label} · 全程 $total · ${if (route.hasTurnInstructions) "含转向提示" else "仅路线模式，无转向提示"}",
+            val duration = route.durationSeconds?.let { seconds ->
+                val safe = seconds.coerceAtLeast(0)
+                if (safe >= 3600) String.format(java.util.Locale.ROOT, " · 全程约 %d 小时 %d 分钟", safe / 3600, (safe % 3600) / 60)
+                else " · 全程约 ${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+            }.orEmpty()
+            Text(NiuNavRenderer.previewLabel(mode, route), style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("${route.label} · 全程 $total$duration · ${if (route.hasTurnInstructions) "含转向提示" else "仅路线模式，无转向提示"}",
                 style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-            Text("${route.mapLabel} · ${route.attribution}", style = MaterialTheme.typography.bodySmall,
+            Text("${route.mapLabel} · ${if (route.vehicleMode == null) "GPX 离线路线" else "高德路线"}", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            route.restrictionNote?.takeIf { it.isNotBlank() }?.let { note ->
+                Text(
+                    "限行提示：$note",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (note.contains("未知")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (route.steps.isNotEmpty()) {
                 route.steps.take(3).forEachIndexed { index, step ->
                     Text("${index + 1}. ${step.instruction}", style = MaterialTheme.typography.bodySmall)
@@ -398,10 +500,11 @@ private fun NiuSourcePreview(
             view.heading = heading
             view.gpsStatus = gpsStatus
             view.route = nav.route
+            view.vehicleMode = nav.vehicleMode
             view.invalidate()
         },
     )
-    Text("当前仅使用真实 LocationManager 更新（精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m、最近 5 秒内）；无有效定位时显示 --，不生成模拟数据。",
+    Text("仅使用真实定位（最近 5 秒内、精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）；无有效定位时显示 --。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -411,6 +514,7 @@ private class NiuPreviewView(context: Context) : View(context) {
     var heading: Double? = null
     var gpsStatus: String = "尚未开启定位"
     var route: NiuRoute? = null
+    var vehicleMode: NiuRideVehicleMode = NiuRideVehicleMode.BICYCLE
     private val bitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(bitmap)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -418,7 +522,7 @@ private class NiuPreviewView(context: Context) : View(context) {
     override fun onDraw(target: Canvas) {
         target.drawColor(Color.BLACK)
         if (mode == NiuWifiSourceMode.NAVIGATION) {
-            NiuNavRenderer.render(canvas, bitmap.width, bitmap.height, route, stats, heading, gpsStatus)
+            NiuNavRenderer.render(canvas, bitmap.width, bitmap.height, route, stats, heading, gpsStatus, vehicleMode)
         } else {
             NiuDashboardRenderer.render(canvas, bitmap.width, bitmap.height, stats, gpsStatus)
         }

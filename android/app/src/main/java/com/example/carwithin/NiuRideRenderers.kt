@@ -94,6 +94,13 @@ internal object NiuDashboardRenderer {
 }
 
 internal object NiuNavRenderer {
+    internal fun modeBadgeText(mode: NiuRideVehicleMode): String = "模式：${mode.title}"
+
+    internal fun routeTitleText(route: NiuRoute?): String = route?.label ?: "无路线"
+
+    internal fun previewLabel(mode: NiuRideVehicleMode, route: NiuRoute?): String =
+        "当前模式：${mode.title} · 路线：${route?.label ?: "无路线"}"
+
     fun render(
         canvas: Canvas,
         width: Int,
@@ -102,7 +109,9 @@ internal object NiuNavRenderer {
         stats: NiuRideStats,
         headingDeg: Double?,
         status: String,
+        vehicleMode: NiuRideVehicleMode? = null,
     ) {
+        val mode = vehicleMode ?: route?.vehicleMode ?: NiuNavigationStore.state.value.vehicleMode
         val w = width.toFloat()
         val h = height.toFloat()
         val unit = min(w, h)
@@ -164,7 +173,12 @@ internal object NiuNavRenderer {
                 textSize = unit * 0.07f
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText(route?.label ?: "尚未规划路线", w / 2f, mapBottom / 2f + unit * 0.16f, paint)
+            canvas.drawText(
+                NiuDashboardRenderer.fitText(route?.label ?: "尚未规划路线", paint, w * 0.86f),
+                w / 2f,
+                mapBottom / 2f + unit * 0.16f,
+                paint,
+            )
         }
 
         // Top status strip.
@@ -175,11 +189,27 @@ internal object NiuNavRenderer {
         }
         val speed = if (stats.hasRecentFix && stats.speedKmh != null) String.format(Locale.ROOT, "%.0f km/h", stats.speedKmh) else "-- km/h"
         canvas.drawText(speed, unit * 0.04f, unit * 0.075f, paint)
+        paint.color = Color.rgb(64, 224, 255)
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textSize = unit * 0.044f
+        paint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(
+            NiuDashboardRenderer.fitText(modeBadgeText(mode), paint, w * 0.46f),
+            w - unit * 0.04f,
+            unit * 0.075f,
+            paint,
+        )
+        paint.textAlign = Paint.Align.LEFT
         paint.color = Color.rgb(235, 244, 250)
         paint.typeface = Typeface.DEFAULT
         paint.textSize = unit * 0.05f
-        val routeTag = route?.label ?: "无路线"
-        canvas.drawText(routeTag, unit * 0.04f, unit * 0.125f, paint)
+        val routeTag = routeTitleText(route)
+        canvas.drawText(
+            NiuDashboardRenderer.fitText(routeTag, paint, w - unit * 0.08f),
+            unit * 0.04f,
+            unit * 0.125f,
+            paint,
+        )
 
         // Bottom panel; all positions are relative to the panel height so text stays inside output.
         val panelHeight = (h - panelTop).coerceAtLeast(1f)
@@ -199,7 +229,8 @@ internal object NiuNavRenderer {
             follow == null -> "等待最近 5 秒内有效 GPS 定位"
             follow.nextInstruction != null -> follow.nextInstruction
             route.hasTurnInstructions -> "继续沿路线骑行"
-            else -> "沿 GPX 路线骑行（无转向提示）"
+            route.vehicleMode == null -> "沿 GPX 路线骑行（无转向提示）"
+            else -> "沿规划路线骑行（无转向提示）"
         }
         canvas.drawText(NiuDashboardRenderer.fitText(cue, paint, w - left * 2), left, panelTop + panelHeight * 0.15f, paint)
 
@@ -210,7 +241,8 @@ internal object NiuNavRenderer {
         val total = route?.let { formatDistance(it.totalMeters) } ?: "--"
         val progress = follow?.let { (it.progressFraction * 100).toInt() } ?: 0
         val stepRemaining = follow?.nextStepRemainingMeters?.let { " · 本段剩余 ${formatDistance(it)}" }.orEmpty()
-        val statsLine = "剩余 $remaining / 全程 $total · 进度 $progress%$stepRemaining"
+        val duration = route?.durationSeconds?.let { " · 全程约 ${formatDuration(it)}" }.orEmpty()
+        val statsLine = "剩余 $remaining / 全程 $total · 进度 $progress%$stepRemaining$duration"
         canvas.drawText(NiuDashboardRenderer.fitText(statsLine, paint, w - left * 2), left, panelTop + panelHeight * 0.31f, paint)
 
         // Progress bar.
@@ -227,19 +259,38 @@ internal object NiuNavRenderer {
         paint.textSize = min(unit * 0.044f, panelHeight * 0.095f)
         val attribution = route?.attribution ?: "离线路线仅使用所选 GPX；在线路线规划需用户明确同意"
         canvas.drawText(NiuDashboardRenderer.fitText("${route?.mapLabel ?: "无底图"} · $attribution", paint, w - left * 2),
-            left, panelTop + panelHeight * 0.62f, paint)
+            left, panelTop + panelHeight * 0.58f, paint)
+        val restriction = route?.restrictionNote?.takeIf { it.isNotBlank() }
+        if (restriction != null) {
+            paint.color = Color.rgb(255, 183, 77)
+            canvas.drawText(
+                NiuDashboardRenderer.fitText("限行提示：$restriction", paint, w - left * 2),
+                left,
+                panelTop + panelHeight * 0.69f,
+                paint,
+            )
+        }
         paint.color = if (stats.hasRecentFix) Color.rgb(150, 177, 194) else Color.rgb(255, 183, 77)
         paint.textSize = min(unit * 0.044f, panelHeight * 0.095f)
         val gpsLine = if (stats.hasRecentFix) {
             val acc = stats.accuracyMeters?.let { "精度 ${it.toInt()} m · " }.orEmpty()
             "${acc}${status}"
         } else "等待有效 GPS：$status"
-        canvas.drawText(NiuDashboardRenderer.fitText(gpsLine, paint, w - left * 2), left, panelTop + panelHeight * 0.82f, paint)
+        canvas.drawText(NiuDashboardRenderer.fitText(gpsLine, paint, w - left * 2), left, panelTop + panelHeight * 0.84f, paint)
     }
 
     private fun formatDistance(meters: Double): String =
         if (meters >= 1000.0) String.format(Locale.ROOT, "%.1f km", meters / 1000.0)
         else String.format(Locale.ROOT, "%.0f m", meters)
+
+    private fun formatDuration(seconds: Int): String {
+        val safe = seconds.coerceAtLeast(0)
+        return if (safe >= 3600) {
+            String.format(Locale.ROOT, "%d 小时 %d 分钟", safe / 3600, (safe % 3600) / 60)
+        } else {
+            "${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+        }
+    }
 
     private fun drawMarker(canvas: Canvas, x: Float, y: Float, radius: Float, color: Int) {
         canvas.drawCircle(x, y, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })

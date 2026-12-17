@@ -153,12 +153,29 @@ internal data class NiuRouteStep(
     val endDistanceMeters: Double,
 )
 
+/** Explicit route mode chosen by the user; never inferred from the vehicle or account. */
+internal enum class NiuRideVehicleMode(val title: String, val apiPath: String, val routeLabel: String) {
+    BICYCLE("自行车", "bicycling", "高德自行车路线"),
+    ELECTRIC_BICYCLE("电动自行车", "electrobike", "高德电动自行车路线"),
+    MOTORCYCLE("摩托车（含电摩）", "motor", "高德摩托车路线");
+
+    companion object {
+        /** Backwards compatible default for existing installs and unknown stored values. */
+        fun fromStored(raw: String?): NiuRideVehicleMode =
+            entries.firstOrNull { it.name == raw } ?: BICYCLE
+    }
+}
+
 internal class NiuRoute(
     val points: List<NiuGeoPoint>,
     val steps: List<NiuRouteStep> = emptyList(),
     val label: String,
     val mapLabel: String,
     val attribution: String,
+    /** Non-null only for online AMap routes; null marks a GPX offline route. */
+    val vehicleMode: NiuRideVehicleMode? = null,
+    val durationSeconds: Int? = null,
+    val restrictionNote: String? = null,
 ) {
     val cumulativeMeters: DoubleArray = DoubleArray(points.size).also { values ->
         for (i in 1 until points.size) {
@@ -437,21 +454,48 @@ internal object NiuAmap {
         return "https://$HOST/v3/place/text?$params"
     }
 
-    fun bicyclingUrl(key: String, originWgs84: NiuGeoPoint, destinationWgs84: NiuGeoPoint): String {
+    private fun formatGcj02(p: NiuGeoPoint): String {
+        val gcj = niuWgs84ToGcj02(p)
+        return String.format(Locale.US, "%.6f,%.6f", gcj.longitude, gcj.latitude)
+    }
+
+    /**
+     * Builds the documented v5 direction URL for the chosen mode.
+     * strategy=0 is kept only for ordinary bicycles; electric bicycles and motorcycles omit
+     * strategy so AMap uses each service's documented default (motor default 10).
+     * A plate is attached only for motorcycles when explicitly supplied by the caller; other
+     * modes ignore it even if passed.
+     */
+    fun directionUrl(
+        mode: NiuRideVehicleMode,
+        key: String,
+        originWgs84: NiuGeoPoint,
+        destinationWgs84: NiuGeoPoint,
+        plate: String? = null,
+    ): String {
         require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
         require(originWgs84.isValid && destinationWgs84.isValid) { "坐标无效" }
-        val origin = niuWgs84ToGcj02(originWgs84)
-        val destination = niuWgs84ToGcj02(destinationWgs84)
-        val originText = String.format(Locale.US, "%.6f,%.6f", origin.longitude, origin.latitude)
-        val destText = String.format(Locale.US, "%.6f,%.6f", destination.longitude, destination.latitude)
         val params = buildString {
             append("key=").append(enc(key.trim()))
-            append("&origin=").append(enc(originText))
-            append("&destination=").append(enc(destText))
+            append("&origin=").append(enc(formatGcj02(originWgs84)))
+            append("&destination=").append(enc(formatGcj02(destinationWgs84)))
             append("&show_fields=polyline,cost,navi")
-            append("&strategy=0")
+            if (mode == NiuRideVehicleMode.BICYCLE) append("&strategy=0")
+            if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+                val trimmedPlate = plate?.trim().orEmpty()
+                if (trimmedPlate.isNotEmpty()) append("&plate=").append(enc(trimmedPlate))
+            }
         }
-        return "https://$HOST/v5/direction/bicycling?$params"
+        return "https://$HOST/v5/direction/${mode.apiPath}?$params"
+    }
+
+    fun bicyclingUrl(key: String, originWgs84: NiuGeoPoint, destinationWgs84: NiuGeoPoint): String =
+        directionUrl(NiuRideVehicleMode.BICYCLE, key, originWgs84, destinationWgs84)
+
+    /** Plate is transmitted only for an explicitly opted-in motorcycle request. */
+    fun effectivePlateForRequest(mode: NiuRideVehicleMode, plate: String?, plateConsent: Boolean): String? {
+        if (mode != NiuRideVehicleMode.MOTORCYCLE || !plateConsent) return null
+        return plate?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun openConnection(context: android.content.Context, urlText: String): HttpURLConnection {
@@ -514,17 +558,29 @@ internal object NiuAmap {
         return parsePoiSearch(json)
     }
 
+    fun planRoute(
+        context: android.content.Context,
+        key: String,
+        mode: NiuRideVehicleMode,
+        origin: NiuGeoPoint,
+        destination: NiuGeoPoint,
+        consent: Boolean,
+        plate: String? = null,
+        plateConsent: Boolean = false,
+    ): NiuRoute {
+        if (!consent) throw NiuAmapException("未同意向高德发送当前位置与目的地")
+        val transmitPlate = effectivePlateForRequest(mode, plate, plateConsent)
+        val json = getJson(context, directionUrl(mode, key, origin, destination, transmitPlate))
+        return parseDirection(json, mode, plateSubmitted = transmitPlate != null)
+    }
+
     fun planBicycling(
         context: android.content.Context,
         key: String,
         origin: NiuGeoPoint,
         destination: NiuGeoPoint,
         consent: Boolean,
-    ): NiuRoute {
-        if (!consent) throw NiuAmapException("未同意向高德发送当前位置与目的地")
-        val json = getJson(context, bicyclingUrl(key, origin, destination))
-        return parseBicycling(json)
-    }
+    ): NiuRoute = planRoute(context, key, NiuRideVehicleMode.BICYCLE, origin, destination, consent)
 
     fun readBounded(stream: InputStream, maxBytes: Int): String {
         val out = java.io.ByteArrayOutputStream()
@@ -542,12 +598,54 @@ internal object NiuAmap {
         return out.toString("UTF-8")
     }
 
-    fun parsePoiSearch(json: String): List<NiuPoi> {
-        val root = JSONObject(json)
-        if (root.optString("status") != "1") {
-            val info = root.optString("info").takeIf { it.isNotBlank() } ?: "状态异常"
-            throw NiuAmapException("高德搜索失败：$info")
+    private fun parseStatusRoot(json: String, action: String, mode: NiuRideVehicleMode? = null): JSONObject {
+        val root = try {
+            JSONObject(json)
+        } catch (_: Exception) {
+            throw NiuAmapException("高德${action}失败：响应格式无效")
         }
+        if (root.optString("status") != "1") throw NiuAmapException(statusErrorMessage(root, action, mode))
+        return root
+    }
+
+    /**
+     * Maps AMap status errors to fixed human-readable text. Server-provided `info` is only used
+     * for classification and is never echoed, because it may reflect the request key or plate.
+     */
+    private fun statusErrorMessage(root: JSONObject, action: String, mode: NiuRideVehicleMode?): String {
+        val info = root.optString("info").uppercase(Locale.ROOT)
+        val code = root.optString("infocode").trim()
+        val permission = code == "10002" || code == "10012" || code == "10041" ||
+            info.contains("PERMISSION") || info.contains("PRIVILEGE") || info.contains("DENIED") ||
+            info.contains("NO_RIGHT") || info.contains("UNAUTHORIZED") || info.contains("NOT_OPEN") ||
+            info.contains("SERVICE_NOT_AVAILABLE") || info.contains("NO_EFFECTIVE_INTERFACE")
+        val invalidKey = code in setOf("10001", "10005", "10006", "10007", "10008", "10009", "10013", "10017", "10019") ||
+            (info.contains("KEY") && (info.contains("INVALID") || info.contains("EMPTY") ||
+                info.contains("RECYCLED") || info.contains("NOMATCH") || info.contains("MISMATCH")))
+        val limit = code in setOf("10003", "10004", "10010", "10014", "10015", "10020", "10021", "10022", "10023", "10024", "10025", "10026", "10044") ||
+            info.contains("LIMIT") || info.contains("OVER") || info.contains("TOO_FREQUENT") ||
+            info.contains("QPS") || info.contains("QUOTA")
+        val params = code in setOf("20000", "20001", "20002") ||
+            info.contains("INVALID_PARAMS") || info.contains("MISSING_REQUIRED_PARAMS") ||
+            info.contains("ILLEGAL_REQUEST")
+        val noRoute = info.contains("NO_ROUTE") || info.contains("ROUTE_FAIL") || info.contains("ROUTE_NOT_FOUND")
+        val detail = when {
+            permission -> if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+                "当前 Key 没有摩托车路线规划权限或服务未开通。摩托车路线服务需在高德开放平台单独开通（付费），请检查 Key 权限；不会自动改用其他车型路线。也可用手机地图手动规划后选择「手机整屏」投屏。"
+            } else {
+                "当前 Key 没有该服务的权限或服务未开通，请检查高德开放平台权限配置"
+            }
+            invalidKey -> "Web 服务 Key 无效、类型不匹配或已失效，请检查自己申请的 Key"
+            limit -> "请求频率或配额超限，请稍后再试"
+            params -> "请求参数无效，请检查起终点或输入内容（不显示服务端回显）"
+            noRoute -> "未找到可用路线，请调整起点或目的地后重试"
+            else -> "服务返回异常状态，已隐藏服务端详情以保护 Key 与号牌信息"
+        }
+        return "高德${action}失败：$detail"
+    }
+
+    fun parsePoiSearch(json: String): List<NiuPoi> {
+        val root = parseStatusRoot(json, "搜索")
         val array = root.optJSONArray("pois") ?: return emptyList()
         val result = ArrayList<NiuPoi>()
         for (i in 0 until array.length()) {
@@ -597,16 +695,29 @@ internal object NiuAmap {
         return points
     }
 
-    fun parseBicycling(json: String): NiuRoute {
-        val root = JSONObject(json)
-        if (root.optString("status") != "1") {
-            val info = root.optString("info").takeIf { it.isNotBlank() } ?: "状态异常"
-            throw NiuAmapException("高德骑行规划失败：$info")
+    private fun parseRestriction(path: JSONObject): Int? {
+        if (!path.has("restriction")) return null
+        val raw = path.opt("restriction") ?: return null
+        val value = when (raw) {
+            is Number -> raw.toDouble().takeIf { it.isFinite() && it == it.toInt().toDouble() }?.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
         }
-        val routeObj = root.optJSONObject("route") ?: throw NiuAmapException("高德响应缺少 route")
-        val paths = routeObj.optJSONArray("paths") ?: throw NiuAmapException("高德响应缺少 paths")
-        val path = paths.optJSONObject(0) ?: throw NiuAmapException("未找到可用骑行路线")
-        val stepsJson = path.optJSONArray("steps") ?: JSONArray()
+        return when (value) {
+            0 -> 0
+            1 -> 1
+            else -> null
+        }
+    }
+
+    private data class ParsedPath(
+        val path: JSONObject,
+        val points: List<NiuGeoPoint>,
+        val steps: List<NiuRouteStep>,
+    )
+
+    private fun parsePathGeometry(path: JSONObject): ParsedPath? {
+        val stepsJson = path.optJSONArray("steps") ?: return null
         val points = ArrayList<NiuGeoPoint>()
         val steps = ArrayList<NiuRouteStep>()
         var distanceAlong = 0.0
@@ -622,22 +733,90 @@ internal object NiuAmap {
                 }
             }
             val instruction = step.optString("instruction").trim().ifBlank {
-                step.optJSONObject("navi")?.optString("assistant_action")?.trim().orEmpty()
-                    .ifBlank { step.optJSONObject("navi")?.optString("action")?.trim().orEmpty() }
+                val navi = step.optJSONObject("navi")
+                val assistant = navi?.optString("assistant_action")?.trim().orEmpty()
+                assistant.ifBlank { navi?.optString("action")?.trim().orEmpty() }
             }
             if (instruction.isNotBlank()) {
                 steps.add(NiuRouteStep(instruction, startDistance, distanceAlong))
             }
         }
-        if (points.size < 2) throw NiuAmapException("高德未返回可用的骑行路线几何")
+        if (points.size < 2) return null
+        return ParsedPath(path, points, steps)
+    }
+
+    private fun selectMotorcyclePath(
+        paths: JSONArray,
+        mode: NiuRideVehicleMode,
+        plateSubmitted: Boolean,
+    ): Pair<ParsedPath, String?> {
+        var usableUnrestricted: ParsedPath? = null
+        var usableUnknown: ParsedPath? = null
+        var sawRestricted = false
+        for (i in 0 until paths.length()) {
+            val path = paths.optJSONObject(i) ?: continue
+            val restriction = parseRestriction(path)
+            if (restriction == 1) {
+                sawRestricted = true
+                continue
+            }
+            val parsed = parsePathGeometry(path) ?: continue
+            if (restriction == 0) {
+                if (usableUnrestricted == null) usableUnrestricted = parsed
+            } else {
+                if (usableUnknown == null) usableUnknown = parsed
+            }
+        }
+        val selected = usableUnrestricted ?: usableUnknown
+        if (selected == null) {
+            if (sawRestricted) {
+                throw NiuAmapException("高德路线规划失败：找到的摩托车路线均受限行约束，无法导航")
+            }
+            throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
+        }
+        val unknownRestriction = parseRestriction(selected.path) == null
+        val notes = ArrayList<String>()
+        if (unknownRestriction) notes.add("限行信息未知，请自行确认限行")
+        if (!plateSubmitted) notes.add("未提供号牌，未按号牌校验")
+        return selected to notes.takeIf { it.isNotEmpty() }?.joinToString("；")
+    }
+
+    fun parseDirection(json: String, mode: NiuRideVehicleMode, plateSubmitted: Boolean = false): NiuRoute {
+        val root = parseStatusRoot(json, "路线规划", mode)
+        val routeObj = root.optJSONObject("route") ?: throw NiuAmapException("高德路线规划失败：返回内容不完整")
+        val paths = routeObj.optJSONArray("paths") ?: throw NiuAmapException("高德路线规划失败：返回内容不完整")
+        if (paths.length() == 0) throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
+        val parsed: ParsedPath
+        val restrictionNote: String?
+        if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+            val chosen = selectMotorcyclePath(paths, mode, plateSubmitted)
+            parsed = chosen.first
+            restrictionNote = chosen.second
+        } else {
+            var firstUsable: ParsedPath? = null
+            for (i in 0 until paths.length()) {
+                val candidate = paths.optJSONObject(i) ?: continue
+                firstUsable = parsePathGeometry(candidate)
+                if (firstUsable != null) break
+            }
+            parsed = firstUsable ?: throw NiuAmapException("高德路线规划失败：未找到可用的${mode.title}路线")
+            restrictionNote = null
+        }
+        val duration = parsed.path.optJSONObject("cost")?.opt("duration")?.toString()?.trim()?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it).toInt() }
         return NiuRoute(
-            points = points,
-            steps = steps,
-            label = "高德骑行路线",
+            points = parsed.points,
+            steps = parsed.steps,
+            label = mode.routeLabel,
             mapLabel = "路线示意（无底图）",
             attribution = ATTRIBUTION,
+            vehicleMode = mode,
+            durationSeconds = duration,
+            restrictionNote = restrictionNote,
         )
     }
+
+    fun parseBicycling(json: String): NiuRoute = parseDirection(json, NiuRideVehicleMode.BICYCLE)
 }
 
 internal fun niuReadBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {

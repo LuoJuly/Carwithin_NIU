@@ -25,6 +25,24 @@ internal object NiuWifiSourcePrefs {
     }
 }
 
+/** Persists only the chosen route vehicle mode; never stores keys, plates or location. */
+internal object NiuRideModePrefs {
+    private const val PREFS = "niu_ride_navigation"
+    private const val KEY_VEHICLE_MODE = "vehicle_mode"
+
+    fun selected(context: Context): NiuRideVehicleMode {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_VEHICLE_MODE, null)
+        return NiuRideVehicleMode.fromStored(raw)
+    }
+
+    fun select(context: Context, mode: NiuRideVehicleMode) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_VEHICLE_MODE, mode.name)
+            .apply()
+    }
+}
+
 internal data class NiuIndependentState(
     val mode: NiuWifiSourceMode = NiuWifiSourceMode.CARLIFE,
     val running: Boolean = false,
