@@ -7451,7 +7451,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                   self.outputMode == .niu, self.selectedNiuLinkMode == .wifiDirectP2P,
                   NiuVideoSettings.load().usesP2PCompatibility(for: .wifiDirectP2P),
                   !self.running, !self.waitingForNetwork else { return }
-            guard let ssid = current?.ssid?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let ssid = current?.ssid.trimmingCharacters(in: .whitespacesAndNewlines),
                   !ssid.isEmpty else {
                 self.niuSetupNote(CWL("未读取到当前 Wi-Fi，请确认 Wi-Fi 与定位权限，或直接编辑 SSID。"),
                                   title: CWL("使用当前 Wi-Fi"))
@@ -7943,7 +7943,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.finishNiuNetworkJoin(onVerified: onVerified)
                     return
                 }
-                guard !Task.isCancelled, let self, self.niuJoinRequest == request else { return }
+                guard !Task.isCancelled, self.niuJoinRequest == request else { return }
                 self.failNiuJoin(CWL("未能确认 P2P 绑定 Wi-Fi 或本机 IPv4；可手动加入后重试。"))
             }
         }
@@ -13832,7 +13832,7 @@ extension ReceiverViewController {
             return
         }
         var stale = false
-        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope],
+        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [],
                                     relativeTo: nil, bookmarkDataIsStale: &stale), !stale else {
             log("日志导出：所选默认导出目录已失效，回退系统分享")
             fallback()
@@ -14026,8 +14026,10 @@ extension ReceiverViewController: UIDocumentPickerDelegate {
         if controller === logFolderPicker {
             logFolderPicker = nil
             guard let folder = urls.first else { return }
+            let access = folder.startAccessingSecurityScopedResource()
+            defer { if access { folder.stopAccessingSecurityScopedResource() } }
             do {
-                let bookmark = try folder.bookmarkData(options: [.withSecurityScope],
+                let bookmark = try folder.bookmarkData(options: [.minimalBookmark],
                                                        includingResourceValuesForKeys: nil, relativeTo: nil)
                 UserDefaults.standard.set(bookmark, forKey: Self.logExportFolderBookmarkKey)
                 UserDefaults.standard.set(folder.lastPathComponent, forKey: Self.logExportFolderNameKey)
