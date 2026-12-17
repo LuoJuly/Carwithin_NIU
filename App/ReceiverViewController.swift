@@ -5994,7 +5994,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     if mode == .phoneHotspot, hotspotCompatibility,
                        decision == .accepted || decision == .observing {
-                        let captured = networkBluetooth?
+                        let captured = self.networkBluetooth?
                             .capturePhoneHotspotPollingRecoveryBinding(matches: setup) ?? false
                         if !captured {
                             ReceiverViewController.logNiuNetworkSetup(
