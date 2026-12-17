@@ -9912,7 +9912,7 @@ extension ReceiverViewController {
                                              icon: (policy == .compatible ? "bolt.horizontal.fill" : "checkmark.shield.fill",
                                                     policy == .compatible ? .systemGreen : .systemOrange)) { [unowned self] in
                     guard !self.running, !self.waitingForNetwork else { return }
-                    self.saveNiuTransport { $0.nxDirectStartupPolicy = policy }
+                    self.saveNiuTransport { $0.transport.nxDirectStartupPolicy = policy }
                     self.log("小牛投屏：NX 风速 Pro 2026 直连启动策略已设为" + policy.title + "，下次启动生效；仅该车型直连会话使用，不改其他车型或普通模式")
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
