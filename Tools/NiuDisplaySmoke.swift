@@ -5894,6 +5894,7 @@ struct NiuDisplaySmoke {
             precondition((try? NiuSnapshotCodec.decodeWifi(oldSnapshotData ?? Data(),
                                                           model: "fx.pro-2025", mode: "3")) == legacyExpected,
                          "old snapshots without idleHeartbeatCompat decode as off")
+            object["idleHeartbeatCompat"] = wifi.idleHeartbeatCompat
             object["p2pCompatibility"] = "bad"
             let badCompatMode = try? JSONSerialization.data(withJSONObject: object)
             precondition((try? NiuSnapshotCodec.decodeWifi(badCompatMode ?? Data(),
