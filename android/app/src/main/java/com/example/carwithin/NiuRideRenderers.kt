@@ -11,80 +11,6 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal object NiuDashboardRenderer {
-    fun render(canvas: Canvas, width: Int, height: Int, stats: NiuRideStats, status: String) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val unit = min(w, h)
-        canvas.drawColor(Color.rgb(6, 15, 24))
-        val cyan = Color.rgb(64, 224, 255)
-        val white = Color.rgb(245, 251, 255)
-        val muted = Color.rgb(150, 177, 194)
-        val warn = Color.rgb(255, 183, 77)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textAlign = Paint.Align.LEFT
-        paint.color = cyan
-        paint.textSize = unit * 0.075f
-        canvas.drawText("骑行仪表", unit * 0.05f, unit * 0.12f, paint)
-        paint.color = muted
-        paint.typeface = Typeface.DEFAULT
-        paint.textSize = unit * 0.05f
-        canvas.drawText("真实 GPS 数据 · 不显示模拟值", unit * 0.05f, unit * 0.19f, paint)
-
-        val hasFix = stats.hasRecentFix
-        paint.color = white
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = unit * 0.42f
-        val speedText = if (hasFix && stats.speedKmh != null) String.format(Locale.ROOT, "%.0f", stats.speedKmh) else "--"
-        canvas.drawText(speedText, unit * 0.05f, unit * 0.62f, paint)
-        paint.color = cyan
-        paint.textSize = unit * 0.085f
-        canvas.drawText("km/h", unit * 0.06f, unit * 0.71f, paint)
-
-        val rightX = w * 0.56f
-        paint.color = muted
-        paint.typeface = Typeface.DEFAULT
-        paint.textSize = unit * 0.062f
-        canvas.drawText("行程里程", rightX, unit * 0.32f, paint)
-        paint.color = white
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = unit * 0.16f
-        val trip = if (hasFix) String.format(Locale.ROOT, "%.2f km", stats.tripMeters / 1000.0) else "-- km"
-        canvas.drawText(trip, rightX, unit * 0.44f, paint)
-        paint.color = muted
-        paint.typeface = Typeface.DEFAULT
-        paint.textSize = unit * 0.062f
-        canvas.drawText("骑行时间", rightX, unit * 0.57f, paint)
-        paint.color = cyan
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = unit * 0.14f
-        val elapsed = if (hasFix) formatElapsed(stats.elapsedMs) else "--:--"
-        canvas.drawText(elapsed, rightX, unit * 0.69f, paint)
-
-        paint.typeface = Typeface.DEFAULT
-        paint.textSize = unit * 0.065f
-        paint.color = if (hasFix) muted else warn
-        val line = if (hasFix) {
-            val accuracy = stats.accuracyMeters?.let { " · 精度 ${it.toInt()} m" }.orEmpty()
-            "定位有效$accuracy · 轨迹点 ${stats.pointsTracked}"
-        } else {
-            "等待有效 GPS 定位（最近 5 秒内、精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）"
-        }
-        canvas.drawText(fitText(line, paint, w - unit * 0.1f), unit * 0.05f, h - unit * 0.11f, paint)
-        paint.color = muted
-        paint.textSize = unit * 0.052f
-        canvas.drawText(fitText(status, paint, w - unit * 0.1f), unit * 0.05f, h - unit * 0.04f, paint)
-    }
-
-    private fun formatElapsed(ms: Long): String {
-        val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
-        val hours = totalSeconds / 3600L
-        val minutes = (totalSeconds % 3600L) / 60L
-        val seconds = totalSeconds % 60L
-        return if (hours > 0) String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
-        else String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
-    }
-
     internal fun fitText(text: String, paint: Paint, maxWidth: Float): String {
         if (paint.measureText(text) <= maxWidth) return text
         var end = text.length
@@ -167,10 +93,7 @@ internal object NiuNavRenderer {
         "当前模式：${mode.title} · 路线：${route?.label ?: "无路线"}"
 
     internal fun attributionText(route: NiuRoute?, basemapDrawn: Boolean): String {
-        if (basemapDrawn) {
-            return if (route == null) "底图数据来自高德地图 Web 服务"
-            else "底图与路线数据来自高德地图 Web 服务"
-        }
+        if (basemapDrawn) return ""
         if (route == null) return "本地预览 · 需有效定位、自己的高德 Key 与在线同意后显示底图"
         val detail = route.attribution.replace("路线示意（无底图） · ", "").trim()
         return if (detail.isBlank()) "路线示意（无底图）" else "路线示意（无底图） · $detail"
@@ -1014,14 +937,16 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         basemapDrawn: Boolean,
     ) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textSecondary
-            textSize = 8.5f * s
-        }
         val text = attributionText(route, basemapDrawn)
-        val left = 42f * s
-        val maxWidth = (w - etaReserve - 8f * s - left).coerceAtLeast(32f * s)
-        canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, h - 36f * s, paint)
+        if (text.isNotBlank()) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.textSecondary
+                textSize = 8.5f * s
+            }
+            val left = 42f * s
+            val maxWidth = (w - etaReserve - 8f * s - left).coerceAtLeast(32f * s)
+            canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, h - 36f * s, paint)
+        }
         val provider = niuMapProviderName(route) ?: if (basemapDrawn) "高德地图" else null
         if (provider == null) return
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -89,17 +89,24 @@ internal fun NiuSourcePreview(
     mode: NiuWifiSourceMode,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    NiuDashPrefs.ensureLoaded(context)
     val stats by NiuRideTracker.stats.collectAsState()
     val gpsStatus by NiuRideTracker.status.collectAsState()
     val heading by NiuRideTracker.heading.collectAsState()
     val nav by NiuNavigationStore.state.collectAsState()
+    val dashOptions by NiuDashPrefs.options.collectAsState()
     val configuration = LocalConfiguration.current
-    val context = LocalContext.current
     val darkTheme = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     val settings = remember(state.model) { service.niuSettings(state.model) }
-    val ratio = (settings.width.toFloat() / settings.height.coerceAtLeast(1)).coerceIn(1f, 3f)
+    val ratio = if (mode == NiuWifiSourceMode.DASHBOARD) {
+        niuDashPreviewAspectRatio(settings.width, settings.height, settings.aspectCompensation)
+            .coerceIn(0.5f, 4f)
+    } else {
+        (settings.width.toFloat() / settings.height.coerceAtLeast(1)).coerceIn(1f, 3f)
+    }
     AndroidView(
-        modifier = modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(16.dp)),
+        modifier = modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp)),
         factory = { ctx -> NiuPreviewView(ctx) },
         update = { view ->
             view.mode = mode
@@ -116,66 +123,121 @@ internal fun NiuSourcePreview(
             view.navigationActive = nav.navigationActive
             view.etaAverageSpeedKmh = nav.navigationAverageSpeedKmh
             view.darkTheme = darkTheme
+            view.dashOptions = dashOptions
+            view.dashWeather = if (nav.dashboardWeatherConsent) nav.weather else null
+            view.dashLogicalHeight = settings.height.toFloat()
             view.invalidate()
         },
     )
+}
+
+@Composable
+internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Modifier) {
+    if (nav.route == null || nav.navigationActive) return
     val routes = if (nav.alternatives.isNotEmpty()) nav.alternatives else listOfNotNull(nav.route)
-    if (mode == NiuWifiSourceMode.NAVIGATION && !nav.navigationActive && nav.route != null && routes.isNotEmpty()) {
-        val durationValues = routes.map { niuEffectiveDurationSeconds(it) }
-        val minDuration = durationValues.filterNotNull().minOrNull()
-        val fastestIndex = if (routes.size > 1 && minDuration != null && durationValues.count { it == minDuration } == 1) {
-            durationValues.indexOf(minDuration)
-        } else -1
-        val minDistance = routes.minOfOrNull { it.totalMeters }
-        val shortestIndex = if (routes.size > 1 && minDistance != null &&
-            routes.count { abs(it.totalMeters - minDistance) < 0.5 } == 1
-        ) routes.indexOfFirst { abs(it.totalMeters - minDistance) < 0.5 } else -1
-        val nowMs = System.currentTimeMillis()
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            routes.forEachIndexed { index, option ->
-                val selected = index == nav.selectedRouteIndex
-                val duration = niuEffectiveDurationSeconds(option)
-                val arrival = duration?.let { niuEtaClock(nowMs, it) }
-                val via = option.viaRoad ?: option.steps.firstOrNull()?.let { step ->
-                    "${option.steps.size} 段 · ${step.instruction}"
-                } ?: option.label
-                Surface(
-                    modifier = Modifier.width(190.dp).clickable(enabled = !nav.planning) {
-                        NiuNavigationStore.selectRouteVariant(index)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) ComposeColor(0xFFE3F1FF) else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        if (selected) 2.dp else 1.dp,
-                        if (selected) ComposeColor(0xFF1F6FFF) else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    tonalElevation = 0.dp,
+    if (routes.isEmpty()) return
+    val durationValues = routes.map { niuEffectiveDurationSeconds(it) }
+    val minDuration = durationValues.filterNotNull().minOrNull()
+    val fastestIndex = if (routes.size > 1 && minDuration != null &&
+        durationValues.count { it == minDuration } == 1
+    ) durationValues.indexOf(minDuration) else -1
+    val minDistance = routes.minOfOrNull { it.totalMeters }
+    val shortestIndex = if (routes.size > 1 && minDistance != null &&
+        routes.count { abs(it.totalMeters - minDistance) < 0.5 } == 1
+    ) routes.indexOfFirst { abs(it.totalMeters - minDistance) < 0.5 } else -1
+    val nowMs = System.currentTimeMillis()
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        routes.forEachIndexed { index, option ->
+            val selected = index == nav.selectedRouteIndex
+            val duration = durationValues[index]
+            val estimated = option.vehicleMode != null && (option.durationSeconds ?: 0) <= 0
+            val durationText = duration?.let {
+                (if (estimated) "约 " else "") + niuFormatMinutes(it)
+            } ?: "--"
+            val arrivalText = duration?.let {
+                (if (estimated) "约 " else "") + niuEtaClock(nowMs, it) + " 到达"
+            } ?: "到达时间 --"
+            val viaRoad = option.viaRoad?.trim().orEmpty()
+            val via = when {
+                viaRoad.isNotEmpty() -> if (viaRoad.startsWith("途经")) viaRoad else "途经 $viaRoad"
+                else -> option.steps.firstOrNull { it.instruction.isNotBlank() }?.instruction
+                    ?: option.steps.takeIf { it.isNotEmpty() }?.let { "共 ${it.size} 段" }
+                    ?: option.label
+            }
+            val badges = listOfNotNull(
+                "最快".takeIf { index == fastestIndex },
+                "最短".takeIf { index == shortestIndex },
+            ).joinToString(" · ")
+            val shape = RoundedCornerShape(14.dp)
+            Surface(
+                modifier = Modifier.width(190.dp).heightIn(min = 112.dp).clip(shape)
+                    .clickable(enabled = !nav.planning) { NiuNavigationStore.selectRouteVariant(index) },
+                shape = shape,
+                color = if (selected) colors.primary.copy(alpha = 0.12f) else colors.surface,
+                border = BorderStroke(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) colors.primary else colors.outlineVariant,
+                ),
+                tonalElevation = 0.dp,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("路线 ${index + 1}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                            if (index == fastestIndex) {
-                                Text(" · 最快", style = MaterialTheme.typography.bodySmall, color = ComposeColor(0xFF0D9488))
-                            }
-                            if (index == shortestIndex) {
-                                Text(" · 最短", style = MaterialTheme.typography.bodySmall, color = ComposeColor(0xFF1769E0))
-                            }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "路线 ${index + 1}",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (badges.isNotEmpty()) {
+                            Text(
+                                badges,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primary,
+                                maxLines = 1,
+                            )
                         }
+                    }
+                    Text(
+                        durationText,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${niuFormatDistance(option.totalMeters)} · $arrivalText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        via,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    option.restrictionNote?.takeIf { it.isNotBlank() }?.let { note ->
                         Text(
-                            duration?.let { niuFormatMinutes(it) } ?: "--",
-                            style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            niuFormatDistance(option.totalMeters) + (arrival?.let { " · 预计 $it" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            via,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -183,13 +245,6 @@ internal fun NiuSourcePreview(
                 }
             }
         }
-    }
-    if (mode == NiuWifiSourceMode.NAVIGATION) {
-        Text(
-            "仅使用真实定位（最近 5 秒内、精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）；无有效定位时显示 --。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -206,6 +261,9 @@ private class NiuPreviewView(context: Context) : View(context) {
     var navigationActive: Boolean = false
     var etaAverageSpeedKmh: Double? = null
     var darkTheme: Boolean = true
+    var dashOptions: NiuDashOptions = NiuDashOptions()
+    var dashWeather: NiuWeather? = null
+    var dashLogicalHeight: Float = 260f
 
     override fun onDraw(target: Canvas) {
         val width = width.coerceAtLeast(1)
@@ -218,7 +276,12 @@ private class NiuPreviewView(context: Context) : View(context) {
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
             )
         } else {
-            NiuDashboardRenderer.render(target, width, height, stats, gpsStatus)
+            val values = NiuDashData.read(context.applicationContext, stats, dashOptions)
+            NiuDashRenderer.render(
+                target, width, height, stats, dashOptions, values, dashWeather, darkTheme,
+                compensation = NiuAspectCompensation.NONE,
+                outputHeightHint = dashLogicalHeight,
+            )
         }
     }
 }

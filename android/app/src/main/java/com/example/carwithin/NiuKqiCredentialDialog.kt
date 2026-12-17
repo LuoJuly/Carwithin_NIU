@@ -75,10 +75,20 @@ internal fun NiuKqiCredentialDialog(
     var choices by remember { mutableStateOf<List<NiuKqiBoundVehicle>>(emptyList()) }
     var cloud by remember { mutableStateOf<NiuKqiCloudSession?>(null) }
 
-    fun saveCredential(value: NiuKqiCredentials) {
+    fun saveCredential(
+        value: NiuKqiCredentials,
+        cloudSession: NiuKqiCloudSession?,
+        cloudSn: String?,
+    ) {
         busy = true
         scope.launch {
             val stored = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
+            // Session+sn live in process memory only, and only after a bound vehicle was stored.
+            if (stored && cloudSession != null && cloudSn != null) {
+                NiuDashCloud.bind(cloudSession, cloudSn, value.vehicleLabel)
+            } else {
+                NiuDashCloud.invalidate()
+            }
             busy = false
             if (stored) {
                 onLoaded(value)
@@ -119,7 +129,7 @@ internal fun NiuKqiCredentialDialog(
             )
         }
         parsed.onSuccess {
-            saveCredential(it)
+            saveCredential(it, null, null)
         }.onFailure {
             message = "JSON 无效或缺少必要字段"
             failed = true
@@ -137,7 +147,11 @@ internal fun NiuKqiCredentialDialog(
                 }
             }
             result.onSuccess {
-                saveCredential(it.copy(vehicleLabel = selected.selectionLabel))
+                saveCredential(
+                    it.copy(vehicleLabel = selected.selectionLabel),
+                    cloudSession = session,
+                    cloudSn = selected.sn,
+                )
             }.onFailure {
                 busy = false
                 failed = true
@@ -169,6 +183,8 @@ internal fun NiuKqiCredentialDialog(
                     NiuKqiCloud.login(user, secret, selectedRegion).getOrThrow()
                 }
                 signedIn = true
+                // A new account/session never reuses the previous bound vehicle's cached cloud data.
+                NiuDashCloud.invalidate()
                 val list = withContext(Dispatchers.IO) {
                     NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
                 }
@@ -208,6 +224,7 @@ internal fun NiuKqiCredentialDialog(
                     busy = true
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
+                        NiuDashCloud.invalidate()
                         busy = false
                         if (ok) onDismiss() else {
                             failed = true

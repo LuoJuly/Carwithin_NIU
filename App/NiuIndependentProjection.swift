@@ -6,6 +6,75 @@ import ReplayKit
 import Security
 import UIKit
 
+// MARK: - 骑行仪表选项（UI 侧契约；本地持久化，实时生效）
+
+/// Integration contract: UI team owns this top-level options model. `mask` is the
+/// effective visible bitmask: 1 SOC, 2 range, 4 energy, 8 current, 16 resistance,
+/// 32 voltage delta; 0 means the battery/BMS master switch is off. Individual
+/// choices are preserved separately in `NiuDashPreferences` while master is off.
+struct NiuDashOptions: Equatable, Sendable {
+    static let allVisibleMask = 63
+
+    var mode: Int = 0        // 0 auto follow system, 1 day, 2 night
+    var scene: Int = 0       // 0 snowy mountains, 1 sunset, 2 pure black
+    var cloudSoc: Bool = false
+    var cloudRange: Bool = false
+    var mask: Int = 63
+
+    init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = false, cloudRange: Bool = false, mask: Int = 63) {
+        self.mode = max(0, min(2, mode))
+        self.scene = NiuDashAppearance.clampedScene(scene)
+        self.cloudSoc = cloudSoc
+        self.cloudRange = cloudRange
+        self.mask = max(0, min(Self.allVisibleMask, mask))
+    }
+
+    var isMasterOn: Bool { mask != 0 }
+    func shows(_ bit: Int) -> Bool { mask & (1 << bit) != 0 }
+
+    static func load(defaults: UserDefaults = .standard) -> NiuDashOptions {
+        let state = NiuDashPreferences.loadState(defaults: defaults)
+        return state.options
+    }
+}
+
+enum NiuDashPreferences {
+    static let modeKey = "niu.dash.mode.v1"
+    static let sceneKey = "niu.dash.scene.v1"
+    static let cloudSocKey = "niu.dash.cloudSoc.v1"
+    static let cloudRangeKey = "niu.dash.cloudRange.v1"
+    static let bitsKey = "niu.dash.bits.v1"
+    static let masterKey = "niu.dash.master.v1"
+
+    struct State: Equatable {
+        var options: NiuDashOptions
+        var storedBits: Int
+    }
+
+    static func loadState(defaults: UserDefaults = .standard) -> State {
+        let mode = defaults.object(forKey: modeKey) as? Int ?? 0
+        let scene = defaults.object(forKey: sceneKey) as? Int ?? 0
+        let cloudSoc = defaults.bool(forKey: cloudSocKey)
+        let cloudRange = defaults.bool(forKey: cloudRangeKey)
+        let storedBits = max(0, min(63, defaults.object(forKey: bitsKey) as? Int ?? 63))
+        let masterOn = defaults.object(forKey: masterKey) as? Bool ?? true
+        let options = NiuDashOptions(mode: mode, scene: scene, cloudSoc: cloudSoc,
+                                     cloudRange: cloudRange, mask: masterOn ? storedBits : 0)
+        return State(options: options, storedBits: storedBits)
+    }
+
+    static func save(_ options: NiuDashOptions, storedBits: Int, defaults: UserDefaults = .standard) {
+        let bits = max(0, min(63, storedBits))
+        let masterOn = options.mask != 0 && bits != 0
+        defaults.set(options.mode, forKey: modeKey)
+        defaults.set(options.scene, forKey: sceneKey)
+        defaults.set(options.cloudSoc, forKey: cloudSocKey)
+        defaults.set(options.cloudRange, forKey: cloudRangeKey)
+        defaults.set(bits, forKey: bitsKey)
+        defaults.set(masterOn, forKey: masterKey)
+    }
+}
+
 /// Device-local Keychain storage for the user's own AMap Web service key.
 /// Generic password, after-first-unlock, this-device-only, never synchronized.
 enum NiuAmapKeyStore {
@@ -99,6 +168,1007 @@ enum NiuPixelBufferRenderer {
             context.interpolationQuality = .high
             context.draw(image, in: rect)
         }
+    }
+}
+
+// MARK: - 骑行仪表原生渲染器（UIKit / CoreGraphics，无 WebView）
+
+private func niuDashColor(_ hex: String, alpha: CGFloat = 1) -> UIColor {
+    var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.hasPrefix("#") { text.removeFirst() }
+    var value: UInt64 = 0
+    guard Scanner(string: text).scanHexInt64(&value) else { return UIColor.black.withAlphaComponent(alpha) }
+    return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255,
+                   green: CGFloat((value >> 8) & 0xFF) / 255,
+                   blue: CGFloat(value & 0xFF) / 255,
+                   alpha: alpha)
+}
+
+/// 仪表天气符号：仅仪表在夜间把晴天太阳换成月亮，导航 HUD 规则保持不变。
+private func niuDashboardWeatherSymbolName(for condition: String, night: Bool) -> String {
+    let symbol = niuWeatherSymbolName(for: condition)
+    if night, symbol == "sun.max.fill" { return "moon.stars.fill" }
+    return symbol
+}
+
+private struct NiuDashRNG {
+    private var seed: Int64 = 397
+
+    mutating func next() -> CGFloat {
+        seed = (seed * 16807) % 2147483647
+        return CGFloat(seed) / 2147483647.0
+    }
+}
+
+/// 场景与仪表的确定性矢量生成器。背景按 (scene, night, size) 缓存，避免逐帧重算山脊。
+final class NiuDashRenderer {
+    static let shared = NiuDashRenderer()
+
+    private let cacheLock = NSLock()
+    private var backgroundCache: [String: UIImage] = [:]
+    private var thumbnailCache: [String: UIImage] = [:]
+
+    private static let peaks: [CGPoint] = [
+        CGPoint(x: 0, y: 107), CGPoint(x: 47, y: 127), CGPoint(x: 99, y: 95), CGPoint(x: 154, y: 128),
+        CGPoint(x: 206, y: 82), CGPoint(x: 226, y: 98), CGPoint(x: 240, y: 93), CGPoint(x: 287, y: 138),
+        CGPoint(x: 308, y: 131), CGPoint(x: 363, y: 167), CGPoint(x: 429, y: 170), CGPoint(x: 494, y: 133),
+        CGPoint(x: 520, y: 138), CGPoint(x: 568, y: 95), CGPoint(x: 594, y: 111), CGPoint(x: 637, y: 75),
+        CGPoint(x: 695, y: 121), CGPoint(x: 732, y: 106), CGPoint(x: 800, y: 134)
+    ]
+    private static let iceRidgePoints: [CGPoint] = [
+        CGPoint(x: 0, y: 103), CGPoint(x: 89, y: 85), CGPoint(x: 143, y: 103), CGPoint(x: 175, y: 96),
+        CGPoint(x: 229, y: 120), CGPoint(x: 274, y: 99), CGPoint(x: 355, y: 142), CGPoint(x: 421, y: 148),
+        CGPoint(x: 507, y: 114), CGPoint(x: 530, y: 102), CGPoint(x: 619, y: 112), CGPoint(x: 687, y: 82),
+        CGPoint(x: 800, y: 93)
+    ]
+    private static let midRidgePoints: [CGPoint] = [
+        CGPoint(x: 0, y: 134), CGPoint(x: 110, y: 112), CGPoint(x: 195, y: 161), CGPoint(x: 250, y: 124),
+        CGPoint(x: 315, y: 161), CGPoint(x: 375, y: 181), CGPoint(x: 452, y: 174), CGPoint(x: 555, y: 139),
+        CGPoint(x: 590, y: 148), CGPoint(x: 677, y: 111), CGPoint(x: 800, y: 154)
+    ]
+    private static let nearRidgePoints: [CGPoint] = [
+        CGPoint(x: 0, y: 127), CGPoint(x: 93, y: 157), CGPoint(x: 156, y: 145), CGPoint(x: 212, y: 169),
+        CGPoint(x: 262, y: 162), CGPoint(x: 366, y: 188), CGPoint(x: 449, y: 186), CGPoint(x: 541, y: 160),
+        CGPoint(x: 636, y: 148), CGPoint(x: 680, y: 156), CGPoint(x: 800, y: 115)
+    ]
+
+    private static func ridge(_ points: [CGPoint], rough: CGFloat, rng: inout NiuDashRNG) -> [CGPoint] {
+        guard let first = points.first else { return [] }
+        var output: [CGPoint] = [first]
+        func segment(_ a: CGPoint, _ b: CGPoint, _ h: CGFloat) {
+            if b.x - a.x < 3 {
+                output.append(b)
+                return
+            }
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + (rng.next() - 0.5) * h)
+            segment(a, mid, h * 0.62)
+            segment(mid, b, h * 0.62)
+        }
+        if points.count > 1 {
+            for index in 1..<points.count {
+                segment(points[index - 1], points[index], rough)
+            }
+        }
+        return output
+    }
+
+    private static func drawSky(in ctx: CGContext, size: CGSize, scene: Int, night: Bool) {
+        let palette = NiuDashAppearance.palette(night: night, scene: scene).map { niuDashColor($0) }
+        guard palette.count >= 7 else { return }
+        let a = palette[0], b = palette[1], c = palette[2], ice = palette[3]
+        let far = palette[4], mid = palette[5], near = palette[6]
+        if scene == 2 {
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            return
+        }
+        let fit = max(size.width / 800, size.height / 260)
+        ctx.saveGState()
+        ctx.translateBy(x: (size.width - 800 * fit) / 2, y: (size.height - 260 * fit) / 2)
+        ctx.scaleBy(x: fit, y: fit)
+        // 天空渐变
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: [a.cgColor, b.cgColor, c.cgColor, near.cgColor] as CFArray,
+                                     locations: [0, 0.36, 0.65, 1]) {
+            ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: 260), options: [])
+        }
+        var rng = NiuDashRNG()
+        let crest = ridge(peaks, rough: 19, rng: &rng)
+        var stars: [(CGPoint, CGFloat, CGFloat)] = []
+        for _ in 0..<112 {
+            let x = (rng.next() * 800).rounded()
+            let y = (rng.next() * 103).rounded()
+            let radius: CGFloat = rng.next() > 0.93 ? 1 : 0.55
+            let opacity = 0.14 + rng.next() * 0.6
+            stars.append((CGPoint(x: x, y: y), radius, opacity))
+        }
+        var snow: [(CGPoint, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = []
+        for peak in peaks {
+            let direction: CGFloat = peak.x < 400 ? 1 : -1
+            for _ in 0..<14 {
+                let length = 8 + rng.next() * 49
+                let dx = direction * (rng.next() * 22 - 6)
+                let opacity = rng.next() * 0.5
+                let dx2 = (direction * rng.next() * 13).rounded()
+                let dx3 = (-direction * rng.next() * 12).rounded()
+                snow.append((peak, length, dx, opacity, dx2, dx3, direction))
+            }
+        }
+        if night {
+            for (point, radius, opacity) in stars {
+                ctx.setFillColor(UIColor.white.withAlphaComponent(opacity).cgColor)
+                ctx.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            }
+        }
+        if scene == 1 {
+            ctx.setFillColor(niuDashColor("#ffe4a8").cgColor)
+            ctx.fillEllipse(in: CGRect(x: 488, y: 102, width: 44, height: 44))
+        }
+        // 远冰脊
+        let iceRidge = ridge(Self.iceRidgePoints, rough: 23, rng: &rng)
+        ctx.beginPath()
+        ctx.move(to: iceRidge[0])
+        for point in iceRidge.dropFirst() { ctx.addLine(to: point) }
+        ctx.addLine(to: CGPoint(x: 800, y: 260))
+        ctx.addLine(to: CGPoint(x: 0, y: 260))
+        ctx.closePath()
+        ctx.setFillColor(ice.withAlphaComponent(0.45).cgColor)
+        ctx.fillPath()
+        // 主山脊 + 雪面
+        func ridgePath(_ points: [CGPoint]) -> CGPath {
+            let path = CGMutablePath()
+            guard let first = points.first else { return path }
+            path.move(to: first)
+            for point in points.dropFirst() { path.addLine(to: point) }
+            path.addLine(to: CGPoint(x: 800, y: 260))
+            path.addLine(to: CGPoint(x: 0, y: 260))
+            path.closeSubpath()
+            return path
+        }
+        let crestPath = ridgePath(crest)
+        ctx.addPath(crestPath)
+        ctx.setFillColor(far.cgColor)
+        ctx.fillPath()
+        ctx.saveGState()
+        ctx.addPath(crestPath)
+        ctx.clip()
+        for (peak, length, dx, opacity, dx2, dx3, _) in snow {
+            let dy1 = (length * 0.53).rounded()
+            let dy2 = (length * 0.4).rounded()
+            ctx.beginPath()
+            ctx.move(to: peak)
+            ctx.addLine(to: CGPoint(x: peak.x + dx, y: peak.y + dy1))
+            ctx.addLine(to: CGPoint(x: peak.x + dx + dx2, y: peak.y + dy1 + dy2))
+            ctx.addLine(to: CGPoint(x: peak.x + dx + dx2 + dx3, y: peak.y + dy1 + dy2 - 6))
+            ctx.closePath()
+            ctx.setFillColor(ice.withAlphaComponent(opacity).cgColor)
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
+        ctx.beginPath()
+        ctx.move(to: crest[0])
+        for point in crest.dropFirst() { ctx.addLine(to: point) }
+        ctx.setStrokeColor(ice.withAlphaComponent(0.7).cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.strokePath()
+        let midRidge = ridge(Self.midRidgePoints, rough: 12, rng: &rng)
+        ctx.addPath(ridgePath(midRidge))
+        ctx.setFillColor(mid.cgColor)
+        ctx.fillPath()
+        let nearRidge = ridge(Self.nearRidgePoints, rough: 9, rng: &rng)
+        ctx.addPath(ridgePath(nearRidge))
+        ctx.setFillColor(near.cgColor)
+        ctx.fillPath()
+        // 大气薄雾叠层
+        let mistStops: [CGFloat] = [0, 0.23, 0.36, 0.5, 0.64, 0.77, 1]
+        let mistAlphas: [CGFloat] = [0.8, 0.66, 0.03, 0.62, 0.03, 0.69, 0.85]
+        let mistColors = mistAlphas.map { a.withAlphaComponent($0).cgColor } as CFArray
+        if let mist = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: mistColors, locations: mistStops) {
+            ctx.drawLinearGradient(mist, start: .zero, end: CGPoint(x: 0, y: 260), options: [])
+        }
+        // 山腰雪线
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 385, y: 184))
+        ctx.addQuadCurve(to: CGPoint(x: 106, y: 228), control: CGPoint(x: 346, y: 191))
+        ctx.addLine(to: CGPoint(x: 194, y: 219))
+        ctx.closePath()
+        ctx.move(to: CGPoint(x: 415, y: 184))
+        ctx.addQuadCurve(to: CGPoint(x: 693, y: 228), control: CGPoint(x: 471, y: 198))
+        ctx.addLine(to: CGPoint(x: 568, y: 213))
+        ctx.closePath()
+        ctx.setFillColor(ice.withAlphaComponent(0.36).cgColor)
+        ctx.fillPath()
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 388, y: 184))
+        ctx.addLine(to: CGPoint(x: 211, y: 218))
+        ctx.addLine(to: CGPoint(x: 239, y: 216))
+        ctx.closePath()
+        ctx.move(to: CGPoint(x: 412, y: 184))
+        ctx.addLine(to: CGPoint(x: 589, y: 218))
+        ctx.addLine(to: CGPoint(x: 561, y: 216))
+        ctx.closePath()
+        ctx.setFillColor(c.withAlphaComponent(0.65).cgColor)
+        ctx.fillPath()
+        // 底部地面压暗
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: 0, y: 160, width: 800, height: 100))
+        if let ground = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                   colors: [near.withAlphaComponent(0).cgColor, a.cgColor] as CFArray,
+                                   locations: [0, 1]) {
+            ctx.drawLinearGradient(ground, start: CGPoint(x: 0, y: 160), end: CGPoint(x: 0, y: 260), options: [])
+        }
+        ctx.restoreGState()
+        ctx.restoreGState()
+    }
+
+    func backgroundImage(scene: Int, night: Bool, size: CGSize) -> UIImage {
+        let key = "\(scene)|\(night ? 1 : 0)|\(Int(size.width))x\(Int(size.height))"
+        cacheLock.lock()
+        if let cached = backgroundCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            let ctx = rendererContext.cgContext
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            Self.drawSky(in: ctx, size: size, scene: scene, night: night)
+        }
+        cacheLock.lock()
+        backgroundCache[key] = image
+        cacheLock.unlock()
+        return image
+    }
+
+    func sceneThumbnail(scene: Int, night: Bool, size: CGSize = CGSize(width: 150, height: 49)) -> UIImage {
+        let key = "\(scene)|\(night ? 1 : 0)|\(Int(size.width))x\(Int(size.height))"
+        cacheLock.lock()
+        if let cached = thumbnailCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            let ctx = rendererContext.cgContext
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            Self.drawSky(in: ctx, size: size, scene: scene, night: night)
+        }
+        cacheLock.lock()
+        thumbnailCache[key] = image
+        cacheLock.unlock()
+        return image
+    }
+
+    func renderImage(snapshot: NiuRideSnapshot, values: NiuDashValues, options: NiuDashOptions,
+                     weather: NiuAmapWeather?, systemDark: Bool, width: Int, height: Int) -> UIImage? {
+        guard width > 0, height > 0, let layout = NiuDashLayout.make(width: width, height: height) else { return nil }
+        let night = NiuDashAppearance.isNight(mode: options.mode, systemDark: systemDark)
+        let scene = NiuDashAppearance.clampedScene(options.scene)
+        let size = CGSize(width: width, height: height)
+        let background = backgroundImage(scene: scene, night: night, size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            let ctx = rendererContext.cgContext
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            background.draw(in: CGRect(origin: .zero, size: size))
+            ctx.saveGState()
+            ctx.scaleBy(x: layout.scale, y: layout.scale)
+            let canvas = NiuDashCanvas(context: ctx, layout: layout, snapshot: snapshot, values: values,
+                                       options: options, weather: weather, night: night, scene: scene)
+            canvas.draw()
+            ctx.restoreGState()
+        }
+    }
+}
+
+private final class NiuDashCanvas {
+    enum TextAnchor { case start, middle, end }
+
+    let ctx: CGContext
+    let layout: NiuDashLayout
+    let snapshot: NiuRideSnapshot
+    let values: NiuDashValues
+    let options: NiuDashOptions
+    let weather: NiuAmapWeather?
+    let night: Bool
+    let scene: Int
+
+    let accent: UIColor
+    let startColor: UIColor
+    let ink: UIColor
+    let dim: UIColor
+    let green: UIColor
+    let paper: UIColor
+    let pale: Bool
+    let speedColor: UIColor
+    let dialTrack: UIColor
+    let dialPlate: UIColor
+    let greenBarBack: UIColor
+
+    let mask: Int
+    let speedText: String
+    let progress: Double?
+    let valueTexts: [String]
+    let socText: String
+    let rangeText: String
+
+    init(context: CGContext, layout: NiuDashLayout, snapshot: NiuRideSnapshot, values: NiuDashValues,
+         options: NiuDashOptions, weather: NiuAmapWeather?, night: Bool, scene: Int) {
+        self.ctx = context
+        self.layout = layout
+        self.snapshot = snapshot
+        self.values = values
+        self.options = options
+        self.weather = weather
+        self.night = night
+        self.scene = scene
+        let palette = NiuDashAppearance.palette(night: night, scene: scene).map { niuDashColor($0) }
+        let isPale = !night && scene != 2
+        let socValue = values.soc.map { String($0) } ?? NiuDashFormatting.missing
+        let rangeValue = values.rangeKm.map { String($0) } ?? NiuDashFormatting.missing
+        accent = palette.count > 7 ? palette[7] : niuDashColor("#54d0ef")
+        startColor = palette.count > 8 ? palette[8] : niuDashColor("#237caf")
+        pale = isPale
+        ink = niuDashColor(isPale ? "#071b32" : (night ? "#c5d6e7" : "#f8fcff"))
+        dim = niuDashColor(isPale ? "#233c53" : (night ? "#a1b6c9" : "#c6d6e4"))
+        green = niuDashColor(isPale ? "#006342" : (night ? "#58d7ab" : "#58efb7"))
+        paper = niuDashColor(isPale ? (scene == 1 ? "#fff4e9" : "#f1faff") : "#020916")
+        speedColor = niuDashColor(isPale ? "#061b33" : (night ? "#dde9f4" : "#ffffff"))
+        dialTrack = niuDashColor(isPale ? "#385577" : "#b4dfff")
+        dialPlate = niuDashColor(isPale ? (scene == 0 ? "#f5fbff" : "#fff8ef") : "#030711")
+        greenBarBack = niuDashColor(isPale ? "#a4bbbe" : "#415261")
+        mask = options.mask & 63
+        speedText = NiuDashFormatting.speedText(snapshot)
+        progress = NiuDashFormatting.gaugeProgress(snapshot)
+        socText = socValue
+        rangeText = rangeValue
+        valueTexts = [socValue, rangeValue,
+                      NiuDashFormatting.decimal(values.whKm, digits: 1),
+                      NiuDashFormatting.decimal(values.amps, digits: 1),
+                      NiuDashFormatting.decimal(values.resistanceMOhm, digits: 1),
+                      NiuDashFormatting.deltaMV(values.deltaMV)]
+    }
+
+    private func shows(_ bit: Int) -> Bool { mask & (1 << bit) != 0 }
+
+    private func iconName(_ index: Int) -> String {
+        switch index {
+        case 0: return "battery.75"
+        case 1: return "road.lanes"
+        case 2: return "leaf.fill"
+        case 3: return "bolt.fill"
+        case 4: return "waveform"
+        case 5: return "waveform.path.ecg"
+        case 6: return "location.fill"
+        default: return "clock.fill"
+        }
+    }
+
+    private func font(size: CGFloat, weight: UIFont.Weight, italic: Bool = false) -> UIFont {
+        let base = UIFont.monospacedDigitSystemFont(ofSize: max(2, size), weight: weight)
+        guard italic, let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic) else { return base }
+        return UIFont(descriptor: descriptor, size: max(2, size))
+    }
+
+    private func measure(_ string: String, font: UIFont, kern: CGFloat = 0) -> CGSize {
+        (string as NSString).size(withAttributes: [.font: font, .kern: kern])
+    }
+
+    private func fittedFont(_ string: String, size: CGFloat, weight: UIFont.Weight, italic: Bool = false,
+                            maxWidth: CGFloat? = nil, maxHeight: CGFloat? = nil, kern: CGFloat = 0) -> UIFont {
+        var pointSize = max(2, size)
+        if let maxHeight {
+            let probe = font(size: pointSize, weight: weight, italic: italic)
+            if probe.lineHeight > maxHeight, probe.lineHeight > 0 {
+                pointSize = max(2, pointSize * maxHeight / probe.lineHeight)
+            }
+        }
+        var result = font(size: pointSize, weight: weight, italic: italic)
+        if let maxWidth, maxWidth > 0 {
+            let width = measure(string, font: result, kern: kern).width
+            if width > maxWidth, width > 0 {
+                pointSize = max(2, pointSize * maxWidth / width)
+                result = font(size: pointSize, weight: weight, italic: italic)
+                let second = measure(string, font: result, kern: kern).width
+                if second > maxWidth, second > 0 {
+                    pointSize = max(2, pointSize * maxWidth / second * 0.98)
+                    result = font(size: pointSize, weight: weight, italic: italic)
+                }
+            }
+        }
+        return result
+    }
+
+    @discardableResult
+    private func drawText(_ string: String, x: CGFloat, baseline: CGFloat, size: CGFloat,
+                          weight: UIFont.Weight = .semibold, color: UIColor,
+                          anchor: TextAnchor = .start, italic: Bool = false,
+                          maxWidth: CGFloat? = nil, maxHeight: CGFloat? = nil,
+                          kern: CGFloat = 0) -> CGSize {
+        let f = fittedFont(string, size: size, weight: weight, italic: italic,
+                           maxWidth: maxWidth, maxHeight: maxHeight, kern: kern)
+        let attributes: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .kern: kern]
+        let textSize = (string as NSString).size(withAttributes: attributes)
+        let originX: CGFloat
+        switch anchor {
+        case .start: originX = x
+        case .middle: originX = x - textSize.width / 2
+        case .end: originX = x - textSize.width
+        }
+        (string as NSString).draw(at: CGPoint(x: originX, y: baseline - f.ascender), withAttributes: attributes)
+        return textSize
+    }
+
+    private func drawSymbol(_ name: String, in rect: CGRect, color: UIColor,
+                            weight: UIImage.SymbolWeight = .semibold) {
+        let side = min(rect.width, rect.height)
+        guard side > 0 else { return }
+        let configuration = UIImage.SymbolConfiguration(pointSize: side * 0.86, weight: weight)
+        guard let image = UIImage(systemName: name, withConfiguration: configuration)?
+            .withTintColor(color, renderingMode: .alwaysOriginal) else {
+            // 极端旧系统缺少符号时退回方形占位，不虚构文字或数值。
+            color.setFill()
+            ctx.fillEllipse(in: CGRect(x: rect.midX - side * 0.25, y: rect.midY - side * 0.25,
+                                       width: side * 0.5, height: side * 0.5))
+            return
+        }
+        let natural = image.size
+        guard natural.width > 0, natural.height > 0 else { return }
+        let scale = min(rect.width / natural.width, rect.height / natural.height)
+        let drawSize = CGSize(width: natural.width * scale, height: natural.height * scale)
+        image.draw(in: CGRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2,
+                              width: drawSize.width, height: drawSize.height))
+    }
+
+    private func drawPercentCentered(value: String, centerX: CGFloat, baseline: CGFloat,
+                                     valueSize: CGFloat, unitSize: CGFloat, color: UIColor,
+                                     maxWidth: CGFloat? = nil) {
+        var vs = valueSize, us = unitSize
+        if let maxWidth {
+            let vw = measure(value, font: font(size: vs, weight: .heavy)).width
+            let uw = measure("%", font: font(size: us, weight: .bold)).width
+            if vw + uw > maxWidth, vw + uw > 0 {
+                let scale = maxWidth / (vw + uw)
+                vs *= scale
+                us *= scale
+            }
+        }
+        let vf = font(size: vs, weight: .heavy)
+        let uf = font(size: us, weight: .bold)
+        let vw = measure(value, font: vf).width
+        let uw = measure("%", font: uf).width
+        let startX = centerX - (vw + uw) / 2
+        drawText(value, x: startX, baseline: baseline, size: vs, weight: .heavy, color: color)
+        drawText("%", x: startX + vw, baseline: baseline, size: us, weight: .bold, color: color)
+    }
+
+    private func drawValueUnitCentered(value: String, unit: String, centerX: CGFloat, baseline: CGFloat,
+                                       valueSize: CGFloat, unitSize: CGFloat,
+                                       valueColor: UIColor = .white, unitColor: UIColor,
+                                       maxWidth: CGFloat, spacing: CGFloat = 3) {
+        var vs = valueSize, us = unitSize
+        let vw0 = measure(value, font: font(size: vs, weight: .bold)).width
+        let uw0 = measure(unit, font: font(size: us, weight: .medium)).width
+        let total = vw0 + spacing + uw0
+        if total > maxWidth, total > 0 {
+            let scale = maxWidth / total
+            vs *= scale
+            us *= scale
+        }
+        let vf = font(size: vs, weight: .bold)
+        let uf = font(size: us, weight: .medium)
+        let vw = measure(value, font: vf).width
+        let uw = measure(unit, font: uf).width
+        let startX = centerX - (vw + spacing + uw) / 2
+        drawText(value, x: startX, baseline: baseline, size: vs, weight: .bold, color: valueColor)
+        drawText(unit, x: startX + vw + spacing, baseline: baseline, size: us, weight: .medium, color: unitColor)
+    }
+
+    private func drawChargeBar(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+        let segments = 20
+        let filled = NiuDashFormatting.chargingSegments(values.soc)
+        let barWidth = width / CGFloat(segments)
+        let radius = min(1.2, height / 2)
+        for index in 0..<segments {
+            let isOn = filled.map { index < $0 } ?? false
+            let rect = CGRect(x: x + CGFloat(index) * barWidth, y: y,
+                              width: max(0.5, barWidth - 1.65), height: height)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+            ctx.addPath(path.cgPath)
+            ctx.setFillColor((isOn ? green : greenBarBack).cgColor)
+            ctx.fillPath()
+        }
+    }
+
+    private func drawDial(cx: CGFloat, cy: CGFloat, radius: CGFloat) {
+        guard radius > 0 else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: cx, y: cy)
+        let scale = radius / 126
+        ctx.scaleBy(x: scale, y: scale)
+        // 表盘底光
+        let plateColors = [dialPlate.withAlphaComponent(0.98).cgColor,
+                           dialPlate.withAlphaComponent(0.84).cgColor,
+                           dialPlate.withAlphaComponent(0).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: plateColors,
+                                     locations: [0, 0.65, 1]) {
+            ctx.saveGState()
+            ctx.addEllipse(in: CGRect(x: -130, y: -137, width: 260, height: 210))
+            ctx.clip()
+            ctx.translateBy(x: 0, y: -32)
+            ctx.scaleBy(x: 1, y: 105.0 / 130.0)
+            ctx.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0,
+                                   endCenter: .zero, endRadius: 130, options: [])
+            ctx.restoreGState()
+        }
+        let startAngle = -104 * CGFloat.pi / 180
+        let endAngle = 104 * CGFloat.pi / 180
+        func arcPath(from a0: CGFloat, to a1: CGFloat, arcRadius: CGFloat) -> CGPath {
+            let path = CGMutablePath()
+            let steps = max(2, Int(abs(a1 - a0) / CGFloat.pi * 180 / 2))
+            for index in 0...steps {
+                let angle = a0 + (a1 - a0) * CGFloat(index) / CGFloat(steps)
+                let point = CGPoint(x: sin(angle) * arcRadius, y: -cos(angle) * arcRadius)
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            return path
+        }
+        // 轨道
+        ctx.setStrokeColor(dialTrack.withAlphaComponent(0.21).cgColor)
+        ctx.setLineWidth(5)
+        ctx.setLineCap(.round)
+        ctx.addPath(arcPath(from: startAngle, to: endAngle, arcRadius: 126))
+        ctx.strokePath()
+        // 随实际速度推进的蓝青色弧线与标记
+        if let progress {
+            let clamped = max(0, min(1, progress))
+            let pAngle = startAngle + (endAngle - startAngle) * CGFloat(clamped)
+            let highlight = arcPath(from: startAngle, to: max(startAngle + 0.001, pAngle), arcRadius: 126)
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: [startColor.cgColor, accent.cgColor] as CFArray,
+                                         locations: [0, 0.8]) {
+                ctx.saveGState()
+                ctx.addPath(highlight)
+                ctx.setLineWidth(6)
+                ctx.setLineCap(.round)
+                ctx.replacePathWithStrokedPath()
+                ctx.clip()
+                let p0 = CGPoint(x: sin(startAngle) * 126, y: -cos(startAngle) * 126)
+                let p1 = CGPoint(x: sin(pAngle) * 126, y: -cos(pAngle) * 126)
+                ctx.drawLinearGradient(gradient, start: p0, end: p1,
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.restoreGState()
+            }
+            ctx.setStrokeColor(accent.withAlphaComponent(0.09).cgColor)
+            ctx.setLineWidth(14)
+            ctx.setLineCap(.round)
+            ctx.addPath(highlight)
+            ctx.strokePath()
+        }
+        // 60 格刻度
+        for index in 0...60 {
+            let angle = startAngle + (endAngle - startAngle) * CGFloat(index) / 60
+            let major = index % 5 == 0
+            let length: CGFloat = major ? 11 : 5
+            let active = progress.map { Double(index) / 60.0 <= $0 + 0.001 } ?? false
+            let tickColor = active ? accent : dialTrack
+            ctx.setStrokeColor(tickColor.withAlphaComponent(major ? 0.95 : 0.56).cgColor)
+            ctx.setLineWidth(major ? 2.5 : 1.25)
+            ctx.setLineCap(.butt)
+            let direction = CGPoint(x: sin(angle), y: -cos(angle))
+            ctx.move(to: CGPoint(x: direction.x * (117 - length), y: direction.y * (117 - length)))
+            ctx.addLine(to: CGPoint(x: direction.x * 117, y: direction.y * 117))
+            ctx.strokePath()
+        }
+        if let progress {
+            let clamped = max(0, min(1, progress))
+            let pAngle = startAngle + (endAngle - startAngle) * CGFloat(clamped)
+            let marker = CGPoint(x: sin(pAngle) * 126, y: -cos(pAngle) * 126)
+            ctx.setFillColor(accent.cgColor)
+            ctx.fillEllipse(in: CGRect(x: marker.x - 8, y: marker.y - 8, width: 16, height: 16))
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fillEllipse(in: CGRect(x: marker.x - 4.5, y: marker.y - 4.5, width: 9, height: 9))
+        }
+        // 巨大加粗斜体 GPS 速度
+        drawText(speedText, x: 0, baseline: 20, size: 92, weight: .black, color: speedColor,
+                 anchor: .middle, italic: true, maxWidth: 176, maxHeight: 94)
+        drawText("km/h", x: 0, baseline: 55, size: 21, weight: .semibold, color: accent,
+                 anchor: .middle, maxWidth: 120, kern: 1)
+        ctx.restoreGState()
+    }
+
+    private func drawHeader(W: CGFloat, px: CGFloat, top: CGFloat, small: Bool, needBMS: Bool) {
+        let iconSide: CGFloat = small ? 23 : 32
+        let iconY = top - (small ? 17 : 24)
+        let weatherRect = CGRect(x: px, y: iconY, width: iconSide, height: iconSide)
+        if let weather {
+            let symbol = niuDashboardWeatherSymbolName(for: weather.condition, night: night)
+            let iconColor = pale ? niuDashColor("#35658a") : (night ? niuDashColor("#edc98c") : niuDashColor("#ffae15"))
+            drawSymbol(symbol, in: weatherRect, color: iconColor)
+        } else {
+            drawSymbol("cloud.sun", in: weatherRect, color: dim.withAlphaComponent(0.5))
+        }
+        let tempText = NiuDashFormatting.temperatureText(weather?.temperature) ?? NiuDashFormatting.missing
+        let tempSize: CGFloat = small ? 16 : 22
+        let tempX = px + iconSide + (small ? 7 : 10)
+        let tempDrawn = drawText(tempText, x: tempX, baseline: top, size: tempSize, weight: .bold,
+                                 color: ink, maxWidth: small ? 46 : 78)
+        let end = W - px
+        let base = end - (needBMS ? (small ? 53 : 78) : 0)
+        let arrowSide: CGFloat = small ? 17 : 24
+        let arrowRect = CGRect(x: base - arrowSide, y: top - (small ? 14 : 19),
+                               width: arrowSide, height: arrowSide)
+        let validFix = NiuDashFormatting.hasValidFix(snapshot)
+        drawSymbol("location.north.fill", in: arrowRect,
+                   color: validFix ? accent : dim.withAlphaComponent(0.4))
+        if needBMS {
+            let dotRadius: CGFloat = small ? 3.2 : 4.2
+            let dotCenter = CGPoint(x: end - (small ? 36 : 48), y: top - (small ? 4 : 6))
+            ctx.setFillColor(green.cgColor)
+            ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius,
+                                       width: dotRadius * 2, height: dotRadius * 2))
+            drawText("BMS", x: end, baseline: top, size: small ? 12 : 17, weight: .bold,
+                     color: ink, anchor: .end)
+        }
+        let condition = weather?.condition.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !condition.isEmpty {
+            let condX = tempX + tempDrawn.width + (small ? 6 : 8)
+            let rightLimit = base - arrowSide - 8
+            let maxWidth = rightLimit - condX
+            if maxWidth > 12 {
+                drawText(condition, x: condX, baseline: top - 1, size: small ? 13 : 17,
+                         weight: .medium, color: dim, maxWidth: maxWidth)
+            }
+        }
+    }
+
+    private func drawWideSideFooter(side: CGFloat, compact: Bool) {
+        let offset: CGFloat = compact ? 0 : 29
+        if !compact {
+            drawSymbol(iconName(6), in: CGRect(x: side, y: 91, width: 21, height: 21), color: accent)
+            drawSymbol(iconName(7), in: CGRect(x: side, y: 146, width: 21, height: 21), color: accent)
+        }
+        let x = side + offset
+        let trip = NiuDashFormatting.tripKm(snapshot.distanceMeters)
+        let elapsedText = NiuDashFormatting.elapsed(snapshot.elapsed)
+        drawText("本次里程", x: x, baseline: 108, size: 17, weight: .medium, color: dim)
+        let tripDrawn = drawText(trip, x: x + 87, baseline: 109, size: 23, weight: .bold,
+                                 color: ink, maxWidth: compact ? 46 : 60)
+        drawText("km", x: x + 87 + tripDrawn.width + 4, baseline: 109, size: 17, weight: .medium, color: dim)
+        drawText("骑行用时", x: x, baseline: 163, size: 17, weight: .medium, color: dim)
+        drawText(elapsedText, x: x + 81, baseline: 164, size: 22, weight: .semibold, color: ink,
+                 maxWidth: compact ? 88 : 110)
+    }
+
+    private func drawWideHiddenFooter(W: CGFloat, px: CGFloat, compact: Bool) {
+        let end = W - px
+        let right = W - (compact ? 190 : 215)
+        let trip = NiuDashFormatting.tripKm(snapshot.distanceMeters)
+        let elapsedText = NiuDashFormatting.elapsed(snapshot.elapsed)
+        drawSymbol(iconName(6), in: CGRect(x: px, y: 84, width: 21, height: 21), color: accent)
+        drawText("本次里程", x: px + 30, baseline: 101, size: 18, weight: .medium, color: dim)
+        let tripDrawn = drawText(trip, x: px, baseline: 162, size: 49, weight: .bold, color: ink,
+                                 maxWidth: max(30, right - px - 42))
+        drawText("km", x: px + tripDrawn.width + 5, baseline: 161, size: 20, weight: .medium, color: dim)
+        drawSymbol(iconName(7), in: CGRect(x: right, y: 84, width: 21, height: 21), color: accent)
+        drawText("骑行用时", x: right + 31, baseline: 101, size: 18, weight: .medium, color: dim)
+        drawText(elapsedText, x: right, baseline: 160, size: compact ? 38 : 43, weight: .bold,
+                 color: ink, maxWidth: max(30, end - right))
+    }
+
+    private func drawFooterAtBottom(W: CGFloat, H: CGFloat, px: CGFloat, small: Bool, standard: Bool) {
+        let y = H - (small ? 14 : (standard ? 24 : 15))
+        let lineY = H - (small ? 39 : (standard ? 65 : 47))
+        ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: px, y: lineY))
+        ctx.addLine(to: CGPoint(x: W - px, y: lineY))
+        ctx.strokePath()
+        let end = W - px
+        let iconSide: CGFloat = small ? 15 : 21
+        let labelSize: CGFloat = small ? 12 : 17
+        let valueSize: CGFloat = small ? 16 : 22
+        let unitSize: CGFloat = small ? 12 : 16
+        let elapsedText = NiuDashFormatting.elapsed(snapshot.elapsed)
+        let trip = NiuDashFormatting.tripKm(snapshot.distanceMeters)
+        let elapsedMax: CGFloat = small ? 86 : 118
+        let elapsedFont = fittedFont(elapsedText, size: valueSize, weight: .semibold, maxWidth: elapsedMax)
+        let elapsedWidth = measure(elapsedText, font: elapsedFont).width
+        let elapsedValueX = end - elapsedWidth
+        let elapsedLabel = drawText("骑行用时", x: elapsedValueX - 6, baseline: y, size: labelSize,
+                                    weight: .medium, color: dim, anchor: .end)
+        let elapsedLabelX = elapsedValueX - 6 - elapsedLabel.width
+        let elapsedIconX = elapsedLabelX - 6 - iconSide
+        drawText(elapsedText, x: end, baseline: y, size: valueSize, weight: .semibold, color: ink,
+                 anchor: .end, maxWidth: elapsedMax)
+        drawSymbol(iconName(7), in: CGRect(x: elapsedIconX, y: y - (small ? 13 : 17),
+                                           width: iconSide, height: iconSide), color: accent)
+        drawSymbol(iconName(6), in: CGRect(x: px, y: y - (small ? 13 : 17),
+                                           width: iconSide, height: iconSide), color: accent)
+        let tripLabelX = px + iconSide + (small ? 6 : 9)
+        let tripLabel = drawText("本次里程", x: tripLabelX, baseline: y, size: labelSize,
+                                 weight: .medium, color: dim)
+        let tripValueX = tripLabelX + tripLabel.width + 6
+        let kmText = "km"
+        let kmFont = font(size: unitSize, weight: .medium)
+        let kmWidth = measure(kmText, font: kmFont).width
+        let available = max(18, elapsedIconX - 10 - tripValueX - kmWidth - 4)
+        let tripDrawn = drawText(trip, x: tripValueX, baseline: y, size: valueSize, weight: .semibold,
+                                 color: ink, maxWidth: available)
+        drawText(kmText, x: tripValueX + tripDrawn.width + 4, baseline: y, size: unitSize,
+                 weight: .medium, color: dim)
+    }
+
+    private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {
+        guard scene != 2 else { return }
+        let topAlpha: CGFloat = pale ? (wide ? 0.24 : 0.5) : (wide ? 0.14 : 0.37)
+        let bottomAlpha: CGFloat = pale ? 0.4 : 0.18
+        let colors = [paper.withAlphaComponent(0).cgColor,
+                      paper.withAlphaComponent(topAlpha).cgColor,
+                      paper.withAlphaComponent(bottomAlpha).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                     locations: [0, 0.48, 1]) {
+            ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: H), options: [])
+        }
+    }
+
+    func draw() {
+        let W = layout.virtualWidth
+        let H = layout.virtualHeight
+        let wide = layout.isWide
+        let small = layout.isSmall
+        let square = layout.isSquare
+        let standard = layout.isStandard
+        let compact = wide && (layout.height < 220 || W < 715)
+        drawDimOverlay(W: W, H: H, wide: wide)
+        let px: CGFloat = small ? 14 : (compact ? 18 : 30)
+        let top: CGFloat = small ? 24 : 37
+        let rows = [2, 3, 4, 5].filter { shows($0) }
+        let hasLeft = (mask & 3) != 0
+        let needBMS = shows(0) && !options.cloudSoc && values.bmsFresh
+        drawHeader(W: W, px: px, top: top, small: small, needBMS: needBMS)
+
+        if wide {
+            let radius = mask != 0 ? min(127, W * 0.18) : min(145, W * 0.19)
+            drawDial(cx: W / 2, cy: mask != 0 ? 149 : 162, radius: radius)
+            let left = px
+            let barWidth: CGFloat = compact ? 161 : 184
+            if shows(0) {
+                let y: CGFloat = shows(1) ? 110 : 128
+                drawSymbol(iconName(0), in: CGRect(x: left, y: y - 35, width: 38, height: 38), color: green)
+                let socX = left + 49
+                let valueMax = max(36, barWidth - 49 - 26)
+                let socSize: CGFloat = 57
+                let socFont = fittedFont(socText, size: socSize, weight: .heavy, maxWidth: valueMax)
+                let socWidth = measure(socText, font: socFont).width
+                drawText(socText, x: socX, baseline: y, size: socSize, weight: .heavy,
+                         color: green, maxWidth: valueMax)
+                drawText("%", x: socX + socWidth + 2, baseline: y - 1, size: 29, weight: .bold, color: green)
+                drawChargeBar(x: left, y: y + 12, width: barWidth, height: 9)
+            }
+            if shows(1) {
+                let y: CGFloat = shows(0) ? 188 : 147
+                drawText("预计续航", x: left, baseline: y - 4, size: 18, weight: .medium, color: dim)
+                let valueX = left + (compact ? 133 : 152)
+                let labelWidth = measure("预计续航", font: font(size: 18, weight: .medium)).width
+                let maxWidth = max(30, valueX - (left + labelWidth + 5))
+                drawText(rangeText, x: valueX, baseline: y, size: compact ? 32 : 37,
+                         weight: .bold, color: ink, anchor: .end, maxWidth: maxWidth)
+                drawText("km", x: valueX + (compact ? 6 : 7), baseline: y, size: 18,
+                         weight: .semibold, color: dim, maxWidth: max(16, W / 2 - radius - valueX - 8))
+            }
+            if !rows.isEmpty {
+                let count = rows.count
+                for (position, bit) in rows.enumerated() {
+                    let y = 137 + (CGFloat(position) - CGFloat(count - 1) / 2) * (count == 4 ? 39 : 47)
+                    if !compact {
+                        drawSymbol(iconName(bit), in: CGRect(x: W - 252, y: y - 17, width: 21, height: 21),
+                                   color: accent)
+                    }
+                    let labelX = W - (compact ? 196 : 224)
+                    let valueRightX = W - (compact ? 73 : 89)
+                    let unitX = W - (compact ? 67 : 80)
+                    let label = NiuDashFormatting.projectedMetricLabels[bit]
+                    let labelSize: CGFloat = compact ? 16 : 17
+                    let labelWidth = measure(label, font: font(size: labelSize, weight: .medium)).width
+                    drawText(label, x: labelX, baseline: y, size: labelSize, weight: .medium, color: dim)
+                    let valueMax = max(20, valueRightX - (labelX + labelWidth + 5))
+                    drawText(valueTexts[bit], x: valueRightX, baseline: y, size: compact ? 24 : 27,
+                             weight: .bold, color: ink, anchor: .end, maxWidth: valueMax)
+                    drawText(NiuDashFormatting.metricUnits[bit], x: unitX, baseline: y, size: 16,
+                             weight: .medium, color: dim, maxWidth: max(18, W - left - unitX))
+                }
+            }
+            if mask != 0 && (rows.isEmpty || !hasLeft) {
+                let side = hasLeft ? W - (compact ? 194 : 246) : left
+                drawWideSideFooter(side: side, compact: compact)
+            } else if mask == 0 {
+                drawWideHiddenFooter(W: W, px: px, compact: compact)
+            } else {
+                drawFooterAtBottom(W: W, H: H, px: px, small: false, standard: false)
+            }
+            return
+        }
+
+        if standard || square {
+            let count = rows.count
+            let split = shows(0) && shows(1)
+            let mid = W / 2
+            let radius: CGFloat
+            if square {
+                radius = count > 0 ? (hasLeft ? 89 : 119) : (hasLeft ? 116 : 145)
+            } else {
+                radius = count > 0 ? (hasLeft ? W * 0.203 : 154) : (hasLeft ? W * 0.22 : 202)
+            }
+            let cy: CGFloat
+            if square {
+                cy = hasLeft ? (count > 0 ? 134 : 164) : (count > 0 ? 161 : 186)
+            } else {
+                cy = count > 0 ? 178 : 220
+            }
+            drawDial(cx: mid, cy: cy, radius: radius)
+            if square {
+                let y: CGFloat = count > 0 ? 215 : 267
+                if shows(0) {
+                    let x: CGFloat = split ? 20 : mid - 64
+                    drawSymbol(iconName(0), in: CGRect(x: x, y: y - 24, width: 27, height: 27), color: green)
+                    let socX = x + 35
+                    let valueMax: CGFloat = split ? 44 : 62
+                    let socSize: CGFloat = 35
+                    let socFont = fittedFont(socText, size: socSize, weight: .heavy, maxWidth: valueMax)
+                    let socWidth = measure(socText, font: socFont).width
+                    drawText(socText, x: socX, baseline: y, size: socSize, weight: .heavy,
+                             color: green, maxWidth: valueMax)
+                    drawText("%", x: socX + socWidth + 2, baseline: y, size: 20, weight: .bold, color: green)
+                    drawChargeBar(x: x, y: y + 7, width: 125, height: 6)
+                }
+                if shows(1) {
+                    let x: CGFloat = split ? 190 : mid - 69
+                    drawText("预计续航", x: x, baseline: y, size: 13, weight: .medium, color: dim)
+                    let labelWidth = measure("预计续航", font: font(size: 13, weight: .medium)).width
+                    let valueRight = x + 112
+                    drawText(rangeText, x: valueRight, baseline: y + 2, size: 28, weight: .bold,
+                             color: ink, anchor: .end, maxWidth: max(20, valueRight - (x + labelWidth + 4)))
+                    drawText("km", x: x + 117, baseline: y + 1, size: 15, weight: .medium, color: dim,
+                             maxWidth: max(16, W - px - (x + 117)))
+                }
+            } else {
+                let side = W * 0.15
+                let cySide: CGFloat = count > 0 ? 154 : 202
+                if shows(0) {
+                    drawSymbol(iconName(0), in: CGRect(x: side - 38, y: cySide - 71, width: 24, height: 24),
+                               color: green)
+                    drawText("电量", x: side - 6, baseline: cySide - 52, size: 20, weight: .medium, color: dim)
+                    drawPercentCentered(value: socText, centerX: side, baseline: cySide + 33,
+                                        valueSize: 63, unitSize: 30, color: green, maxWidth: side * 1.42)
+                    drawChargeBar(x: side - 72, y: cySide + 52, width: 144, height: 9)
+                }
+                if shows(1) {
+                    let x = W - side
+                    drawSymbol(iconName(1), in: CGRect(x: x - 53, y: cySide - 71, width: 25, height: 25),
+                               color: accent)
+                    drawText("预计续航", x: x - 23, baseline: cySide - 52, size: 20,
+                             weight: .medium, color: dim)
+                    drawText(rangeText, x: x, baseline: cySide + 33, size: 58, weight: .bold,
+                             color: ink, anchor: .middle, maxWidth: max(40, side * 1.5))
+                    drawText("km", x: x, baseline: cySide + 78, size: 21, weight: .semibold,
+                             color: dim, anchor: .middle)
+                }
+            }
+            if count > 0 {
+                let padding: CGFloat = square ? 8 : 18
+                let area = W - 2 * padding
+                let extra: CGFloat = (count > 1 && rows[0] == 2) ? (square ? 15 : 23) : 0
+                let step = (area - extra) / CGFloat(count)
+                let y: CGFloat = square ? H - 87 : 288
+                let bandTop = y - (square ? 18 : 25)
+                let bandHeight: CGFloat = square ? 64 : 92
+                if scene != 2 {
+                    ctx.setFillColor(paper.withAlphaComponent(0.63).cgColor)
+                    ctx.fill(CGRect(x: 0, y: bandTop, width: W, height: bandHeight))
+                }
+                for (position, bit) in rows.enumerated() {
+                    let x = padding + CGFloat(position) * step + (position > 0 ? extra : 0)
+                    let center = x + (step + (position == 0 ? extra : 0)) / 2
+                    if position > 0 {
+                        ctx.setStrokeColor(ink.withAlphaComponent(0.2).cgColor)
+                        ctx.setLineWidth(1)
+                        ctx.move(to: CGPoint(x: x, y: y - 10))
+                        ctx.addLine(to: CGPoint(x: x, y: y - 10 + (square ? 40 : 62)))
+                        ctx.strokePath()
+                    }
+                    let labelSize: CGFloat = square ? 13 : 18
+                    drawText(NiuDashFormatting.projectedMetricLabels[bit], x: center, baseline: y,
+                             size: labelSize, weight: .medium, color: dim, anchor: .middle,
+                             maxWidth: max(20, step - 6))
+                    drawValueUnitCentered(value: valueTexts[bit], unit: NiuDashFormatting.metricUnits[bit],
+                                          centerX: center, baseline: y + (square ? 26 : 41),
+                                          valueSize: square ? 19 : 32, unitSize: square ? 11.5 : 17,
+                                          valueColor: ink, unitColor: dim, maxWidth: max(24, step - 8))
+                }
+            }
+            drawFooterAtBottom(W: W, H: H, px: px, small: small, standard: standard)
+            return
+        }
+
+        // 小屏非方形（如蓝牙 345×255）：左侧速度表，右侧电量/续航，下方横向诊断
+        let count = rows.count
+        let tight = small && count > 0
+        let dialCX: CGFloat = hasLeft ? 86 : 172.5
+        let dialCY: CGFloat = tight ? 120 : 146
+        let dialRadius: CGFloat = tight ? 76 : (hasLeft ? 81 : 103)
+        drawDial(cx: dialCX, cy: dialCY, radius: dialRadius)
+        let left: CGFloat = 180
+        let barWidth: CGFloat = 147
+        if shows(0) {
+            let y: CGFloat = shows(1) ? (tight ? 82 : 102) : (tight ? 109 : 130)
+            drawSymbol(iconName(0), in: CGRect(x: left, y: y - 27, width: 29, height: 29), color: green)
+            let socX = left + 37
+            let socSize: CGFloat = 40
+            let valueMax: CGFloat = 42
+            let socFont = fittedFont(socText, size: socSize, weight: .heavy, maxWidth: valueMax)
+            let socWidth = measure(socText, font: socFont).width
+            drawText(socText, x: socX, baseline: y, size: socSize, weight: .heavy,
+                     color: green, maxWidth: valueMax)
+            drawText("%", x: socX + socWidth + 2, baseline: y - 1, size: 21, weight: .bold, color: green)
+            drawChargeBar(x: left, y: y + 9, width: barWidth, height: 7)
+        }
+        if shows(1) {
+            let y: CGFloat = shows(0) ? (tight ? 146 : 176) : (tight ? 112 : 142)
+            drawText("预计续航", x: left, baseline: y - 3, size: 13, weight: .medium, color: dim)
+            let labelWidth = measure("预计续航", font: font(size: 13, weight: .medium)).width
+            let valueRight = left + 114
+            drawText(rangeText, x: valueRight, baseline: y, size: 27, weight: .bold,
+                     color: ink, anchor: .end, maxWidth: max(20, valueRight - (left + labelWidth + 4)))
+            drawText("km", x: left + 119, baseline: y, size: 14, weight: .semibold, color: dim,
+                     maxWidth: max(16, W - px - (left + 119)))
+        }
+        if count > 0 {
+            let spread: [CGFloat]? = count == 4 ? [54, 142, 220, 297] : nil
+            var centers: [CGFloat] = []
+            for index in 0..<count {
+                centers.append(spread.map { $0[index] } ?? (9 + (CGFloat(index) + 0.5) * 327 / CGFloat(count)))
+            }
+            for (position, bit) in rows.enumerated() {
+                let x = centers[position]
+                drawText(NiuDashFormatting.projectedMetricLabels[bit], x: x, baseline: 181, size: 12,
+                         weight: .medium, color: dim, anchor: .middle, maxWidth: 76)
+                var cellWidth: CGFloat = 327 / CGFloat(count) - 6
+                if spread != nil {
+                    if position == 0 { cellWidth = 78 }
+                    else if position == 1 { cellWidth = 68 }
+                    else { cellWidth = 68 }
+                }
+                drawValueUnitCentered(value: valueTexts[bit], unit: NiuDashFormatting.metricUnits[bit],
+                                      centerX: x, baseline: 205, valueSize: 19, unitSize: 11.5,
+                                      valueColor: ink, unitColor: dim, maxWidth: cellWidth)
+                if position > 0 {
+                    let dividerX: CGFloat
+                    if let spread {
+                        dividerX = [0, 101, 180, 260][position]
+                    } else {
+                        dividerX = x - 163.5 / CGFloat(count)
+                    }
+                    ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
+                    ctx.setLineWidth(1)
+                    ctx.move(to: CGPoint(x: dividerX, y: 174))
+                    ctx.addLine(to: CGPoint(x: dividerX, y: 205))
+                    ctx.strokePath()
+                }
+            }
+        }
+        drawFooterAtBottom(W: W, H: H, px: px, small: true, standard: false)
     }
 }
 
@@ -470,6 +1540,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var locationAuthorized = false
     private var mapTimer: DispatchSourceTimer?
     private var dashboardTimer: DispatchSourceTimer?
+    private var dashboardRefreshScheduled = false
+    private var lastDashValues: NiuDashValues?
     private var snapshotInFlight = false
     private var activeSnapshotter: MKMapSnapshotter?
     private var mapRequestGeneration = 0
@@ -487,6 +1559,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var amapVehicleMode = NiuRouteProviderSettings.amapVehicle()
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
     private var appleWeatherEnabled = NiuRouteProviderSettings.appleWeatherEnabled()
+    private var dashboardWeatherEnabled = false
     private var amapKey = ""
     private var routingConfigGeneration = 0
     private var etaEstimator = NiuRouteEtaEstimator()
@@ -564,6 +1637,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         amapKey = NiuAmapKeyStore.load() ?? ""
+        dashboardWeatherEnabled = NiuDashWeatherSettings.isEnabled()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = 2
@@ -591,6 +1665,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var currentAmapKey: String { amapKey }
     var isAppleWeatherEnabled: Bool { appleWeatherEnabled }
     var currentAmapWeather: NiuAmapWeather? { amapWeather }
+    var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
+    var latestDashValues: NiuDashValues? { lastDashValues }
+    var currentSystemIsDark: Bool { currentSystemInterfaceStyle() == .dark }
     var isProjectionBackgroundActive: Bool {
         projectionBackgroundRequested && locationManager.allowsBackgroundLocationUpdates
     }
@@ -642,7 +1719,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             invalidateMapSnapshotForExplicitRefresh()
             requestImmediateMapRefresh()
         } else {
-            dashboardTick(token: generation)
+            scheduleDashboardTick(token: generation)
         }
     }
 
@@ -686,6 +1763,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
+        lastDashValues = nil
         lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
         statusText = mode == .liveMap
             ? "本机预览已暂停（后台不读取定位）；返回后继续。"
@@ -705,6 +1783,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             requestImmediateMapRefresh()
         } else {
             startDashboardTimer(token: generation)
+            requestWeatherIfNeeded()
+            scheduleDashboardTick(token: generation)
         }
     }
 
@@ -813,6 +1893,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         mapBackoff = 0
         lastRouteStatus = nil
         latestLocation = nil
+        lastDashValues = nil
+        dashboardRefreshScheduled = false
         rideTracker.reset()
         mode = .carPlay
         if notify && wasRunning {
@@ -1080,6 +2162,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if after.hasFix {
                 statusText = after.signalLost ? "GPS 信号丢失（超过 8 秒未更新）" : "骑行仪表实时显示"
             }
+            requestWeatherIfNeeded()
             _ = before
         } else if mode == .liveMap {
             if after.signalLost {
@@ -1325,27 +2408,52 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func isCurrentWeatherRequest(token: Int, configGeneration: Int,
                                          sessionGeneration: UUID, routeGeneration: Int,
                                          activeRoute: Bool = true) -> Bool {
-        let allowed = NiuAmapConsentPolicy.weatherRequestAllowed(
+        let mapAllowed = NiuAmapConsentPolicy.weatherRequestAllowed(
             provider: routeServiceProvider, amapConsent: amapConsent,
             appleWeatherEnabled: appleWeatherEnabled, hasKey: !amapKey.isEmpty, hasLocation: true)
+        let dashboardAllowed = NiuDashWeatherPolicy.dashboardRequestAllowed(
+            weatherEnabled: dashboardWeatherEnabled, hasKey: !amapKey.isEmpty, hasFreshLocation: true)
+        let modeAllowed: Bool
+        switch mode {
+        case .liveMap:
+            modeAllowed = mapAllowed && (!activeRoute || hasSelectedRoute)
+        case .rideDashboard:
+            modeAllowed = dashboardAllowed
+        default:
+            modeAllowed = false
+        }
         return token == weatherGeneration &&
             configGeneration == routingConfigGeneration &&
             sessionGeneration == generation &&
             routeGeneration == destinationRequestGeneration &&
-            isRunning && !previewSuspended && mode == .liveMap && allowed &&
-            (!activeRoute || hasSelectedRoute)
+            isRunning && !previewSuspended && modeAllowed
     }
 
     private func requestWeatherIfNeeded(force: Bool = false) {
-        let allowed = NiuAmapConsentPolicy.weatherRequestAllowed(
-            provider: routeServiceProvider, amapConsent: amapConsent,
-            appleWeatherEnabled: appleWeatherEnabled, hasKey: !amapKey.isEmpty, hasLocation: true)
-        guard isRunning, !previewSuspended, mode == .liveMap, allowed,
-              destination != nil, hasSelectedRoute, locationAuthorized,
-              let location = latestLocation, !weatherInFlight else { return }
-        let snapshot = currentSnapshot
-        guard snapshot.hasFix, !snapshot.signalLost else { return }
+        guard isRunning, !previewSuspended else { return }
         let now = clock()
+        let snapshot = currentSnapshot
+        let location: CLLocation
+        switch mode {
+        case .liveMap:
+            let allowed = NiuAmapConsentPolicy.weatherRequestAllowed(
+                provider: routeServiceProvider, amapConsent: amapConsent,
+                appleWeatherEnabled: appleWeatherEnabled, hasKey: !amapKey.isEmpty, hasLocation: true)
+            guard allowed, destination != nil, hasSelectedRoute, locationAuthorized,
+                  let currentLocation = latestLocation, !weatherInFlight else { return }
+            guard snapshot.hasFix, !snapshot.signalLost else { return }
+            location = currentLocation
+        case .rideDashboard:
+            let allowed = NiuDashWeatherPolicy.dashboardRequestAllowed(
+                weatherEnabled: dashboardWeatherEnabled, hasKey: !amapKey.isEmpty,
+                hasFreshLocation: snapshot.hasFix && !snapshot.signalLost && latestLocation != nil)
+            guard allowed, NiuDashWeatherPolicy.isFreshFixAge(snapshot.lastFixAge),
+                  locationAuthorized, let currentLocation = latestLocation,
+                  !weatherInFlight else { return }
+            location = currentLocation
+        default:
+            return
+        }
         guard force || now >= weatherNextAttemptAt else { return }
         let point = NiuGeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
         let key = amapKey
@@ -1411,10 +2519,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapWeather = weather
         weatherFetchedAt = now
         weatherNextAttemptAt = now + weatherCacheDuration
-        guard isRunning, mode == .liveMap else { return }
-        pendingExplicitMapRefresh = true
-        lastReuseStatusKey = nil
-        requestImmediateMapRefresh()
+        guard isRunning, !previewSuspended else { return }
+        if mode == .liveMap {
+            pendingExplicitMapRefresh = true
+            lastReuseStatusKey = nil
+            requestImmediateMapRefresh()
+        } else if mode == .rideDashboard {
+            scheduleDashboardTick(token: generation)
+        }
     }
 
     private func finishWeatherFailure() {
@@ -1426,18 +2538,45 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     func setAmapKey(_ key: String, requestWeather: Bool = true) {
         let trimmed = NiuAmapKeyStore.normalized(key)
         guard trimmed != amapKey else {
-            if requestWeather, isRunning, mode == .liveMap, !trimmed.isEmpty {
-                requestWeatherIfNeeded(force: true)
+            if requestWeather, isRunning, !previewSuspended, !trimmed.isEmpty {
+                if mode == .liveMap {
+                    requestWeatherIfNeeded(force: true)
+                } else if mode == .rideDashboard {
+                    requestWeatherIfNeeded(force: true)
+                    scheduleDashboardTick(token: generation)
+                }
             }
             return
         }
         amapKey = trimmed
         routingConfigGeneration += 1
         invalidateWeather(clearData: true)
-        guard isRunning, mode == .liveMap else { return }
-        if requestWeather, !trimmed.isEmpty { requestWeatherIfNeeded(force: true) }
-        invalidateMapSnapshotForExplicitRefresh()
-        requestImmediateMapRefresh()
+        guard isRunning, !previewSuspended else { return }
+        if mode == .liveMap {
+            if requestWeather, !trimmed.isEmpty { requestWeatherIfNeeded(force: true) }
+            invalidateMapSnapshotForExplicitRefresh()
+            requestImmediateMapRefresh()
+        } else if mode == .rideDashboard {
+            if requestWeather, !trimmed.isEmpty { requestWeatherIfNeeded(force: true) }
+            scheduleDashboardTick(token: generation)
+        }
+    }
+
+    /// 仪表天气显式开关（默认关闭）：关闭/撤销时立即取消在途请求并清空缓存。
+    func setDashboardWeatherEnabled(_ enabled: Bool) {
+        guard enabled != dashboardWeatherEnabled else { return }
+        dashboardWeatherEnabled = enabled
+        NiuDashWeatherSettings.setEnabled(enabled)
+        if !enabled { invalidateWeather(clearData: true) }
+        guard isRunning, !previewSuspended, mode == .rideDashboard else { return }
+        if enabled { requestWeatherIfNeeded(force: true) }
+        scheduleDashboardTick(token: generation)
+    }
+
+    /// 手机端选项/外观变化后立即刷新预览或投屏帧（不启动额外数据请求）。
+    func refreshDashboardNow() {
+        guard isRunning, !previewSuspended, mode == .rideDashboard else { return }
+        scheduleDashboardTick(token: generation)
     }
 
     func setAppleWeatherEnabled(_ enabled: Bool) {
@@ -1470,10 +2609,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         invalidateWeather(clearData: true)
         if !providerChanged && !vehicleChanged && !consentChanged {
             // Key-only changes preserve the selected route/destination.
-            if isRunning, mode == .liveMap {
+            if isRunning, !previewSuspended, mode == .liveMap {
                 if !trimmedKey.isEmpty { requestWeatherIfNeeded(force: true) }
                 invalidateMapSnapshotForExplicitRefresh()
                 requestImmediateMapRefresh()
+            } else if isRunning, !previewSuspended, mode == .rideDashboard {
+                if !trimmedKey.isEmpty { requestWeatherIfNeeded(force: true) }
+                scheduleDashboardTick(token: generation)
             }
             publishStatus(trimmedKey.isEmpty
                 ? "已清空高德 Web 服务 Key（本机钥匙串已删除）；现有路线保留。"
@@ -3556,19 +4698,36 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         publishStatus(message)
     }
 
-    // MARK: 骑行仪表（真实 GPS 速度/时长/里程）
+    // MARK: 骑行仪表（真实 GPS + 可选 BMS/云端 + 可选天气，原生绘制）
+
+    private func scheduleDashboardTick(token: UUID) {
+        guard !dashboardRefreshScheduled else { return }
+        dashboardRefreshScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.dashboardRefreshScheduled = false
+            self.dashboardTick(token: token)
+        }
+    }
 
     private func startDashboardTimer(token: UUID) {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
         timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(250), leeway: .milliseconds(50))
-        timer.setEventHandler { [weak self] in self?.dashboardTick(token: token) }
+        timer.setEventHandler { [weak self] in self?.scheduleDashboardTick(token: token) }
         timer.resume()
         dashboardTimer = timer
     }
 
+    @MainActor
     private func dashboardTick(token: UUID) {
         guard token == generation, isRunning, !previewSuspended, mode == .rideDashboard else { return }
+        let now = clock()
         let snapshot = currentSnapshot
+        let options = NiuDashOptions.load()
+        // 仅在此处按节流/同意策略异步发起天气请求；渲染函数本身从不访问网络。
+        requestWeatherIfNeeded()
+        let values = NiuDashData.read(snapshot, options)
+        lastDashValues = values
         let status: String
         if snapshot.signalLost {
             status = "GPS 信号丢失（超过 8 秒未更新）"
@@ -3580,77 +4739,32 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             status = "等待真实 GPS 定位…"
         }
         statusText = status
+        let weather: NiuAmapWeather? = {
+            guard let weather = amapWeather,
+                  now - weatherFetchedAt >= 0,
+                  now - weatherFetchedAt <= weatherCacheDuration else { return nil }
+            return weather
+        }()
+        let systemDark = currentSystemInterfaceStyle() == .dark
         let width = Int(targetSize.width), height = Int(targetSize.height)
-        guard let buffer = renderDashboard(snapshot: snapshot, status: status, width: width, height: height) else { return }
+        guard let buffer = renderDashboard(snapshot: snapshot, values: values, options: options,
+                                           weather: weather, systemDark: systemDark,
+                                           width: width, height: height) else { return }
         lock.withLock { latestBuffer = buffer; latestBufferAt = clock() }
         let image = latestImageFromBuffer()
         onFrame?(buffer)
         onPreviewImage?(image, status)
     }
 
-    private func renderDashboard(snapshot: NiuRideSnapshot, status: String, width: Int, height: Int) -> CVPixelBuffer? {
-        let size = CGSize(width: width, height: height)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            UIColor.black.setFill()
-            UIBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
-            let landscape = CGFloat(width) / CGFloat(height) > 1.55
-            let padding = max(10, CGFloat(min(width, height)) * (landscape ? 0.08 : 0.06))
-            let dim = UIColor(white: 0.62, alpha: 1)
-            let accent = status.hasPrefix("GPS 信号丢失") ? UIColor.systemOrange : UIColor.systemCyan
-            func draw(_ text: String, in rect: CGRect, size fontSize: CGFloat, weight: UIFont.Weight = .bold,
-                      color: UIColor = .white, align: NSTextAlignment = .left) {
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.alignment = align
-                paragraph.lineBreakMode = .byClipping
-                let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
-                (text as NSString).draw(in: rect, withAttributes: [
-                    .font: font, .foregroundColor: color, .paragraphStyle: paragraph
-                ])
-            }
-            if landscape {
-                let column = (CGFloat(width) - padding * 2) / 3
-                let big = min(CGFloat(height) * 0.48, column * 0.62)
-                draw(snapshot.displaySpeed, in: CGRect(x: padding, y: padding * 0.5, width: column, height: big * 1.05),
-                     size: big, weight: .heavy, color: .white)
-                draw("km/h", in: CGRect(x: padding, y: padding * 0.5 + big, width: column, height: 20), size: 14, weight: .semibold, color: dim)
-                draw("用时", in: CGRect(x: padding + column, y: padding * 0.8, width: column, height: 16), size: 13, weight: .semibold, color: dim)
-                draw(snapshot.displayElapsed, in: CGRect(x: padding + column, y: padding * 0.8 + 16, width: column, height: min(40, CGFloat(height) * 0.25)),
-                     size: min(34, CGFloat(height) * 0.18), weight: .bold, color: .white)
-                draw("里程 km", in: CGRect(x: padding + column * 2, y: padding * 0.8, width: column, height: 16), size: 13, weight: .semibold, color: dim)
-                draw(snapshot.displayDistanceKm, in: CGRect(x: padding + column * 2, y: padding * 0.8 + 16, width: column, height: min(40, CGFloat(height) * 0.25)),
-                     size: min(34, CGFloat(height) * 0.18), weight: .bold, color: .white)
-                let footerY = CGFloat(height) - padding * 0.9 - 14
-                draw(status, in: CGRect(x: padding, y: footerY, width: CGFloat(width) - padding * 2, height: 16),
-                     size: 12, weight: .semibold, color: accent, align: .center)
-            } else {
-                let half = (CGFloat(height) - padding * 2) / 2
-                let speedSize = min(CGFloat(height) * 0.30, CGFloat(width) * 0.30)
-                draw("速度", in: CGRect(x: padding, y: padding * 0.4, width: CGFloat(width) * 0.4, height: 14),
-                     size: 11, weight: .semibold, color: dim)
-                draw(snapshot.displaySpeed, in: CGRect(x: padding, y: padding * 0.4 + 12, width: CGFloat(width) * 0.66, height: speedSize * 1.1),
-                     size: speedSize, weight: .heavy, color: .white)
-                draw("km/h", in: CGRect(x: padding, y: padding * 0.4 + 12 + speedSize, width: 60, height: 16),
-                     size: 12, weight: .semibold, color: dim)
-                draw("用时", in: CGRect(x: CGFloat(width) * 0.56, y: padding * 0.6, width: CGFloat(width) * 0.38, height: 14),
-                     size: 11, weight: .semibold, color: dim)
-                draw(snapshot.displayElapsed, in: CGRect(x: CGFloat(width) * 0.52, y: padding * 0.6 + 15, width: CGFloat(width) * 0.44, height: 28),
-                     size: min(26, speedSize * 0.72), weight: .bold, color: accent, align: .right)
-                let row2Y = padding + half * 0.9
-                draw("里程 km", in: CGRect(x: padding, y: row2Y, width: 100, height: 14), size: 11, weight: .semibold, color: dim)
-                draw(snapshot.displayDistanceKm, in: CGRect(x: padding, y: row2Y + 15, width: 120, height: 26),
-                     size: min(26, speedSize * 0.72), weight: .bold, color: .white)
-                draw("精度", in: CGRect(x: CGFloat(width) * 0.53, y: row2Y, width: 60, height: 14), size: 11, weight: .semibold, color: dim)
-                draw(snapshot.displayAccuracy, in: CGRect(x: CGFloat(width) * 0.52, y: row2Y + 15, width: CGFloat(width) * 0.43, height: 24),
-                     size: 18, weight: .bold, color: .white, align: .right)
-                let footerY = CGFloat(height) - padding - 14
-                draw(status, in: CGRect(x: padding, y: footerY, width: CGFloat(width) - padding * 2, height: 16),
-                     size: 11, weight: .semibold, color: accent, align: .center)
-            }
-        }
-        guard let cgImage = image.cgImage else { return nil }
+    @MainActor
+    private func renderDashboard(snapshot: NiuRideSnapshot, values: NiuDashValues, options: NiuDashOptions,
+                                 weather: NiuAmapWeather?, systemDark: Bool,
+                                 width: Int, height: Int) -> CVPixelBuffer? {
+        guard let image = NiuDashRenderer.shared.renderImage(snapshot: snapshot, values: values,
+                                                             options: options, weather: weather,
+                                                             systemDark: systemDark,
+                                                             width: width, height: height),
+              let cgImage = image.cgImage else { return nil }
         return NiuPixelBufferRenderer.render(image: cgImage, width: width, height: height, aspectFit: false)
     }
 }
@@ -3836,6 +4950,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onRequestStart: (() -> Void)?
     var onRequestStop: (() -> Void)?
+    var onRequestTargetSize: ((NiuProjectionSourceMode) -> CGSize)?
 
     private let initialTargetSize: CGSize
     private let scroll = UIScrollView()
@@ -3919,11 +5034,34 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private var keyPersistenceWorkItem: DispatchWorkItem?
     private var pendingKeyPersistenceText: String?
 
+    // 骑行仪表手机端设置（仅在选中骑行仪表时显示；持久化并即时刷新预览/投屏）
+    private let dashboardControls = UIView()
+    private let dashboardStack = UIStackView()
+    private let dashModeControl = UISegmentedControl(items: ["自动", "日间", "夜间"])
+    private let dashModeStatusLabel = UILabel()
+    private let dashSceneButtons: [UIButton] = (0..<3).map { _ in UIButton(type: .system) }
+    private let dashSocControl = UISegmentedControl(items: ["BMS", "云端"])
+    private let dashRangeControl = UISegmentedControl(items: ["实时", "云端"])
+    private let dashMasterSwitch = UISwitch()
+    private let dashFieldSwitches: [UISwitch] = (0..<6).map { _ in UISwitch() }
+    private let dashNoteLabel = UILabel()
+    private let dashWeatherSwitch = UISwitch()
+    private let dashWeatherStatusLabel = UILabel()
+    private let dashAmapKeyField = UITextField()
+    private var dashKeyWorkItem: DispatchWorkItem?
+    private var dashOptions = NiuDashOptions()
+    private var dashStoredBits = 63
+    private let dashFieldLabels = NiuDashFormatting.metricLabels
+    private var lastDashSceneNight: Bool?
+
     init(coordinator: NiuIndependentCoordinator, mode: NiuProjectionSourceMode, initialTargetSize: CGSize) {
         self.coordinator = coordinator
         self.selectedMode = mode
         self.initialTargetSize = initialTargetSize
         self.usableBroadcastExtensionID = NiuIndependentSettings.availableBroadcastExtensionIdentifier()
+        let stored = NiuDashPreferences.loadState()
+        self.dashOptions = stored.options
+        self.dashStoredBits = stored.storedBits
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -3935,6 +5073,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+            self?.flushDashboardAmapKey(requestWeather: true)
             self?.endSearchEditing()
             self?.dismiss(animated: true)
         })
@@ -3990,6 +5129,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         statusLabel.textColor = .systemBlue
         statusLabel.numberOfLines = 0
         stack.addArrangedSubview(statusLabel)
+        configureDashboardControls()
+        stack.addArrangedSubview(dashboardControls)
         configureRouteOptionsRow()
         stack.addArrangedSubview(routeOptionsScroll)
         configureDestinationCard()
@@ -4095,6 +5236,400 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         liveMapStartButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         liveMapStatusContainer.addArrangedSubview(liveMapRunningRow)
         liveMapStatusContainer.addArrangedSubview(liveMapStartButton)
+    }
+
+    private func makeDashboardTitleLabel(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.textColor = .label
+        label.adjustsFontForContentSizeCategory = true
+        return label
+    }
+
+    private func configureDashboardControls() {
+        dashboardControls.backgroundColor = .secondarySystemGroupedBackground
+        dashboardControls.layer.cornerRadius = 14
+        dashboardControls.clipsToBounds = true
+        dashboardStack.axis = .vertical
+        dashboardStack.spacing = 10
+        dashboardStack.isLayoutMarginsRelativeArrangement = true
+        dashboardStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        dashboardStack.translatesAutoresizingMaskIntoConstraints = false
+        dashboardControls.addSubview(dashboardStack)
+        NSLayoutConstraint.activate([
+            dashboardStack.topAnchor.constraint(equalTo: dashboardControls.topAnchor),
+            dashboardStack.leadingAnchor.constraint(equalTo: dashboardControls.leadingAnchor),
+            dashboardStack.trailingAnchor.constraint(equalTo: dashboardControls.trailingAnchor),
+            dashboardStack.bottomAnchor.constraint(equalTo: dashboardControls.bottomAnchor)
+        ])
+
+        let heading = UILabel()
+        heading.text = "骑行仪表设置"
+        heading.font = .preferredFont(forTextStyle: .subheadline)
+        heading.textColor = .secondaryLabel
+        heading.adjustsFontForContentSizeCategory = true
+        dashboardStack.addArrangedSubview(heading)
+
+        // 显示模式
+        let modeHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel("显示模式"), makeSpacer(), dashModeStatusLabel])
+        modeHeader.axis = .horizontal
+        modeHeader.spacing = 8
+        modeHeader.alignment = .firstBaseline
+        dashModeStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashModeStatusLabel.textColor = .secondaryLabel
+        dashModeStatusLabel.adjustsFontForContentSizeCategory = true
+        dashModeStatusLabel.textAlignment = .right
+        dashModeStatusLabel.numberOfLines = 0
+        dashboardStack.addArrangedSubview(modeHeader)
+        dashModeControl.selectedSegmentIndex = dashOptions.mode
+        dashModeControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.dashOptions.mode = max(0, min(2, self.dashModeControl.selectedSegmentIndex))
+            self.saveAndApplyDashboardOptions()
+        }, for: .valueChanged)
+        dashboardStack.addArrangedSubview(dashModeControl)
+
+        // 背景设置（原生三张场景缩略预览）
+        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("背景设置"))
+        let sceneRow = UIStackView(arrangedSubviews: dashSceneButtons)
+        sceneRow.axis = .horizontal
+        sceneRow.spacing = 8
+        sceneRow.distribution = .fillEqually
+        let sceneTitles = ["雪山", "日落余晖", "纯黑"]
+        for (index, button) in dashSceneButtons.enumerated() {
+            var configuration = UIButton.Configuration.plain()
+            configuration.title = sceneTitles[index]
+            configuration.imagePlacement = .top
+            configuration.imagePadding = 4
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
+            configuration.titleAlignment = .center
+            configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var outgoing = incoming
+                outgoing.font = UIFont.preferredFont(forTextStyle: .caption1)
+                return outgoing
+            }
+            button.configuration = configuration
+            button.layer.cornerRadius = 9
+            button.layer.borderWidth = 1
+            button.clipsToBounds = true
+            button.accessibilityLabel = "背景：\(sceneTitles[index])"
+            button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(index) }, for: .touchUpInside)
+        }
+        dashboardStack.addArrangedSubview(sceneRow)
+
+        // 电量来源 / 预计续航
+        let socGroup = UIStackView()
+        socGroup.axis = .vertical
+        socGroup.spacing = 6
+        socGroup.addArrangedSubview(makeDashboardTitleLabel("电量来源"))
+        dashSocControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.dashOptions.cloudSoc = self.dashSocControl.selectedSegmentIndex == 1
+            self.saveAndApplyDashboardOptions()
+        }, for: .valueChanged)
+        socGroup.addArrangedSubview(dashSocControl)
+        let rangeGroup = UIStackView()
+        rangeGroup.axis = .vertical
+        rangeGroup.spacing = 6
+        rangeGroup.addArrangedSubview(makeDashboardTitleLabel("预计续航"))
+        dashRangeControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.dashOptions.cloudRange = self.dashRangeControl.selectedSegmentIndex == 1
+            self.saveAndApplyDashboardOptions()
+        }, for: .valueChanged)
+        rangeGroup.addArrangedSubview(dashRangeControl)
+        let selectRow = UIStackView(arrangedSubviews: [socGroup, rangeGroup])
+        selectRow.axis = .horizontal
+        selectRow.spacing = 12
+        selectRow.distribution = .fillEqually
+        selectRow.alignment = .top
+        dashboardStack.addArrangedSubview(selectRow)
+
+        // 电池与 BMS 总开关 + 六项独立开关
+        let batteryHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel("电池与 BMS"), makeSpacer(), dashMasterSwitch])
+        batteryHeader.axis = .horizontal
+        batteryHeader.spacing = 8
+        batteryHeader.alignment = .center
+        dashMasterSwitch.accessibilityLabel = "显示电池与 BMS"
+        dashMasterSwitch.addAction(UIAction { [weak self] _ in self?.dashboardMasterChanged() }, for: .valueChanged)
+        dashboardStack.addArrangedSubview(batteryHeader)
+
+        let fieldsGrid = UIStackView()
+        fieldsGrid.axis = .vertical
+        fieldsGrid.spacing = 4
+        for row in 0..<3 {
+            let rowStack = UIStackView()
+            rowStack.axis = .horizontal
+            rowStack.spacing = 8
+            rowStack.distribution = .fillEqually
+            rowStack.alignment = .center
+            for column in 0..<2 {
+                let index = row * 2 + column
+                let label = UILabel()
+                label.text = dashFieldLabels[index]
+                label.font = .preferredFont(forTextStyle: .footnote)
+                label.textColor = .label
+                label.adjustsFontForContentSizeCategory = true
+                let toggle = dashFieldSwitches[index]
+                toggle.accessibilityLabel = dashFieldLabels[index]
+                toggle.addAction(UIAction { [weak self] _ in self?.dashboardFieldChanged(index) }, for: .valueChanged)
+                let cell = UIStackView(arrangedSubviews: [label, makeSpacer(), toggle])
+                cell.axis = .horizontal
+                cell.spacing = 4
+                cell.alignment = .center
+                rowStack.addArrangedSubview(cell)
+            }
+            fieldsGrid.addArrangedSubview(rowStack)
+        }
+        dashboardStack.addArrangedSubview(fieldsGrid)
+
+        dashNoteLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashNoteLabel.textColor = .secondaryLabel
+        dashNoteLabel.adjustsFontForContentSizeCategory = true
+        dashNoteLabel.numberOfLines = 0
+        dashboardStack.addArrangedSubview(dashNoteLabel)
+
+        let separator = makeHairline()
+        dashboardStack.addArrangedSubview(separator)
+
+        // 可选高德天气（默认关闭，仅发送当前位置）
+        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("仪表天气"))
+        let weatherLabel = UILabel()
+        weatherLabel.text = "在骑行仪表显示天气"
+        weatherLabel.font = .preferredFont(forTextStyle: .footnote)
+        weatherLabel.textColor = .label
+        weatherLabel.adjustsFontForContentSizeCategory = true
+        weatherLabel.numberOfLines = 0
+        let weatherRow = UIStackView(arrangedSubviews: [weatherLabel, makeSpacer(), dashWeatherSwitch])
+        weatherRow.axis = .horizontal
+        weatherRow.spacing = 8
+        weatherRow.alignment = .center
+        dashWeatherSwitch.accessibilityLabel = "在骑行仪表显示天气"
+        dashWeatherSwitch.addAction(UIAction { [weak self] _ in self?.dashboardWeatherChanged() }, for: .valueChanged)
+        dashboardStack.addArrangedSubview(weatherRow)
+
+        dashWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashWeatherStatusLabel.textColor = .secondaryLabel
+        dashWeatherStatusLabel.adjustsFontForContentSizeCategory = true
+        dashWeatherStatusLabel.numberOfLines = 0
+        dashboardStack.addArrangedSubview(dashWeatherStatusLabel)
+
+        dashAmapKeyField.placeholder = "高德 Web 服务 Key（保存在本机钥匙串，清空即删除）"
+        dashAmapKeyField.borderStyle = .roundedRect
+        dashAmapKeyField.isSecureTextEntry = true
+        dashAmapKeyField.autocapitalizationType = .none
+        dashAmapKeyField.autocorrectionType = .no
+        dashAmapKeyField.spellCheckingType = .no
+        dashAmapKeyField.clearButtonMode = .whileEditing
+        dashAmapKeyField.returnKeyType = .done
+        dashAmapKeyField.textContentType = .none
+        dashAmapKeyField.text = coordinator.producer.currentAmapKey
+        dashAmapKeyField.addAction(UIAction { [weak self] _ in
+            self?.scheduleDashboardAmapKeyPersistence()
+        }, for: .editingChanged)
+        dashAmapKeyField.addAction(UIAction { [weak self] _ in
+            self?.flushDashboardAmapKey(requestWeather: true)
+        }, for: .editingDidEnd)
+        dashAmapKeyField.addAction(UIAction { [weak self] _ in
+            self?.flushDashboardAmapKey(requestWeather: true)
+            self?.dashAmapKeyField.resignFirstResponder()
+        }, for: .editingDidEndOnExit)
+        dashboardStack.addArrangedSubview(dashAmapKeyField)
+
+        let howToButton = UIButton(type: .system)
+        howToButton.configuration = .plain()
+        howToButton.configuration?.title = "如何获取高德 Web 服务 Key"
+        howToButton.configuration?.baseForegroundColor = .systemBlue
+        howToButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+        howToButton.contentHorizontalAlignment = .leading
+        howToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
+        dashboardStack.addArrangedSubview(howToButton)
+
+        refreshDashboardControls()
+    }
+
+    private func selectDashboardScene(_ index: Int) {
+        dashOptions.scene = NiuDashAppearance.clampedScene(index)
+        saveAndApplyDashboardOptions()
+    }
+
+    private func saveAndApplyDashboardOptions() {
+        NiuDashPreferences.save(dashOptions, storedBits: dashStoredBits)
+        refreshDashboardControls()
+        coordinator.producer.refreshDashboardNow()
+    }
+
+    private func dashboardMasterChanged() {
+        if dashMasterSwitch.isOn {
+            let restored = dashStoredBits == 0 ? NiuDashOptions.allVisibleMask : dashStoredBits
+            dashStoredBits = restored
+            dashOptions.mask = restored
+            dashStoredBits = restored
+        } else {
+            if dashOptions.mask != 0 { dashStoredBits = dashOptions.mask }
+            dashOptions.mask = 0
+        }
+        saveAndApplyDashboardOptions()
+    }
+
+    private func dashboardFieldChanged(_ index: Int) {
+        guard dashFieldSwitches.indices.contains(index) else { return }
+        let bit = 1 << index
+        var bits = dashOptions.mask
+        if bits == 0 {
+            bits = dashStoredBits == 0 ? NiuDashOptions.allVisibleMask : dashStoredBits
+        }
+        if dashFieldSwitches[index].isOn {
+            bits |= bit
+        } else {
+            bits &= ~bit
+        }
+        bits &= NiuDashOptions.allVisibleMask
+        dashStoredBits = bits
+        dashOptions.mask = bits
+        saveAndApplyDashboardOptions()
+    }
+
+    private func dashboardWeatherChanged() {
+        flushDashboardAmapKey(requestWeather: false)
+        let enabled = dashWeatherSwitch.isOn
+        coordinator.producer.setDashboardWeatherEnabled(enabled)
+        if enabled, coordinator.producer.currentAmapKey.isEmpty {
+            statusLabel.text = "在骑行仪表显示天气需要先保存高德 Web 服务 Key。"
+        } else {
+            statusLabel.text = coordinator.currentStatus
+        }
+        refreshDashboardControls()
+        refreshLiveMapSection()
+        coordinator.producer.refreshDashboardNow()
+    }
+
+    private func scheduleDashboardAmapKeyPersistence() {
+        dashKeyWorkItem?.cancel()
+        let text = dashAmapKeyField.text ?? ""
+        if NiuAmapKeyStore.normalized(text).isEmpty {
+            coordinator.producer.setAmapKey("", requestWeather: false)
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.applyDashboardAmapKey(requestWeather: false, showFailure: true)
+        }
+        dashKeyWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func flushDashboardAmapKey(requestWeather: Bool) {
+        let hadPending = dashKeyWorkItem != nil
+        dashKeyWorkItem?.cancel()
+        dashKeyWorkItem = nil
+        let raw = NiuAmapKeyStore.normalized(dashAmapKeyField.text ?? "")
+        guard hadPending || raw != coordinator.producer.currentAmapKey else { return }
+        applyDashboardAmapKey(requestWeather: requestWeather, showFailure: true)
+    }
+
+    private func applyDashboardAmapKey(requestWeather: Bool, showFailure: Bool) {
+        let raw = NiuAmapKeyStore.normalized(dashAmapKeyField.text ?? "")
+        coordinator.producer.setAmapKey(raw, requestWeather: requestWeather)
+        let saved = NiuAmapKeyStore.save(raw)
+        if !saved, showFailure {
+            statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
+        }
+        if !amapKeyField.isFirstResponder, amapKeyField.text != raw {
+            amapKeyField.text = raw
+        }
+        refreshDashboardControls()
+    }
+
+    private func dashboardNoteText() -> String {
+        let mask = dashOptions.mask & NiuDashOptions.allVisibleMask
+        if mask == 0 { return "电池信息已隐藏，重新开启可恢复之前的选择。" }
+        var parts: [String] = []
+        let cloudNote = coordinator.producer.latestDashValues?.cloudNote
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let visibleCloudSoc = (mask & 1) != 0 && dashOptions.cloudSoc
+        let visibleCloudRange = (mask & 2) != 0 && dashOptions.cloudRange
+        if visibleCloudSoc || visibleCloudRange {
+            if !cloudNote.isEmpty { parts.append(cloudNote) }
+            parts.append("云端数据需要登录小牛账号。")
+        }
+        let localRangeVisible = (mask & 2) != 0 && !dashOptions.cloudRange
+        let energyVisible = (mask & 4) != 0
+        if localRangeVisible {
+            parts.append("实时续航按 BMS 剩余电量和近 200 km 平均能耗估算。")
+        } else if energyVisible {
+            parts.append("平均能耗按近 200 km 计算。")
+        }
+        if localRangeVisible || energyVisible {
+            parts.append("实时续航和平均能耗需同一块电池累计 200 km 有效骑行数据。")
+        }
+        if (mask & 16) != 0 {
+            parts.append("内阻差取自 JK 保护板各通道电阻读数，可能包含采样线电阻，不等同于电芯实测内阻。")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func refreshDashboardControls() {
+        guard isViewLoaded else { return }
+        let systemDark = coordinator.producer.currentSystemIsDark
+        let night = NiuDashAppearance.isNight(mode: dashOptions.mode, systemDark: systemDark)
+        if dashModeControl.selectedSegmentIndex != dashOptions.mode {
+            dashModeControl.selectedSegmentIndex = dashOptions.mode
+        }
+        let display = night ? "夜间" : "日间"
+        let modeText = dashOptions.mode == 0 ? "跟随系统 · 当前\(display)" : "固定\(display)模式"
+        if dashModeStatusLabel.text != modeText { dashModeStatusLabel.text = modeText }
+
+        let sceneAppearanceChanged = lastDashSceneNight != night
+        lastDashSceneNight = night
+        let titles = ["雪山", "日落余晖", "纯黑"]
+        for (index, button) in dashSceneButtons.enumerated() {
+            if sceneAppearanceChanged || button.configuration?.image == nil {
+                let image = NiuDashRenderer.shared.sceneThumbnail(scene: index, night: night,
+                                                                  size: CGSize(width: 90, height: 29))
+                    .withRenderingMode(.alwaysOriginal)
+                button.configuration?.image = image
+            }
+            let selected = dashOptions.scene == index
+            button.layer.borderWidth = selected ? 2 : 1
+            button.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
+            button.configuration?.baseForegroundColor = selected ? .systemBlue : .secondaryLabel
+            button.accessibilityLabel = "背景：\(titles[index])\(selected ? "，已选择" : "")"
+            button.accessibilityTraits = selected ? [.button, .selected] : [.button]
+        }
+
+        let socIndex = dashOptions.cloudSoc ? 1 : 0
+        if dashSocControl.selectedSegmentIndex != socIndex { dashSocControl.selectedSegmentIndex = socIndex }
+        let rangeIndex = dashOptions.cloudRange ? 1 : 0
+        if dashRangeControl.selectedSegmentIndex != rangeIndex { dashRangeControl.selectedSegmentIndex = rangeIndex }
+
+        let masterOn = dashOptions.mask != 0
+        if dashMasterSwitch.isOn != masterOn { dashMasterSwitch.setOn(masterOn, animated: false) }
+        let bits = masterOn ? dashOptions.mask : dashStoredBits
+        for (index, toggle) in dashFieldSwitches.enumerated() {
+            let isOn = (bits & (1 << index)) != 0
+            if toggle.isOn != isOn { toggle.setOn(isOn, animated: false) }
+            if toggle.isEnabled != masterOn { toggle.isEnabled = masterOn }
+            toggle.alpha = masterOn ? 1 : 0.45
+        }
+
+        let note = dashboardNoteText()
+        if dashNoteLabel.text != note { dashNoteLabel.text = note }
+
+        let weatherEnabled = coordinator.producer.isDashboardWeatherEnabled
+        if dashWeatherSwitch.isOn != weatherEnabled { dashWeatherSwitch.setOn(weatherEnabled, animated: false) }
+        let hasKey = !coordinator.producer.currentAmapKey.isEmpty
+        let weatherStatus: String
+        if !weatherEnabled {
+            weatherStatus = "默认关闭；开启后仅将当前位置发送至高德获取本地天气，需要先保存高德 Web 服务 Key。"
+        } else if !hasKey {
+            weatherStatus = "已开启，但尚未保存高德 Web 服务 Key，无法获取天气。"
+        } else {
+            weatherStatus = "已开启：仅将当前位置发送至高德获取本地天气，不会发送路线、目的地或搜索词。"
+        }
+        if dashWeatherStatusLabel.text != weatherStatus { dashWeatherStatusLabel.text = weatherStatus }
+        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != coordinator.producer.currentAmapKey {
+            dashAmapKeyField.text = coordinator.producer.currentAmapKey
+        }
     }
 
     private func configureDestinationCard() {
@@ -4457,6 +5992,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if !saved, showFailure {
             statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
         }
+        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != raw {
+            dashAmapKeyField.text = raw
+        }
     }
 
     private func appleWeatherChanged() {
@@ -4513,6 +6051,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         coordinator.producer.setAmapKey(rawKey, requestWeather: true)
         if !NiuAmapKeyStore.save(rawKey) {
             statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
+        }
+        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != rawKey {
+            dashAmapKeyField.text = rawKey
         }
         let providers = NiuRouteProvider.allCases
         let provider = providers.indices.contains(providerControl.selectedSegmentIndex)
@@ -4589,7 +6130,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：\(bundleID)（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
-        5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，路线激活时会发送当前位置用于本地天气与底图中心；高德路线需先勾选同意。Apple 模式开启「在 Apple 地图上显示高德天气」后仅发送当前位置用于天气，不发送 Apple 路线、目的地或搜索词。
+        5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，路线激活时会发送当前位置用于本地天气与底图中心；高德路线需先勾选同意。Apple 模式开启「在 Apple 地图上显示高德天气」后仅发送当前位置用于天气，不发送 Apple 路线、目的地或搜索词。骑行仪表开启「在骑行仪表显示天气」后同样仅发送当前位置用于天气，不发送路线、目的地或搜索词（默认关闭，可随时关闭）。
         6. 高德模式由高德 Web 服务提供静态底图、搜索、路线与天气；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
         """
         let alert = UIAlertController(title: "如何获取高德 Web 服务 Key", message: message, preferredStyle: .alert)
@@ -4791,10 +6332,13 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let casting = running && coordinator.isCastingIndependent
         let routeReady = running && producer.hasReadyNavigationRoute
         let summary = running ? producer.routeDisplaySummary() : nil
+        let isDashboard = selectedMode == .rideDashboard
         sourceHeadingLabel.isHidden = isLiveMap
         detailLabel.isHidden = isLiveMap
         warningLabel.isHidden = isLiveMap
         liveMapStatusContainer.isHidden = !isLiveMap
+        dashboardControls.isHidden = !isDashboard
+        if isDashboard { refreshDashboardControls() }
         mapControls.isHidden = !running
         routeSummaryContainer.isHidden = !(running && routeReady && summary != nil)
         routingSettingsCard.isHidden = !isLiveMap
@@ -4877,6 +6421,10 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
            traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             lastRouteOptionsSignature = nil
             refreshLiveMapSection()
+            if selectedMode == .rideDashboard {
+                refreshDashboardControls()
+                coordinator.producer.refreshDashboardNow()
+            }
         }
     }
 
@@ -4940,6 +6488,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushDashboardAmapKey(requestWeather: true)
         previewTimer?.invalidate()
         previewTimer = nil
     }
@@ -4985,7 +6534,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             }
             return
         }
-        if coordinator.startPreview(mode: selectedMode, targetSize: initialTargetSize) {
+        if coordinator.startPreview(mode: selectedMode, targetSize: resolvedTargetSize(for: selectedMode)) {
             refreshUI()
         }
     }
@@ -4994,14 +6543,23 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let modes = NiuProjectionSourceMode.allCases
         guard modes.indices.contains(modeControl.selectedSegmentIndex) else { return }
         flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushDashboardAmapKey(requestWeather: true)
         if coordinator.isPreviewOnly { coordinator.stopPreviewIfActive() }
         endSearchEditing()
         isEditingDestination = false
         selectedMode = modes[modeControl.selectedSegmentIndex]
         NiuIndependentSettings.setSourceMode(selectedMode)
+        let target = resolvedTargetSize(for: selectedMode)
+        if target != initialTargetSize {
+            _ = previewView.setAspectRatio(width: target.width, height: target.height)
+        }
         onModeChange?(selectedMode)
         refreshUI()
         updatePreviewLifecycle()
+    }
+
+    private func resolvedTargetSize(for mode: NiuProjectionSourceMode) -> CGSize {
+        onRequestTargetSize?(mode) ?? initialTargetSize
     }
 
     private func refreshUI() {
@@ -5016,6 +6574,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         modeControl.isEnabled = !coordinator.isCastingIndependent
         broadcastContainer.isHidden = selectedMode != .phoneScreen
         broadcastPicker.isHidden = usableBroadcastExtensionID == nil
+        if selectedMode == .rideDashboard { refreshDashboardControls() }
         refreshNavigationControls()
         refreshLiveMapSection()
         if selectedMode == .phoneScreen, !casting {

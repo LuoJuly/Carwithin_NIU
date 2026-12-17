@@ -38,6 +38,8 @@ internal data class NiuNavigationState(
     val autoReplanNotice: String? = null,
     val onlineConsent: Boolean = false,
     val weatherConsent: Boolean = false,
+    /** Separate opt-in for dashboard weather; off by default and never enables route work. */
+    val dashboardWeatherConsent: Boolean = false,
     val weather: NiuWeather? = null,
     val basemap: NiuBasemapTile? = null,
     val basemapStatus: String? = null,
@@ -174,6 +176,21 @@ internal object NiuVoicePrefs {
     fun selectAutoReplan(context: Context, meters: Int) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_REPLAN, normalizeNiuAutoReplanMeters(meters)).apply()
+    }
+}
+
+/** Separate dashboard weather opt-in. Defaults off and never enables route weather. */
+internal object NiuDashboardWeatherPrefs {
+    private const val PREFS = "niu_dashboard_weather"
+    private const val KEY_ENABLED = "enabled"
+
+    fun enabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+    fun select(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 }
 
@@ -422,9 +439,12 @@ internal object NiuNavigationStore {
     @Volatile private var onlinePending: Boolean = false
     private val replanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var replanGeneration = 0L
-    private var weatherGeneration = 0L
-    private var weatherFetchedAtMs = 0L
+    private val weatherLock = Any()
+    @Volatile private var weatherGeneration = 0L
+    @Volatile private var weatherFetchedAtMs = 0L
     @Volatile private var weatherInFlight = false
+    @Volatile private var dashboardPreviewWeatherActive = false
+    @Volatile private var dashboardProjectionWeatherActive = false
     private val keyEditGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val basemapLock = Any()
     private var basemapGeneration = 0L
@@ -455,6 +475,7 @@ internal object NiuNavigationStore {
     /** Called from the independent projection worker when it stops; keep requesting only if a screen is visible. */
     fun onIndependentProjectionStopped() {
         if (!navigationUiVisible) cancelBasemapRequests()
+        setDashboardProjectionWeatherActive(false)
     }
 
     private fun cancelBasemap(clear: Boolean) {
@@ -477,9 +498,11 @@ internal object NiuNavigationStore {
     }
 
     private fun cancelWeather(clear: Boolean) {
-        weatherGeneration++
-        weatherFetchedAtMs = 0L
-        weatherInFlight = false
+        synchronized(weatherLock) {
+            weatherGeneration++
+            weatherFetchedAtMs = 0L
+            weatherInFlight = false
+        }
         if (clear) _state.update { it.copy(weather = null) }
     }
 
@@ -1034,6 +1057,54 @@ internal object NiuNavigationStore {
         _state.update { it.copy(weatherConsent = granted) }
     }
 
+    /**
+     * Dashboard weather uses its own explicit opt-in and works without a route. Turning it off
+     * cancels in-flight work and discards late replies via the shared weather generation.
+     */
+    fun setDashboardWeatherConsent(granted: Boolean, context: Context? = null) {
+        if (!granted) cancelWeather(clear = true)
+        if (context != null) NiuDashboardWeatherPrefs.select(context.applicationContext, granted)
+        _state.update { it.copy(dashboardWeatherConsent = granted) }
+    }
+
+    fun restoreDashboardWeatherConsent(context: Context) {
+        val enabled = NiuDashboardWeatherPrefs.enabled(context.applicationContext)
+        _state.update {
+            if (it.dashboardWeatherConsent == enabled) it else it.copy(dashboardWeatherConsent = enabled)
+        }
+    }
+
+    fun setDashboardPreviewWeatherActive(active: Boolean) {
+        synchronized(weatherLock) { dashboardPreviewWeatherActive = active }
+        if (!active) releaseDashboardWeatherIfUnused()
+    }
+
+    fun setDashboardProjectionWeatherActive(active: Boolean) {
+        synchronized(weatherLock) { dashboardProjectionWeatherActive = active }
+        if (!active) releaseDashboardWeatherIfUnused()
+    }
+
+    private fun dashboardWeatherActiveLocked(): Boolean =
+        dashboardPreviewWeatherActive || dashboardProjectionWeatherActive
+
+    private fun releaseDashboardWeatherIfUnused() {
+        val navNeedsWeather = _state.value.let {
+            it.navigationActive && it.route != null && it.weatherConsent && it.onlineConsent
+        }
+        val dashboardActive = synchronized(weatherLock) { dashboardWeatherActiveLocked() }
+        if (!dashboardActive && !navNeedsWeather) cancelWeather(clear = true)
+    }
+
+    /** Called from foreground dashboard preview/projection frames, never from a renderer. */
+    fun onDashboardSample(context: Context, stats: NiuRideStats, elapsedMs: Long) {
+        val snapshot = _state.value
+        if (!snapshot.dashboardWeatherConsent) return
+        if (!synchronized(weatherLock) { dashboardWeatherActiveLocked() }) return
+        if (!niuDashFixFresh(stats)) return
+        val position = stats.position?.takeIf { it.isValid } ?: return
+        maybeRefreshDashboardWeather(context.applicationContext, position, elapsedMs)
+    }
+
     fun refreshBasemapForCurrentPosition(context: Context) = refreshBasemap(context)
 
     private fun resetReplanTracker() {
@@ -1089,7 +1160,7 @@ internal object NiuNavigationStore {
             if (trigger) startAutoReplan(app, snapshot, position, elapsedMs)
             if (snapshot.navigationActive && stats.hasRecentFix && position != null && snapshot.weatherConsent &&
                 snapshot.onlineConsent && route?.vehicleMode != null &&
-                elapsedMs - weatherFetchedAtMs >= 30 * 60 * 1000L
+                niuWeatherCacheExpired(elapsedMs, weatherFetchedAtMs)
             ) {
                 maybeRefreshWeather(app, force = false, freshPosition = position, nowElapsedMs = elapsedMs)
             }
@@ -1346,32 +1417,85 @@ internal object NiuNavigationStore {
         if (!snapshot.weatherConsent || !snapshot.onlineConsent || key.isBlank() ||
             route.vehicleMode == null || snapshot.planningGpx
         ) return
-        if (!force && nowElapsedMs - weatherFetchedAtMs < 30 * 60 * 1000L) return
         val position = freshPosition ?: NiuRideTracker.stats.value.takeIf { it.hasRecentFix }?.position ?: return
-        if (weatherInFlight) return
-        val token = ++weatherGeneration
+        if (!position.isValid) return
+        val token: Long
+        synchronized(weatherLock) {
+            if (!force && !niuWeatherCacheExpired(nowElapsedMs, weatherFetchedAtMs)) return
+            if (weatherInFlight) return
+            token = ++weatherGeneration
+            weatherInFlight = true
+        }
         val mode = route.vehicleMode
         val destination = snapshot.routeDestination
-        weatherInFlight = true
         replanScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     NiuAmap.fetchWeather(app, key, position, true)
                 }
                 val now = SystemClock.elapsedRealtime()
-                if (token == weatherGeneration) {
-                    weatherFetchedAtMs = now
-                    val current = _state.value
-                    if (current.weatherConsent && current.onlineConsent && sessionKey() == key &&
-                        current.route?.vehicleMode == mode && current.routeDestination == destination
-                    ) {
-                        _state.update { it.copy(weather = result) }
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) {
+                        weatherFetchedAtMs = now
+                        val current = _state.value
+                        if (current.weatherConsent && current.onlineConsent && sessionKey() == key &&
+                            current.route?.vehicleMode == mode && current.routeDestination == destination
+                        ) {
+                            _state.update { it.copy(weather = result) }
+                        }
                     }
                 }
             } catch (_: Exception) {
-                if (token == weatherGeneration) weatherFetchedAtMs = SystemClock.elapsedRealtime()
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) weatherFetchedAtMs = SystemClock.elapsedRealtime()
+                }
             } finally {
-                if (token == weatherGeneration) weatherInFlight = false
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) weatherInFlight = false
+                }
+            }
+        }
+    }
+
+    private fun maybeRefreshDashboardWeather(
+        app: Context,
+        position: NiuGeoPoint,
+        nowElapsedMs: Long,
+    ) {
+        val key = sessionKey()
+        if (key.isBlank()) return
+        val token: Long
+        synchronized(weatherLock) {
+            val current = _state.value
+            if (!current.dashboardWeatherConsent || !dashboardWeatherActiveLocked() || sessionKey() != key) return
+            if (!niuWeatherCacheExpired(nowElapsedMs, weatherFetchedAtMs)) return
+            if (weatherInFlight) return
+            token = ++weatherGeneration
+            weatherInFlight = true
+        }
+        replanScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NiuAmap.fetchWeather(app, key, position, true)
+                }
+                val now = SystemClock.elapsedRealtime()
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) {
+                        weatherFetchedAtMs = now
+                        val current = _state.value
+                        if (current.dashboardWeatherConsent && dashboardWeatherActiveLocked() && sessionKey() == key) {
+                            _state.update { it.copy(weather = result) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) weatherFetchedAtMs = SystemClock.elapsedRealtime()
+                }
+            } finally {
+                synchronized(weatherLock) {
+                    if (token == weatherGeneration) weatherInFlight = false
+                }
             }
         }
     }

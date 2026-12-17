@@ -395,7 +395,7 @@ class NiuNavigationParityTest {
         assertEquals(destination, stopped.routeDestination)
         assertEquals(second, stopped.route)
 
-        assertEquals("底图与路线数据来自高德地图 Web 服务", NiuNavRenderer.attributionText(first, true))
+        assertEquals("", NiuNavRenderer.attributionText(first, true))
         val fallback = NiuNavRenderer.attributionText(first, false)
         assertTrue(fallback.startsWith("路线示意（无底图）"))
         assertEquals(1, Regex("路线示意（无底图）").findAll(fallback).count())

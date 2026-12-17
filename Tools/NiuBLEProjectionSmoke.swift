@@ -500,6 +500,72 @@ struct NiuBLEProjectionSmoke {
         precondition((try? NiuKqiCloud.parseBoundVehicles(["data": ["list": [["sn": "TEST0001"]]]]))?.count == 1)
         precondition((try? NiuKqiCloud.parseBoundVehicles(["data": [[String: Any]]()]))?.isEmpty == true)
         precondition((try? NiuKqiCloud.parseBoundVehicles(["data": [["sn": " "]]])) == nil)
+        func batteryResponse(_ data: [String: Any], status: Any = 0) -> [String: Any] {
+            ["status": status, "data": data]
+        }
+        precondition(NiuKqiCloud.parseBatteryInfo(response: ["data": [String: Any]()]) == nil)
+        precondition(NiuKqiCloud.parseBatteryInfo(response: batteryResponse(["estimatedMileage": 12], status: 1)) == nil)
+        precondition(NiuKqiCloud.parseBatteryInfo(response: batteryResponse(["estimatedMileage": 12], status: "bad")) == nil)
+        precondition(NiuKqiCloud.parseBatteryInfo(response: batteryResponse(["estimatedMileage": 12], status: "0"))?.estimatedMileageKm == 12)
+
+        let zeroBatteryData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": 0] as [String: Any]],
+            "estimatedMileage": 0
+        ]
+        let zeroBattery = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(zeroBatteryData))
+        precondition(zeroBattery?.socPercent == 0 && zeroBattery?.estimatedMileageKm == 0)
+
+        let decimalBatteryData: [String: Any] = [
+            "batteries": [
+                "compartmentA": ["isConnected": true, "batteryCharging": "54.5"] as [String: Any],
+                "compartmentB": ["isConnected": true, "batteryCharging": 55.75] as [String: Any]
+            ],
+            "estimatedMileage": "12.5"
+        ]
+        let decimalBattery = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(decimalBatteryData))
+        precondition(decimalBattery?.socPercent == 54.5 && decimalBattery?.estimatedMileageKm == 12.5)
+
+        let socOnlyData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": 42.5] as [String: Any]]
+        ]
+        let socOnly = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(socOnlyData))
+        precondition(socOnly?.socPercent == 42.5 && socOnly?.estimatedMileageKm == nil)
+
+        let mileageOnlyNoBatteries = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(["estimatedMileage": "88.5"]))
+        precondition(mileageOnlyNoBatteries?.socPercent == nil && mileageOnlyNoBatteries?.estimatedMileageKm == 88.5)
+        let disconnectedData: [String: Any] = [
+            "batteries": [
+                "compartmentA": ["isConnected": false, "batteryCharging": 50] as [String: Any],
+                "compartmentB": ["isConnected": true, "batteryCharging": 0] as [String: Any]
+            ],
+            "centreCtrlBattery": "90",
+            "estimatedMileage": 9999
+        ]
+        let disconnectedBattery = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(disconnectedData))
+        precondition(disconnectedBattery?.socPercent == 0 && disconnectedBattery?.estimatedMileageKm == 9999)
+
+        let invalidBothData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": "abc"] as [String: Any]],
+            "estimatedMileage": "nan"
+        ]
+        precondition(NiuKqiCloud.parseBatteryInfo(response: batteryResponse(invalidBothData)) == nil)
+        let boundsData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": 100.1] as [String: Any]],
+            "estimatedMileage": 9999.1
+        ]
+        precondition(NiuKqiCloud.parseBatteryInfo(response: batteryResponse(boundsData)) == nil)
+        let partialInvalidRangeData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": "100"] as [String: Any]],
+            "estimatedMileage": "10000"
+        ]
+        let partialInvalidRange = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(partialInvalidRangeData))
+        precondition(partialInvalidRange?.socPercent == 100 && partialInvalidRange?.estimatedMileageKm == nil)
+        let partialInvalidSOCData: [String: Any] = [
+            "batteries": ["compartmentA": ["isConnected": true, "batteryCharging": -1] as [String: Any]],
+            "estimatedMileage": 0
+        ]
+        let partialInvalidSOC = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(partialInvalidSOCData))
+        precondition(partialInvalidSOC?.socPercent == nil && partialInvalidSOC?.estimatedMileageKm == 0)
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])

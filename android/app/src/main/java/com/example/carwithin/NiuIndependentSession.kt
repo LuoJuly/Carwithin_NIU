@@ -70,6 +70,10 @@ internal class NiuIndependentSession(
         var localConnection: NiuConnection? = null
         var projectionThread: android.os.HandlerThread? = null
         try {
+            if (mode == NiuWifiSourceMode.DASHBOARD) {
+                NiuNavigationStore.restoreDashboardWeatherConsent(context)
+                NiuNavigationStore.setDashboardProjectionWeatherActive(true)
+            }
             val width = settings.width.coerceAtLeast(16)
             val height = settings.height.coerceAtLeast(16)
             if (mode == NiuWifiSourceMode.SCREEN) {
@@ -307,10 +311,16 @@ internal class NiuIndependentSession(
                             )
                         }
                         NiuWifiSourceMode.DASHBOARD -> {
-                            NiuDashboardRenderer.render(
-                                canvas, width, height,
-                                NiuRideTracker.stats.value,
-                                NiuRideTracker.status.value,
+                            val stats = NiuRideTracker.stats.value
+                            NiuNavigationStore.onDashboardSample(context.applicationContext, stats, now)
+                            val nav = NiuNavigationStore.state.value
+                            val options = NiuDashPrefs.load(context)
+                            val values = NiuDashData.read(context.applicationContext, stats, options)
+                            NiuDashRenderer.render(
+                                canvas, width, height, stats, options, values,
+                                weather = if (nav.dashboardWeatherConsent) nav.weather else null,
+                                systemDark = niuSystemDark(context),
+                                compensation = settings.aspectCompensation,
                             )
                         }
                         else -> ready = false

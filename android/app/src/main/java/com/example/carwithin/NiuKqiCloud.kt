@@ -6,6 +6,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 /**
  * Read-only NIU cloud calls needed to obtain a vehicle's BLE credentials.
@@ -40,6 +41,12 @@ internal data class NiuKqiBoundVehicle(
     val displayName: String get() = if (model.isBlank() || name == model) name else "$name · $model"
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
 }
+
+/** Verified cloud battery/range snapshot. Fields are independent; zero and partial data are preserved. */
+internal data class NiuKqiBatteryInfo(
+    val soc: Int? = null,
+    val rangeKm: Int? = null,
+)
 
 internal object NiuKqiCloud {
     private const val USER_AGENT =
@@ -223,6 +230,104 @@ internal object NiuKqiCloud {
         } catch (error: RuntimeException) {
             Result.failure(NiuKqiCloudError(error.message ?: "读取车辆列表失败"))
         }
+    }
+
+    /**
+     * Read-only battery/range snapshot for the already selected bound vehicle in the
+     * session's own region. Uses the existing v3 endpoint; never writes to the vehicle
+     * and never leaks raw URLs or server errors to callers.
+     */
+    fun fetchBatteryInfo(session: NiuKqiCloudSession, sn: String): Result<NiuKqiBatteryInfo> {
+        if (session.token.isBlank() || !sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) {
+            return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+        return try {
+            val url = batteryInfoUrl(session, sn)
+                ?: return Result.failure(NiuKqiCloudError("车辆云端地址无效"))
+            val response = request(method = "GET", url = url, token = session.token, keepEnvelope = true)
+            val parsed = parseBatteryInfoEnvelope(response)
+                ?: return Result.failure(NiuKqiCloudError("车辆云端数据格式无效"))
+            Result.success(parsed)
+        } catch (_: Exception) {
+            Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+    }
+
+    /** Same-region read-only URL for battery_info; SN is validated and encoded, token stays in header. */
+    internal fun batteryInfoUrl(session: NiuKqiCloudSession, sn: String): String? {
+        if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return null
+        return try {
+            restrictedHttpsUrl(session, "v3/motor_data/battery_info?sn=" + encode(sn))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun restrictedHttpsUrl(session: NiuKqiCloudSession, pathAndQuery: String): String {
+        val base = session.region.apiHost
+        val root = URL(base)
+        val endpoint = URL(base + pathAndQuery)
+        val valid = endpoint.protocol == "https" && root.protocol == "https" &&
+            endpoint.host.equals(root.host, ignoreCase = true) &&
+            (endpoint.port == -1 || endpoint.port == 443) &&
+            endpoint.userInfo == null &&
+            endpoint.path == "/v3/motor_data/battery_info"
+        if (!valid) throw NiuKqiCloudError("车辆云端地址无效")
+        return endpoint.toString()
+    }
+
+    private fun strictNumber(value: Any?): Double? = when (value) {
+        is Number -> value.toDouble()
+        is String -> value.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        else -> null
+    }?.takeIf { it.isFinite() }
+
+    private fun strictBoundedDecimal(value: Any?, max: Double): Double? {
+        val number = strictNumber(value) ?: return null
+        if (number < 0.0 || number > max) return null
+        return number
+    }
+
+    private fun roundHalfUp(value: Double): Int = value.roundToInt()
+
+    private fun compartmentConnected(value: Any?): Boolean = when (value) {
+        true -> true
+        is Number -> value.toDouble().let { it.isFinite() && it == 1.0 }
+        is String -> value.trim().lowercase().let { it == "true" || it == "1" }
+        else -> false
+    }
+
+    /**
+     * Pure parser for already-unwrapped battery_info `data`. SOC and estimated mileage are
+     * independent: either one valid field is a partial success, both invalid/missing reject.
+     * Centre battery is never a fallback; non-finite/out-of-bounds values are rejected per field.
+     */
+    internal fun parseBatteryInfoData(data: JSONObject): NiuKqiBatteryInfo? {
+        val levels = ArrayList<Double>()
+        data.optJSONObject("batteries")?.let { batteries ->
+            for (key in listOf("compartmentA", "compartmentB")) {
+                val compartment = batteries.optJSONObject(key) ?: continue
+                if (!compartmentConnected(compartment.opt("isConnected"))) continue
+                val charging = strictBoundedDecimal(compartment.opt("batteryCharging"), 100.0) ?: continue
+                levels.add(charging)
+            }
+        }
+        // Conservative minimum across connected, valid compartments; centreCtrlBattery is never used.
+        val soc = levels.minOrNull()?.let { roundHalfUp(it) }
+        val range = if (data.has("estimatedMileage")) {
+            strictBoundedDecimal(data.opt("estimatedMileage"), 9_999.0)?.let { roundHalfUp(it) }
+        } else null
+        if (soc == null && range == null) return null
+        return NiuKqiBatteryInfo(soc = soc, rangeKm = range)
+    }
+
+    /** Strict envelope helper: status must be present and numerically zero. */
+    internal fun parseBatteryInfoEnvelope(response: JSONObject): NiuKqiBatteryInfo? {
+        if (!response.has("status")) return null
+        val status = strictNumber(response.opt("status")) ?: return null
+        if (status != 0.0) return null
+        val data = response.optJSONObject("data") ?: return null
+        return parseBatteryInfoData(data)
     }
 
     internal fun parseBoundVehicles(response: JSONObject): List<NiuKqiBoundVehicle> {

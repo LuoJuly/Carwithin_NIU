@@ -345,6 +345,7 @@ class ProjectionService : Service() {
         batteryEnabledState.value = enabled
         batteryCard.setReadingEnabled(enabled, batteryDeviceState.value?.name)
         if (!enabled) {
+            NiuDashData.clearBattery()
             main.removeCallbacks(retryAntBattery)
             main.removeCallbacks(stopBatteryDiscoveryTask)
             bms.stopScan()
@@ -354,6 +355,7 @@ class ProjectionService : Service() {
     }
 
     internal fun rememberBattery(device: BmsDevice) {
+        NiuDashData.clearBattery()
         rememberBattery(RememberedBattery(device.device.address, device.label, device.protocol.name))
         xiaoha.stop()
         batteryCard.read(device.label, null)
@@ -361,6 +363,7 @@ class ProjectionService : Service() {
     }
 
     internal fun rememberXiaoha(identity: String) {
+        NiuDashData.clearBattery()
         rememberBattery(RememberedBattery("xiaoha/$identity", identity, null))
         bms.stopScan()
         bms.disconnect()
@@ -393,9 +396,10 @@ class ProjectionService : Service() {
         XiaohaBattery(this) {
             val source = xiaoha.state.value
             val id = source.selected?.let { id -> "xiaoha/$id" }.orEmpty()
-            if (batteryEnabledState.value && batteryDeviceState.value?.id == id) {
+            if (id.isNotEmpty() && batteryEnabledState.value && batteryDeviceState.value?.id == id) {
                 batteryCard.read("小哈", it)
                 batteryHistory.read(id, it)
+                NiuDashData.publishBattery(id, it)
             }
         }
     }
@@ -405,9 +409,11 @@ class ProjectionService : Service() {
                 antRetryDelay = 2000L
             }
             val source = bms.state.value
-            if (batteryEnabledState.value && batteryDeviceState.value?.id == source.address) {
+            val address = source.address
+            if (address != null && batteryEnabledState.value && batteryDeviceState.value?.id == address) {
                 batteryCard.read(source.connected.orEmpty(), it)
-                batteryHistory.read(source.address.orEmpty(), it)
+                batteryHistory.read(address, it)
+                NiuDashData.publishBattery(address, it)
             }
         }
     }
@@ -3417,6 +3423,7 @@ class ProjectionService : Service() {
         xiaoha.stop()
         bms.stopScan()
         bms.disconnect()
+        NiuDashData.clearBattery()
         output?.stop()
         output = null
         niuWheelIntegration?.let {

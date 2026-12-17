@@ -40,7 +40,7 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
         case .liveMap:
             return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
         case .rideDashboard:
-            return "仅显示真实 GPS 速度、时长、里程与定位状态，不虚构电量、续航或速度。"
+            return "真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及本地天气，不虚构数据。"
         }
     }
 
@@ -2350,5 +2350,205 @@ final class NiuScreenLoopbackClient: @unchecked Sendable {
             return true
         }
         return ok ? data : nil
+    }
+}
+
+// MARK: - 骑行仪表纯逻辑（几何 / 外观 / 格式化 / 天气策略，无 UI 依赖）
+
+/// 仪表逻辑画布：与 `NiuAspectGeometry` 使用同一套补偿规则；补偿仅由主机输出层
+/// 应用到最终固定分辨率，仪表只按逻辑宽高排版，保证补偿只发生一次。
+enum NiuDashGeometry {
+    static func logicalSize(outputWidth: Int, outputHeight: Int,
+                            compensationEnabled: Bool, horizontalPercent: Int, verticalPercent: Int) -> (width: Int, height: Int) {
+        let width = max(0, outputWidth)
+        let height = max(0, outputHeight)
+        guard width > 0, height > 0 else { return (width, height) }
+        guard compensationEnabled, horizontalPercent != verticalPercent, horizontalPercent > 0 else {
+            return (width, height)
+        }
+        let logicalWidth = Double(width) * Double(verticalPercent) / Double(horizontalPercent)
+        guard logicalWidth.isFinite, logicalWidth > 0 else { return (width, height) }
+        let half = max(1, Int((logicalWidth / 2).rounded()))
+        return (half * 2, height)
+    }
+}
+
+enum NiuDashLayoutMode: Equatable, Sendable {
+    case wide
+    case standard
+    case small
+    case square
+}
+
+struct NiuDashLayout: Equatable, Sendable {
+    let width: CGFloat
+    let height: CGFloat
+    let ratio: CGFloat
+    let mode: NiuDashLayoutMode
+    /// 与 approved.html 一致的虚拟坐标：宽屏 H=260，标准 H=420，小屏 W=345。
+    let virtualWidth: CGFloat
+    let virtualHeight: CGFloat
+    let scale: CGFloat
+
+    var isWide: Bool { mode == .wide }
+    var isStandard: Bool { mode == .standard }
+    var isSmall: Bool { mode == .small || mode == .square }
+    var isSquare: Bool { mode == .square }
+
+    static func make(width: Int, height: Int) -> NiuDashLayout? {
+        guard width > 0, height > 0 else { return nil }
+        let w = CGFloat(width), h = CGFloat(height)
+        let ratio = w / h
+        guard ratio.isFinite, ratio > 0 else { return nil }
+        if ratio >= 2.25 {
+            let scale = h / 260
+            return NiuDashLayout(width: w, height: h, ratio: ratio, mode: .wide,
+                                 virtualWidth: w / scale, virtualHeight: 260, scale: scale)
+        }
+        if ratio < 1.2 {
+            let scale = w / 345
+            return NiuDashLayout(width: w, height: h, ratio: ratio, mode: .square,
+                                 virtualWidth: 345, virtualHeight: h / scale, scale: scale)
+        }
+        if ratio < 1.5 {
+            let scale = w / 345
+            return NiuDashLayout(width: w, height: h, ratio: ratio, mode: .small,
+                                 virtualWidth: 345, virtualHeight: h / scale, scale: scale)
+        }
+        let scale = h / 420
+        return NiuDashLayout(width: w, height: h, ratio: ratio, mode: .standard,
+                             virtualWidth: w / scale, virtualHeight: 420, scale: scale)
+    }
+}
+
+enum NiuDashAppearance {
+    static func isNight(mode: Int, systemDark: Bool) -> Bool {
+        switch mode {
+        case 1: return false
+        case 2: return true
+        default: return systemDark
+        }
+    }
+
+    static func clampedScene(_ scene: Int) -> Int {
+        max(0, min(2, scene))
+    }
+
+    static let paletteNight: [[String]] = [
+        ["#01040b", "#081b37", "#337fab", "#4d8dbb", "#102a48", "#071528", "#030912", "#54d0ef", "#237caf"],
+        ["#0f0817", "#38203a", "#bf6146", "#c9836c", "#522539", "#2e172b", "#130a19", "#ffbb72", "#dd6140"],
+        ["#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#58c8e3", "#2476b3"]
+    ]
+
+    static let paletteDay: [[String]] = [
+        ["#eff9ff", "#96cdf4", "#c9f2ff", "#ffffff", "#6396bd", "#90b9d3", "#d4e9f6", "#0459ae", "#009fd5"],
+        ["#fff7ed", "#ffcdab", "#ffe1a8", "#fff6e5", "#ba785e", "#e3a882", "#ffdfc1", "#a53c14", "#ee761b"],
+        ["#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#65e6ff", "#3283ff"]
+    ]
+
+    static func palette(night: Bool, scene: Int) -> [String] {
+        let scene = clampedScene(scene)
+        return night ? paletteNight[scene] : paletteDay[scene]
+    }
+}
+
+enum NiuDashFormatting {
+    static let missing = "—"
+    static let maximumGaugeSpeedKmh = 120.0
+    static let maximumFreshFixAge: TimeInterval = 5
+    /// 手机端控制项沿用「内阻差」；投屏读数使用更准确的「电阻差」。
+    static let metricLabels = ["电量", "预计续航", "平均能耗", "电流", "内阻差", "压差"]
+    static let projectedMetricLabels = ["电量", "预计续航", "平均能耗", "电流", "电阻差", "压差"]
+    static let metricUnits = ["%", "km", "Wh/km", "A", "mΩ", "mV"]
+
+    static func isFreshFixAge(_ age: TimeInterval?) -> Bool {
+        guard let age, age.isFinite else { return false }
+        return age >= 0 && age <= maximumFreshFixAge
+    }
+
+    static func hasValidFix(_ snapshot: NiuRideSnapshot) -> Bool {
+        guard snapshot.hasFix, !snapshot.signalLost else { return false }
+        return isFreshFixAge(snapshot.lastFixAge)
+    }
+
+    static func speedValue(_ snapshot: NiuRideSnapshot) -> Double? {
+        guard hasValidFix(snapshot), let speed = snapshot.speedKmh,
+              speed.isFinite, speed >= 0 else { return nil }
+        return speed
+    }
+
+    static func speedText(_ snapshot: NiuRideSnapshot) -> String {
+        guard let speed = speedValue(snapshot) else { return missing }
+        return String(format: "%.0f", speed)
+    }
+
+    static func gaugeProgress(_ snapshot: NiuRideSnapshot) -> Double? {
+        guard let speed = speedValue(snapshot) else { return nil }
+        return max(0, min(1, speed / maximumGaugeSpeedKmh))
+    }
+
+    static func tripKm(_ distanceMeters: Double) -> String {
+        guard distanceMeters.isFinite, distanceMeters >= 0 else { return "0.0" }
+        return String(format: "%.1f", distanceMeters / 1000)
+    }
+
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.isFinite ? seconds.rounded(.down) : 0))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return String(format: "%02d:%02d:%02d", hours, minutes, secs)
+    }
+
+    static func decimal(_ value: Double?, digits: Int) -> String {
+        guard let value, value.isFinite else { return missing }
+        let rounded = String(format: "%.\(max(0, digits))f", value)
+        if rounded == "-0" || rounded == "-0.0" || rounded == "-0.00" { return "0" }
+        return rounded
+    }
+
+    static func deltaMV(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return missing }
+        let digits = abs(value - value.rounded()) < 0.05 ? 0 : 1
+        return decimal(value, digits: digits)
+    }
+
+    static func chargingSegments(_ soc: Int?) -> Int? {
+        guard let soc else { return nil }
+        return max(0, min(20, Int((Double(max(0, min(100, soc))) / 5).rounded())))
+    }
+
+    static func temperatureText(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if value.contains("°") || value.contains("℃") { return value }
+        if value.uppercased().hasSuffix("C") { return String(value.dropLast()) + "°C" }
+        return value + "°C"
+    }
+}
+
+enum NiuDashWeatherSettings {
+    static let key = "niu.dash.weather.v1"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: key)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+}
+
+enum NiuDashWeatherPolicy {
+    static let maximumFixAge: TimeInterval = 5
+
+    static func dashboardRequestAllowed(weatherEnabled: Bool, hasKey: Bool, hasFreshLocation: Bool) -> Bool {
+        weatherEnabled && hasKey && hasFreshLocation
+    }
+
+    static func isFreshFixAge(_ age: TimeInterval?) -> Bool {
+        guard let age, age.isFinite else { return false }
+        return age >= 0 && age <= maximumFixAge
     }
 }

@@ -81,9 +81,13 @@ internal enum class ReadOnlyBms(val title: String, val request: ByteArray) {
                 } else {
                     val voltage = int32(150 + offset) / 1000.0
                     if (voltage <= 0 || voltage > 200) return null
+                    val resistanceSpread = if (jkVersion >= JK02_32S_MIN_VERSION) {
+                        jk02CellResistanceSpreadMOhm(packet, registered)
+                    } else null
                     BmsReading(u(173 + offset).takeIf { it <= 100 }, voltage, -int32(158 + offset) / 1000.0,
                         int32(174 + offset).toUInt().toLong() / 1000.0, int32(178 + offset).toUInt().toLong() / 1000.0,
-                        (0..registered.last()).map { if (it in registered) le(6 + it * 2) / 1000.0 else null })
+                        (0..registered.last()).map { if (it in registered) le(6 + it * 2) / 1000.0 else null },
+                        cellResistanceSpreadMOhm = resistanceSpread)
                 }
             }
             ANT -> {
@@ -138,6 +142,29 @@ private fun validJk(packet: ByteArray): Boolean =
         packet[2] == 0xeb.toByte() && packet[3] == 0x90.toByte() &&
         (0 until 299).sumOf { packet[it].toInt() }.toByte() == packet[299]
 
+/** JK02 32S integer frames are the only layout with the 32-cell mask and resistance block at offset 80. */
+private const val JK02_32S_MIN_VERSION = 11
+
+/**
+ * Cell resistance spread for JK02 32S integer frames. Values are little-endian uint16 mΩ at
+ * 80 + index * 2 for active validated cells. Zero and 0xFFFF mean unavailable and are skipped;
+ * at least two real readings are required. Returns null for unsupported layouts.
+ */
+internal fun jk02CellResistanceSpreadMOhm(packet: ByteArray, activeCells: List<Int>): Double? {
+    if (packet.size != 300) return null
+    val values = ArrayList<Int>()
+    for (index in activeCells) {
+        if (index !in 0..31) continue
+        val offset = 80 + index * 2
+        if (offset + 1 >= packet.size) continue
+        val raw = (packet[offset].toInt() and 0xFF) or ((packet[offset + 1].toInt() and 0xFF) shl 8)
+        if (raw == 0 || raw == 0xFFFF) continue
+        values.add(raw)
+    }
+    if (values.size < 2) return null
+    return (values.max() - values.min()).toDouble()
+}
+
 private fun jkRead(command: Int) = ByteArray(20).apply {
     byteArrayOf(-86, 0x55, -112, -21, command.toByte()).copyInto(this)
     this[19] = sumOf { it.toInt() }.toByte()
@@ -146,7 +173,7 @@ private fun jkRead(command: Int) = ByteArray(20).apply {
 internal data class BmsReading(val percent: Int?, val volts: Double?, val amps: Double?, val remaining: Double?,
     val capacity: Double?, val cells: List<Double?> = emptyList(), val temperature: Double? = null,
     val power: Int? = null, val delta: Double? = null, val details: Map<String, String> = emptyMap(),
-    val hasAlarm: Boolean = false) {
+    val hasAlarm: Boolean = false, val cellResistanceSpreadMOhm: Double? = null) {
     val cellDelta get() = delta ?: cells.filterNotNull().let { values ->
         if (values.size >= 2) values.max() - values.min() else null
     }

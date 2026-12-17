@@ -799,7 +799,109 @@ struct NiuSourceSmoke {
     expect(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: 0) == nil, "零比例无效")
     expect(NiuPreviewGeometry.height(forWidth: .infinity, aspectRatio: wide) == nil, "无限宽度无效")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/weather/staticmap projection, replan policy, AES-GCM IPC, loopback, shared store and preview geometry")
+    // 8. 骑行仪表：逻辑画布补偿、断点布局、模式/场景解析、数据格式化与天气门槛。
+    let logicalHyper = NiuDashGeometry.logicalSize(outputWidth: 800, outputHeight: 260,
+                                                   compensationEnabled: true, horizontalPercent: 125, verticalPercent: 100)
+    expect(logicalHyper.width == 640 && logicalHyper.height == 260, "NXT Hyper 800×260 补偿 125% 后逻辑画布为 640×260")
+    let logicalRaw = NiuDashGeometry.logicalSize(outputWidth: 800, outputHeight: 260,
+                                                 compensationEnabled: false, horizontalPercent: 125, verticalPercent: 100)
+    expect(logicalRaw.width == 800 && logicalRaw.height == 260, "补偿关闭时保持固定输出尺寸")
+    let logicalEqual = NiuDashGeometry.logicalSize(outputWidth: 800, outputHeight: 260,
+                                                   compensationEnabled: true, horizontalPercent: 110, verticalPercent: 110)
+    expect(logicalEqual.width == 800 && logicalEqual.height == 260, "两轴相等时不改变逻辑尺寸")
+    let logicalSwapped = NiuDashGeometry.logicalSize(outputWidth: 800, outputHeight: 336,
+                                                     compensationEnabled: true, horizontalPercent: 100, verticalPercent: 125)
+    expect(logicalSwapped.width == 1000 && logicalSwapped.height == 336, "垂直 125% 时逻辑宽度放大为 1000×336")
+    let logicalInvalid = NiuDashGeometry.logicalSize(outputWidth: 0, outputHeight: 260,
+                                                     compensationEnabled: true, horizontalPercent: 125, verticalPercent: 100)
+    expect(logicalInvalid.width == 0, "无效输出宽度不生成补偿尺寸")
+
+    let layoutWide = NiuDashLayout.make(width: 640, height: 260)
+    expect(layoutWide?.mode == .wide && layoutWide?.virtualWidth == 640 && layoutWide?.virtualHeight == 260 &&
+           layoutWide?.scale == 1, "640×260 使用宽屏三栏虚拟坐标")
+    let layoutWideScaled = NiuDashLayout.make(width: 480, height: 192)
+    expect(layoutWideScaled?.mode == .wide && abs((layoutWideScaled?.scale ?? 0) - 192.0 / 260.0) < 0.0001 &&
+           abs((layoutWideScaled?.virtualWidth ?? 0) - 650) < 0.01, "480×192 宽屏按 H=260 虚拟高度缩放")
+    let layoutBLE = NiuDashLayout.make(width: 345, height: 255)
+    expect(layoutBLE?.mode == .small && layoutBLE?.virtualWidth == 345 && abs((layoutBLE?.virtualHeight ?? 0) - 255) < 0.01,
+           "345×255 蓝牙使用小屏双栏布局")
+    let layoutSquare = NiuDashLayout.make(width: 360, height: 360)
+    expect(layoutSquare?.mode == .square && layoutSquare?.virtualWidth == 345 && abs((layoutSquare?.virtualHeight ?? 0) - 345) < 0.01,
+           "360×360 使用方屏分层布局")
+    let layoutBoundary = NiuDashLayout.make(width: 300, height: 200)
+    expect(layoutBoundary?.mode == .standard, "1.5 宽高比使用标准分区布局")
+    expect(NiuDashLayout.make(width: 0, height: 260) == nil && NiuDashLayout.make(width: 260, height: 0) == nil,
+           "无效尺寸不生成布局")
+
+    expect(NiuDashAppearance.isNight(mode: 0, systemDark: true) && !NiuDashAppearance.isNight(mode: 0, systemDark: false),
+           "自动模式跟随系统深浅色")
+    expect(!NiuDashAppearance.isNight(mode: 1, systemDark: true) && NiuDashAppearance.isNight(mode: 2, systemDark: false),
+           "日间/夜间模式忽略系统外观")
+    expect(NiuDashAppearance.clampedScene(-2) == 0 && NiuDashAppearance.clampedScene(9) == 2 &&
+           NiuDashAppearance.palette(night: true, scene: 2)[0] == "#000000" &&
+           NiuDashAppearance.palette(night: false, scene: 2)[0] == "#000000", "场景钳制且纯黑保持黑色背景")
+
+    let fixSnapshot = NiuRideSnapshot(speedKmh: 42.4, elapsed: 1578, distanceMeters: 12800, accuracyMeters: 5,
+                                      hasFix: true, signalLost: false, lastFixAge: 0.5)
+    expect(NiuDashFormatting.speedText(fixSnapshot) == "42", "新鲜定位速度四舍五入显示")
+    expect(NiuDashFormatting.gaugeProgress(fixSnapshot) != nil &&
+           abs((NiuDashFormatting.gaugeProgress(fixSnapshot) ?? 0) - 42.4 / 120.0) < 0.0001, "速度表进度按 0–120 km/h 映射")
+    let staleSnapshot = NiuRideSnapshot(speedKmh: nil, elapsed: 10, distanceMeters: 50, accuracyMeters: nil,
+                                        hasFix: true, signalLost: false, lastFixAge: 4)
+    expect(NiuDashFormatting.speedText(staleSnapshot) == "—" && NiuDashFormatting.gaugeProgress(staleSnapshot) == nil,
+           "速度过期显示破折号且无表针")
+    let freshFiveSnapshot = NiuRideSnapshot(speedKmh: 30, elapsed: 10, distanceMeters: 50, accuracyMeters: 5,
+                                            hasFix: true, signalLost: false, lastFixAge: 5)
+    expect(NiuDashFormatting.hasValidFix(freshFiveSnapshot) && NiuDashFormatting.speedText(freshFiveSnapshot) == "30" &&
+           NiuDashFormatting.gaugeProgress(freshFiveSnapshot) != nil, "定位恰好 5 秒仍视为新鲜（箭头有效、速度保留）")
+    let staleFiveSnapshot = NiuRideSnapshot(speedKmh: 30, elapsed: 10, distanceMeters: 50, accuracyMeters: 5,
+                                            hasFix: true, signalLost: false, lastFixAge: 5.1)
+    expect(!NiuDashFormatting.hasValidFix(staleFiveSnapshot) && NiuDashFormatting.speedText(staleFiveSnapshot) == "—" &&
+           NiuDashFormatting.gaugeProgress(staleFiveSnapshot) == nil, "定位超过 5 秒过期（箭头变暗、速度缺失、无表针）")
+    let lostSnapshot = NiuRideSnapshot(speedKmh: 12, elapsed: 10, distanceMeters: 50, accuracyMeters: nil,
+                                       hasFix: true, signalLost: true, lastFixAge: 9)
+    expect(NiuDashFormatting.speedText(lostSnapshot) == "—" && !NiuDashFormatting.hasValidFix(lostSnapshot),
+           "信号丢失不显示速度")
+    let zeroSnapshot = NiuRideSnapshot(speedKmh: 0, elapsed: 0, distanceMeters: 0, accuracyMeters: 3,
+                                       hasFix: true, signalLost: false, lastFixAge: 0)
+    expect(NiuDashFormatting.speedText(zeroSnapshot) == "0" && NiuDashFormatting.gaugeProgress(zeroSnapshot) == 0,
+           "真实零速保留为 0")
+    expect(NiuDashFormatting.tripKm(12800) == "12.8" && NiuDashFormatting.elapsed(1578) == "00:26:18" &&
+           NiuDashFormatting.elapsed(-5) == "00:00:00", "本次里程与骑行用时格式正确")
+    expect(NiuDashFormatting.decimal(0, digits: 1) == "0.0" && NiuDashFormatting.decimal(nil, digits: 1) == "—" &&
+           NiuDashFormatting.decimal(-3.24, digits: 1) == "-3.2" && NiuDashFormatting.deltaMV(0) == "0" &&
+           NiuDashFormatting.deltaMV(12) == "12" && NiuDashFormatting.deltaMV(0.3) == "0.3" &&
+           NiuDashFormatting.deltaMV(.nan) == "—", "指标数值保留真实零、负值、缺失与单位精度")
+    expect(NiuDashFormatting.chargingSegments(82) == 16 && NiuDashFormatting.chargingSegments(100) == 20 &&
+           NiuDashFormatting.chargingSegments(0) == 0 && NiuDashFormatting.chargingSegments(nil) == nil &&
+           NiuDashFormatting.chargingSegments(3) == 1, "电量格数按 5% 分段且缺失为空")
+    expect(NiuDashFormatting.temperatureText("24") == "24°C" && NiuDashFormatting.temperatureText("24℃") == "24℃" &&
+           NiuDashFormatting.temperatureText("  ") == nil && NiuDashFormatting.temperatureText(nil) == nil,
+           "天气温度格式与空值")
+    expect(NiuDashFormatting.metricLabels[4] == "内阻差" &&
+           NiuDashFormatting.projectedMetricLabels[4] == "电阻差" &&
+           NiuDashFormatting.metricLabels.filter { $0 != "内阻差" } ==
+           NiuDashFormatting.projectedMetricLabels.filter { $0 != "电阻差" },
+           "控制项保留内阻差，投屏读数使用电阻差，其余标签一致")
+
+    expect(!NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: false, hasKey: true, hasFreshLocation: true),
+           "仪表天气默认关闭且未开启时禁止请求")
+    expect(!NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: false, hasFreshLocation: true) &&
+           !NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: true, hasFreshLocation: false),
+           "仪表天气需要有效 Key 与新鲜定位")
+    expect(NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: true, hasFreshLocation: true),
+           "三项齐备时才允许仪表天气请求")
+    expect(NiuDashWeatherPolicy.isFreshFixAge(0) && NiuDashWeatherPolicy.isFreshFixAge(5) &&
+           !NiuDashWeatherPolicy.isFreshFixAge(5.1) && !NiuDashWeatherPolicy.isFreshFixAge(nil) &&
+           !NiuDashWeatherPolicy.isFreshFixAge(-1), "仪表天气只接受 5 秒内新鲜定位样本")
+    let dashWeatherDefaults = UserDefaults(suiteName: "NiuDashWeatherSmoke-\(UUID().uuidString)")!
+    expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关默认关闭")
+    NiuDashWeatherSettings.setEnabled(true, defaults: dashWeatherDefaults)
+    expect(NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关持久化")
+    NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
+    expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
+
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/weather/staticmap projection, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
 }
 

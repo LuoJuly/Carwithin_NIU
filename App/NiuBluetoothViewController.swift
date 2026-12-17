@@ -300,6 +300,7 @@ final class NiuAccountController: UIViewController {
         guard !busy else { return }
         view.endEditing(true)
         resetSelection()
+        NiuKqiCloudMemorySession.clear()
         let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password.text ?? ""
         let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
@@ -365,6 +366,7 @@ final class NiuAccountController: UIViewController {
                     self.setBusy(false)
                     return
                 }
+                NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn)
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()

@@ -9808,9 +9808,13 @@ extension ReceiverViewController {
             statusLabel.text = CWL("当前为 CarPlay 默认来源；选择独立来源后再打开独立控制页。")
             return
         }
-        let targetSize = independentTargetSize(for: outputMode)
+        let targetSize = independentTargetSize(for: outputMode, sourceMode: mode)
         let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode, initialTargetSize: targetSize)
         independentDetailsController = controller
+        controller.onRequestTargetSize = { [weak self] source in
+            guard let self else { return targetSize }
+            return self.independentTargetSize(for: self.outputMode, sourceMode: source)
+        }
         controller.onModeChange = { [weak self] mode in
             guard let self, !self.running else { return }
             NiuIndependentSettings.setSourceMode(mode)
@@ -9831,13 +9835,26 @@ extension ReceiverViewController {
         present(navigation, animated: true)
     }
 
-    private func independentTargetSize(for mode: HeadUnitOutput) -> CGSize {
+    private func independentTargetSize(for mode: HeadUnitOutput, sourceMode: NiuProjectionSourceMode) -> CGSize {
         if mode == .niuBLE {
+            // 蓝牙输出固定 345×255 / 自定义尺寸，永不做比例补偿。
             return CGSize(width: max(64, NiuPhotoField.width.read()),
                           height: max(64, NiuPhotoField.height.read()))
         }
-        let resolution = NiuVideoSettings.load().resolution
-        return CGSize(width: resolution.width, height: resolution.height)
+        let settings = NiuVideoSettings.load()
+        let resolution = settings.resolution
+        guard sourceMode == .rideDashboard else {
+            return CGSize(width: resolution.width, height: resolution.height)
+        }
+        // 骑行仪表按逻辑画布绘制；输出层（NiuAspectGeometry）负责把逻辑画面缩放回固定输出分辨率，
+        // 补偿只发生一次。预览沿用逻辑宽高比；编码输出仍保留 settings.resolution 尺寸。
+        let compensation = settings.aspectCompensation
+        let logical = NiuDashGeometry.logicalSize(
+            outputWidth: resolution.width, outputHeight: resolution.height,
+            compensationEnabled: compensation.isEffective,
+            horizontalPercent: compensation.horizontalPercent,
+            verticalPercent: compensation.verticalPercent)
+        return CGSize(width: max(64, logical.width), height: max(64, logical.height))
     }
 
     private func startIndependentProjection(mode: NiuProjectionSourceMode) {
@@ -9845,7 +9862,7 @@ extension ReceiverViewController {
         let output = outputMode
         guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
         view.endEditing(true)
-        let targetSize = independentTargetSize(for: output)
+        let targetSize = independentTargetSize(for: output, sourceMode: mode)
         switch output {
         case .niu:
             let link = NiuWifiLinkSettings.load()

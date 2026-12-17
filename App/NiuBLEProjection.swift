@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Dispatch
 import CryptoKit
 import CommonCrypto
@@ -8659,6 +8660,54 @@ struct NiuKqiCloudSession: Sendable {
     let appId: String
 }
 
+/// Verified cloud values from `v3/motor_data/battery_info`.
+/// Each field is independently nullable; a successful envelope may provide only one.
+struct NiuKqiCloudBatteryInfo: Equatable, Sendable {
+    let socPercent: Double?
+    let estimatedMileageKm: Double?
+
+    init(socPercent: Double? = nil, estimatedMileageKm: Double? = nil) {
+        self.socPercent = socPercent
+        self.estimatedMileageKm = estimatedMileageKm
+    }
+}
+
+/// Process-memory only binding of a successful account/vehicle selection.
+/// No token, credential or serial number is persisted or logged here.
+struct NiuKqiCloudMemorySnapshot: Sendable {
+    let session: NiuKqiCloudSession
+    let sn: String
+    let generation: UInt64
+}
+
+enum NiuKqiCloudMemorySession {
+    private static let lock = NSLock()
+    private static var snapshot: NiuKqiCloudMemorySnapshot?
+    private static var generation: UInt64 = 0
+
+    static func set(session: NiuKqiCloudSession, sn: String) {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        if normalized.isEmpty {
+            snapshot = nil
+        } else {
+            snapshot = NiuKqiCloudMemorySnapshot(session: session, sn: normalized, generation: generation)
+        }
+    }
+
+    static func clear() {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        snapshot = nil
+    }
+
+    static func current() -> NiuKqiCloudMemorySnapshot? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshot
+    }
+}
+
 /// One vehicle bound to the logged-in account.
 struct NiuKqiBoundVehicle: Sendable, Equatable {
     let sn: String
@@ -8818,6 +8867,88 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: nil)
     }
 
+    /// Read-only battery estimate/SOC for the currently selected bound vehicle.
+    static func fetchBatteryInfo(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCloudBatteryInfo {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+            throw NiuKqiError.message("车辆 SN 无效")
+        }
+        let data = try await request(
+            method: "GET",
+            url: session.region.apiHost + "v3/motor_data/battery_info?sn=" + encode(normalized),
+            token: session.token,
+            keepEnvelope: true,
+            timeout: 4.5,
+            strictStatus: true
+        )
+        guard let info = parseBatteryInfo(response: data) else {
+            throw NiuKqiError.message("云端电池数据无效")
+        }
+        return info
+    }
+
+    static func parseBatteryInfo(response: [String: Any]) -> NiuKqiCloudBatteryInfo? {
+        guard let status = cloudNumber(response["status"]), status == 0 else { return nil }
+        guard let data = response["data"] as? [String: Any] else { return nil }
+        var charges: [Double] = []
+        if let batteries = data["batteries"] as? [String: Any] {
+            for key in ["compartmentA", "compartmentB"] {
+                guard let compartment = batteries[key] as? [String: Any],
+                      cloudBool(compartment["isConnected"]) == true,
+                      let charging = cloudNumber(compartment["batteryCharging"]),
+                      charging.isFinite, charging >= 0, charging <= 100 else { continue }
+                charges.append(charging)
+            }
+        }
+        let soc = charges.min()
+        let mileage: Double?
+        if let rawMileage = cloudNumber(data["estimatedMileage"]),
+           rawMileage.isFinite, rawMileage >= 0, rawMileage <= 9999 {
+            mileage = rawMileage
+        } else {
+            mileage = nil
+        }
+        guard soc != nil || mileage != nil else { return nil }
+        return NiuKqiCloudBatteryInfo(socPercent: soc, estimatedMileageKm: mileage)
+    }
+
+    private static func cloudNumber(_ raw: Any?) -> Double? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
+        if let value = raw as? Double { return value.isFinite ? value : nil }
+        if let value = raw as? Int { return Double(value) }
+        if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+            return value
+        }
+        return nil
+    }
+
+    private static func cloudBool(_ raw: Any?) -> Bool? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+            let value = number.doubleValue
+            if value == 1 { return true }
+            if value == 0 { return false }
+            return nil
+        }
+        if let value = raw as? Bool { return value }
+        if let text = raw as? String {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true": return true
+            case "0", "false": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
     static func fetchByMac(_ session: NiuKqiCloudSession, mac: String) async throws -> NiuKqiCredentials {
         guard !mac.isEmpty else { throw NiuKqiError.message("车辆 MAC 为空") }
         let data = try await request(
@@ -8898,8 +9029,9 @@ enum NiuKqiCloud {
                                 token: String? = nil,
                                 form: [String: String]? = nil,
                                 keepEnvelope: Bool = false,
-                                timeout: TimeInterval = 15) async throws -> [String: Any] {
-        guard let target = URL(string: url) else {
+                                timeout: TimeInterval = 15,
+                                strictStatus: Bool = false) async throws -> [String: Any] {
+        guard let target = URL(string: url), target.scheme?.lowercased() == "https", target.host != nil else {
             throw NiuKqiError.message("无效的云端地址")
         }
         var request = URLRequest(url: target)
@@ -8933,10 +9065,17 @@ enum NiuKqiCloud {
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             throw NiuKqiError.message("服务器返回了非 JSON 内容（HTTP \(http.statusCode)）")
         }
-        let status = json["status"] as? Int ?? 0
-        if status != 0 {
-            let desc = json["desc"] as? String ?? "错误"
-            throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+        if strictStatus {
+            guard let status = cloudNumber(json["status"]), status == 0 else {
+                let desc = json["desc"] as? String ?? "错误"
+                throw NiuKqiError.message("小牛云返回 \(desc)")
+            }
+        } else {
+            let status = json["status"] as? Int ?? 0
+            if status != 0 {
+                let desc = json["desc"] as? String ?? "错误"
+                throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+            }
         }
         guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message("云端请求失败") }
         if keepEnvelope { return json }
@@ -8991,10 +9130,13 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     }
 
     func store(_ value: NiuKqiCredentials) -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let previous = read().0
         let peer = previous?.credential.normalizedMac == value.normalizedMac ? previous?.peer : nil
-        return write(NiuSavedVehicle(credential: value, peer: peer))
+        let saved = write(NiuSavedVehicle(credential: value, peer: peer))
+        lock.unlock()
+        if saved { NiuKqiCloudMemorySession.clear() }
+        return saved
     }
 
     func bind(_ id: UUID, matching value: NiuKqiCredentials) -> Bool {
@@ -9004,9 +9146,12 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     }
 
     func clear() -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let result = SecItemDelete(query as CFDictionary)
-        return result == errSecSuccess || result == errSecItemNotFound
+        lock.unlock()
+        let ok = result == errSecSuccess || result == errSecItemNotFound
+        if ok { NiuKqiCloudMemorySession.clear() }
+        return ok
     }
 
     func current(for id: UUID) -> NiuKqiCredentials? {

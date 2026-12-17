@@ -257,10 +257,8 @@ class NiuRideEtaTest {
         assertFalse(niuBasemapEligible(route, key, false, false, false))
         assertEquals("本地预览 · 需有效定位、自己的高德 Key 与在线同意后显示底图",
             NiuNavRenderer.attributionText(null, basemapDrawn = false))
-        assertEquals("底图数据来自高德地图 Web 服务",
-            NiuNavRenderer.attributionText(null, basemapDrawn = true))
-        assertEquals("底图与路线数据来自高德地图 Web 服务",
-            NiuNavRenderer.attributionText(route, basemapDrawn = true))
+        assertEquals("", NiuNavRenderer.attributionText(null, basemapDrawn = true))
+        assertEquals("", NiuNavRenderer.attributionText(route, basemapDrawn = true))
         assertEquals("路线示意（无底图） · 高德",
             NiuNavRenderer.attributionText(route, basemapDrawn = false))
     }

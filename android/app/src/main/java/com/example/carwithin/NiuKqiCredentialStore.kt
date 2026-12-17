@@ -101,16 +101,20 @@ internal class NiuKqiCredentialStore(context: Context) {
     }
 
     fun save(value: NiuKqiCredentials) {
-        val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
-        val stream = storage.startWrite()
         try {
-            stream.write(ciphertext)
-            storage.finishWrite(stream)
-        } catch (error: Exception) {
-            storage.failWrite(stream)
-            throw error
+            val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
+            val stream = storage.startWrite()
+            try {
+                stream.write(ciphertext)
+                storage.finishWrite(stream)
+            } catch (error: Exception) {
+                storage.failWrite(stream)
+                throw error
+            }
+            check(load() == value)
+        } finally {
+            NiuDashCloud.invalidate()
         }
-        check(load() == value)
     }
 
     fun load(): NiuKqiCredentials? {
@@ -120,9 +124,13 @@ internal class NiuKqiCredentialStore(context: Context) {
     }
 
     fun remove() {
-        storage.delete()
-        val keys = keyStore()
-        if (keys.containsAlias(alias)) keys.deleteEntry(alias)
-        check(!storage.baseFile.exists() && !keys.containsAlias(alias))
+        try {
+            storage.delete()
+            val keys = keyStore()
+            if (keys.containsAlias(alias)) keys.deleteEntry(alias)
+            check(!storage.baseFile.exists() && !keys.containsAlias(alias))
+        } finally {
+            NiuDashCloud.invalidate()
+        }
     }
 }
