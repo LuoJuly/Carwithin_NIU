@@ -1787,7 +1787,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
     var mapWeatherStatusText: String {
         if !mapWeatherEnabled {
-            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地、搜索词或高德 Key。"
+            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
         }
         if let status = mapWeatherSlot.status, !status.isEmpty {
             return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
@@ -1799,7 +1799,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
     var dashboardWeatherStatusText: String {
         if !dashboardWeatherEnabled {
-            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地、搜索词或高德 Key。"
+            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
         }
         if let status = dashboardWeatherSlot.status, !status.isEmpty {
             return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
@@ -2712,7 +2712,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         setWeatherSlot(channel, slot)
     }
 
-    func setAmapKey(_ key: String, requestWeather: Bool = true) {
+    func setAmapKey(_ key: String) {
         let trimmed = NiuAmapKeyStore.normalized(key)
         guard trimmed != amapKey else { return }
         amapKey = trimmed
@@ -2751,7 +2751,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         scheduleDashboardTick(token: generation)
     }
 
-    /// 独立地图天气显式开关（Open-Meteo，默认关闭）：与高德 Key/路线同意完全独立。
+    /// 独立地图天气显式开关（Open-Meteo，默认关闭）：与路线服务独立。
     func setMapWeatherEnabled(_ enabled: Bool) {
         guard enabled != mapWeatherEnabled else { return }
         mapWeatherEnabled = enabled
@@ -5196,7 +5196,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let amapHowToButton = UIButton(type: .system)
     private let mapWeatherSwitch = UISwitch()
     private let mapWeatherRow = UIStackView()
-    private let mapWeatherNote = UILabel()
     private let mapWeatherStatusLabel = UILabel()
     private let amapVehicleLabel = UILabel()
     private let amapConsentRow = UIStackView()
@@ -5276,7 +5275,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         title = "小牛独立投屏"
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
-            self?.flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+            self?.flushAmapKeyPersistence(applyToProducer: true)
             self?.endSearchEditing()
             self?.dismiss(animated: true)
         })
@@ -5973,7 +5972,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         clearRouteButton.configuration?.title = "清除路线"
         clearRouteButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+            self.flushAmapKeyPersistence(applyToProducer: true)
             self.endSearchEditing()
             self.isEditingDestination = false
             self.coordinator.producer.clearDestination()
@@ -6075,6 +6074,37 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
+        // 可选 Open-Meteo 地图天气（独立于骑行仪表开关，默认关闭，仅发送当前位置 WGS84 坐标）
+        routingSettingsStack.addArrangedSubview(makeDashboardTitleLabel("地图天气（Open-Meteo）"))
+        mapWeatherRow.axis = .horizontal
+        mapWeatherRow.spacing = 8
+        mapWeatherRow.alignment = .center
+        let mapWeatherLabel = UILabel()
+        mapWeatherLabel.text = "在独立地图显示天气（Open-Meteo）"
+        mapWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
+        mapWeatherLabel.textColor = .label
+        mapWeatherLabel.numberOfLines = 0
+        mapWeatherLabel.lineBreakMode = .byWordWrapping
+        mapWeatherLabel.adjustsFontForContentSizeCategory = true
+        mapWeatherLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        mapWeatherLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        mapWeatherLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        mapWeatherSwitch.isOn = coordinator.producer.isMapWeatherEnabled
+        mapWeatherSwitch.accessibilityLabel = "在独立地图显示 Open-Meteo 天气"
+        mapWeatherSwitch.addAction(UIAction { [weak self] _ in self?.mapWeatherChanged() }, for: .valueChanged)
+        mapWeatherSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
+        mapWeatherRow.addArrangedSubview(mapWeatherLabel)
+        mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
+        routingSettingsStack.addArrangedSubview(mapWeatherRow)
+        mapWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        mapWeatherStatusLabel.textColor = .secondaryLabel
+        mapWeatherStatusLabel.numberOfLines = 0
+        mapWeatherStatusLabel.adjustsFontForContentSizeCategory = true
+        mapWeatherStatusLabel.text = coordinator.producer.mapWeatherStatusText
+        routingSettingsStack.addArrangedSubview(mapWeatherStatusLabel)
+
         amapSettingsStack.axis = .vertical
         amapSettingsStack.spacing = 8
         amapKeyField.placeholder = "高德 Web 服务 Key（保存在本机钥匙串，清空即删除）"
@@ -6091,11 +6121,11 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             self?.scheduleAmapKeyPersistence()
         }, for: .editingChanged)
         amapKeyField.addAction(UIAction { [weak self] _ in
-            self?.flushAmapKeyPersistence(applyToProducer: true, requestWeather: true)
+            self?.flushAmapKeyPersistence(applyToProducer: true)
             self?.syncRoutingSettingsFromUI()
         }, for: .editingDidEnd)
         amapKeyField.addAction(UIAction { [weak self] _ in
-            self?.flushAmapKeyPersistence(applyToProducer: true, requestWeather: true)
+            self?.flushAmapKeyPersistence(applyToProducer: true)
             self?.amapKeyField.resignFirstResponder()
             self?.syncRoutingSettingsFromUI()
         }, for: .editingDidEndOnExit)
@@ -6128,39 +6158,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapConsentRow.addArrangedSubview(consentLabel)
         amapConsentRow.addArrangedSubview(amapConsentSwitch)
         amapSettingsStack.addArrangedSubview(amapConsentRow)
-        mapWeatherRow.axis = .horizontal
-        mapWeatherRow.spacing = 8
-        mapWeatherRow.alignment = .center
-        let mapWeatherLabel = UILabel()
-        mapWeatherLabel.text = "在独立地图上显示天气（Open-Meteo）"
-        mapWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
-        mapWeatherLabel.textColor = .label
-        mapWeatherLabel.numberOfLines = 0
-        mapWeatherLabel.lineBreakMode = .byWordWrapping
-        mapWeatherLabel.adjustsFontForContentSizeCategory = true
-        mapWeatherLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        mapWeatherLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        mapWeatherLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        mapWeatherSwitch.isOn = coordinator.producer.isMapWeatherEnabled
-        mapWeatherSwitch.accessibilityLabel = "在独立地图上显示 Open-Meteo 天气"
-        mapWeatherSwitch.addAction(UIAction { [weak self] _ in self?.mapWeatherChanged() }, for: .valueChanged)
-        mapWeatherSwitch.setContentHuggingPriority(.required, for: .horizontal)
-        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
-        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
-        mapWeatherRow.addArrangedSubview(mapWeatherLabel)
-        mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
-        amapSettingsStack.addArrangedSubview(mapWeatherRow)
-        mapWeatherNote.text = "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（20 分钟或移动 3 km 后刷新，失败自动退避）；不发送路线、目的地、搜索词或高德 Key，也不需要高德 Key。"
-        mapWeatherNote.font = .preferredFont(forTextStyle: .caption1)
-        mapWeatherNote.textColor = .secondaryLabel
-        mapWeatherNote.numberOfLines = 0
-        amapSettingsStack.addArrangedSubview(mapWeatherNote)
-        mapWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
-        mapWeatherStatusLabel.textColor = .secondaryLabel
-        mapWeatherStatusLabel.numberOfLines = 0
-        mapWeatherStatusLabel.adjustsFontForContentSizeCategory = true
-        mapWeatherStatusLabel.text = coordinator.producer.mapWeatherStatusText
-        amapSettingsStack.addArrangedSubview(mapWeatherStatusLabel)
         amapHowToButton.configuration = .plain()
         amapHowToButton.configuration?.title = "如何获取高德 Web 服务 Key"
         amapHowToButton.configuration?.baseForegroundColor = .systemBlue
@@ -6169,11 +6166,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。天气由独立的 Open-Meteo 开关控制，不使用高德 Key。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。摩托车不提交号牌，无法校验限行或通行权限，请自行确认。"
+        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。摩托车不提交号牌，无法校验限行或通行权限，请自行确认。"
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         amapSettingsStack.addArrangedSubview(note)
+        amapSettingsStack.isHidden = coordinator.producer.currentRouteProvider != .amap
         routingSettingsStack.addArrangedSubview(amapSettingsStack)
     }
 
@@ -6181,29 +6179,29 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         keyPersistenceWorkItem?.cancel()
         let text = amapKeyField.text ?? ""
         pendingKeyPersistenceText = text
-        // Clearing the field should cancel weather promptly without waiting for end editing.
+        // Clearing the field should apply promptly without waiting for end editing.
         if NiuAmapKeyStore.normalized(text).isEmpty {
-            coordinator.producer.setAmapKey("", requestWeather: false)
+            coordinator.producer.setAmapKey("")
         }
         let work = DispatchWorkItem { [weak self] in
-            self?.persistAmapKeyValue(applyToProducer: false, requestWeather: false, showFailure: true)
+            self?.persistAmapKeyValue(applyToProducer: false, showFailure: true)
         }
         keyPersistenceWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    private func flushAmapKeyPersistence(applyToProducer: Bool, requestWeather: Bool) {
+    private func flushAmapKeyPersistence(applyToProducer: Bool) {
         keyPersistenceWorkItem?.cancel()
         keyPersistenceWorkItem = nil
         guard pendingKeyPersistenceText != nil else { return }
-        persistAmapKeyValue(applyToProducer: applyToProducer, requestWeather: requestWeather, showFailure: true)
+        persistAmapKeyValue(applyToProducer: applyToProducer, showFailure: true)
     }
 
-    private func persistAmapKeyValue(applyToProducer: Bool, requestWeather: Bool, showFailure: Bool) {
+    private func persistAmapKeyValue(applyToProducer: Bool, showFailure: Bool) {
         let raw = NiuAmapKeyStore.normalized(amapKeyField.text ?? pendingKeyPersistenceText ?? "")
         pendingKeyPersistenceText = nil
         if applyToProducer {
-            coordinator.producer.setAmapKey(raw, requestWeather: requestWeather)
+            coordinator.producer.setAmapKey(raw)
         }
         let saved = NiuAmapKeyStore.save(raw)
         if !saved, showFailure {
@@ -6212,7 +6210,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func mapWeatherChanged() {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
         let enabled = mapWeatherSwitch.isOn
         coordinator.producer.setMapWeatherEnabled(enabled)
         statusLabel.text = coordinator.currentStatus
@@ -6266,7 +6263,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         keyPersistenceWorkItem = nil
         pendingKeyPersistenceText = nil
         let rawKey = NiuAmapKeyStore.normalized(amapKeyField.text ?? "")
-        coordinator.producer.setAmapKey(rawKey, requestWeather: true)
+        coordinator.producer.setAmapKey(rawKey)
         if !NiuAmapKeyStore.save(rawKey) {
             statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
         }
@@ -6320,12 +6317,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if amapConsentRow.isHidden != routeControlsHidden {
             amapConsentRow.isHidden = routeControlsHidden
         }
-        // Open-Meteo weather is available for the independent map regardless of AMap/Apple route provider.
+        // Map weather is independent of the selected route provider.
         if mapWeatherRow.isHidden { mapWeatherRow.isHidden = false }
-        if mapWeatherNote.isHidden { mapWeatherNote.isHidden = false }
         if mapWeatherStatusLabel.isHidden { mapWeatherStatusLabel.isHidden = false }
         let weatherStatus = producer.mapWeatherStatusText
         if mapWeatherStatusLabel.text != weatherStatus { mapWeatherStatusLabel.text = weatherStatus }
+        if amapSettingsStack.isHidden != routeControlsHidden {
+            amapSettingsStack.isHidden = routeControlsHidden
+        }
         lastRoutingProvider = producer.currentRouteProvider
         lastAmapVehicle = producer.currentAmapVehicleMode
         lastAmapConsent = producer.isAmapConsentEnabled
@@ -6350,8 +6349,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：\(bundleID)（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
-        6. 独立地图与骑行仪表天气使用独立的 Open-Meteo 开关（默认关闭），开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（20 分钟或移动 3 km 后刷新，失败自动退避），不发送路线、目的地、搜索词或高德 Key，也不需要高德 Key。
-        7. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
+        6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
         """
         let alert = UIAlertController(title: "如何获取高德 Web 服务 Key", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "复制 Bundle ID", style: .default) { _ in
@@ -6434,7 +6432,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private func selectRouteOptionFromCard(_ index: Int) {
         guard selectedMode == .liveMap, coordinator.isRunningIndependent, coordinator.activeMode == .liveMap,
               !coordinator.producer.isNavigationFollowing else { return }
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         coordinator.producer.selectRouteOption(index)
         statusLabel.text = coordinator.currentStatus
@@ -6504,7 +6502,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func selectRecentDestination(_ recent: NiuRecentDestination) {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: true)
+        flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         isEditingDestination = false
         coordinator.producer.planRecentDestination(recent)
@@ -6514,7 +6512,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func beginChangingDestination() {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         isEditingDestination = true
         searchField.text = ""
@@ -6540,7 +6538,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func showRouteInfo() {
-        let alert = UIAlertController(title: "骑行路线说明", message: "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表的天气使用独立的 Open-Meteo 开关（默认关闭），仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。最近目的地仅保存在本机，可在「查看全部」中删除或清空。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "骑行路线说明", message: "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认关闭），仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。最近目的地仅保存在本机，可在「查看全部」中删除或清空。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "知道了", style: .default))
         present(alert, animated: true)
     }
@@ -6714,7 +6712,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         previewTimer?.invalidate()
         previewTimer = nil
     }
@@ -6724,13 +6722,13 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let dismissed = navigationController?.isBeingDismissed == true || isMovingFromParent ||
             navigationController?.viewIfLoaded?.window == nil
         if dismissed {
-            persistAmapKeyValue(applyToProducer: true, requestWeather: false, showFailure: false)
+            persistAmapKeyValue(applyToProducer: true, showFailure: false)
             coordinator.stopPreviewIfActive()
         }
     }
 
     @objc private func projectionAppBackgrounded(_ notification: Notification) {
-        flushAmapKeyPersistence(applyToProducer: false, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: false)
     }
 
     deinit {
@@ -6768,7 +6766,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private func modeChanged() {
         let modes = NiuProjectionSourceMode.allCases
         guard modes.indices.contains(modeControl.selectedSegmentIndex) else { return }
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         if coordinator.isPreviewOnly { coordinator.stopPreviewIfActive() }
         endSearchEditing()
         isEditingDestination = false
@@ -6861,7 +6859,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func toggleNavigationFollowing() {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         let producer = coordinator.producer
         guard selectedMode == .liveMap, coordinator.isRunningIndependent, coordinator.activeMode == .liveMap,
@@ -6876,7 +6874,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func toggleStart() {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
+        flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         if coordinator.isCastingIndependent {
             onRequestStop?()
@@ -6983,7 +6981,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func searchDestination() {
-        flushAmapKeyPersistence(applyToProducer: true, requestWeather: true)
+        flushAmapKeyPersistence(applyToProducer: true)
         searchField.resignFirstResponder()
         statusLabel.text = "正在搜索终点…"
         coordinator.producer.searchDestination(query: searchField.text ?? "") { [weak self] result in

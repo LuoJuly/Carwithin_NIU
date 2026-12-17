@@ -1133,7 +1133,7 @@ private fun NiuDashboardSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意在骑行仪表预览/投屏时向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
+                    "同意在骑行仪表预览/投屏时仅向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),
@@ -1627,6 +1627,55 @@ private fun NiuNavigationSections(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Text(
+                "地图天气（Open-Meteo）",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "同意在独立地图预览/投屏时仅向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = nav.mapWeatherConsent,
+                    onCheckedChange = { NiuNavigationStore.setMapWeatherConsent(it, context) },
+                )
+            }
+            if (nav.mapWeatherConsent) {
+                val weather = nav.weather
+                val weatherStatus = nav.weatherStatus
+                val status = when {
+                    !hasPermission -> "需要允许定位后才能获取 Open-Meteo 天气。"
+                    !weatherStatus.isNullOrBlank() -> weatherStatus
+                    weather == null -> "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后自动获取 Open-Meteo 天气。"
+                    else -> "当前天气（Open-Meteo）：${weather.weather.ifBlank { "—" }} ${niuDashWeatherTemperature(weather)}（20 分钟或移动 3 km 后刷新）"
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        weatherStatus.isNullOrBlank() -> colors.onSurfaceVariant
+                        weatherStatus.startsWith("正在") -> colors.primary
+                        else -> colors.error
+                    },
+                )
+            }
+        }
+    }
+
+    NiuCard {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1730,7 +1779,7 @@ private fun NiuNavigationSections(
             }
             if (showKeyHelp) {
                 Text(
-                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。天气使用独立的 Open-Meteo 开关，不需要高德 Key。",
+                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -1785,41 +1834,6 @@ private fun NiuNavigationSections(
                             NiuNavigationStore.cancelOnlineRequestsForInputChange()
                             NiuNavigationStore.setOnlineConsent(checked, context)
                         }
-                    },
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "同意在独立地图显示 Open-Meteo 天气：仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避；不发送高德 Key、路线或目的地）。",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurface,
-                )
-                Switch(
-                    checked = nav.mapWeatherConsent,
-                    onCheckedChange = { NiuNavigationStore.setMapWeatherConsent(it, context) },
-                )
-            }
-            if (nav.mapWeatherConsent) {
-                val weather = nav.weather
-                val weatherStatus = nav.weatherStatus
-                val status = when {
-                    !hasPermission -> "需要允许定位后才能获取 Open-Meteo 天气。"
-                    !weatherStatus.isNullOrBlank() -> weatherStatus
-                    weather == null -> "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后自动获取 Open-Meteo 天气。"
-                    else -> "当前天气（Open-Meteo）：${weather.weather.ifBlank { "—" }} ${niuDashWeatherTemperature(weather)}（20 分钟或移动 3 km 后刷新）"
-                }
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        weatherStatus.isNullOrBlank() -> colors.onSurfaceVariant
-                        weatherStatus.startsWith("正在") -> colors.primary
-                        else -> colors.error
                     },
                 )
             }
