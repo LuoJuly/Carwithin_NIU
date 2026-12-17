@@ -2962,17 +2962,20 @@ struct NiuDisplaySmoke {
         precondition(recovery.failAttempt(token: first.token, at: 10.9))
         precondition(recovery.phase == .waiting)
         precondition(abs(recovery.delayRemaining(at: 10.9) - 0.8) < 0.0001)
-        var attemptTime = 11.7
+        var attemptTime = 10.9 + NiuPhoneHotspotRecovery.retryDelay
         for attemptNumber in 2...3 {
+            precondition(recovery.nextAttempt(at: attemptTime - 0.001) == nil)
             guard let next = recovery.nextAttempt(at: attemptTime) else {
                 preconditionFailure("bounded attempt \(attemptNumber) must be available")
             }
             precondition(next.attempt == attemptNumber)
             precondition(recovery.connected(token: next.token))
-            precondition(recovery.failAttempt(token: next.token, at: attemptTime + 0.1),
+            let failedAt = attemptTime + 0.1
+            precondition(recovery.failAttempt(token: next.token, at: failedAt),
                          "attempt \(attemptNumber) schedules next")
-            attemptTime += 0.9
+            attemptTime = failedAt + NiuPhoneHotspotRecovery.retryDelay
         }
+        precondition(recovery.nextAttempt(at: attemptTime - 0.001) == nil)
         guard let fourth = recovery.nextAttempt(at: attemptTime) else {
             preconditionFailure("fourth bounded attempt must be available")
         }
@@ -3034,7 +3037,10 @@ struct NiuDisplaySmoke {
             preconditionFailure("finite-budget first attempt")
         }
         precondition(finiteBudget.failAttempt(token: finiteFirst.token, at: 10.9))
-        guard let finiteSecond = finiteBudget.nextAttempt(at: 11.7) else {
+        precondition(finiteBudget.nextAttempt(
+            at: 10.9 + NiuPhoneHotspotRecovery.retryDelay - 0.001) == nil)
+        guard let finiteSecond = finiteBudget.nextAttempt(
+            at: 10.9 + NiuPhoneHotspotRecovery.retryDelay) else {
             preconditionFailure("finite-budget second attempt")
         }
         precondition(!finiteBudget.failAttempt(token: finiteSecond.token, at: 11.8),
