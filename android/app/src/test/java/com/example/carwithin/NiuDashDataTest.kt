@@ -678,6 +678,104 @@ class NiuDashDataTest {
         assertEquals("云端更新于 3 分钟前", niuCloudAgeNote(NIU_CLOUD_MAX_AGE_MS))
     }
 
+    @Test fun cloudSourceEffectiveMaskPreservesLocalBitsAndHidesBmsMetrics() {
+        val masterOff = NiuDashOptions(mask = 0, cloudSoc = false, cloudRange = false)
+        assertEquals(0, masterOff.effectiveMask)
+        val cloudMasterOff = masterOff.copy(cloudSoc = true)
+        assertEquals(3, cloudMasterOff.effectiveMask)
+        assertEquals(0, cloudMasterOff.mask)
+        assertTrue(niuDashCloudRequested(cloudMasterOff))
+        assertTrue(niuDashCloudRequested(NiuDashOptions(mask = 0, cloudSoc = true, cloudRange = false)))
+        assertTrue(niuDashCloudRequested(NiuDashOptions(mask = 0, cloudSoc = true, cloudRange = true)))
+
+        // Range-only cloud keeps the stored local BMS mask and restores untouched when cloud SOC is toggled.
+        val rangeCloud = NiuDashOptions(mask = 63, cloudSoc = false, cloudRange = true)
+        assertEquals(63, rangeCloud.effectiveMask)
+        assertTrue(niuDashCloudRequested(rangeCloud))
+        assertEquals(0, NiuDashOptions(mask = 0, cloudSoc = false, cloudRange = true).effectiveMask)
+        assertFalse(niuDashCloudRequested(NiuDashOptions(mask = 0, cloudSoc = false, cloudRange = true)))
+        assertTrue(niuDashCloudRequested(NiuDashOptions(mask = 2, cloudSoc = false, cloudRange = true)))
+        assertFalse(niuDashCloudRequested(NiuDashOptions(mask = 63, cloudSoc = false, cloudRange = false)))
+
+        val localBits = NiuDashOptions(mask = 1 or 4 or 8, cloudSoc = false, cloudRange = false)
+        val cloudOn = localBits.copy(cloudSoc = true)
+        assertEquals(3, cloudOn.effectiveMask)
+        assertEquals(13, cloudOn.mask)
+        assertEquals(13, cloudOn.copy(cloudSoc = false).effectiveMask)
+        assertEquals(0, cloudOn.copy(cloudSoc = false, mask = 0).effectiveMask)
+        // Persisted sanitize keeps original bits; effective mask is computed only at read time.
+        val sanitizedCloud = niuDashSanitize(NiuDashOptions(mask = 64 or 5 or 8, cloudSoc = true))
+        assertEquals(13, sanitizedCloud.mask)
+        assertEquals(3, sanitizedCloud.effectiveMask)
+        assertEquals(13, sanitizedCloud.copy(cloudSoc = false).effectiveMask)
+
+        val cloud = niuDashBuildValues(
+            mask = cloudOn.effectiveMask,
+            cloudSoc = true,
+            cloudRange = true,
+            bmsFresh = true,
+            bmsSoc = 80,
+            bmsAmps = 4.5,
+            bmsResistanceMOhm = 12.0,
+            bmsDeltaMV = 35.0,
+            localWhKm = 20.0,
+            localRangeKm = 50,
+            cloud = NiuKqiBatteryInfo(67, 42),
+            cloudNote = "云端更新于 5 秒前",
+        )
+        assertEquals(67, cloud.soc)
+        assertEquals(42, cloud.rangeKm)
+        assertNull(cloud.whKm)
+        assertNull(cloud.amps)
+        assertNull(cloud.resistanceMOhm)
+        assertNull(cloud.deltaMV)
+        assertEquals("云端更新于 5 秒前", cloud.cloudNote)
+
+        // Cloud SOC with real-time range (master previously off) shows only cloud SOC + local range.
+        val cloudLocalRange = niuDashBuildValues(
+            mask = cloudMasterOff.effectiveMask,
+            cloudSoc = true,
+            cloudRange = false,
+            bmsFresh = true,
+            bmsSoc = 80,
+            bmsAmps = 4.5,
+            bmsResistanceMOhm = 12.0,
+            bmsDeltaMV = 35.0,
+            localWhKm = 20.0,
+            localRangeKm = 50,
+            cloud = NiuKqiBatteryInfo(67, 42),
+            cloudNote = "云端更新于 5 秒前",
+        )
+        assertEquals(67, cloudLocalRange.soc)
+        assertEquals(50, cloudLocalRange.rangeKm)
+        assertNull(cloudLocalRange.whKm)
+        assertNull(cloudLocalRange.amps)
+        assertNull(cloudLocalRange.resistanceMOhm)
+        assertNull(cloudLocalRange.deltaMV)
+
+        // Range-only cloud selection must not disable local BMS fields.
+        val rangeOnly = niuDashBuildValues(
+            mask = rangeCloud.effectiveMask,
+            cloudSoc = false,
+            cloudRange = true,
+            bmsFresh = true,
+            bmsSoc = 80,
+            bmsAmps = 4.5,
+            bmsResistanceMOhm = 12.0,
+            bmsDeltaMV = 35.0,
+            localWhKm = 20.0,
+            localRangeKm = 50,
+            cloud = NiuKqiBatteryInfo(67, 42),
+            cloudNote = "云端更新于 5 秒前",
+        )
+        assertEquals(80, rangeOnly.soc)
+        assertEquals(42, rangeOnly.rangeKm)
+        assertEquals(20.0, rangeOnly.whKm!!, 0.0)
+        assertEquals(4.5, rangeOnly.amps!!, 0.0)
+        assertEquals(12.0, rangeOnly.resistanceMOhm!!, 0.0)
+        assertEquals(35.0, rangeOnly.deltaMV!!, 0.0)
+    }
+
     @Test fun cloudCacheRequiresBindSingleflightsThrottlesAndDiscardsStaleResults() {
         NiuDashCloud.invalidate()
         val invisible = NiuDashCloud.view(1_000, false, "label")
@@ -737,6 +835,52 @@ class NiuDashDataTest {
         val afterInvalidate = NiuDashCloud.view(126_000, true, "label")
         assertNull(afterInvalidate.info)
         assertEquals(NIU_CLOUD_LOGIN_NOTE, afterInvalidate.note)
+    }
+
+    @Test fun cloudExplicitRefreshBypassesAutomaticIntervalDebouncesAndCoalesces() {
+        NiuDashCloud.invalidate()
+        val session = NiuKqiCloudSession("test-session-token", NiuKqiRegion.DOMESTIC, "test-app")
+        NiuDashCloud.bind(session, "TEST1234", "label")
+        val first = NiuDashCloud.view(1_000, true, "label")
+        assertNotNull(first.attempt)
+        NiuDashCloud.finish(first.attempt!!, Result.success(NiuKqiBatteryInfo(70, 42)), 1_200)
+        // Automatic interval still holds.
+        val auto = NiuDashCloud.view(2_000, true, "label")
+        assertNull(auto.attempt)
+        assertEquals("云端更新于 0 秒前", auto.note)
+        // Explicit refresh bypasses the 60s automatic interval immediately.
+        val explicit = NiuDashCloud.view(2_100, true, "label", refresh = true)
+        val refreshAttempt = explicit.attempt
+        assertNotNull(refreshAttempt)
+        // Rapid re-tap while in flight coalesces into the same request.
+        val inFlight = NiuDashCloud.view(2_200, true, "label", refresh = true)
+        assertNull(inFlight.attempt)
+        NiuDashCloud.finish(refreshAttempt!!, Result.failure(NiuKqiCloudError("failure")), 2_300)
+        // Rapid tap after failure is bounded by the explicit debounce.
+        val debounced = NiuDashCloud.view(2_400, true, "label", refresh = true)
+        assertNull(debounced.attempt)
+        assertEquals(NIU_CLOUD_UNAVAILABLE_NOTE, debounced.note)
+        // After debounce, another explicit refresh is allowed without waiting 60s.
+        val retried = NiuDashCloud.view(2_100 + NiuDashCloud.EXPLICIT_REFRESH_DEBOUNCE_MS, true, "label", refresh = true)
+        assertNotNull(retried.attempt)
+        NiuDashCloud.finish(retried.attempt!!, Result.success(NiuKqiBatteryInfo(66, 39)), 3_000)
+        // Vehicle/session change invalidates old in-flight and can fetch immediately.
+        val hold = NiuDashCloud.view(70_000, true, "label", refresh = true)
+        assertNotNull(hold.attempt)
+        NiuDashCloud.bind(session, "NEW5678", "label")
+        val rebound = NiuDashCloud.view(70_100, true, "label", refresh = true)
+        assertNotNull(rebound.attempt)
+        NiuDashCloud.finish(hold.attempt!!, Result.success(NiuKqiBatteryInfo(11, 11)), 70_200)
+        NiuDashCloud.finish(rebound.attempt!!, Result.success(NiuKqiBatteryInfo(88, 55)), 70_300)
+        val latest = NiuDashCloud.view(70_400, true, "label")
+        assertEquals(88, latest.info?.soc)
+        assertEquals(55, latest.info?.rangeKm)
+        // No valid in-memory account: persisted BLE credentials alone are not cloud login.
+        NiuDashCloud.invalidate()
+        val login = NiuDashCloud.view(80_000, true, "saved-ble-label", refresh = true)
+        assertNull(login.info)
+        assertNull(login.attempt)
+        assertTrue(login.note.contains("登录") && login.note.contains("选择车辆"))
     }
 
     @Test fun cloudCacheAgesOutAfterThreeMinutes() {

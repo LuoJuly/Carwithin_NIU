@@ -712,6 +712,17 @@ struct NiuBLEProjectionSmoke {
                 check(op.receive(frame) == Data() && op.result == expected && op.receive(frame) == nil,
                       "21/20 normal nonzero and abnormal result classification")
             }
+            // Validated protocol-21 query business results (0xC1 09/06/other) must be
+            // forwarded as query.result; query must not set write-only channelOccupied.
+            for (value, expected) in [(UInt8(9), NiuHotspotResult.wifiOccupied),
+                                      (UInt8(6), NiuHotspotResult.bluetoothOccupied),
+                                      (UInt8(7), NiuHotspotResult.abnormalCode(7))] {
+                let op = try NiuHotspot20.query(key: negotiated, protocolVersion: 21)
+                check(op.receive(resultFrame21(0xc1, value)) == Data() &&
+                      op.result == expected && !op.channelOccupied &&
+                      op.receive(resultFrame21(0xc1, value)) == nil,
+                      "21 query result \(value) forwarded without mistaking it for write occupancy/TCP heartbeat")
+            }
             let corrupt20 = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh")!
             var bad20 = networkFrame("01b300", block: "05" + String(repeating: "00", count: 15))
             bad20[19] ^= 1
@@ -790,7 +801,7 @@ struct NiuBLEProjectionSmoke {
             check(secondTx.receive(state21) == assembled &&
                   firstTx.receive(Data(state21.dropFirst(10))) == assembled,
                   "21 partial buffers stay isolated")
-            // NX Pro / FX Pro 2025 phone-hotspot compatibility wire vectors.
+            // FX Pro 2025 phone-hotspot compatibility wire vectors.
             let fxConfig = NiuHotspot20.configureFXPhone(ssid: "测试", password: "abcdefgh")
             check(fxConfig?.frame == packet21("5aa50023133c333334343f333334343d33333919e8be1be2c83e33333b9495969798999a9b4796"),
                   "compat phone setup exact 0x13 TLV order/length/checksum")

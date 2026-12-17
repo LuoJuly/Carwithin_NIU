@@ -33,6 +33,8 @@ internal class NiuIndependentSession(
     private val mode: NiuWifiSourceMode,
     private val screenConsent: Intent?,
     private val onState: (running: Boolean, connected: Boolean, status: String, detail: String) -> Unit,
+    private val onLog: (String) -> Unit = {},
+    private val gateNotice: String = "",
 ) {
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
@@ -71,8 +73,12 @@ internal class NiuIndependentSession(
         var projectionThread: android.os.HandlerThread? = null
         try {
             if (mode == NiuWifiSourceMode.DASHBOARD) {
-                NiuNavigationStore.restoreDashboardWeatherConsent(context)
+                NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
                 NiuNavigationStore.setDashboardProjectionWeatherActive(true)
+            } else if (mode == NiuWifiSourceMode.NAVIGATION) {
+                NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
+                NiuNavigationStore.restoreMapAppearance(context)
+                NiuNavigationStore.setMapProjectionWeatherActive(true)
             }
             val width = settings.width.coerceAtLeast(16)
             val height = settings.height.coerceAtLeast(16)
@@ -144,7 +150,9 @@ internal class NiuIndependentSession(
             val conn = NiuConnection(route, niuFormat, options)
             localConnection = conn
             connection = conn
-            conn.setReplyLogger { message -> /* keep diagnostics free of keys and credentials */ }
+            conn.setReplyLogger { message ->
+                if (message.isNotBlank()) runCatching { onLog(message) }
+            }
 
             val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap = frameBitmap
@@ -240,7 +248,8 @@ internal class NiuIndependentSession(
                         state(true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +
                             (if (options.keyframeMergeEnabled()) "开启" else "关闭") + "）",
                             "已发送 $framesSent 帧 · 首帧 IDR 含 SPS/PPS · 关键帧合并=" +
-                                if (options.keyframeMergeEnabled()) "开启" else "关闭")
+                                (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
+                                (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                     } else {
                         conn.send(frame)
                         framesSent++
@@ -248,7 +257,7 @@ internal class NiuIndependentSession(
                 }
             }
 
-            state(false, "正在准备可独立解码的首帧…")
+            state(false, "正在准备可独立解码的首帧…", gateNotice)
             while (running.get() && !stopping.get()) {
                 val now = SystemClock.elapsedRealtime()
                 conn.checkHealth()
@@ -295,6 +304,7 @@ internal class NiuIndependentSession(
                             val stats = NiuRideTracker.stats.value
                             NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
                             val nav = NiuNavigationStore.state.value
+                            val mapDark = nav.mapAppearanceMode.isNight(niuSystemDark(context))
                             NiuNavRenderer.render(
                                 canvas, width, height,
                                 nav.route,
@@ -303,7 +313,7 @@ internal class NiuIndependentSession(
                                 NiuRideTracker.status.value,
                                 nav.vehicleMode,
                                 nav.navigationActive,
-                                niuSystemDark(context),
+                                mapDark,
                                 routeAlternatives = nav.alternatives,
                                 weather = nav.weather,
                                 basemap = nav.basemap,
@@ -318,7 +328,7 @@ internal class NiuIndependentSession(
                             val values = NiuDashData.read(context.applicationContext, stats, options)
                             NiuDashRenderer.render(
                                 canvas, width, height, stats, options, values,
-                                weather = if (nav.dashboardWeatherConsent) nav.weather else null,
+                                weather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null,
                                 systemDark = niuSystemDark(context),
                                 compensation = settings.aspectCompensation,
                             )
@@ -355,7 +365,7 @@ internal class NiuIndependentSession(
                             firstSent, beatEnabled, idleBeatEnabled,
                         )
                     ) {
-                        // Same compatibility gate as MirrorSession: writes idle >3s only, read idle >10s.
+                        // Same compatibility gate as MirrorSession: NX direct uses write idle >2s / read idle >10s.
                         conn.heartbeatIfIdleDue()
                     }
                 }
@@ -366,7 +376,8 @@ internal class NiuIndependentSession(
                 if (firstSent && framesSent > 0) {
                     val elapsed = (SystemClock.elapsedRealtime() - began).coerceAtLeast(1L)
                     if (elapsed > 0 && framesSent % 10 == 0) {
-                        val detail = "已发送 $framesSent 帧 · ${settings.width}×${settings.height} · ${fps} FPS"
+                        val detail = "已发送 $framesSent 帧 · ${settings.width}×${settings.height} · ${fps} FPS" +
+                            (if (gateNotice.isNotBlank()) " · $gateNotice" else "")
                         if (lastStatus != detail) {
                             lastStatus = detail
                             onState(true, true, "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" +

@@ -48,6 +48,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal const val NIU_SSID_EXAMPLE = "NIU Link+ XXXXXX"
+internal const val NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE =
+    "当前签名无法访问系统安全存储，热点密码仅在本次 App 运行期间保留，重新启动后需重新输入。"
 
 internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean, connected: String? = null): String {
     if (existing != null) return existing
@@ -147,6 +149,43 @@ internal fun niuJoinKey(model: InstrumentModel, mode: NiuConnectionMode): String
     if (model.usesNiu && (mode == NiuConnectionMode.DASHBOARD_WIFI || mode == NiuConnectionMode.CONFIGURED_NETWORK))
         "niu.join." + model.name + "." + mode.name
     else null
+
+/** Phone hotspot manual profile is scoped per vehicle/model and isolated from instrument Wi-Fi presets. */
+internal fun niuPhoneHotspotKey(model: InstrumentModel): String = "niu.phonehotspot." + model.name
+
+/** Phone hotspot requires a non-empty WPA2 password; NiuJoinProfile alone also allows open networks. */
+internal fun niuPhoneHotspotProfile(name: String, password: String): NiuJoinProfile? {
+    val profile = NiuJoinProfile(name.trim(), password)
+    return profile.takeIf { it.valid() && it.password.isNotEmpty() }
+}
+
+internal enum class NiuPhoneHotspotSaveResult { SAVED, MEMORY_ONLY, CLEARED, INVALID, FAILED }
+
+internal sealed interface NiuAutoStartKind {
+    data class CarLife(val withInstrument: Boolean, val host: LocalCarLifeHost?) : NiuAutoStartKind
+    data class Independent(val mode: NiuWifiSourceMode, val consent: android.content.Intent?) : NiuAutoStartKind
+}
+
+internal data class NiuAutoProvisionRequest(
+    val id: Long,
+    val model: InstrumentModel,
+    val manualProfile: NiuJoinProfile?,
+    val kind: NiuAutoStartKind,
+)
+
+internal enum class NiuPhoneHotspotAutoSource { ACTIVE_TEMP, MANUAL, NEED_TEMP }
+
+/** Start-time phone mode source choice: working route skips setup; temp wins when already reserved. */
+internal fun niuPhoneHotspotAutoSource(
+    hasWorkingRoute: Boolean,
+    tempHotspotReady: Boolean,
+    manualProfileValid: Boolean,
+): NiuPhoneHotspotAutoSource? = when {
+    hasWorkingRoute -> null
+    tempHotspotReady -> NiuPhoneHotspotAutoSource.ACTIVE_TEMP
+    manualProfileValid -> NiuPhoneHotspotAutoSource.MANUAL
+    else -> NiuPhoneHotspotAutoSource.NEED_TEMP
+}
 
 internal fun niuJoinModeForKey(id: String): NiuConnectionMode? =
     NiuConnectionMode.entries.firstOrNull { id.endsWith("." + it.name) }
@@ -647,6 +686,81 @@ internal fun niuTempHotspotLostMessage(activeSession: Boolean, systemStopped: Bo
         "本应用临时热点被系统关闭，当前小牛投屏连接已失去热点；未确认仪表恢复，请重新创建临时热点或改用手动热点。"
     } else null
 
+internal enum class NiuHotspotBluetoothState { UNKNOWN, DISCONNECTED, CONNECTED_UNAUTHORIZED, AUTHORIZED }
+internal enum class NiuHotspotVehicleState { UNKNOWN, MISSING_ADDRESS_OR_PAIRING, NETWORK_FAILED, TCP_NOT_READY }
+internal sealed interface NiuHotspotTempHotspotState {
+    data object None : NiuHotspotTempHotspotState
+    data object Active : NiuHotspotTempHotspotState
+    data class Failed(val detail: String) : NiuHotspotTempHotspotState
+    data class Lost(val detail: String) : NiuHotspotTempHotspotState
+}
+
+internal sealed interface NiuHotspotStartupProblem {
+    data object BluetoothDisconnected : NiuHotspotStartupProblem
+    data object BluetoothAuthorizationUnavailable : NiuHotspotStartupProblem
+    data object MissingAuthorizedBluetooth : NiuHotspotStartupProblem
+    data object MissingVehicleAddressOrPairing : NiuHotspotStartupProblem
+    data object VehicleNetworkFailed : NiuHotspotStartupProblem
+    data object TcpNotReady : NiuHotspotStartupProblem
+    data object NoHotspotNetwork : NiuHotspotStartupProblem
+    data class TempHotspotFailed(val detail: String) : NiuHotspotStartupProblem
+    data class TempHotspotLost(val detail: String) : NiuHotspotStartupProblem
+
+    val message: String get() = when (this) {
+        BluetoothDisconnected ->
+            "未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动手机热点投屏。"
+        BluetoothAuthorizationUnavailable ->
+            "已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。"
+        MissingAuthorizedBluetooth ->
+            "未检测到已授权的仪表蓝牙连接；请打开「小牛蓝牙连接」连接并授权仪表，或手动填写手机热点中的仪表 IPv4 后重试。"
+        MissingVehicleAddressOrPairing ->
+            "仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「车辆 Wi-Fi 配网」完成配网或读取仪表地址，也可手动填写手机热点中的仪表 IPv4 后重试。"
+        VehicleNetworkFailed ->
+            "车辆加入手机热点失败；请确认手机个人热点已开启且仪表已加入，并核对「车辆 Wi-Fi 配网」中的热点名称与密码。"
+        TcpNotReady ->
+            "车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。"
+        NoHotspotNetwork ->
+            "未检测到手机热点网络，请确认已开启个人热点且仪表已加入；也可在 Wi-Fi 预设中创建临时热点。"
+        is TempHotspotFailed ->
+            (detail.ifBlank { "临时热点创建失败。" }) + " 请手动开启系统个人热点，或重试创建临时热点。"
+        is TempHotspotLost ->
+            (detail.ifBlank { "临时热点已失效。" }) + " 请重新开启热点或重试创建临时热点。"
+    }
+}
+
+/** Pure phone-hotspot diagnosis; valid target + matching hotspot route never reports a BLE problem. */
+internal fun niuPhoneHotspotStartupProblem(
+    hasTarget: Boolean,
+    hasMatchingHotspotInterface: Boolean,
+    bluetooth: NiuHotspotBluetoothState,
+    vehicle: NiuHotspotVehicleState,
+    tempHotspot: NiuHotspotTempHotspotState = NiuHotspotTempHotspotState.None,
+): NiuHotspotStartupProblem? {
+    if (hasTarget && hasMatchingHotspotInterface) return null
+    if (!hasMatchingHotspotInterface) {
+        return when (tempHotspot) {
+            is NiuHotspotTempHotspotState.Failed -> NiuHotspotStartupProblem.TempHotspotFailed(tempHotspot.detail)
+            is NiuHotspotTempHotspotState.Lost -> NiuHotspotStartupProblem.TempHotspotLost(tempHotspot.detail)
+            else -> NiuHotspotStartupProblem.NoHotspotNetwork
+        }
+    }
+    return when (bluetooth) {
+        NiuHotspotBluetoothState.DISCONNECTED -> NiuHotspotStartupProblem.BluetoothDisconnected
+        NiuHotspotBluetoothState.CONNECTED_UNAUTHORIZED ->
+            NiuHotspotStartupProblem.BluetoothAuthorizationUnavailable
+        NiuHotspotBluetoothState.AUTHORIZED -> when (vehicle) {
+            NiuHotspotVehicleState.NETWORK_FAILED -> NiuHotspotStartupProblem.VehicleNetworkFailed
+            NiuHotspotVehicleState.TCP_NOT_READY -> NiuHotspotStartupProblem.TcpNotReady
+            else -> NiuHotspotStartupProblem.MissingVehicleAddressOrPairing
+        }
+        NiuHotspotBluetoothState.UNKNOWN -> when (vehicle) {
+            NiuHotspotVehicleState.NETWORK_FAILED -> NiuHotspotStartupProblem.VehicleNetworkFailed
+            NiuHotspotVehicleState.TCP_NOT_READY -> NiuHotspotStartupProblem.TcpNotReady
+            else -> NiuHotspotStartupProblem.MissingAuthorizedBluetooth
+        }
+    }
+}
+
 internal interface NiuLocalHotspotScheduler {
     /** Returns a cancellation callback for the scheduled action. */
     fun postDelayed(delayMs: Long, action: () -> Unit): () -> Unit
@@ -1069,6 +1183,8 @@ internal interface NiuAuthorizedNetworkSetup {
     val setupDeviceDigest: String? get() = null
     /** Negotiated BLE protocol version for this setup capability, checked separately from mode. */
     val setupProtocolVersion: Int? get() = null
+    /** True only while the bound BLE link still has notifications listening and live context. */
+    val notificationsAvailable: Boolean get() = true
     fun supportsSetup(mode: NiuConnectionMode): Boolean
     /** Precise user-facing reason when setup cannot be submitted; null when it can. */
     fun setupBlockReason(mode: NiuConnectionMode): String? = null
@@ -1092,6 +1208,8 @@ internal interface NiuHotspotBusiness {
     val supportsVehicleNetwork: Boolean?
     val deviceDigest: String? get() = null
     val protocolVersion: Int? get() = null
+    /** Overridden by the live controller-backed implementation; fakes inherit authorization. */
+    val notificationsAvailable: Boolean get() = authorized()
     /** True only for an authorized v20/v21 session that can use the FX phone compatibility flow. */
     val supportsFxPhoneHotspot: Boolean get() = false
     fun authorized(): Boolean
@@ -1153,6 +1271,8 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     override val setupVehicleName = link.vehicleName
     override val setupDeviceDigest: String? = link.deviceDigest
     override val setupProtocolVersion: Int? = link.protocolVersion
+    override val notificationsAvailable: Boolean
+        get() = !stopped && runCatching { link.notificationsAvailable }.getOrDefault(false)
     override val networkWaitRoute = if (vehicleNetwork == false) NiuNetworkWaitRoute.TCP else NiuNetworkWaitRoute.HOTSPOT
     internal val fxPhoneHotspotCapable: Boolean
         get() = !stopped && link.supportsFxPhoneHotspot && setupProtocolVersion in setOf(20, 21)
@@ -1203,7 +1323,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     override fun isAuthorized() = !stopped && bound > 0 && link.authorized() && link.generation == bound &&
         setupVehicleName.isNotBlank() && setupVehicleName == link.vehicleName &&
         vehicleNetwork != null && vehicleNetwork == link.supportsVehicleNetwork &&
-        setupDeviceDigest == link.deviceDigest
+        setupDeviceDigest == link.deviceDigest && notificationsAvailable
     override fun isTcpReady(rawStatus: Int) = rawStatus == 2
     override fun supportsSetup(mode: NiuConnectionMode) = isAuthorized() && link.navigationIdle() &&
         (mode == NiuConnectionMode.PHONE_HOTSPOT ||
@@ -1324,7 +1444,7 @@ internal sealed interface NiuNetworkRequest {
         val profile: NiuJoinProfile,
         val stillValid: () -> Boolean = { true },
     ) : NiuNetworkRequest {
-        /** Selected at request time from NX Pro 2025 / FX Pro 2025 + Phone hotspot only. */
+        /** Selected at request time from FX Pro 2025 + Phone hotspot only. */
         internal var fxCompatibility: Boolean = false
     }
     class JoinConfiguredNetwork(
@@ -1733,6 +1853,9 @@ internal fun NiuNetworkSetupDialog(
     service: ProjectionService, model: InstrumentModel, mode: NiuConnectionMode, dismiss: () -> Unit,
     onStartProjection: (() -> Boolean)? = null,
     onOpenBle: (() -> Unit)? = null,
+    autoMode: Boolean = false,
+    autoProfile: NiuJoinProfile? = null,
+    onOpenManualPhoneSettings: (() -> Unit)? = null,
 ) {
     val appContext = LocalContext.current.applicationContext
     var credentialRefresh by remember(model, mode) { mutableStateOf(0) }
@@ -1758,14 +1881,18 @@ internal fun NiuNetworkSetupDialog(
     var lifecycleResumed by remember(model, mode) {
         mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
-    var name by remember(model, mode) { mutableStateOf("") }
-    var password by remember(model, mode) { mutableStateOf("") }
+    var name by remember(model, mode) {
+        mutableStateOf(if (autoMode && mode == NiuConnectionMode.PHONE_HOTSPOT) autoProfile?.name.orEmpty() else "")
+    }
+    var password by remember(model, mode) {
+        mutableStateOf(if (autoMode && mode == NiuConnectionMode.PHONE_HOTSPOT) autoProfile?.password.orEmpty() else "")
+    }
     var presetOrigin by remember(model, mode) { mutableStateOf<String?>(null) }
     var status by remember(model, mode) { mutableStateOf("") }
     var busy by remember(model, mode) { mutableStateOf(false) }
     var sent by remember(model, mode) { mutableStateOf(false) }
     var retryable by remember(model, mode) { mutableStateOf(false) }
-    var startAfterSetup by remember(model, mode) { mutableStateOf(false) }
+    var startAfterSetup by remember(model, mode) { mutableStateOf(autoMode) }
     var pageActive by remember(model, mode) { mutableStateOf(true) }
     var autoStarted by remember(model, mode) { mutableStateOf(false) }
     var scanNetwork by remember(model, mode) { mutableStateOf(false) }
@@ -1779,6 +1906,8 @@ internal fun NiuNetworkSetupDialog(
     var bleLink by remember(model, mode) { mutableStateOf<NiuSetupBleLink?>(null) }
     var pendingJoinPreset by remember(model, mode) { mutableStateOf(false) }
     var pendingDraft by remember(model, mode) { mutableStateOf<NiuSetupDraft?>(null) }
+    var autoTempAttempted by remember(model, mode) { mutableStateOf(false) }
+    var autoSendTriggered by remember(model, mode) { mutableStateOf(false) }
     var permissionPendingJoin by remember(model, mode) { mutableStateOf(false) }
     var bleAwaitingPermission by remember(model, mode) { mutableStateOf(false) }
     var blePermissionResult by remember(model, mode) { mutableStateOf<Boolean?>(null) }
@@ -1861,7 +1990,7 @@ internal fun NiuNetworkSetupDialog(
         when (check) {
             NiuLocalHotspotPreflight.READY -> {
                 tempHotspotIssue = ""
-                service.startNiuTempHotspot()
+                service.startNiuTempHotspot(NiuConnectionMode.PHONE_HOTSPOT)
             }
             else -> tempHotspotIssue = check.message
         }
@@ -1870,7 +1999,7 @@ internal fun NiuNetworkSetupDialog(
         when (val check = niuLocalHotspotPreflight(appContext)) {
             NiuLocalHotspotPreflight.READY -> {
                 tempHotspotIssue = ""
-                service.startNiuTempHotspot()
+                service.startNiuTempHotspot(NiuConnectionMode.PHONE_HOTSPOT)
             }
             NiuLocalHotspotPreflight.NEED_PERMISSION -> {
                 tempHotspotIssue = check.message
@@ -2889,6 +3018,34 @@ internal fun NiuNetworkSetupDialog(
             bleLink = null
         }
     }
+    LaunchedEffect(autoMode, mode, autoProfile, tempHotspot, attempt, lifecycleResumed, name, password, pageActive,
+        autoSendTriggered, autoTempAttempted) {
+        if (!autoMode || mode != NiuConnectionMode.PHONE_HOTSPOT || !pageActive || !lifecycleResumed) {
+            return@LaunchedEffect
+        }
+        if (autoSendTriggered || busy || sent) return@LaunchedEffect
+        val tempProfileNow = service.niuTempHotspotProfile()
+        if (tempHotspot is NiuTempHotspotStatus.Ready && tempProfileNow != null) {
+            if (name != tempProfileNow.name) {
+                name = tempProfileNow.name
+                password = ""
+                return@LaunchedEffect
+            }
+            autoSendTriggered = true
+            confirmSend(false)
+            return@LaunchedEffect
+        }
+        if (autoProfile != null) {
+            autoSendTriggered = true
+            confirmSend(false)
+            return@LaunchedEffect
+        }
+        if (tempHotspot is NiuTempHotspotStatus.Starting) return@LaunchedEffect
+        if (!autoTempAttempted) {
+            autoTempAttempted = true
+            startTempHotspot()
+        }
+    }
     LaunchedEffect(blePermissionResult) {
         val granted = blePermissionResult ?: return@LaunchedEffect
         if (!granted) {
@@ -2947,7 +3104,9 @@ internal fun NiuNetworkSetupDialog(
             modeSupported = modeSupported,
         ))
     } ?: "配网待验证"
-    AlertDialog(onDismissRequest = { close() }, title = { Text(mode.title + " · " + (attempt?.vehicle ?: "未连接车辆蓝牙")) },
+    AlertDialog(onDismissRequest = { close() }, title = {
+        Text((if (autoMode) "自动配网 · " else "") + mode.title + " · " + (attempt?.vehicle ?: "未连接车辆蓝牙"))
+    },
         text = {
             Column {
                 currentCredentials?.let { vehicle ->
@@ -2962,11 +3121,12 @@ internal fun NiuNetworkSetupDialog(
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (fxPhone) {
-                    Text("NX Pro 2025 / FX Pro 2025 手机热点兼容配网：优先使用下方「推荐：创建临时热点」；系统不支持或已有热点时，可在系统设置手动开启个人热点并填写名称和密码。也可在设置中手动切回仪表 Wi-Fi 或已配置网络。确认后仅通过当前已授权蓝牙发送一次，按 1 秒间隔最多 18 秒只读核实仪表入网与当前 IPv4，再按手机热点本机路由连接现有 TCP 11119；不扫描其他网段，不使用旧地址或默认网关。",
+                    Text(if (autoMode) "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：自动创建或复用临时热点，开始投屏时通过已授权蓝牙自动发送一次，无需再次确认。"
+                        else "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：优先使用下方「推荐：创建临时热点」；系统不支持或已有热点时，可在系统设置手动开启个人热点并填写名称和密码。也可在设置中手动切回仪表 Wi-Fi 或已配置网络。确认后仅通过当前已授权蓝牙发送一次，按 1 秒间隔最多 18 秒只读核实仪表入网与当前 IPv4，再按手机热点本机路由连接现有 TCP 11119；不扫描其他网段，不使用旧地址或默认网关。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
-                if (!sent) {
+                if (!sent && !autoMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("配网后启动投屏（仅本次）")
@@ -2994,14 +3154,17 @@ internal fun NiuNetworkSetupDialog(
                     when (val temp = tempHotspot) {
                         NiuTempHotspotStatus.Starting -> Text("正在请求系统创建临时热点…")
                         is NiuTempHotspotStatus.Ready -> Text(
-                            if (temp.adopted) "临时热点使用中（${temp.ssid}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可点击关闭。"
-                            else "临时热点已创建（${temp.ssid}）。请核对车辆后点击下方「确认发送」；不会自动发送，也不会写入预设或日志。"
+                            when {
+                                temp.adopted -> "临时热点使用中（${temp.ssid}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可点击关闭。"
+                                autoMode -> "临时热点已创建（${temp.ssid}）。正在自动通过已授权蓝牙配网，无需再次确认。"
+                                else -> "临时热点已创建（${temp.ssid}）。请核对车辆后点击下方「确认发送」；不会自动发送，也不会写入预设或日志。"
+                            }
                         )
                         is NiuTempHotspotStatus.Failed -> Text(temp.message, color = MaterialTheme.colorScheme.error)
                         NiuTempHotspotStatus.Idle -> Unit
                     }
                     if (tempHotspotIssue.isNotEmpty()) Text(tempHotspotIssue, color = MaterialTheme.colorScheme.error)
-                    Row {
+                    if (!autoMode) Row {
                         val temp = tempHotspot
                         if (!sent && temp !is NiuTempHotspotStatus.Starting && temp !is NiuTempHotspotStatus.Ready) {
                             TextButton(enabled = !busy, onClick = { startTempHotspot() }) {
@@ -3013,7 +3176,7 @@ internal fun NiuNetworkSetupDialog(
                         }
                     }
                 }
-                if (!sent && !dashboard) {
+                if (!sent && !dashboard && !autoMode) {
                     Text(if (fxPhone) "NX Pro 2025 / FX Pro 2025：优先使用上方系统临时热点；也可在系统设置手动开启个人热点，核对车辆与热点名称后确认。"
                         else if (mode == NiuConnectionMode.PHONE_HOTSPOT) "停车后可使用上方系统临时热点，或在系统设置手动开启手机热点并核对车辆与热点名称。"
                         else "请先让手机加入目标 Wi-Fi，并核对车辆与网络名称。")
@@ -3258,21 +3421,78 @@ internal fun NiuNetworkSetupDialog(
                     }
                 }
                 ap?.let { Text("绑定仪表热点「" + it.name + "」？启动时会请求加入，不会覆盖已有预设。") }
+                if (autoMode && !busy) {
+                    val phase = blePhase
+                    if (phase != null && phase != NiuSetupBlePhase.IDLE) {
+                        Text(bleMessage.ifBlank { phase.text },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                    }
+                    if (attempt == null) {
+                        val readiness = niuSetupBleReadiness(appContext)
+                        if (readiness !is NiuSetupBleReadiness.Ready) {
+                            Text(readiness.message, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                            if (readiness == NiuSetupBleReadiness.NeedLogin) {
+                                TextButton(onClick = { credentialDialog = true }) { Text("登录/导入车辆凭据") }
+                            }
+                            if ((readiness == NiuSetupBleReadiness.NeedDevice || readiness == NiuSetupBleReadiness.Mismatch) &&
+                                onOpenBle != null) {
+                                TextButton(onClick = { close(); onOpenBle() }) { Text("打开小牛蓝牙连接选择设备") }
+                            }
+                        }
+                    }
+                    if (autoProfile == null &&
+                        (tempHotspot is NiuTempHotspotStatus.Failed || tempHotspotIssue.isNotEmpty()) &&
+                        onOpenManualPhoneSettings != null) {
+                        TextButton(onClick = {
+                            close()
+                            onOpenManualPhoneSettings()
+                        }) { Text("改用手动热点") }
+                    }
+                }
                 if (status.isNotEmpty()) Text(status)
                 if (retryable && !busy) {
                     TextButton(onClick = {
                         attempt = null
                         sent = false
                         retryable = false
-                        password = ""
+                        password = if (autoMode && autoProfile != null && mode == NiuConnectionMode.PHONE_HOTSPOT)
+                            autoProfile.password else ""
+                        if (autoMode) {
+                            autoSendTriggered = false
+                            if (autoProfile == null) autoTempAttempted = false
+                        }
                         presetOrigin = null
-                        status = "上一次配网未完成；请重新核对网络并点击发送，可能需重新输入密码。不会自动重发。"
-                    }) { Text("重新手动发起") }
+                        status = if (autoMode) {
+                            "上一次自动配网未完成；正在重试本次自动配网，不会无限重发。"
+                        } else {
+                            "上一次配网未完成；请重新核对网络并点击发送，可能需重新输入密码。不会自动重发。"
+                        }
+                    }) { Text(if (autoMode) "重试自动配网" else "重新手动发起") }
+                }
+                if (autoMode && !busy && !sent && !retryable &&
+                    (autoSendTriggered || blePhase in setOf(NiuSetupBlePhase.FAILED, NiuSetupBlePhase.CANCELLED) ||
+                        attempt == null || tempHotspot is NiuTempHotspotStatus.Failed || tempHotspotIssue.isNotEmpty())) {
+                    TextButton(onClick = {
+                        attempt = null
+                        retryable = false
+                        autoSendTriggered = false
+                        if (autoProfile == null) {
+                            autoTempAttempted = false
+                            password = ""
+                        } else {
+                            password = autoProfile.password
+                        }
+                        presetOrigin = null
+                        status = "正在重试自动配网…"
+                    }) { Text("重试自动配网") }
                 }
             }
         },
         confirmButton = {
-            if (!sent) {
+            if (!autoMode && !sent) {
                 if (dashboard) {
                     if (boundInfo.status == NiuDashboardJoinStatus.READY) {
                         Row {

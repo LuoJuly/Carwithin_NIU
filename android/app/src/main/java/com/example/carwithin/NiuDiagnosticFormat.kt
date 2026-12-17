@@ -89,16 +89,28 @@ internal fun niuDiagnosticSettingsSummary(
     } else {
         "单次写入"
     }
-    val session = if (settings.effectiveStrictNavigation) "严格确认" else "旧版启动"
-    val heartbeat = if (settings.effectiveHeartbeatEnabled) {
-        "心跳 ${settings.heartbeatIntervalSeconds} s"
-    } else {
-        "心跳关闭"
+    val session = when {
+        settings.p2pTransmitActive -> "NX 直连 · ${settings.nxStartupStrategy.title}"
+        settings.effectiveStrictNavigation -> "严格确认"
+        else -> "旧版启动"
     }
-    val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
-    val idle = if (NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.idleHeartbeatEnabled)) {
-        " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
-    } else ""
+    val heartbeat = when {
+        settings.nxCompatibleStartupActive -> "空闲心跳 写空闲>2s 补发"
+        settings.effectiveHeartbeatEnabled -> "心跳 ${settings.effectiveHeartbeatIntervalSeconds} s"
+        else -> "心跳关闭"
+    }
+    val timeout = when {
+        settings.nxCompatibleStartupActive -> "读空闲>10s 保护"
+        settings.effectiveHeartbeatTimeoutSeconds > 0 -> "超时 ${settings.effectiveHeartbeatTimeoutSeconds} s"
+        else -> "超时关闭"
+    }
+    val idle = when {
+        settings.nxCompatibleStartupActive -> " · 兼容启动不等待06/07"
+        settings.p2pTransmitActive -> " · 严格启动仅等待06/07，主动心跳关闭"
+        NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.idleHeartbeatEnabled) ->
+            " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
+        else -> ""
+    }
     val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
     val aspect = settings.aspectCompensation
     val aspectLabel = when {

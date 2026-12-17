@@ -597,6 +597,234 @@ public class NiuConnectionTest {
         });
     }
 
+    private static NiuStreamOptions nxCompatible(boolean replyLogging) {
+        return new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, true, 2, 10, replyLogging, false, 30, false, true, true, false, true);
+    }
+
+    private static final byte[] PICTURE = new byte[]{
+        0,0,0,1,0x67,1,0,0,0,1,0x68,2,0,0,0,1,0x65,3
+    };
+
+    @Test public void compatibleStartReleasesFirstFrameWithoutAckAndLogsStages() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            readMergedAccessUnit(in, PICTURE);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true), port, 2_000)) {
+                connection.setReplyLogger(logs::add);
+                assertTrue(connection.nxCompatibleStartupConfigured());
+                assertTrue(connection.startWithFirstFrame(PICTURE));
+                assertTrue(connection.runtimeStartedForTest());
+                assertTrue(connection.navigationRequested());
+                assertFalse(connection.startRejected());
+                sleep(80);
+                assertTrue(logs.stream().anyMatch(line -> line.contains("首次心跳 05/09")));
+                assertTrue(logs.stream().anyMatch(line -> line.contains("启动包 05/07")));
+                assertTrue(logs.stream().anyMatch(line -> line.contains("首帧成功写入")));
+                assertTrue(logs.stream().noneMatch(line -> line.contains("严格确认")));
+            }
+        });
+    }
+
+    @Test public void compatibleStartupWaitIsNotRuntimeTimeoutAndCancelWritesStopOnce() throws Exception {
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals(-1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(false), port, 2_000, 150)) {
+                connection.start();
+                assertFalse(connection.runtimeStartedForTest());
+                sleep(320);
+                // Startup wait is excluded from the runtime 10s read protection.
+                connection.checkHealth();
+                assertFalse(connection.runtimeStartedForTest());
+                connection.cancel();
+            }
+        });
+    }
+
+    @Test public void compatibleStartupRefusalStopsFurtherVideoAndReportsRejection() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0x00, new byte[]{0x02}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals("no video after explicit refusal", -1, in.read());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true), port, 2_000)) {
+                connection.setReplyLogger(logs::add);
+                connection.start();
+                IOException failure = null;
+                long deadline = System.nanoTime() + 2_000_000_000L;
+                while (System.nanoTime() < deadline) {
+                    try {
+                        connection.checkHealth();
+                        sleep(10);
+                    } catch (IOException expected) {
+                        failure = expected;
+                        break;
+                    }
+                }
+                assertTrue("valid refusal must fail the session", failure != null);
+                assertTrue(connection.startRejected());
+                assertTrue(failure.getMessage().contains("拒绝"));
+                try {
+                    connection.send(PICTURE);
+                    fail("no frame may be sent after explicit refusal");
+                } catch (IOException expected) {
+                    // Expected: refused connection is closed/cancelled and never writes video.
+                }
+                assertTrue(logs.stream().anyMatch(line -> line.contains("明确拒绝/占用（状态 2）")));
+            }
+        });
+    }
+
+    @Test public void compatibleRuntimeReadProtectionTimesOutAndReportsHeartbeatOnly() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            readMergedAccessUnit(in, PICTURE);
+            out.write(reply(0x06, 0x09, 0x00, new byte[]{0, 0, 0, 0}, false));
+            out.flush();
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true), port, 2_000, 220)) {
+                connection.setReplyLogger(logs::add);
+                assertTrue(connection.startWithFirstFrame(PICTURE));
+                long beatDeadline = System.nanoTime() + 800_000_000L;
+                while (System.nanoTime() < beatDeadline &&
+                    logs.stream().noneMatch(line -> line.contains("有效心跳（仅心跳刷新）"))) {
+                    sleep(5);
+                }
+                assertTrue(logs.stream().anyMatch(line -> line.contains("有效心跳（仅心跳刷新）")));
+                connection.checkHealth(); // heartbeat refreshed valid activity once
+                sleep(300);
+                try {
+                    connection.checkHealth();
+                    fail("runtime read idle must time out");
+                } catch (IOException expected) {
+                    assertTrue(expected.getMessage().contains("心跳超时"));
+                }
+                assertTrue(logs.stream().anyMatch(line -> line.contains("超时") && line.contains("仅收到心跳")));
+            }
+        });
+    }
+
+    @Test public void strictTimeoutLogsNoDataWithoutRawPayload() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        NiuStreamOptions options = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            true, false, 2, 10, true, false, 30);
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.START);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 180)) {
+                connection.setReplyLogger(logs::add);
+                try {
+                    connection.start();
+                    fail("strict start must time out without data");
+                } catch (IOException expected) {
+                    assertTrue(expected.getMessage().contains("超时"));
+                }
+                assertTrue(logs.stream().anyMatch(line -> line.contains("超时") && line.contains("无数据")));
+            }
+        });
+    }
+
+    @Test public void incompleteReplyLogsPartialBytesWithoutMixingWithStrictTimeout() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            // Header claims 11 payload bytes; only two body bytes arrive before EOF.
+            out.write(new byte[]{(byte) 0x5a, (byte) 0xa5, 0x00, 0x0b, 0x06, 0x07});
+            out.flush();
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true), port, 2_000)) {
+                connection.setReplyLogger(logs::add);
+                connection.start();
+                long deadline = System.nanoTime() + 2_000_000_000L;
+                IOException failure = null;
+                while (System.nanoTime() < deadline) {
+                    try {
+                        connection.checkHealth();
+                        sleep(10);
+                    } catch (IOException expected) {
+                        failure = expected;
+                        break;
+                    }
+                }
+                assertTrue(failure != null);
+                assertTrue(logs.stream().anyMatch(line -> line.contains("收到字节但帧不完整")));
+            }
+        });
+    }
+
+    @Test public void replyLogsClassifyInvalidFramesWithoutPayloadOrCredentials() {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        NiuConnection heartbeat = new NiuConnection(
+            null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true));
+        heartbeat.setReplyLogger(logs::add);
+        NiuProtocol.Reply beat = new NiuProtocol.Reply(
+            0x06, 0x09, 0x00, new byte[]{0, 0, 0, 0}, true, true, 14);
+        heartbeat.handleReplyForTest(beat);
+        heartbeat.handleReplyForTest(beat);
+        heartbeat.handleReplyForTest(beat);
+        long beatLogs = logs.stream().filter(line -> line.contains("有效心跳（仅心跳刷新）")).count();
+        assertEquals("repeated identical heartbeats are merged", 1L, beatLogs);
+
+        NiuConnection ack = new NiuConnection(
+            null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true));
+        ack.setReplyLogger(logs::add);
+        NiuProtocol.Reply ok = new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0}, true, true, 11);
+        ack.handleStrictAckForTest(ok, System.nanoTime() + 1_000_000_000L);
+        assertTrue(logs.stream().anyMatch(line -> line.contains("有效确认（状态 0）")));
+
+        NiuConnection malformed = new NiuConnection(
+            null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(true));
+        malformed.setReplyLogger(logs::add);
+        malformed.handleStrictAckForTest(new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{'S', 'N', ':', '1'}, true, true, 14),
+            System.nanoTime() + 1_000_000_000L);
+        malformed.handleStrictAckForTest(new NiuProtocol.Reply(
+            0x06, 0x07, 0x01, new byte[]{0}, true, true, 11),
+            System.nanoTime() + 1_000_000_000L);
+        malformed.handleStrictAckForTest(new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0}, false, true, 11),
+            System.nanoTime() + 1_000_000_000L);
+        malformed.handleStrictAckForTest(new NiuProtocol.Reply(
+            0x06, 0x07, 0x00, new byte[]{0}, true, false, 11),
+            System.nanoTime() + 1_000_000_000L);
+        assertTrue(logs.stream().anyMatch(line -> line.contains("长度不符（确认载荷 4 字节")));
+        assertTrue(logs.stream().anyMatch(line -> line.contains("序号不符（预期 seq=0）")));
+        assertTrue(logs.stream().anyMatch(line -> line.contains("校验不符（确认 CRC 异常）")));
+        assertTrue(logs.stream().anyMatch(line -> line.contains("长度/尾部不符（确认帧尾异常）")));
+        assertTrue(logs.stream().noneMatch(line -> line.contains("SN:1")));
+        assertTrue(logs.stream().noneMatch(line -> line.contains("SSID") || line.contains("password")));
+    }
+
     @Test public void unstartedConnectionCancelAndCloseWriteNothing() {
         NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);
         connection.cancel();

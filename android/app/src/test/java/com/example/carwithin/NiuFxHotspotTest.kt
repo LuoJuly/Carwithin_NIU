@@ -528,7 +528,7 @@ class NiuFxHotspotTest {
         assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
     }
 
-    @Test fun adapterSelectsCompatibilityOnlyForNxAndFxPhoneAndPollsOnlyWithinAttemptToken() {
+    @Test fun adapterSelectsCompatibilityFor2025ProPhoneAndPollsOnlyWithinAttemptToken() {
         for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
             val link = FakeLegacy(fxSupported = true)
             link.statusData = readyStatus()
@@ -583,7 +583,11 @@ class NiuFxHotspotTest {
         val link = FakeLegacy(fxSupported = true)
         val adapter = NiuHotspotAdapter(link)
         val session = NiuProjectionSessionCoordinator(adapter, 7)
-        for (model in listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_U3_2026)) {
+        for (model in listOf(
+            InstrumentModel.NIU_NXT_HYPER,
+            InstrumentModel.NIU_OS_FIVE,
+            InstrumentModel.NIU_U3_2026,
+        )) {
             val attempt = NiuNetworkSetupAttempt(session, NiuConnectionMode.PHONE_HOTSPOT, model, adapter)
             assertSame(adapter.networkWaitRoute, attempt.waitRoute)
             assertFalse(attempt.waitRoute == NiuNetworkWaitRoute.FX_HOTSPOT)
@@ -642,7 +646,7 @@ class NiuFxHotspotTest {
         val adapter = NiuHotspotAdapter(wrapper)
         val coordinator = NiuProjectionSessionCoordinator(adapter, 7)
         val attempt = NiuNetworkSetupAttempt(coordinator, NiuConnectionMode.PHONE_HOTSPOT,
-            InstrumentModel.NIU_NX_PRO_2025, adapter)
+            InstrumentModel.NIU_FX_PRO_2025, adapter)
         assertSame(NiuNetworkWaitRoute.FX_HOTSPOT, attempt.waitRoute)
         val request = attempt.request(coordinator, profile) {
             pageActive && attempt.live(coordinator) && adapter.supportsSetup(NiuConnectionMode.PHONE_HOTSPOT)

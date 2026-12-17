@@ -839,6 +839,8 @@ final class ANTBMSController: NSObject {
 
 // MARK: - 骑行仪表数据层
 
+let NiuDashCloudLoginNote = "请先在小牛账户登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
+
 /// Dashboard values selected from fresh BMS data and verified cloud data.
 /// Every nullable field stays nil when its source is absent, stale or unsupported.
 struct NiuDashValues {
@@ -876,6 +878,12 @@ struct NiuDashValues {
 enum NiuDashData {
     static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
         NiuDashRuntime.shared.read(stats, options)
+    }
+
+    /// Explicit user refresh (tap 云端 / refresh button): works while only previewing and
+    /// bypasses the 60s automatic interval while coalescing in-flight and bounded debounce.
+    nonisolated static func requestCloudRefresh() {
+        NiuDashRuntime.shared.requestCloudRefresh()
     }
 
     fileprivate nonisolated static func feedBMS(reading: ANTBMSReading?, selectedID: UUID?, sampleUptime: TimeInterval?) {
@@ -1005,6 +1013,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
     private let maximumIntegrationGap: TimeInterval = 5
     private let cloudMinimumInterval: TimeInterval = 60
     private let cloudMaximumAge: TimeInterval = 180
+    private let cloudExplicitDebounce: TimeInterval = 0.8
 
     private var activeBoardKey: String?
     private var window = RideWindow()
@@ -1023,6 +1032,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
     private var cloudGenerationSeen: UInt64?
     private var cloudCache: CloudCache?
     private var cloudLastAttempt: TimeInterval?
+    private var cloudLastExplicitAttempt: TimeInterval?
     private var cloudLastFailure = false
     private var cloudLastFailureAt: TimeInterval?
     private var cloudInFlightGeneration: UInt64?
@@ -1175,7 +1185,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
         var values = NiuDashValues()
         let freshState = freshBMSLocked(now: now)
         values.bmsFresh = freshState != nil
-        let mask = options.mask
+        let mask = options.effectiveMask
         let whKm = freshState != nil ? window.wattHoursPerKm() : nil
         if mask & 4 != 0, let whKm { values.whKm = whKm }
         if let state = freshState {
@@ -1206,15 +1216,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
 
     private func updateCloudLocked(_ values: inout NiuDashValues, options: NiuDashOptions,
                                    now: TimeInterval) -> CloudFetchPlan? {
-        let socVisible = options.cloudSoc && (options.mask & 1) != 0
-        let rangeVisible = options.cloudRange && (options.mask & 2) != 0
-        guard socVisible || rangeVisible else {
+        guard NiuDashSourceMask.cloudRequested(storedMask: options.mask, cloudSoc: options.cloudSoc,
+                                                cloudRange: options.cloudRange) else {
             values.cloudNote = ""
             return nil
         }
+        let mask = options.effectiveMask
+        let socVisible = options.cloudSoc && (mask & 1) != 0
+        let rangeVisible = options.cloudRange && (mask & 2) != 0
         guard let memory = NiuKqiCloudMemorySession.current() else {
             resetCloudLocked(generation: nil)
-            values.cloudNote = "请在小牛账户登录并选择车辆"
+            values.cloudNote = NiuDashCloudLoginNote
             return nil
         }
         if cloudGenerationSeen != memory.generation {
@@ -1263,6 +1275,35 @@ private final class NiuDashRuntime: @unchecked Sendable {
         return plan
     }
 
+    /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight
+    /// and bounds rapid repeat taps. A different vehicle/session generation invalidates late replies.
+    func requestCloudRefresh() {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard let memory = NiuKqiCloudMemorySession.current() else {
+            resetCloudLocked(generation: nil)
+            lock.unlock()
+            return
+        }
+        if cloudGenerationSeen != memory.generation {
+            resetCloudLocked(generation: memory.generation)
+        }
+        if cloudInFlightGeneration != nil {
+            lock.unlock()
+            return
+        }
+        if let last = cloudLastExplicitAttempt, now >= last, now - last < cloudExplicitDebounce {
+            lock.unlock()
+            return
+        }
+        cloudLastExplicitAttempt = now
+        cloudLastAttempt = now
+        cloudInFlightGeneration = memory.generation
+        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+        lock.unlock()
+        launchCloudFetch(plan)
+    }
+
     private func launchCloudFetch(_ plan: CloudFetchPlan) {
         let session = plan.session
         let sn = plan.sn
@@ -1301,6 +1342,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudGenerationSeen = generation
         cloudCache = nil
         cloudLastAttempt = nil
+        cloudLastExplicitAttempt = nil
         cloudLastFailure = false
         cloudLastFailureAt = nil
         cloudInFlightGeneration = nil

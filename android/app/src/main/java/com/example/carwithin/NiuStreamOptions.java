@@ -30,7 +30,9 @@ public record NiuStreamOptions(
     boolean separateParameterSets,
     boolean sendParameterSetsOnChange,
     boolean idleHeartbeatEnabled,
-    boolean keyframeMergeEnabled
+    boolean keyframeMergeEnabled,
+    /** NX direct compatible launch: 05/09 then 05/07 without waiting 06/07, 2s/10s idle policy. */
+    boolean nxCompatibleStartup
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -50,6 +52,20 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds = 0;
         }
         sourceFps = sourceFps > 0 ? Math.min(60, sourceFps) : 0;
+    }
+
+    /** Previous 18-argument canonical constructor retained; NX compatible launch defaults off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled, false);
     }
 
     /** Previous 17-argument canonical constructor retained; experimental keyframe merge defaults off. */
@@ -133,4 +149,6 @@ public record NiuStreamOptions(
 
     public static final long IDLE_HEARTBEAT_WRITE_MS = 3_000L;
     public static final long IDLE_HEARTBEAT_READ_MS = 10_000L;
+    public static final long NX_COMPATIBLE_WRITE_IDLE_MS = 2_000L;
+    public static final long NX_COMPATIBLE_READ_IDLE_MS = 10_000L;
 }

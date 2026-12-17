@@ -1,5 +1,6 @@
 package com.example.carwithin;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -52,18 +53,26 @@ final class NiuConnection implements AutoCloseable {
     private final int fragmentDelayMs;
     private final boolean replyLogging;
     private final boolean idleHeartbeatEnabled;
+    private final boolean nxCompatibleStartup;
+    private final long compatibleReadIdleNanos;
     private final long heartbeatTimeoutMillis;
     private final int port;
     private final long ackTimeoutMillis;
     private final Object writeLock = new Object();
+    private final Object idleHeartbeatLock = new Object();
+    private final Object logLock = new Object();
     private final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
     private final CountDownLatch ack = new CountDownLatch(1);
     private volatile OutputStream out;
+    private volatile InputStream input;
+    private volatile CountingInputStream countedInput;
     private volatile boolean closed;
     private volatile boolean cancelled;
     private volatile boolean startSent;
     /** True only after the complete START control frame has been written; gates STOP. */
     private volatile boolean startCompleted;
+    /** True only after a real video frame has been written; excludes startup wait from runtime idle checks. */
+    private volatile boolean runtimeStarted;
     private volatile boolean awaitingAck;
     private volatile boolean ackReceived;
     private volatile boolean startRejected;
@@ -75,6 +84,13 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean stopTimedOut;
     private volatile int replies;
     private volatile int validReplies;
+    private volatile int validAcks;
+    private volatile int validHeartbeats;
+    private volatile int refusedReplies;
+    private volatile int invalidReplies;
+    private volatile int lengthMismatches;
+    private volatile int checksumMismatches;
+    private volatile int sequenceMismatches;
     private volatile long lastValidActivityNanos;
     private volatile long lastSuccessfulWriteNanos;
     private volatile long lastValidReplyNanos;
@@ -82,6 +98,12 @@ final class NiuConnection implements AutoCloseable {
     private volatile long lastHeartbeatSentNanos;
     private volatile long lastStartSentNanos;
     private volatile long ackDeadlineNanos;
+    private volatile boolean firstOutboundHeartbeatLogged;
+    private volatile boolean idleHeartbeatActivityLogged;
+    private volatile boolean timeoutLogged;
+    private volatile String lastReplyLogKey = "";
+    private volatile long lastReplyLogNanos;
+    private volatile int suppressedReplyLogs;
     private volatile Consumer<String> replyLogger;
     private volatile LinkObserver linkObserver;
     private Thread reader;
@@ -119,10 +141,14 @@ final class NiuConnection implements AutoCloseable {
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
+        this.nxCompatibleStartup = settings.nxCompatibleStartup();
         this.idleHeartbeatEnabled = NiuIdleHeartbeatPolicy.idleModeActive(
             settings.heartbeatEnabled(), settings.idleHeartbeatEnabled());
         this.heartbeatTimeoutMillis = heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
+        this.compatibleReadIdleNanos = heartbeatTimeoutOverrideMillis > 0
+            ? heartbeatTimeoutOverrideMillis * 1_000_000L
+            : NiuIdleHeartbeatPolicy.NX_COMPATIBLE_READ_IDLE_NANOS;
         this.port = port;
         this.ackTimeoutMillis = Math.max(1, ackTimeoutMillis);
     }
@@ -160,6 +186,16 @@ final class NiuConnection implements AutoCloseable {
         return idleHeartbeatEnabled;
     }
 
+    /** Test-only visibility that NX direct compatible startup reached this connection. */
+    boolean nxCompatibleStartupConfigured() {
+        return nxCompatibleStartup;
+    }
+
+    /** Test-only visibility of runtime gating (startup wait is not runtime). */
+    boolean runtimeStartedForTest() {
+        return runtimeStarted;
+    }
+
     /** Test-only visibility that the FX Pro 2025 merge strategy reached this connection. */
     boolean keyframeMergeConfigured() {
         return keyframeMergeEnabled;
@@ -172,7 +208,8 @@ final class NiuConnection implements AutoCloseable {
         start();
         send(frame);
         if (replyLogger != null && replyLogging) {
-            replyLogger.accept("小牛首帧 IDR · 启动确认=" + ackReceived + " · 策略="
+            replyLogger.accept("小牛关键阶段：首帧成功写入（" + frame.length + " 字节） · 启动确认=" + ackReceived
+                + " · 启动策略=" + startupStrategyLabel() + " · 策略="
                 + (keyframeMergeEnabled ? "关键帧合并开启" : "关键帧合并关闭") + " · SPS/PPS "
                 + (lastConfiguration == null ? "随帧/合并" : "独立 " + lastConfiguration.length + " B")
                 + " · 写入不等于画面，仪表显示待核实");
@@ -197,11 +234,15 @@ final class NiuConnection implements AutoCloseable {
             OutputStream rawOut = socket.getOutputStream();
             OutputStreamWrapper wrapper = outputStreamWrapperForTest;
             out = wrapper == null ? rawOut : wrapper.wrap(rawOut);
+            CountingInputStream counted = new CountingInputStream(socket.getInputStream());
+            countedInput = counted;
+            input = counted;
             Consumer<String> logger = replyLogger;
             if (logger != null) {
                 if (replyLogging) logger.accept("小牛 TCP 已连接，等待导航启动与首帧写入");
-                // The session strategy is visible in logs; set>=1 write never proves a picture.
-                logger.accept("小牛发送策略：关键帧合并发送="
+                // The session strategy is visible in logs; frames written never prove a picture.
+                logger.accept("小牛发送策略：启动=" + startupStrategyLabel()
+                    + "；关键帧合并发送="
                     + (keyframeMergeEnabled ? "开启（SPS/PPS+IDR 同一访问单元，不拆分/不去重）" : "关闭（原参数集处理）")
                     + "；写入不等于仪表画面已显示");
             }
@@ -211,6 +252,22 @@ final class NiuConnection implements AutoCloseable {
             lastValidReplyNanos = 0;
             lastValidReplyLatencyMillis = -1;
             validReplies = 0;
+            validAcks = 0;
+            validHeartbeats = 0;
+            refusedReplies = 0;
+            invalidReplies = 0;
+            lengthMismatches = 0;
+            checksumMismatches = 0;
+            sequenceMismatches = 0;
+            runtimeStarted = false;
+            firstOutboundHeartbeatLogged = false;
+            idleHeartbeatActivityLogged = false;
+            timeoutLogged = false;
+            synchronized (logLock) {
+                lastReplyLogKey = "";
+                lastReplyLogNanos = 0;
+                suppressedReplyLogs = 0;
+            }
             LinkObserver observer = linkObserver;
             if (observer != null) observer.tcpConnected();
             if (strict) {
@@ -219,14 +276,22 @@ final class NiuConnection implements AutoCloseable {
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
                 writeStart();
+                logStage("启动包 05/07 已写入（严格确认，等待 06/07 seq0 状态0）");
                 startReader();
                 awaitNavigationAck();
             } else {
                 write(NiuProtocol.handshake());
+                firstOutboundHeartbeatLogged = true;
+                logStage(nxCompatibleStartup
+                    ? "首次心跳 05/09 已写入（兼容启动握手，不等待回包）"
+                    : "首次心跳 05/09 已写入（旧版非严格启动握手，不等待回包）");
                 pause(HANDSHAKE_GAP_MS);
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
                 writeStart();
+                logStage(nxCompatibleStartup
+                    ? "启动包 05/07 已写入（兼容启动，不等待 06/07，允许首帧）"
+                    : "启动包 05/07 已写入（旧版非严格启动）");
                 startReader();
             }
         } catch (IOException | RuntimeException error) {
@@ -240,14 +305,36 @@ final class NiuConnection implements AutoCloseable {
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
+        if (!firstOutboundHeartbeatLogged) {
+            firstOutboundHeartbeatLogged = true;
+            logStage("首次心跳 05/09 已发送");
+        }
     }
 
-    /** Compatibility idle heartbeat: only an explicit switch and >3s write idle trigger it. */
+    /**
+     * Idle heartbeat: ordinary compatibility uses explicit >3s write idle; NX direct
+     * compatible launch uses runtime-only >2s write idle. Continuous video writes update
+     * lastSuccessfulWriteNanos and never add an extra heartbeat.
+     */
     boolean heartbeatIfIdleDue() throws IOException {
-        if (!idleHeartbeatEnabled || !startCompleted || awaitingAck || closed || cancelled) return false;
-        if (!NiuIdleHeartbeatPolicy.writeIdleDue(true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
-        heartbeat();
-        return true;
+        synchronized (idleHeartbeatLock) {
+            if (closed || cancelled || awaitingAck) return false;
+            if (nxCompatibleStartup) {
+                if (!runtimeStarted || !startCompleted) return false;
+                if (!NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
+                    true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
+                heartbeat();
+                if (!idleHeartbeatActivityLogged) {
+                    idleHeartbeatActivityLogged = true;
+                    logStage("写空闲超过 2 秒，已补发心跳 05/09（NX 兼容启动）");
+                }
+                return true;
+            }
+            if (!idleHeartbeatEnabled || !startCompleted) return false;
+            if (!NiuIdleHeartbeatPolicy.writeIdleDue(true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
+            heartbeat();
+            return true;
+        }
     }
 
     /** 下一次带 IDR 的帧允许重发相同的独立参数集一次，随后恢复去重。 */
@@ -318,6 +405,11 @@ final class NiuConnection implements AutoCloseable {
             }
             if (configuration != null) lastConfiguration = configuration;
             lastSuccessfulWriteNanos = System.nanoTime();
+            if (!runtimeStarted) {
+                runtimeStarted = true;
+                // NX compatible startup wait is excluded: runtime read protection starts at the first frame.
+                if (nxCompatibleStartup) lastValidActivityNanos = lastSuccessfulWriteNanos;
+            }
         }
     }
 
@@ -377,6 +469,9 @@ final class NiuConnection implements AutoCloseable {
         if (heartbeatTimeoutExpired()) {
             // Silence is not EOF. Give the existing, bounded stop writer one
             // opportunity before closing a transport that may still work.
+            logTimeout(nxCompatibleStartup
+                ? "NX 兼容启动 10 秒无有效接收保护"
+                : "小牛仪表心跳超时");
             failure = new IOException("小牛仪表连接中断：小牛仪表心跳超时");
             stopAndClose();
             throw failure;
@@ -386,6 +481,11 @@ final class NiuConnection implements AutoCloseable {
     private boolean heartbeatTimeoutExpired() {
         if (awaitingAck) return false;
         long now = System.nanoTime();
+        if (nxCompatibleStartup) {
+            // Startup wait is not runtime: only a real video write starts the 10s read protection.
+            return runtimeStarted && NiuIdleHeartbeatPolicy.readIdleExpired(
+                true, lastValidActivityNanos, now, compatibleReadIdleNanos);
+        }
         if (idleHeartbeatEnabled) {
             // Compatibility read idle uses only valid replies; own writes and invalid frames never refresh it.
             return NiuIdleHeartbeatPolicy.readIdleExpired(true, lastValidActivityNanos, now);
@@ -401,6 +501,7 @@ final class NiuConnection implements AutoCloseable {
             long remainingNanos = ackDeadlineNanos - System.nanoTime();
             if (remainingNanos <= 0) {
                 awaitingAck = false;
+                logTimeout("等待 06/07 确认超时（" + (ackTimeoutMillis / 1000) + " 秒）");
                 throw new IOException("小牛仪表导航确认超时（" + (ackTimeoutMillis / 1000) + " 秒）");
             }
             try {
@@ -478,7 +579,7 @@ final class NiuConnection implements AutoCloseable {
     private void drainBeforeStart() {
         try {
             socket.setSoTimeout(50);
-            InputStream in = socket.getInputStream();
+            InputStream in = input != null ? input : socket.getInputStream();
             byte[] scratch = new byte[512];
             long deadline = System.nanoTime() + 150_000_000L;
             while (!cancelled && !closed && System.nanoTime() < deadline) {
@@ -505,19 +606,69 @@ final class NiuConnection implements AutoCloseable {
         // closeSocket owns both streams. Closing the reader on cancellation
         // would race the final stop write on the same socket.
         try {
-            InputStream in = socket.getInputStream();
+            InputStream in = input != null ? input : socket.getInputStream();
             while (!closed && !cancelled) {
-                NiuProtocol.Reply reply = strict
-                    ? NiuProtocol.readFrame(in)
-                    : NiuProtocol.parseReply(NiuProtocol.readReply(in));
-                replies++;
-                handleReply(reply);
+                long before = countedInput != null ? countedInput.bytes() : 0L;
+                try {
+                    NiuProtocol.Reply reply = strict
+                        ? NiuProtocol.readFrame(in)
+                        : NiuProtocol.parseReply(NiuProtocol.readReply(in));
+                    replies++;
+                    handleReply(reply);
+                } catch (NiuProtocol.IncompleteFrameException incomplete) {
+                    invalidReplies++;
+                    long frameBytes = countedInput != null
+                        ? countedInput.bytes() - before
+                        : incomplete.received;
+                    logReplyFailure("收到字节但帧不完整（本帧已读 " + frameBytes
+                        + " 字节，预期 " + incomplete.expected + " 字节载荷）");
+                    fail(incomplete);
+                    return;
+                } catch (NiuProtocol.InvalidLengthException length) {
+                    invalidReplies++;
+                    lengthMismatches++;
+                    logReplyFailure("长度不符（声明长度 " + length.length + " 字节）");
+                    fail(length);
+                    return;
+                } catch (NiuProtocol.InvalidTailException tail) {
+                    invalidReplies++;
+                    lengthMismatches++;
+                    logReplyFailure("长度/尾部不符（帧尾校验字节异常）");
+                    fail(tail);
+                    return;
+                } catch (NiuProtocol.InvalidHeaderException header) {
+                    invalidReplies++;
+                    logReplyFailure("长度/帧头不符（首部不是 5A A5）");
+                    fail(header);
+                    return;
+                } catch (EOFException closedByPeer) {
+                    long frameBytes = countedInput != null ? countedInput.bytes() - before : 0L;
+                    if (frameBytes > 0) {
+                        invalidReplies++;
+                        logReplyFailure("收到字节但帧不完整（关闭前仅读到 " + frameBytes + " 字节）");
+                    } else if (replies == 0 && (countedInput == null || countedInput.bytes() == 0)) {
+                        logReplyFailure("无数据（对端关闭连接，未收到任何字节）");
+                    } else {
+                        logReplyFailure("对端关闭连接（完整回包 " + replies + "）");
+                    }
+                    fail(closedByPeer);
+                    return;
+                } catch (IOException error) {
+                    long frameBytes = countedInput != null ? countedInput.bytes() - before : 0L;
+                    invalidReplies++;
+                    if (frameBytes > 0) {
+                        logReplyFailure("收到字节但帧不完整（本帧已读 " + frameBytes + " 字节）");
+                    } else {
+                        logReplyFailure("回包解析失败：" + fixedErrorCategory(error));
+                    }
+                    fail(error);
+                    return;
+                }
             }
         } catch (IOException error) {
             if (!closed && !cancelled) {
-                Consumer<String> logger = replyLogger;
-                if (replyLogging && logger != null) {
-                    logger.accept("小牛回包解析失败：" + message(error));
+                if (replyLogging) {
+                    logReplyFailure("回包解析失败：" + fixedErrorCategory(error));
                 }
                 fail(error);
             }
@@ -527,44 +678,60 @@ final class NiuConnection implements AutoCloseable {
     private void handleReply(NiuProtocol.Reply reply) {
         if (closed || cancelled) return;
         long now = System.nanoTime();
+        if (reply.type == 0x06 && (reply.subtype == 0x07 || reply.subtype == 0x09)
+            && reply.sequence != 0) {
+            sequenceMismatches++;
+            invalidReplies++;
+            logReply(reply, "序号不符（预期 seq=0），已忽略", 0);
+            return;
+        }
         if (reply.isAck()) {
             if (!startSent) {
                 logReply(reply, "确认早于启动，已忽略", 0);
                 return;
             }
             if (ackReceived) {
-                logReply(reply, "重复确认，已忽略", lastStartSentNanos);
+                logReply(reply, "重复有效确认，已忽略", lastStartSentNanos);
                 return;
             }
-            // Compatibility mode tolerates silence, but a valid refusal is still terminal.
-            if ((strict && !awaitingAck) || now - ackDeadlineNanos >= 0) {
+            // Strict/normal sessions keep their deadline window; NX compatible does not wait for ACK
+            // but still treats a structurally valid refusal as terminal.
+            if ((strict && !awaitingAck) || (!nxCompatibleStartup && now - ackDeadlineNanos >= 0)) {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
             }
             if (reply.payload.length != 1) {
-                logReply(reply, "确认载荷无效", lastStartSentNanos);
+                lengthMismatches++;
+                invalidReplies++;
+                logReply(reply, "长度不符（确认载荷 " + reply.payload.length + " 字节，预期 1），已忽略", lastStartSentNanos);
                 if (awaitingAck) rejectStrict("小牛仪表导航确认载荷无效");
                 return;
             }
             if (!reply.tailValid) {
-                logReply(reply, "确认尾部异常", lastStartSentNanos);
+                lengthMismatches++;
+                invalidReplies++;
+                logReply(reply, "长度/尾部不符（确认帧尾异常），已忽略", lastStartSentNanos);
                 if (awaitingAck) rejectStrict("小牛仪表导航确认尾部异常");
                 return;
             }
             if (!reply.checksumValid) {
-                logReply(reply, "确认 CRC 异常", lastStartSentNanos);
+                checksumMismatches++;
+                invalidReplies++;
+                logReply(reply, "校验不符（确认 CRC 异常），已忽略", lastStartSentNanos);
                 if (awaitingAck) rejectStrict("小牛仪表导航确认 CRC 校验失败");
                 return;
             }
             int status = reply.payload[0] & 0xff;
             if (status != 0) {
-                logReply(reply, "确认拒绝，状态 " + status, lastStartSentNanos);
+                refusedReplies++;
+                logReply(reply, "明确拒绝/占用（状态 " + status + "）", lastStartSentNanos);
                 startRejected = true;
                 failure = new IOException(NiuOccupancyMessages.refusalMessage(status));
                 ack.countDown();
                 stopAndClose();
                 return;
             }
+            validAcks++;
             lastValidActivityNanos = now;
             ackReceived = true;
             markValidReply(now, lastStartSentNanos);
@@ -572,17 +739,19 @@ final class NiuConnection implements AutoCloseable {
                 awaitingAck = false;
                 ack.countDown();
             }
-            logReply(reply, "确认 状态 " + status, lastStartSentNanos);
+            logReply(reply, "有效确认（状态 0）", lastStartSentNanos);
             return;
         }
         if (reply.isHeartbeat()) {
             if (reply.totalLength == 14 && reply.tailValid &&
                 (reply.checksumValid || reply.isVendorHeartbeatException())) {
+                validHeartbeats++;
                 lastValidActivityNanos = now;
                 markValidReply(now, lastHeartbeatSentNanos);
-                logReply(reply, "心跳" + (reply.checksumValid ? "" : "（厂商校验例外）"), lastHeartbeatSentNanos);
+                logReply(reply, "有效心跳（仅心跳刷新）" + (reply.checksumValid ? "" : "（厂商校验例外）"), lastHeartbeatSentNanos);
             } else {
-                logReply(reply, "心跳 CRC/尾部/长度异常，已忽略", lastHeartbeatSentNanos);
+                invalidReplies++;
+                logReply(reply, "心跳等长校验不符（CRC/尾部/长度异常），已忽略", lastHeartbeatSentNanos);
             }
             return;
         }
@@ -590,9 +759,10 @@ final class NiuConnection implements AutoCloseable {
             if (reply.tailValid && reply.checksumValid) {
                 lastValidActivityNanos = now;
                 markValidReply(now, lastStartSentNanos);
-                logReply(reply, "握手回显", lastStartSentNanos);
+                logReply(reply, "握手回显（有效）", lastStartSentNanos);
             } else {
-                logReply(reply, "握手回显 CRC/尾部异常，已忽略", lastStartSentNanos);
+                invalidReplies++;
+                logReply(reply, "握手回显校验不符（CRC/尾部异常），已忽略", lastStartSentNanos);
             }
             return;
         }
@@ -606,6 +776,61 @@ final class NiuConnection implements AutoCloseable {
         }
     }
 
+    private String startupStrategyLabel() {
+        if (nxCompatibleStartup) {
+            return "兼容启动（05/09→05/07，不等待 06/07；写空闲>2秒补心跳，10秒无有效接收保护）";
+        }
+        if (strict) return "严格确认（仅05/07，等待06/07 seq0 状态0；主动心跳关闭）";
+        if (idleHeartbeatEnabled) return "旧版非严格启动（空闲心跳兼容写空闲>3秒/读空闲>10秒）";
+        return "旧版非严格启动（05/09→05/07，不等待06/07）";
+    }
+
+    private void logStage(String line) {
+        Consumer<String> logger = replyLogger;
+        if (!replyLogging || logger == null) return;
+        logger.accept("小牛关键阶段：" + line);
+    }
+
+    private void logTimeout(String reason) {
+        Consumer<String> logger = replyLogger;
+        if (!replyLogging || logger == null) return;
+        synchronized (logLock) {
+            if (timeoutLogged) return;
+            timeoutLogged = true;
+        }
+        logger.accept("小牛关键阶段：超时 · " + reason + " · " + replySummary());
+    }
+
+    private void logReplyFailure(String category) {
+        Consumer<String> logger = replyLogger;
+        if (!replyLogging || logger == null) return;
+        logger.accept("小牛回包异常 · " + category + " · " + replySummary());
+    }
+
+    private String fixedErrorCategory(IOException error) {
+        if (error instanceof java.net.SocketTimeoutException) return "读取等待超时";
+        if (error instanceof java.net.SocketException) return "连接异常（未输出原始信息）";
+        return "读取失败（未输出原始信息）";
+    }
+
+    private String replySummary() {
+        long bytes = countedInput != null ? countedInput.bytes() : 0L;
+        if (bytes == 0 && replies == 0) return "无数据（未收到任何字节）";
+        StringBuilder summary = new StringBuilder()
+            .append("收到字节 ").append(bytes)
+            .append(" · 完整回包 ").append(replies)
+            .append(" · 有效确认 ").append(validAcks)
+            .append(" · 明确拒绝/占用 ").append(refusedReplies)
+            .append(" · 仅心跳 ").append(validHeartbeats)
+            .append(" · 无效帧 ").append(invalidReplies);
+        if (validAcks == 0 && refusedReplies == 0 && validHeartbeats > 0) {
+            summary.append("（仅收到心跳，未收到有效确认）");
+        } else if (bytes > 0 && replies == 0) {
+            summary.append("（收到字节但没有完整有效回包）");
+        }
+        return summary.toString();
+    }
+
     private void logReply(NiuProtocol.Reply reply, String status, long referenceNanos) {
         Consumer<String> logger = replyLogger;
         if (!replyLogging || logger == null) return;
@@ -615,8 +840,60 @@ final class NiuConnection implements AutoCloseable {
         String latency = referenceNanos > 0
             ? " · " + Math.max(0, (System.nanoTime() - referenceNanos) / 1_000_000L) + " ms"
             : "";
-        logger.accept(String.format(Locale.US, "小牛回包 %02X/%02X seq=%d · %d B · %s · %s%s%s",
-            reply.type, reply.subtype, reply.sequence, reply.totalLength, checksum, tail, status, latency));
+        String line = String.format(Locale.US, "小牛回包 %02X/%02X seq=%d · %d B · %s · %s%s%s",
+            reply.type, reply.subtype, reply.sequence, reply.totalLength, checksum, tail, status, latency);
+        // Repeated identical replies (for example ~2s heartbeats) are merged to avoid log spam.
+        synchronized (logLock) {
+            long now = System.nanoTime();
+            String key = reply.type + "/" + reply.subtype + "/" + reply.sequence + "/" + status;
+            if (key.equals(lastReplyLogKey) && lastReplyLogNanos > 0
+                && now - lastReplyLogNanos < 5_000_000_000L) {
+                suppressedReplyLogs++;
+                return;
+            }
+            int suppressed = suppressedReplyLogs;
+            suppressedReplyLogs = 0;
+            lastReplyLogKey = key;
+            lastReplyLogNanos = now;
+            if (suppressed > 0) line = line + "（合并省略 " + suppressed + " 条同类）";
+            try {
+                logger.accept(line);
+            } catch (RuntimeException ignored) {
+                // A failing diagnostic listener must never break the projection session.
+            }
+        }
+    }
+
+    private static final class CountingInputStream extends InputStream {
+        private final InputStream delegate;
+        private volatile long count;
+
+        CountingInputStream(InputStream delegate) {
+            this.delegate = delegate;
+        }
+
+        long bytes() {
+            return count;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = delegate.read();
+            if (value >= 0) count++;
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = delegate.read(buffer, offset, length);
+            if (read > 0) count += read;
+            return read;
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 
     private void fail(IOException error) {

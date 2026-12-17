@@ -1,3 +1,4 @@
+import CoreFoundation
 import CoreGraphics
 import CoreVideo
 import CryptoKit
@@ -40,7 +41,7 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
         case .liveMap:
             return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
         case .rideDashboard:
-            return "真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及本地天气，不虚构数据。"
+            return "真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及 Open-Meteo 本地天气，不虚构数据。"
         }
     }
 
@@ -856,8 +857,50 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var detail: String {
         switch self {
         case .apple: return "使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。"
-        case .amap: return "使用高德静态底图、搜索、路线与天气（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。"
+        case .amap: return "使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。"
         }
+    }
+}
+
+enum NiuMapAppearanceMode: String, CaseIterable, Sendable {
+    case auto
+    case day
+    case night
+
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .day: return "日间"
+        case .night: return "夜间"
+        }
+    }
+
+    /// Unknown or corrupted persisted values safely fall back to follow-system.
+    static func stored(_ raw: String?) -> NiuMapAppearanceMode {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !value.isEmpty else { return .auto }
+        return NiuMapAppearanceMode(rawValue: value) ?? .auto
+    }
+
+    func isNight(systemDark: Bool) -> Bool {
+        switch self {
+        case .auto: return systemDark
+        case .day: return false
+        case .night: return true
+        }
+    }
+}
+
+/// Separate persisted display mode for the independent map only; never changes other modes.
+enum NiuMapAppearanceSettings {
+    static let key = "niu.map.appearance.v1"
+
+    static func mode(defaults: UserDefaults = .standard) -> NiuMapAppearanceMode {
+        NiuMapAppearanceMode.stored(defaults.string(forKey: key))
+    }
+
+    static func setMode(_ mode: NiuMapAppearanceMode, defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: key)
     }
 }
 
@@ -901,7 +944,7 @@ enum NiuRouteProviderSettings {
     static let providerKey = "niu.map.routeProvider.v1"
     static let amapVehicleKey = "niu.map.amapVehicle.v1"
     static let amapConsentKey = "niu.map.amapConsent.v1"
-    static let appleWeatherKey = "niu.map.appleWeather.v1"
+    static let openMeteoWeatherKey = "niu.map.openMeteoWeather.v1"
 
     static func provider(defaults: UserDefaults = .standard) -> NiuRouteProvider {
         defaults.string(forKey: providerKey).flatMap(NiuRouteProvider.init(rawValue:)) ?? .apple
@@ -921,17 +964,17 @@ enum NiuRouteProviderSettings {
     static func setAmapConsent(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: amapConsentKey)
     }
-    static func appleWeatherEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: appleWeatherKey)
+    static func mapWeatherEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: openMeteoWeatherKey)
     }
-    static func setAppleWeatherEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(enabled, forKey: appleWeatherKey)
+    static func setMapWeatherEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: openMeteoWeatherKey)
     }
 }
 
-/// Explicit, per-purpose consent policy: AMap routing/search still requires AMap
-/// consent; Apple + weather-only opt-in sends only the current location to AMap
-/// for regeo/weather and never sends Apple routes, destination or keywords.
+/// Explicit, per-purpose consent policy: AMap routing/search requires AMap
+/// consent and its own key; independent map/dashboard weather uses separate
+/// Open-Meteo opt-ins and never sends location without its own consent.
 enum NiuPreviewPolicy {
     static func supportsLocalPreview(_ mode: NiuProjectionSourceMode) -> Bool {
         mode == .liveMap || mode == .rideDashboard
@@ -950,18 +993,16 @@ enum NiuPreviewPolicy {
 }
 
 enum NiuAmapConsentPolicy {
-    static func weatherRequestAllowed(provider: NiuRouteProvider, amapConsent: Bool,
-                                      appleWeatherEnabled: Bool, hasKey: Bool,
-                                      hasLocation: Bool) -> Bool {
-        guard hasKey, hasLocation else { return false }
-        switch provider {
-        case .amap: return amapConsent
-        case .apple: return appleWeatherEnabled
-        }
-    }
-
     static func amapRouteAllowed(provider: NiuRouteProvider, amapConsent: Bool, hasKey: Bool) -> Bool {
         provider == .amap && amapConsent && hasKey
+    }
+}
+
+/// Open-Meteo weather consent is independent of AMap consent and keys; it never
+/// enables routing, and routing consent never enables weather.
+enum NiuOpenMeteoWeatherPolicy {
+    static func requestAllowed(weatherEnabled: Bool, hasFix: Bool, locationAuthorized: Bool) -> Bool {
+        weatherEnabled && hasFix && locationAuthorized
     }
 }
 
@@ -1077,25 +1118,13 @@ struct NiuAmapPoi: Equatable, Sendable {
     let coordinate: NiuGeoPoint
 }
 
-struct NiuAmapWeather: Equatable, Sendable {
+/// Renderer-facing weather value adapted from Open-Meteo; no AMap weather dependency.
+struct NiuWeatherDisplay: Equatable, Sendable {
     var city: String
     var condition: String
     var temperature: String
     var dayTemp: String?
     var nightTemp: String?
-}
-
-struct NiuAmapWeatherForecast: Equatable, Sendable {
-    let dayTemp: String?
-    let nightTemp: String?
-}
-
-enum NiuMapAttributionLabel {
-    static let gpx = "GPX"
-
-    static func label(for provider: NiuRouteProvider) -> String {
-        provider == .amap ? "高德地图" : "Apple Map"
-    }
 }
 
 enum NiuAmapWebError: Error, Equatable {
@@ -1483,39 +1512,6 @@ enum NiuAmapWeb {
         return components.url
     }
 
-    static func regeoURL(locationWgs84: NiuGeoPoint, key: String) -> URL? {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty,
-              locationWgs84.latitude.isFinite, locationWgs84.longitude.isFinite,
-              abs(locationWgs84.latitude) <= 90, abs(locationWgs84.longitude) <= 180 else { return nil }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.path = "/v3/geocode/regeo"
-        components.queryItems = [
-            URLQueryItem(name: "location", value: formattingGcj02(locationWgs84)),
-            URLQueryItem(name: "extensions", value: "base"),
-            URLQueryItem(name: "key", value: trimmedKey)
-        ]
-        return components.url
-    }
-
-    static func weatherURL(city: String, key: String, extensions: String) -> URL? {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCity = city.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty, !trimmedCity.isEmpty, extensions == "base" || extensions == "all" else { return nil }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.path = "/v3/weather/weatherInfo"
-        components.queryItems = [
-            URLQueryItem(name: "key", value: trimmedKey),
-            URLQueryItem(name: "city", value: trimmedCity),
-            URLQueryItem(name: "extensions", value: extensions)
-        ]
-        return components.url
-    }
-
     private static func stringValue(_ value: Any?) -> String? {
         if let text = value as? String { return text }
         if let number = value as? NSNumber { return number.stringValue }
@@ -1656,51 +1652,6 @@ enum NiuAmapWeb {
             throw sawRestricted ? NiuAmapWebError.restrictedRoute : NiuAmapWebError.noUsableRoute
         }
         return NiuRouteOption.distinct(options)
-    }
-
-    static func parseAdcode(data: Data) throws -> String {
-        guard data.count <= maximumResponseBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NiuAmapWebError.invalidResponse
-        }
-        guard stringValue(object["status"]) == "1" else { throw NiuAmapWebError.requestFailed }
-        guard let regeocode = object["regeocode"] as? [String: Any],
-              let address = regeocode["addressComponent"] as? [String: Any],
-              let adcode = stringValue(address["adcode"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !adcode.isEmpty, adcode != "[]" else { throw NiuAmapWebError.noResult }
-        return adcode
-    }
-
-    static func parseWeatherBase(data: Data) throws -> NiuAmapWeather {
-        guard data.count <= maximumResponseBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NiuAmapWebError.invalidResponse
-        }
-        guard stringValue(object["status"]) == "1" else { throw NiuAmapWebError.requestFailed }
-        guard let lives = object["lives"] as? [[String: Any]], let live = lives.first else {
-            throw NiuAmapWebError.noResult
-        }
-        let city = stringValue(live["city"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let condition = stringValue(live["weather"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let temperature = stringValue(live["temperature"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !condition.isEmpty, !temperature.isEmpty else { throw NiuAmapWebError.noResult }
-        return NiuAmapWeather(city: city, condition: condition, temperature: temperature,
-                              dayTemp: nil, nightTemp: nil)
-    }
-
-    static func parseWeatherForecast(data: Data) throws -> NiuAmapWeatherForecast {
-        guard data.count <= maximumResponseBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NiuAmapWebError.invalidResponse
-        }
-        guard stringValue(object["status"]) == "1" else { throw NiuAmapWebError.requestFailed }
-        guard let forecasts = object["forecasts"] as? [[String: Any]],
-              let casts = forecasts.first?["casts"] as? [[String: Any]],
-              let first = casts.first else { throw NiuAmapWebError.noResult }
-        let day = stringValue(first["daytemp"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let night = stringValue(first["nighttemp"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NiuAmapWeatherForecast(dayTemp: day?.isEmpty == false ? day : nil,
-                                      nightTemp: night?.isEmpty == false ? night : nil)
     }
 
     private struct ParsedPath {
@@ -2528,8 +2479,26 @@ enum NiuDashFormatting {
     }
 }
 
+enum NiuDashSourceMask {
+    /// Cloud battery source shows only SOC and selected range; other BMS-only fields are hidden.
+    static let cloudEffectiveMask = 3
+
+    /// Original stored mask is preserved for persistence/restoration. Cloud SOC ignores the BMS
+    /// master switch so cloud values and explicit refresh still work when it was previously off.
+    static func effective(storedMask: Int, cloudSoc: Bool) -> Int {
+        let sanitized = max(0, min(63, storedMask))
+        return cloudSoc ? cloudEffectiveMask : sanitized
+    }
+
+    static func cloudRequested(storedMask: Int, cloudSoc: Bool, cloudRange: Bool) -> Bool {
+        let mask = effective(storedMask: storedMask, cloudSoc: cloudSoc)
+        return (cloudSoc && (mask & 1) != 0) || (cloudRange && (mask & 2) != 0)
+    }
+}
+
 enum NiuDashWeatherSettings {
-    static let key = "niu.dash.weather.v1"
+    /// New Open-Meteo dashboard opt-in key; the previous AMap weather opt-in is never reused.
+    static let key = "niu.dash.openMeteoWeather.v1"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: key)
@@ -2540,15 +2509,202 @@ enum NiuDashWeatherSettings {
     }
 }
 
-enum NiuDashWeatherPolicy {
-    static let maximumFixAge: TimeInterval = 5
+// MARK: - Open-Meteo 独立天气（纯 URL/解析/刷新策略，无 UI/网络依赖）
 
-    static func dashboardRequestAllowed(weatherEnabled: Bool, hasKey: Bool, hasFreshLocation: Bool) -> Bool {
-        weatherEnabled && hasKey && hasFreshLocation
+enum NiuWeatherFixSource: Equatable, Sendable {
+    case gps
+    case network
+}
+
+struct NiuWeatherFix: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let timestamp: TimeInterval
+    let source: NiuWeatherFixSource
+
+    init(latitude: Double, longitude: Double, timestamp: TimeInterval,
+         source: NiuWeatherFixSource = .gps) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.timestamp = timestamp
+        self.source = source
+    }
+}
+
+enum NiuOpenMeteoWeatherError: Error, Equatable {
+    case invalidResponse
+    case missingCurrent
+    case missingTemperature
+
+    var message: String {
+        switch self {
+        case .invalidResponse: return "Open-Meteo 天气数据格式无效"
+        case .missingCurrent: return "Open-Meteo 天气数据缺少当前天气"
+        case .missingTemperature: return "Open-Meteo 天气数据缺少气温"
+        }
+    }
+}
+
+struct NiuOpenMeteoWeather: Equatable, Sendable {
+    static let endpoint = "https://api.open-meteo.com/v1/forecast"
+    static let host = "api.open-meteo.com"
+    static let refreshInterval: TimeInterval = 20 * 60
+    static let movementThresholdMeters = 3_000.0
+    static let gpsFreshAge: TimeInterval = 10 * 60
+    static let networkFreshAge: TimeInterval = 30 * 60
+    static let maximumFixAge: TimeInterval = 6 * 60 * 60
+    static let failureBackoffBase: TimeInterval = 60
+    static let failureBackoffMaximum: TimeInterval = 15 * 60
+    static let maximumResponseBytes = 131_072
+
+    let temperatureC: Int
+    let weatherCode: Int
+    let condition: String
+    let dayMaxC: Int?
+    let dayMinC: Int?
+
+    var display: NiuWeatherDisplay {
+        NiuWeatherDisplay(
+            city: "当前位置",
+            condition: condition,
+            temperature: String(temperatureC),
+            dayTemp: dayMaxC.map(String.init),
+            nightTemp: dayMinC.map(String.init)
+        )
     }
 
-    static func isFreshFixAge(_ age: TimeInterval?) -> Bool {
-        guard let age, age.isFinite else { return false }
-        return age >= 0 && age <= maximumFixAge
+    /// WMO weather code mapping matching the BMS_app_WearOS Weather.kt table.
+    static func phrase(for code: Int) -> String {
+        switch code {
+        case 0: return "晴"
+        case 1: return "大部晴"
+        case 2: return "多云"
+        case 3: return "阴"
+        case 45, 48: return "雾"
+        case 51, 53, 55, 56, 57: return "毛毛雨"
+        case 61, 80: return "小雨"
+        case 63, 81: return "中雨"
+        case 65, 82: return "大雨"
+        case 66, 67: return "冻雨"
+        case 71, 85: return "小雪"
+        case 73: return "中雪"
+        case 75, 86: return "大雪"
+        case 77: return "雪粒"
+        case 95: return "雷暴"
+        case 96, 99: return "雷暴冰雹"
+        default: return "未知"
+        }
+    }
+
+    static func url(latitude: Double, longitude: Double) -> URL? {
+        guard latitude.isFinite, longitude.isFinite,
+              abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
+        let posix = Locale(identifier: "en_US_POSIX")
+        let lat = String(format: "%.4f", locale: posix, latitude)
+        let lon = String(format: "%.4f", locale: posix, longitude)
+        let text = "\(endpoint)?latitude=\(lat)&longitude=\(lon)" +
+            "&current=temperature_2m,weather_code" +
+            "&daily=temperature_2m_max,temperature_2m_min" +
+            "&timezone=auto&forecast_days=1"
+        return URL(string: text)
+    }
+
+    private static func number(_ raw: Any?) -> Double? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
+        if let value = raw as? Double { return value.isFinite ? value : nil }
+        if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+            return value
+        }
+        return nil
+    }
+
+    /// Bounded conversion to avoid trapping on NaN/infinite/out-of-range JSON numbers.
+    private static func roundedInt(_ value: Double, minimum: Int, maximum: Int) -> Int? {
+        guard minimum <= maximum, value.isFinite else { return nil }
+        let rounded = value.rounded()
+        guard rounded.isFinite, rounded >= Double(minimum), rounded <= Double(maximum),
+              let converted = Int(exactly: rounded) else { return nil }
+        return converted
+    }
+
+    static func parse(data: Data) throws -> NiuOpenMeteoWeather {
+        guard !data.isEmpty, data.count <= maximumResponseBytes,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NiuOpenMeteoWeatherError.invalidResponse
+        }
+        guard let current = object["current"] as? [String: Any] else {
+            throw NiuOpenMeteoWeatherError.missingCurrent
+        }
+        guard let rawTemperature = current["temperature_2m"], !(rawTemperature is NSNull) else {
+            throw NiuOpenMeteoWeatherError.missingTemperature
+        }
+        guard let temperature = number(rawTemperature),
+              let temperatureC = roundedInt(temperature, minimum: -150, maximum: 150) else {
+            throw NiuOpenMeteoWeatherError.invalidResponse
+        }
+        let code = number(current["weather_code"])
+            .flatMap { roundedInt($0, minimum: -1_000, maximum: 1_000) } ?? -1
+        let daily = object["daily"] as? [String: Any]
+        func firstRounded(_ key: String) -> Int? {
+            guard let list = daily?[key] as? [Any],
+                  let value = number(list.first) else { return nil }
+            return roundedInt(value, minimum: -150, maximum: 150)
+        }
+        return NiuOpenMeteoWeather(
+            temperatureC: temperatureC,
+            weatherCode: code,
+            condition: phrase(for: code),
+            dayMaxC: firstRounded("temperature_2m_max"),
+            dayMinC: firstRounded("temperature_2m_min")
+        )
+    }
+
+    /// Fresh GPS <=10 min is preferred; otherwise network <=30 min; otherwise the
+    /// most recent GPS/network fix within 6 h. Weather only: navigation/speed keep 5s.
+    static func chooseFix(gps: NiuWeatherFix?, network: NiuWeatherFix?, now: TimeInterval) -> NiuWeatherFix? {
+        guard now.isFinite else { return nil }
+        func valid(_ fix: NiuWeatherFix?) -> NiuWeatherFix? {
+            guard let fix, fix.latitude.isFinite, fix.longitude.isFinite,
+                  abs(fix.latitude) <= 90, abs(fix.longitude) <= 180,
+                  fix.timestamp.isFinite else { return nil }
+            return fix
+        }
+        func fresh(_ fix: NiuWeatherFix?, maxAge: TimeInterval) -> Bool {
+            guard let fix = valid(fix) else { return false }
+            let age = now - fix.timestamp
+            return age.isFinite && age >= 0 && age <= maxAge
+        }
+        if fresh(gps, maxAge: gpsFreshAge) { return gps }
+        if fresh(network, maxAge: networkFreshAge) { return network }
+        let recent = [valid(gps), valid(network)].compactMap { $0 }.filter { fresh($0, maxAge: maximumFixAge) }
+        return recent.max { $0.timestamp < $1.timestamp }
+    }
+
+    static func shouldRefresh(haveReport: Bool, fetchedAt: TimeInterval,
+                              fetchedLatitude: Double, fetchedLongitude: Double,
+                              fix: NiuWeatherFix, now: TimeInterval) -> Bool {
+        guard haveReport else { return true }
+        guard fetchedAt.isFinite, now.isFinite else { return true }
+        if now - fetchedAt >= refreshInterval { return true }
+        guard fix.latitude.isFinite, fix.longitude.isFinite,
+              fetchedLatitude.isFinite, fetchedLongitude.isFinite else { return true }
+        let moved = NiuNavigationGeometry.distanceMeters(
+            from: NiuGeoPoint(latitude: fetchedLatitude, longitude: fetchedLongitude),
+            to: NiuGeoPoint(latitude: fix.latitude, longitude: fix.longitude)
+        )
+        return moved.isFinite && moved >= movementThresholdMeters
+    }
+
+    static func failureBackoff(consecutiveFailures: Int) -> TimeInterval {
+        guard consecutiveFailures > 0 else { return 0 }
+        let exponent = min(consecutiveFailures - 1, 10)
+        return min(failureBackoffMaximum, failureBackoffBase * pow(2, Double(exponent)))
     }
 }

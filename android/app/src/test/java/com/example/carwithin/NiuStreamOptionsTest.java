@@ -104,6 +104,17 @@ public class NiuStreamOptionsTest {
         assertEquals(merged.separateParameterSets(), legacy17.separateParameterSets());
         assertEquals(merged.sendParameterSetsOnChange(), legacy17.sendParameterSetsOnChange());
         assertFalse(NiuStreamOptions.defaults().keyframeMergeEnabled());
+        assertFalse(NiuStreamOptions.defaults().nxCompatibleStartup());
+        NiuStreamOptions legacy18 = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, true, 2, 10, false, false, 30, false, true, true, false);
+        assertFalse(legacy18.nxCompatibleStartup());
+        NiuStreamOptions nxCompatible = new NiuStreamOptions(
+            true, false, 0, 0, false, 1, 0,
+            false, true, 2, 10, false, false, 30, false, true, true, false, true);
+        assertTrue(nxCompatible.nxCompatibleStartup());
+        assertFalse(nxCompatible.strictNavigation());
+        assertTrue(nxCompatible.idleHeartbeatEnabled());
     }
 
     @Test public void unsafeHeartbeatAndSourceValuesAreBounded() {

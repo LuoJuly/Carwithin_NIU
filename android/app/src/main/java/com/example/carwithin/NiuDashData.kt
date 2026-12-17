@@ -3,6 +3,8 @@ package com.example.carwithin
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.round
@@ -14,7 +16,7 @@ internal const val NIU_DASH_PERSIST_INTERVAL_MS = 15_000L
 internal const val NIU_CLOUD_MIN_INTERVAL_MS = 60_000L
 internal const val NIU_CLOUD_MAX_AGE_MS = 180_000L
 
-internal const val NIU_CLOUD_LOGIN_NOTE = "请在小牛账户登录并选择车辆"
+internal const val NIU_CLOUD_LOGIN_NOTE = "请先在小牛账户登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
 internal const val NIU_CLOUD_LOADING_NOTE = "正在获取云端数据…"
 internal const val NIU_CLOUD_UNAVAILABLE_NOTE = "云端数据暂不可用"
 internal const val NIU_CLOUD_EXPIRED_NOTE = "云端数据已过期"
@@ -48,6 +50,13 @@ internal const val NIU_DASH_MASK_ENERGY = 4
 internal const val NIU_DASH_MASK_CURRENT = 8
 internal const val NIU_DASH_MASK_RESISTANCE = 16
 internal const val NIU_DASH_MASK_DELTA = 32
+
+/** Cloud fetch/visibility follows effectiveMask so cloud SOC works even if the BMS master was off. */
+internal fun niuDashCloudRequested(options: NiuDashOptions): Boolean {
+    val mask = options.effectiveMask
+    return ((mask and NIU_DASH_MASK_SOC) != 0 && options.cloudSoc) ||
+        ((mask and NIU_DASH_MASK_RANGE) != 0 && options.cloudRange)
+}
 
 /** Data-layer output consumed by the riding instrument renderers. Null means unavailable, never fake. */
 internal data class NiuDashValues(
@@ -362,23 +371,37 @@ internal object NiuDashCloud {
 
     internal data class View(val info: NiuKqiBatteryInfo?, val note: String, val attempt: Attempt?)
 
+    /** Bounded tap/explicit-refresh debounce; automatic interval remains 60s. */
+    internal const val EXPLICIT_REFRESH_DEBOUNCE_MS = 800L
+
     private val lock = Any()
     private var generation = 0L
     private var bound: Bound? = null
     private var inFlight: Attempt? = null
     private var lastAttemptMs = -1L
+    private var lastExplicitMs = -1L
     private var status = Status.IDLE
     private var data: CloudData? = null
+
+    /** Bumped when an attempt starts/finishes or binding changes so Compose/AndroidView refresh. */
+    val revision = MutableStateFlow(0L)
+
+    private fun bumpRevision() {
+        revision.update { it + 1L }
+    }
 
     /** Called only after a bound vehicle credential was successfully stored from account selection. */
     fun bind(session: NiuKqiCloudSession, sn: String, credentialLabel: String?) {
         synchronized(lock) {
             generation++
             bound = Bound(session, sn, credentialLabel.orEmpty())
+            // A new vehicle/session must not wait for the old in-flight request; late results are stale.
+            inFlight = null
             data = null
             lastAttemptMs = -1L
+            lastExplicitMs = -1L
             status = Status.IDLE
-            // Any still-running request is from an older generation and will be discarded.
+            bumpRevision()
         }
     }
 
@@ -387,17 +410,22 @@ internal object NiuDashCloud {
         synchronized(lock) {
             generation++
             bound = null
+            inFlight = null
             data = null
             lastAttemptMs = -1L
+            lastExplicitMs = -1L
             status = Status.IDLE
+            bumpRevision()
         }
     }
 
     /**
      * Returns the current cloud view and optionally one singleflight attempt to run off the
      * caller thread. Never performs network I/O itself and never schedules a timer.
+     * [refresh] is an explicit user request (tap 云端 / refresh): it bypasses the 60s automatic
+     * interval but is coalesced in-flight and bounded by [EXPLICIT_REFRESH_DEBOUNCE_MS].
      */
-    fun view(nowMs: Long, visible: Boolean, credentialLabel: String?): View {
+    fun view(nowMs: Long, visible: Boolean, credentialLabel: String?, refresh: Boolean = false): View {
         synchronized(lock) {
             if (!visible) return View(null, "", null)
             val current = bound ?: return View(null, NIU_CLOUD_LOGIN_NOTE, null)
@@ -405,9 +433,12 @@ internal object NiuDashCloud {
                 // Credential changed without a matching bound selection; never reuse this session.
                 generation++
                 bound = null
+                inFlight = null
                 data = null
                 lastAttemptMs = -1L
+                lastExplicitMs = -1L
                 status = Status.IDLE
+                bumpRevision()
                 return View(null, NIU_CLOUD_LOGIN_NOTE, null)
             }
             val currentData = data
@@ -415,12 +446,19 @@ internal object NiuDashCloud {
             val validData = currentData != null && age != null && age in 0..NIU_CLOUD_MAX_AGE_MS
 
             var attempt: Attempt? = null
-            if (inFlight == null && (lastAttemptMs < 0L || nowMs - lastAttemptMs >= NIU_CLOUD_MIN_INTERVAL_MS || nowMs < lastAttemptMs)) {
+            val autoDue = lastAttemptMs < 0L || nowMs < lastAttemptMs ||
+                nowMs - lastAttemptMs >= NIU_CLOUD_MIN_INTERVAL_MS
+            val explicitDue = lastExplicitMs < 0L || nowMs < lastExplicitMs ||
+                nowMs - lastExplicitMs >= EXPLICIT_REFRESH_DEBOUNCE_MS
+            val launch = inFlight == null && if (refresh) explicitDue else autoDue
+            if (launch) {
+                if (refresh) lastExplicitMs = nowMs
+                lastAttemptMs = nowMs
                 val next = Attempt(generation, current.session, current.sn)
                 inFlight = next
-                lastAttemptMs = nowMs
                 status = Status.LOADING
                 attempt = next
+                bumpRevision()
             }
 
             if (validData) {
@@ -438,8 +476,15 @@ internal object NiuDashCloud {
 
     fun finish(attempt: Attempt, result: Result<NiuKqiBatteryInfo>, nowMs: Long) {
         synchronized(lock) {
-            if (inFlight === attempt) inFlight = null
-            if (bound == null || attempt.generation != generation) return
+            var changed = false
+            if (inFlight === attempt) {
+                inFlight = null
+                changed = true
+            }
+            if (bound == null || attempt.generation != generation) {
+                if (changed) bumpRevision()
+                return
+            }
             if (result.isSuccess) {
                 data = CloudData(result.getOrThrow(), nowMs)
                 status = Status.SUCCESS
@@ -447,6 +492,7 @@ internal object NiuDashCloud {
                 data = null
                 status = Status.FAILURE
             }
+            bumpRevision()
         }
     }
 }
@@ -594,12 +640,21 @@ internal object NiuDashData {
         }
     }
 
+    /** Explicit user refresh: bypasses the automatic 60s interval but coalesces/debounces. */
+    fun requestCloudRefresh() {
+        val now = SystemClock.elapsedRealtime()
+        val label = runCatching { NiuKqiCredentialVault.current()?.vehicleLabel }.getOrNull()
+        val view = NiuDashCloud.view(now, visible = true, credentialLabel = label, refresh = true)
+        view.attempt?.let(::launchCloudAttempt)
+    }
+
     /**
      * Cheap synchronous snapshot for preview and live projections. Any cloud refresh is only
      * triggered here while active, runs off the caller thread, and is throttled/singleflight.
      */
     fun read(context: Context, stats: NiuRideStats, options: NiuDashOptions): NiuDashValues {
         val now = SystemClock.elapsedRealtime()
+        NiuWeatherFixCache.record(stats, now)
         val appContext = context.applicationContext ?: context
         var cloudAttempt: NiuDashCloud.Attempt? = null
         val values = synchronized(lock) {
@@ -622,10 +677,10 @@ internal object NiuDashData {
                 tracker.sample(now, stats, fresh = false, dischargePowerW = null)
             }
 
-            val mask = options.mask
+            val mask = options.effectiveMask
             val socVisible = mask and NIU_DASH_MASK_SOC != 0
             val rangeVisible = mask and NIU_DASH_MASK_RANGE != 0
-            val cloudVisible = (socVisible && options.cloudSoc) || (rangeVisible && options.cloudRange)
+            val cloudVisible = niuDashCloudRequested(options)
             var cloudInfo: NiuKqiBatteryInfo? = null
             var cloudNote = ""
             if (cloudVisible) {

@@ -467,23 +467,32 @@ struct NiuSourceSmoke {
            rawDurationRoutes[1].durationSeconds == 450 && rawDurationRoutes[2].durationSeconds == nil,
            "AMap raw path.duration fallback accepts valid positive finite values and keeps invalid nil")
 
-    // 3i-1c. Weather-only Apple consent and local preview/background policies.
-    expect(NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
-                                                       appleWeatherEnabled: true, hasKey: true, hasLocation: true),
-           "Apple weather opt-in does not require AMap route consent")
-    expect(!NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: true,
-                                                        appleWeatherEnabled: false, hasKey: true, hasLocation: true),
-           "Apple weather remains off by default")
-    expect(!NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
-                                                        appleWeatherEnabled: true, hasKey: false, hasLocation: true) &&
-           !NiuAmapConsentPolicy.weatherRequestAllowed(provider: .apple, amapConsent: false,
-                                                        appleWeatherEnabled: true, hasKey: true, hasLocation: false),
-           "Apple weather requires stored key and real location")
-    expect(NiuAmapConsentPolicy.weatherRequestAllowed(provider: .amap, amapConsent: true,
-                                                       appleWeatherEnabled: false, hasKey: true, hasLocation: true) &&
-           !NiuAmapConsentPolicy.weatherRequestAllowed(provider: .amap, amapConsent: false,
-                                                        appleWeatherEnabled: true, hasKey: true, hasLocation: true),
-           "AMap weather still requires AMap consent")
+    // 3i-1c. Open-Meteo weather consent stays independent of AMap and old AMap weather keys.
+    expect(!NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: false, hasFix: true, locationAuthorized: true),
+           "Open-Meteo weather is off without its explicit opt-in")
+    expect(NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: true, locationAuthorized: true) &&
+           !NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: false, locationAuthorized: true) &&
+           !NiuOpenMeteoWeatherPolicy.requestAllowed(weatherEnabled: true, hasFix: true, locationAuthorized: false),
+           "Open-Meteo weather requires its own consent, fix and location permission")
+    expect(NiuAmapConsentPolicy.amapRouteAllowed(provider: .amap, amapConsent: true, hasKey: true) &&
+           !NiuAmapConsentPolicy.amapRouteAllowed(provider: .apple, amapConsent: true, hasKey: true) &&
+           !NiuAmapConsentPolicy.amapRouteAllowed(provider: .amap, amapConsent: false, hasKey: true),
+           "AMap routing consent stays scoped to AMap routes")
+    let openMeteoDefaults = UserDefaults(suiteName: "NiuOpenMeteoConsent-\(UUID().uuidString)")!
+    expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "Open-Meteo map/dashboard switches default off")
+    openMeteoDefaults.set(true, forKey: "niu.map.appleWeather.v1")
+    openMeteoDefaults.set(true, forKey: "niu.dash.weather.v1")
+    expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "previous AMap weather consent keys are never repurposed")
+    NiuRouteProviderSettings.setMapWeatherEnabled(true, defaults: openMeteoDefaults)
+    expect(NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
+           !NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),
+           "map Open-Meteo switch persists independently")
+    NiuRouteProviderSettings.setMapWeatherEnabled(false, defaults: openMeteoDefaults)
+    expect(!NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults), "map weather switch can be turned off")
     expect(NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: false, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
@@ -504,49 +513,72 @@ struct NiuSourceSmoke {
                                                        authorized: true, backgroundModeDeclared: true),
            "background location only for enabled authorized map/dashboard cast with plist mode")
 
-    // 3i-2. 高德天气 URL/解析与底部来源标签。
-    let regeoURL = NiuAmapWeb.regeoURL(locationWgs84: searchOrigin, key: "k")!
-    let regeoComponents = URLComponents(url: regeoURL, resolvingAgainstBaseURL: false)!
-    let regeoQuery = Dictionary(uniqueKeysWithValues: (regeoComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-    expect(regeoURL.scheme == "https" && regeoURL.host == "restapi.amap.com" &&
-           regeoURL.path == "/v3/geocode/regeo" && regeoQuery["location"] == NiuAmapWeb.formattingGcj02(searchOrigin) &&
-           regeoQuery["extensions"] == "base" && regeoQuery["key"] == "k", "天气逆地理 URL 应使用 GCJ02 位置与 base 扩展")
-    let weatherBaseURL = NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "base")!
-    let weatherAllURL = NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "all")!
-    let weatherBaseComponents = URLComponents(url: weatherBaseURL, resolvingAgainstBaseURL: false)!
-    let weatherAllComponents = URLComponents(url: weatherAllURL, resolvingAgainstBaseURL: false)!
-    let weatherBaseQuery = Dictionary(uniqueKeysWithValues: (weatherBaseComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-    let weatherAllQuery = Dictionary(uniqueKeysWithValues: (weatherAllComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-    expect(weatherBaseURL.path == "/v3/weather/weatherInfo" && weatherBaseQuery["city"] == "110101" &&
-           weatherBaseQuery["extensions"] == "base" && weatherAllQuery["extensions"] == "all",
-           "天气 URL 应区分 realtime base 与预报 all 扩展")
-    expect(NiuAmapWeb.regeoURL(locationWgs84: searchOrigin, key: " ") == nil &&
-           NiuAmapWeb.weatherURL(city: "", key: "k", extensions: "base") == nil &&
-           NiuAmapWeb.weatherURL(city: "110101", key: "k", extensions: "bad") == nil,
-           "非法天气 URL 参数应拒绝")
-    let regeoJSON = """
-    {"status":"1","regeocode":{"addressComponent":{"adcode":"110101"}}}
+    // 3i-2. Open-Meteo 独立天气 URL/解析（不依赖高德逆地理或 Key）。
+    let openMeteoURL = NiuOpenMeteoWeather.url(latitude: 39.90874, longitude: 116.39751)!
+    expect(openMeteoURL.absoluteString ==
+           "https://api.open-meteo.com/v1/forecast?latitude=39.9087&longitude=116.3975&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",
+           "Open-Meteo 天气 URL 必须使用 HTTPS、4 位 POSIX 坐标与指定参数")
+    let negativeOpenMeteoURL = NiuOpenMeteoWeather.url(latitude: -12.34567, longitude: 98.76544)!
+    expect(negativeOpenMeteoURL.absoluteString.contains("latitude=-12.3457") &&
+           negativeOpenMeteoURL.absoluteString.contains("longitude=98.7654") &&
+           !negativeOpenMeteoURL.absoluteString.contains("key="),
+           "Open-Meteo URL 使用 POSIX 负坐标且不需要 AMap Key")
+    expect(NiuOpenMeteoWeather.url(latitude: 91, longitude: 0) == nil &&
+           NiuOpenMeteoWeather.url(latitude: 0, longitude: 181) == nil &&
+           NiuOpenMeteoWeather.url(latitude: .nan, longitude: 0) == nil,
+           "非法坐标不得请求 Open-Meteo")
+    let openMeteoJSON = """
+    {"current":{"temperature_2m":23.6,"weather_code":2},
+     "daily":{"temperature_2m_max":[28.4],"temperature_2m_min":[18.2]}}
     """
-    let parsedAdcode = try NiuAmapWeb.parseAdcode(data: Data(regeoJSON.utf8))
-    expect(parsedAdcode == "110101", "高德逆地理应解析 adcode")
-    let weatherBaseJSON = """
-    {"status":"1","lives":[{"city":"北京市","weather":"晴","temperature":"24"}]}
-    """
-    let parsedWeather = try NiuAmapWeb.parseWeatherBase(data: Data(weatherBaseJSON.utf8))
-    expect(parsedWeather.city == "北京市" && parsedWeather.condition == "晴" &&
-           parsedWeather.temperature == "24", "高德实时天气应解析城市/天气/温度")
-    let weatherForecastJSON = """
-    {"status":"1","forecasts":[{"casts":[{"daytemp":"27","nighttemp":"18"}]}]}
-    """
-    let parsedForecast = try NiuAmapWeb.parseWeatherForecast(data: Data(weatherForecastJSON.utf8))
-    expect(parsedForecast.dayTemp == "27" && parsedForecast.nightTemp == "18", "高德天气预报应解析白天/夜间温度")
+    let parsedOpenMeteo = try NiuOpenMeteoWeather.parse(data: Data(openMeteoJSON.utf8))
+    expect(parsedOpenMeteo.temperatureC == 24 && parsedOpenMeteo.weatherCode == 2 &&
+           parsedOpenMeteo.condition == "多云" && parsedOpenMeteo.dayMaxC == 28 &&
+           parsedOpenMeteo.dayMinC == 18 &&
+           parsedOpenMeteo.display.temperature == "24" && parsedOpenMeteo.display.condition == "多云",
+           "Open-Meteo 解析温度、WMO 中文天气与每日最高/最低")
+    let wmoTable: [Int: String] = [
+        0: "晴", 1: "大部晴", 2: "多云", 3: "阴", 45: "雾", 48: "雾",
+        51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨", 56: "毛毛雨", 57: "毛毛雨",
+        61: "小雨", 80: "小雨", 63: "中雨", 81: "中雨", 65: "大雨", 82: "大雨",
+        66: "冻雨", 67: "冻雨", 71: "小雪", 85: "小雪", 73: "中雪",
+        75: "大雪", 86: "大雪", 77: "雪粒", 95: "雷暴", 96: "雷暴冰雹",
+        99: "雷暴冰雹", -1: "未知", 999: "未知"
+    ]
+    for (code, phrase) in wmoTable {
+        expect(NiuOpenMeteoWeather.phrase(for: code) == phrase, "WMO 天气码 \(code) 映射错误")
+    }
     do {
-        _ = try NiuAmapWeb.parseWeatherBase(data: Data("{\"status\":\"0\"}".utf8))
-        expect(false, "错误天气状态必须拒绝")
+        _ = try NiuOpenMeteoWeather.parse(data: Data("{\"current\":{\"weather_code\":1}}".utf8))
+        expect(false, "Open-Meteo 缺少气温必须失败")
+    } catch let error as NiuOpenMeteoWeatherError {
+        expect(error == .missingTemperature && error.message.contains("气温"), "缺少气温错误应说明原因")
+    } catch {
+        expect(false, "缺少气温应抛出明确错误")
+    }
+    do {
+        _ = try NiuOpenMeteoWeather.parse(data: Data("not json".utf8))
+        expect(false, "Open-Meteo 非 JSON 必须失败")
     } catch {}
-    expect(NiuMapAttributionLabel.label(for: .amap) == "高德地图" &&
-           NiuMapAttributionLabel.label(for: .apple) == "Apple Map" &&
-           NiuMapAttributionLabel.gpx == "GPX", "底部来源标签必须精确区分高德地图、Apple Map 与 GPX")
+    let parsedUnknownCode = try NiuOpenMeteoWeather.parse(data: Data("{\"current\":{\"temperature_2m\":\"12.4\"}}".utf8))
+    expect(parsedUnknownCode.temperatureC == 12 && parsedUnknownCode.condition == "未知" &&
+           parsedUnknownCode.dayMaxC == nil, "缺省天气码应为未知且不虚构每日温度")
+    do {
+        _ = try NiuOpenMeteoWeather.parse(data: Data("{\"current\":{\"temperature_2m\":1e300}}".utf8))
+        expect(false, "超界温度必须拒绝而不是溢出崩溃")
+    } catch let error as NiuOpenMeteoWeatherError {
+        expect(error == .invalidResponse, "超界温度应返回格式无效")
+    } catch {
+        expect(false, "超界温度应抛出格式错误")
+    }
+    let hugeCode = try NiuOpenMeteoWeather.parse(data: Data("{\"current\":{\"temperature_2m\":20,\"weather_code\":1e300}}".utf8))
+    expect(hugeCode.condition == "未知" && hugeCode.weatherCode == -1, "超界天气码应降级为未知")
+    let hugeDaily = try NiuOpenMeteoWeather.parse(data: Data("""
+    {"current":{"temperature_2m":20,"weather_code":0},
+     "daily":{"temperature_2m_max":[1e300],"temperature_2m_min":[-1e300]}}
+    """.utf8))
+    expect(hugeDaily.dayMaxC == nil && hugeDaily.dayMinC == nil && hugeDaily.condition == "晴",
+           "超界每日温度不得溢出且不影响当前天气")
 
     // 3i-3. 高德静态底图 URL、Web Mercator 投影与跟随旋转投影。
     let gcjCenter = NiuGeoPoint(latitude: 39.908, longitude: 116.397)
@@ -884,24 +916,121 @@ struct NiuSourceSmoke {
            NiuDashFormatting.projectedMetricLabels.filter { $0 != "电阻差" },
            "控制项保留内阻差，投屏读数使用电阻差，其余标签一致")
 
-    expect(!NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: false, hasKey: true, hasFreshLocation: true),
-           "仪表天气默认关闭且未开启时禁止请求")
-    expect(!NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: false, hasFreshLocation: true) &&
-           !NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: true, hasFreshLocation: false),
-           "仪表天气需要有效 Key 与新鲜定位")
-    expect(NiuDashWeatherPolicy.dashboardRequestAllowed(weatherEnabled: true, hasKey: true, hasFreshLocation: true),
-           "三项齐备时才允许仪表天气请求")
-    expect(NiuDashWeatherPolicy.isFreshFixAge(0) && NiuDashWeatherPolicy.isFreshFixAge(5) &&
-           !NiuDashWeatherPolicy.isFreshFixAge(5.1) && !NiuDashWeatherPolicy.isFreshFixAge(nil) &&
-           !NiuDashWeatherPolicy.isFreshFixAge(-1), "仪表天气只接受 5 秒内新鲜定位样本")
+    // Open-Meteo weather fix selection, refresh policy, failure backoff and settings.
+    let weatherNow: TimeInterval = 10_000_000
+    let freshGPS = NiuWeatherFix(latitude: 39.9, longitude: 116.4,
+                                 timestamp: weatherNow - 5 * 60, source: .gps)
+    let freshNetwork = NiuWeatherFix(latitude: 39.91, longitude: 116.41,
+                                     timestamp: weatherNow - 60, source: .network)
+    expect(NiuOpenMeteoWeather.chooseFix(gps: freshGPS, network: freshNetwork, now: weatherNow) == freshGPS,
+           "10 分钟内的 GPS 定位优先于网络定位")
+    expect(NiuOpenMeteoWeather.chooseFix(gps: nil, network: nil, now: weatherNow) == nil,
+           "无定位不得请求天气")
+    let staleGPS = NiuWeatherFix(latitude: 39.9, longitude: 116.4,
+                                 timestamp: weatherNow - 10 * 60 - 1, source: .gps)
+    expect(NiuOpenMeteoWeather.chooseFix(gps: staleGPS, network: freshNetwork, now: weatherNow) == freshNetwork,
+           "GPS 超过 10 分钟后使用 30 分钟内的网络定位")
+    let staleNetwork = NiuWeatherFix(latitude: 39.91, longitude: 116.41,
+                                     timestamp: weatherNow - 30 * 60 - 1, source: .network)
+    expect(NiuOpenMeteoWeather.chooseFix(gps: staleGPS, network: staleNetwork, now: weatherNow) == staleGPS,
+           "均超过新鲜窗口但仍在 6 小时内时使用最近的定位")
+    let oldGPS = NiuWeatherFix(latitude: 39.9, longitude: 116.4,
+                               timestamp: weatherNow - 3 * 60 * 60, source: .gps)
+    let oldNetwork = NiuWeatherFix(latitude: 39.91, longitude: 116.41,
+                                   timestamp: weatherNow - 2 * 60 * 60, source: .network)
+    expect(NiuOpenMeteoWeather.chooseFix(gps: oldGPS, network: oldNetwork, now: weatherNow) == oldNetwork,
+           "6 小时内最近定位可供天气使用")
+    let ancientGPS = NiuWeatherFix(latitude: 39.9, longitude: 116.4,
+                                   timestamp: weatherNow - 6 * 60 * 60 - 1, source: .gps)
+    expect(NiuOpenMeteoWeather.chooseFix(gps: ancientGPS, network: nil, now: weatherNow) == nil,
+           "超过 6 小时的定位不得用于天气")
+    expect(NiuOpenMeteoWeather.chooseFix(gps: NiuWeatherFix(latitude: 39.9, longitude: 116.4,
+                                                            timestamp: weatherNow + 1, source: .gps),
+                                         network: nil, now: weatherNow) == nil,
+           "未来时间戳不算新鲜定位")
+
+    expect(NiuOpenMeteoWeather.shouldRefresh(haveReport: false, fetchedAt: 0,
+                                             fetchedLatitude: 0, fetchedLongitude: 0,
+                                             fix: freshGPS, now: weatherNow),
+           "无天气报告时应请求")
+    expect(!NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: weatherNow - 20 * 60 + 1,
+                                              fetchedLatitude: 39.9, fetchedLongitude: 116.4,
+                                              fix: freshGPS, now: weatherNow),
+           "20 分钟内且未移动 3 km 不重复刷新")
+    expect(NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: weatherNow - 20 * 60,
+                                             fetchedLatitude: 39.9, fetchedLongitude: 116.4,
+                                             fix: freshGPS, now: weatherNow),
+           "20 分钟后刷新天气")
+    let movedGPS = NiuWeatherFix(latitude: 39.93, longitude: 116.4, timestamp: weatherNow, source: .gps)
+    expect(NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: weatherNow - 1,
+                                             fetchedLatitude: 39.9, fetchedLongitude: 116.4,
+                                             fix: movedGPS, now: weatherNow),
+           "移动 3 km 后刷新天气")
+    let nearbyGPS = NiuWeatherFix(latitude: 39.91, longitude: 116.4, timestamp: weatherNow, source: .gps)
+    expect(!NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: weatherNow - 1,
+                                              fetchedLatitude: 39.9, fetchedLongitude: 116.4,
+                                              fix: nearbyGPS, now: weatherNow),
+           "移动不足 3 km 不刷新天气")
+    expect(NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: 0) == 0 &&
+           NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: 1) == 60 &&
+           NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: 2) == 120 &&
+           NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: 3) == 240 &&
+           NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: 20) == 15 * 60,
+           "天气失败退避应递增并有上限")
+
+    // Dashboard cloud source effective mask: cloud SOC uses bits 3 only while stored mask persists.
+    expect(NiuDashSourceMask.effective(storedMask: 0, cloudSoc: true) == 3 &&
+           NiuDashSourceMask.effective(storedMask: 13, cloudSoc: true) == 3 &&
+           NiuDashSourceMask.effective(storedMask: 13, cloudSoc: false) == 13 &&
+           NiuDashSourceMask.effective(storedMask: 0, cloudSoc: false) == 0 &&
+           NiuDashSourceMask.effective(storedMask: 999, cloudSoc: false) == 63,
+           "云端电量仅开放 SOC 与续航位，原 BMS 位保留")
+    expect(NiuDashSourceMask.cloudRequested(storedMask: 0, cloudSoc: true, cloudRange: false) &&
+           NiuDashSourceMask.cloudRequested(storedMask: 0, cloudSoc: true, cloudRange: true) &&
+           NiuDashSourceMask.cloudRequested(storedMask: 2, cloudSoc: false, cloudRange: true) &&
+           !NiuDashSourceMask.cloudRequested(storedMask: 0, cloudSoc: false, cloudRange: true) &&
+           !NiuDashSourceMask.cloudRequested(storedMask: 63, cloudSoc: false, cloudRange: false),
+           "云端刷新在 BMS 总开关关闭时仍可触发，续航单独选云端保留本地位")
+
+    // Independent map display mode: auto/day/night, invalid fallback, separate persisted setting.
+    let mapModeDefaults = UserDefaults(suiteName: "NiuMapModeSmoke-\(UUID().uuidString)")!
+    expect(NiuMapAppearanceSettings.mode(defaults: mapModeDefaults) == .auto, "地图显示模式默认自动")
+    expect(NiuMapAppearanceMode.allCases.map(\.title) == ["自动", "日间", "夜间"],
+           "地图显示模式标签为自动、日间、夜间")
+    expect(NiuMapAppearanceMode.stored(nil) == .auto && NiuMapAppearanceMode.stored("") == .auto &&
+           NiuMapAppearanceMode.stored("invalid") == .auto &&
+           NiuMapAppearanceMode.stored(" DAY ") == .day &&
+           NiuMapAppearanceMode.stored("night") == .night,
+           "地图显示模式非法或异常存储值应回落到自动")
+    expect(!NiuMapAppearanceMode.auto.isNight(systemDark: false) &&
+           NiuMapAppearanceMode.auto.isNight(systemDark: true) &&
+           !NiuMapAppearanceMode.day.isNight(systemDark: true) &&
+           NiuMapAppearanceMode.night.isNight(systemDark: false),
+           "自动跟随系统，日间/夜间固定忽略系统外观")
+    mapModeDefaults.set("bogus", forKey: NiuMapAppearanceSettings.key)
+    expect(NiuMapAppearanceSettings.mode(defaults: mapModeDefaults) == .auto,
+           "持久化非法值应安全回落自动")
+    NiuMapAppearanceSettings.setMode(.night, defaults: mapModeDefaults)
+    expect(NiuMapAppearanceSettings.mode(defaults: mapModeDefaults) == .night,
+           "地图夜间模式应跨启动持久化")
+    NiuMapAppearanceSettings.setMode(.day, defaults: mapModeDefaults)
+    expect(NiuMapAppearanceSettings.mode(defaults: mapModeDefaults) == .day &&
+           mapModeDefaults.string(forKey: NiuMapAppearanceSettings.key) == "day",
+           "地图日间模式应持久化且与仪表外观键分开")
+    expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults) == false,
+           "地图显示模式不得改写仪表天气开关")
+
     let dashWeatherDefaults = UserDefaults(suiteName: "NiuDashWeatherSmoke-\(UUID().uuidString)")!
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关默认关闭")
+    dashWeatherDefaults.set(true, forKey: "niu.dash.weather.v1")
+    expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults),
+           "旧高德仪表天气同意不迁移为 Open-Meteo 同意")
     NiuDashWeatherSettings.setEnabled(true, defaults: dashWeatherDefaults)
     expect(NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关持久化")
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/weather/staticmap projection, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
 }
 

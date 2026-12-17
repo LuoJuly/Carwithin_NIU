@@ -31,6 +31,8 @@ internal data class NiuWifiProfileSnapshot(
     val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     /** Independent Android NIO idle compatibility option; legacy snapshots decode as off. */
     val idleHeartbeatEnabled: Boolean = false,
+    /** NX direct startup strategy; legacy snapshots decode as compatible. */
+    val nxStartupStrategy: NiuNxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -66,6 +68,7 @@ internal object NiuProfileSnapshotCodec {
         sourceFrameRate = settings.sourceFrameRate,
         aspectCompensation = settings.aspectCompensation,
         idleHeartbeatEnabled = settings.idleHeartbeatEnabled,
+        nxStartupStrategy = settings.nxStartupStrategy,
     )
 
     fun encodeWifi(snapshot: NiuWifiProfileSnapshot, model: InstrumentModel, mode: NiuConnectionMode): String? {
@@ -99,6 +102,7 @@ internal object NiuProfileSnapshotCodec {
             put("aspect", snapshot.aspectCompensation.enabled)
             put("aspectH", snapshot.aspectCompensation.horizontalPercent)
             put("aspectV", snapshot.aspectCompensation.verticalPercent)
+            put("nxStartup", snapshot.nxStartupStrategy.name)
         }.toString()
     }
 
@@ -150,6 +154,9 @@ internal object NiuProfileSnapshotCodec {
                 verticalPercent = aspectVertical,
             ),
             idleHeartbeatEnabled = if (json.has("idleBeat")) bool(json, "idleBeat") ?: return null else false,
+            nxStartupStrategy = if (json.has("nxStartup")) {
+                enumValue<NiuNxStartupStrategy>(string(json, "nxStartup")) ?: return null
+            } else NiuNxStartupStrategy.COMPATIBLE,
         )
         return snapshot.takeIf(::validWifi)
     }
@@ -195,6 +202,7 @@ internal object NiuProfileSnapshotCodec {
             sourceFrameRate = snapshot.sourceFrameRate,
             aspectCompensation = snapshot.aspectCompensation,
             idleHeartbeatEnabled = snapshot.idleHeartbeatEnabled,
+            nxStartupStrategy = if (base.nxPro2026) snapshot.nxStartupStrategy else base.nxStartupStrategy,
         )
     }
 

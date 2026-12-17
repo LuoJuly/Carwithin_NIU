@@ -216,6 +216,8 @@ internal fun niuVehicleHotspotState(raw: Int): NiuVehicleHotspotState = when (ra
 internal enum class NiuProjectionNavigationReply {
     ALLOWED_IDLE,
     BUSY,
+    /** Explicit, structurally valid vehicle refusal or abnormal business reply. */
+    REJECTED,
     UNKNOWN,
 }
 
@@ -223,6 +225,8 @@ internal data class NiuAuthorizedProjectionStatusReply(
     val generation: Long,
     val navigation: NiuProjectionNavigationReply,
     val data: ByteArray,
+    /** Fixed status code only when the vehicle explicitly reported one (e.g. BLE 09 occupancy). */
+    val statusCode: Int? = null,
 )
 
 /**

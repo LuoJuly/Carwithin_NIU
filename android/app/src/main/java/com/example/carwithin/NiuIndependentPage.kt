@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -498,7 +499,8 @@ internal fun NiuIndependentPage(
         NiuNavigationStore.restoreRecentDestinations(context)
         NiuNavigationStore.restoreVoicePreference(context)
         NiuNavigationStore.restoreAutoReplanOption(context)
-        NiuNavigationStore.restoreDashboardWeatherConsent(context)
+        NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
+        NiuNavigationStore.restoreMapAppearance(context)
     }
     LaunchedEffect(selected, lifecycleVisible) {
         val navigationVisible = selected == NiuWifiSourceMode.NAVIGATION && lifecycleVisible
@@ -587,13 +589,15 @@ internal fun NiuIndependentPage(
     val active = independent.running || independent.pending
     val colors = MaterialTheme.colorScheme
     val isMap = selected == NiuWifiSourceMode.NAVIGATION
+    val isDashboard = selected == NiuWifiSourceMode.DASHBOARD
+    val isTopControl = isMap || isDashboard
     val warningColor = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFC26A00)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!isMap) {
+        if (!isTopControl) {
             Text(
                 "画面来源",
                 style = MaterialTheme.typography.titleMedium,
@@ -607,7 +611,7 @@ internal fun NiuIndependentPage(
             enabled = !control.selectingLocked,
         ) { index -> control.selectMode(NiuWifiSourceMode.entries[index]) }
 
-        if (!isMap) {
+        if (!isTopControl) {
             Text(
                 selected.summary,
                 style = MaterialTheme.typography.bodySmall,
@@ -628,14 +632,14 @@ internal fun NiuIndependentPage(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (independent.running) {
+                if (active) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(Modifier.size(8.dp).background(
-                            if (independent.connected) Color(0xFF34C759) else colors.primary,
+                            if (independent.running && independent.connected) Color(0xFF34C759) else colors.primary,
                             CircleShape,
                         ))
                         Text(
@@ -789,6 +793,8 @@ internal fun NiuIndependentPage(
                 independent.pending -> rawStatus.ifBlank { "正在等待 Wi-Fi 入网或路由就绪…" }
                 independent.running -> rawStatus.ifBlank { if (independent.connected) "投屏中" else "正在连接…" }
                 rawStatus.isNotBlank() && !rawStatus.startsWith("未开始") -> rawStatus
+                selected == NiuWifiSourceMode.DASHBOARD ->
+                    if (hasPermission) "本机预览中（未投屏）" else "等待定位权限（未投屏）"
                 selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "CarLife 运行中"
                 selected == NiuWifiSourceMode.CARLIFE -> "CarLife 未启动"
                 else -> "未开始独立投屏"
@@ -844,23 +850,25 @@ internal fun NiuIndependentPage(
                 color = colors.onSurfaceVariant,
             )
             if (selected == NiuWifiSourceMode.DASHBOARD) {
-                NiuDashboardSections(control, nav, stats, hasPermission)
+                NiuDashboardSections(nav, stats, hasPermission)
             }
-            Button(
-                onClick = { control.requestStartSelected() },
-                enabled = active || (selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning) || !control.busyOther,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    when {
-                        independent.pending -> "取消等待"
-                        independent.running -> "停止独立投屏"
-                        selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "停止 CarLife"
-                        selected == NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
-                        else -> "开始独立投屏"
-                    },
-                )
+            if (!isTopControl) {
+                Button(
+                    onClick = { control.requestStartSelected() },
+                    enabled = active || (selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning) || !control.busyOther,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(
+                        when {
+                            independent.pending -> "取消等待"
+                            independent.running -> "停止独立投屏"
+                            selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "停止 CarLife"
+                            selected == NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
+                            else -> "开始独立投屏"
+                        },
+                    )
+                }
             }
         }
     }
@@ -868,21 +876,21 @@ internal fun NiuIndependentPage(
 
 @Composable
 private fun NiuDashboardSections(
-    control: NiuIndependentControl,
     nav: NiuNavigationState,
     stats: NiuRideStats,
     hasPermission: Boolean,
 ) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val configuration = LocalConfiguration.current
     val systemDark = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     NiuDashPrefs.ensureLoaded(context)
     val options by NiuDashPrefs.options.collectAsState()
+    val cloudRevision by NiuDashCloud.revision.collectAsState()
     val effectiveDark = niuDashIsNight(options, systemDark)
-    val values = remember(stats, options) { NiuDashData.read(context.applicationContext, stats, options) }
+    val values = remember(stats, options, cloudRevision) {
+        NiuDashData.read(context.applicationContext, stats, options)
+    }
     val colors = MaterialTheme.colorScheme
-    var showDashKeyHelp by remember { mutableStateOf(false) }
     val masterOn = niuDashMaskEnabled(options)
 
     NiuCard {
@@ -930,20 +938,19 @@ private fun NiuDashboardSections(
                 scenes.forEach { (sceneValue, label) ->
                     val selected = options.scene == sceneValue
                     Column(
-                        Modifier.weight(1f).clickable {
+                        Modifier.weight(1f).selectable(selected = selected, role = Role.RadioButton) {
                             NiuDashPrefs.setOptions(context, options.copy(scene = sceneValue))
                         },
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Box(
-                            Modifier.fillMaxWidth().aspectRatio(800f / 260f)
+                            Modifier.fillMaxWidth().aspectRatio(1f / 0.45f)
                                 .border(
                                     if (selected) 2.dp else 1.dp,
                                     if (selected) colors.primary else colors.outlineVariant,
-                                    RoundedCornerShape(8.dp),
+                                    RoundedCornerShape(9.dp),
                                 )
-                                .padding(2.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(Color.Black),
                         ) {
                             AndroidView(
@@ -951,20 +958,6 @@ private fun NiuDashboardSections(
                                 factory = { ctx -> NiuDashSceneThumbView(ctx) },
                                 update = { view -> view.setSceneState(sceneValue, effectiveDark) },
                             )
-                            if (selected) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd).padding(4.dp)
-                                        .size(18.dp).clip(CircleShape).background(colors.primary),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "✓",
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
                         }
                         Text(
                             label,
@@ -990,13 +983,19 @@ private fun NiuDashboardSections(
                             labels = listOf("BMS" to "BMS", "云端" to "云端"),
                             selectedIndex = if (options.cloudSoc) 1 else 0,
                             modifier = Modifier.fillMaxWidth(),
-                        ) { index -> NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1)) }
+                        ) { index ->
+                            NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
+                            if (index == 1) NiuDashData.requestCloudRefresh()
+                        }
                         NiuDashSourceControl(
                             title = "预计续航",
                             labels = listOf("实时" to "实时", "云端" to "云端"),
                             selectedIndex = if (options.cloudRange) 1 else 0,
                             modifier = Modifier.fillMaxWidth(),
-                        ) { index -> NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1)) }
+                        ) { index ->
+                            NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
+                            if (index == 1) NiuDashData.requestCloudRefresh()
+                        }
                     }
                 } else {
                     Row(
@@ -1008,105 +1007,122 @@ private fun NiuDashboardSections(
                             labels = listOf("BMS" to "BMS", "云端" to "云端"),
                             selectedIndex = if (options.cloudSoc) 1 else 0,
                             modifier = Modifier.weight(1f),
-                        ) { index -> NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1)) }
+                        ) { index ->
+                            NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
+                            if (index == 1) NiuDashData.requestCloudRefresh()
+                        }
                         NiuDashSourceControl(
                             title = "预计续航",
                             labels = listOf("实时" to "实时", "云端" to "云端"),
                             selectedIndex = if (options.cloudRange) 1 else 0,
                             modifier = Modifier.weight(1f),
-                        ) { index -> NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1)) }
+                        ) { index ->
+                            NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
+                            if (index == 1) NiuDashData.requestCloudRefresh()
+                        }
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    "电池与 BMS",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = masterOn,
-                    onCheckedChange = { NiuDashPrefs.setMaster(context, it) },
-                )
-            }
-            val fields = listOf(
-                0 to "电量",
-                1 to "预计续航",
-                2 to "平均能耗",
-                3 to "电流",
-                4 to "内阻差",
-                5 to "压差",
-            )
-            fields.chunked(2).forEach { rowItems ->
+            val cloudSocVisible = options.cloudSoc
+            val cloudRangeVisible = options.cloudRange && niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
+            if (cloudSocVisible || cloudRangeVisible) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    rowItems.forEach { (bit, label) ->
-                        Row(
-                            Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                label,
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (masterOn) colors.onSurface else colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Switch(
-                                checked = masterOn && niuDashBitVisible(options, bit),
-                                onCheckedChange = { checked -> NiuDashPrefs.setBit(context, bit, checked) },
-                                enabled = masterOn,
-                            )
+                    Text(
+                        values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE },
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { NiuDashData.requestCloudRefresh() }) { Text("刷新云端数据") }
+                }
+            }
+            if (!options.cloudSoc) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "电池与 BMS",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = masterOn,
+                        onCheckedChange = { NiuDashPrefs.setMaster(context, it) },
+                    )
+                }
+                val fields = listOf(
+                    0 to "电量",
+                    1 to "预计续航",
+                    2 to "平均能耗",
+                    3 to "电流",
+                    4 to "内阻差",
+                    5 to "压差",
+                )
+                fields.chunked(2).forEach { rowItems ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowItems.forEach { (bit, label) ->
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    label,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (masterOn) colors.onSurface else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Switch(
+                                    checked = masterOn && niuDashBitVisible(options, bit),
+                                    onCheckedChange = { checked -> NiuDashPrefs.setBit(context, bit, checked) },
+                                    enabled = masterOn,
+                                )
+                            }
                         }
                     }
                 }
-            }
-            if (!masterOn) {
-                Text(
-                    "电池信息已隐藏，重新开启可恢复之前的选择。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            } else {
-                val socVisible = niuDashBitVisible(options, NIU_DASH_BIT_SOC)
-                val rangeVisible = niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
-                val energyVisible = niuDashBitVisible(options, NIU_DASH_BIT_ENERGY)
-                if ((options.cloudSoc && socVisible) || (options.cloudRange && rangeVisible)) {
+                if (!masterOn) {
                     Text(
-                        values.cloudNote.trim().ifEmpty { "云端数据需要登录小牛账号。" },
+                        "电池信息已隐藏，重新开启可恢复之前的选择。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                }
-                if (energyVisible || (rangeVisible && !options.cloudRange)) {
-                    Text(
-                        "实时续航和平均能耗需同一块电池累计 200 km 有效骑行数据。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                if (niuDashBitVisible(options, NIU_DASH_BIT_RESISTANCE)) {
-                    Text(
-                        "内阻差取自 JK 保护板各通道电阻读数，可能包含采样线电阻，不等同于电芯实测内阻。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
+                } else {
+                    val rangeVisible = niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
+                    val energyVisible = niuDashBitVisible(options, NIU_DASH_BIT_ENERGY)
+                    if (energyVisible || (rangeVisible && !options.cloudRange)) {
+                        Text(
+                            "实时续航和平均能耗需同一块电池累计 200 km 有效骑行数据。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    if (niuDashBitVisible(options, NIU_DASH_BIT_RESISTANCE)) {
+                        Text(
+                            "内阻差取自 JK 保护板各通道电阻读数，可能包含采样线电阻，不等同于电芯实测内阻。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             Text(
-                "仪表天气",
+                "仪表天气（Open-Meteo）",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
@@ -1117,7 +1133,7 @@ private fun NiuDashboardSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意在骑行仪表预览/投屏时向高德发送当前位置获取本地天气（默认关闭，30 分钟缓存）",
+                    "同意在骑行仪表预览/投屏时向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),
@@ -1127,56 +1143,23 @@ private fun NiuDashboardSections(
                     onCheckedChange = { NiuNavigationStore.setDashboardWeatherConsent(it, context) },
                 )
             }
-            NiuCompactTextField(
-                value = control.key,
-                onValueChange = { control.updateKey(it) },
-                placeholder = "高德 Web 服务 Key（自备，仅本机加密保存）",
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            nav.keyStorageNotice?.let { notice ->
-                Text(
-                    notice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (nav.keyStorageFailed) colors.error else colors.primary,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { showDashKeyHelp = !showDashKeyHelp },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (showDashKeyHelp) "收起说明" else "如何获取高德 Key")
-                }
-                TextButton(onClick = { control.clearKey() }) { Text("清除 Key") }
-            }
-            if (showDashKeyHelp) {
-                Text(
-                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。天气与地图共用本机加密保存的 Key。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                TextButton(onClick = {
-                    runCatching { uriHandler.openUri("https://console.amap.com/dev/key/app") }
-                }) {
-                    Text("打开高德开放平台控制台")
-                }
-            }
             if (nav.dashboardWeatherConsent) {
-                val weather = nav.weather
+                val weather = nav.dashboardWeather
+                val weatherStatus = nav.dashboardWeatherStatus
                 val status = when {
-                    control.key.isBlank() -> "尚未填写并保存高德 Web 服务 Key，天气不会请求。"
-                    !hasPermission -> "需要允许定位后才能获取本地天气。"
-                    weather == null -> "等待最近 5 秒内的有效定位后自动更新天气。"
-                    else -> "当前天气：${weather.weather.ifBlank { "—" }} ${weather.temperature.ifBlank { "—" }}（30 分钟缓存）"
+                    !hasPermission -> "需要允许定位后才能获取 Open-Meteo 天气。"
+                    !weatherStatus.isNullOrBlank() -> weatherStatus
+                    weather == null -> "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后自动获取 Open-Meteo 天气。"
+                    else -> "当前天气（Open-Meteo）：${weather.weather.ifBlank { "—" }} ${niuDashWeatherTemperature(weather)}（20 分钟或移动 3 km 后刷新）"
                 }
                 Text(
                     status,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    color = when {
+                        weatherStatus.isNullOrBlank() -> colors.onSurfaceVariant
+                        weatherStatus.startsWith("正在") -> colors.primary
+                        else -> colors.error
+                    },
                 )
             }
         }
@@ -1617,6 +1600,33 @@ private fun NiuNavigationSections(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Text(
+                "地图显示模式",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            NiuSegmentedPillBar(
+                labels = NiuMapAppearanceMode.entries.map { it.title to it.title },
+                selectedIndex = nav.mapAppearanceMode.ordinal,
+                enabled = true,
+            ) { index ->
+                val mode = NiuMapAppearanceMode.entries[index]
+                NiuNavigationStore.setMapAppearanceMode(context, mode)
+            }
+            Text(
+                "自动跟随系统外观；日间/夜间仅影响独立地图底图、路线与指引配色，不改变骑行仪表或 CarLife。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+
+    NiuCard {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1720,7 +1730,7 @@ private fun NiuNavigationSections(
             }
             if (showKeyHelp) {
                 Text(
-                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划、偏航自动重算与天气使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
+                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。天气使用独立的 Open-Meteo 开关，不需要高德 Key。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -1763,7 +1773,7 @@ private fun NiuNavigationSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意向高德发送搜索词、当前位置（含底图中心）与目的地，用于搜索、路线规划、偏航重算与底图加载；天气另需单独同意。",
+                    "同意向高德发送搜索词、当前位置（含底图中心）与目的地，用于搜索、路线规划、偏航重算与底图加载。",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
@@ -1784,14 +1794,33 @@ private fun NiuNavigationSections(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "同意在在线规划/导航时向高德发送当前位置获取本地天气（仅高德在线路线，30 分钟内存缓存）。",
+                    "同意在独立地图显示 Open-Meteo 天气：仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（默认关闭；20 分钟或移动 3 km 后刷新，失败自动退避；不发送高德 Key、路线或目的地）。",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                 )
                 Switch(
-                    checked = nav.weatherConsent,
-                    onCheckedChange = { NiuNavigationStore.setWeatherConsent(it) },
+                    checked = nav.mapWeatherConsent,
+                    onCheckedChange = { NiuNavigationStore.setMapWeatherConsent(it, context) },
+                )
+            }
+            if (nav.mapWeatherConsent) {
+                val weather = nav.weather
+                val weatherStatus = nav.weatherStatus
+                val status = when {
+                    !hasPermission -> "需要允许定位后才能获取 Open-Meteo 天气。"
+                    !weatherStatus.isNullOrBlank() -> weatherStatus
+                    weather == null -> "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后自动获取 Open-Meteo 天气。"
+                    else -> "当前天气（Open-Meteo）：${weather.weather.ifBlank { "—" }} ${niuDashWeatherTemperature(weather)}（20 分钟或移动 3 km 后刷新）"
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        weatherStatus.isNullOrBlank() -> colors.onSurfaceVariant
+                        weatherStatus.startsWith("正在") -> colors.primary
+                        else -> colors.error
+                    },
                 )
             }
             OutlinedButton(

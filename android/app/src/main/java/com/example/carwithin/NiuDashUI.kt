@@ -15,6 +15,7 @@ internal const val NIU_DASH_MODE_NIGHT = 2
 internal const val NIU_DASH_SCENE_SNOW = 0
 internal const val NIU_DASH_SCENE_SUNSET = 1
 internal const val NIU_DASH_SCENE_BLACK = 2
+internal const val NIU_DASH_CLOUD_EFFECTIVE_MASK = 3
 
 internal const val NIU_DASH_BIT_SOC = 0
 internal const val NIU_DASH_BIT_RANGE = 1
@@ -48,7 +49,15 @@ internal data class NiuDashOptions(
     val cloudRange: Boolean = false,
     /** Bits 1 SOC, 2 range, 4 energy, 8 current, 16 resistance, 32 voltage delta. */
     val mask: Int = NIU_DASH_MASK_ALL,
-)
+) {
+    /**
+     * Effective data mask: cloud battery source shows only SOC and selected range (3 bits)
+     * while the original [mask] is preserved for persistence and restoring local BMS choices.
+     * Range-only cloud selection (`cloudSoc = false`) keeps the stored local BMS mask.
+     */
+    val effectiveMask: Int
+        get() = if (cloudSoc) NIU_DASH_CLOUD_EFFECTIVE_MASK else mask and NIU_DASH_MASK_ALL
+}
 
 internal fun niuDashSanitize(options: NiuDashOptions): NiuDashOptions = options.copy(
     mode = if (options.mode in NIU_DASH_MODE_AUTO..NIU_DASH_MODE_NIGHT) options.mode else NIU_DASH_MODE_AUTO,

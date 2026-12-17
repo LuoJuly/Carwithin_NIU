@@ -7997,7 +7997,7 @@ final class NiuHotspot20 {
     private let key: String?
     let protocolVersion: Int
     let isQuery: Bool
-    /// True only for the explicit NX Pro / FX Pro 2025 phone-hotspot
+    /// True only for the explicit FX Pro 2025 phone-hotspot
     /// compatibility flow. It uses the 5A A5 wire format even when the
     /// negotiated BLE session itself is still v20.
     let fxPhoneCompatibility: Bool
@@ -8049,7 +8049,7 @@ final class NiuHotspot20 {
         return writeFrame(body, protocolVersion: protocolVersion)
     }
 
-    /// NX Pro / FX Pro 2025 phone-hotspot compatibility setup. Always uses the
+    /// FX Pro 2025 phone-hotspot compatibility setup. Always uses the
     /// v2.1 5A A5 0x13 frame, even when the authorized session stays on v20.
     /// TLV order is fixed: 9=1, 12=1, 10=SSID, 11=password; no tag 13.
     static func configureFXPhone(ssid: String, password: String) -> NiuHotspot20? {

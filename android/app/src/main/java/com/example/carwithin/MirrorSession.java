@@ -15,6 +15,7 @@ public final class MirrorSession {
     public interface Listener {
         void log(String message);
         void stats(String message);
+        default void geometry(int width, int height) {}
         void finished();
         default void finished(String reason) { finished(); }
         default void acknowledged(long elapsed) {}
@@ -211,6 +212,7 @@ public final class MirrorSession {
                 listener.log("UDP 已绑定 "+route.local().getHostAddress()+":5012/5013 → "+route.remote().getHostAddress()+
                     (route.network()==null?"（P2P 本地地址绑定）":"（P2P Network 绑定）"));
             }
+            listener.geometry(width,height);
             if(capture!=null)saved=new FileOutputStream(capture);
             int niuGopSeconds = niuLink!=null ? (niuOptions!=null?niuOptions.keyframeSeconds():1) : 1;
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
@@ -688,6 +690,7 @@ public final class MirrorSession {
                         long delay = heartbeat.receive(id, SystemClock.elapsedRealtime());
                         if (delay >= 0) {
                             replies++;
+                            listener.acknowledged(SystemClock.elapsedRealtime());
                             if (replies == 1) listener.log("九号 4.3 寸收到有效 RTCP 回应 #" + id + "，往返 " + delay + "ms");
                         }
                     }

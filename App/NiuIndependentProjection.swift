@@ -30,6 +30,13 @@ struct NiuDashOptions: Equatable, Sendable {
     }
 
     var isMasterOn: Bool { mask != 0 }
+
+    /// Effective display/data mask: cloud battery uses only SOC + selected range (bits 3)
+    /// while the original `mask` stays untouched for persistence and restoring BMS choices.
+    var effectiveMask: Int {
+        NiuDashSourceMask.effective(storedMask: mask, cloudSoc: cloudSoc)
+    }
+
     func shows(_ bit: Int) -> Bool { mask & (1 << bit) != 0 }
 
     static func load(defaults: UserDefaults = .standard) -> NiuDashOptions {
@@ -448,7 +455,7 @@ final class NiuDashRenderer {
     }
 
     func renderImage(snapshot: NiuRideSnapshot, values: NiuDashValues, options: NiuDashOptions,
-                     weather: NiuAmapWeather?, systemDark: Bool, width: Int, height: Int) -> UIImage? {
+                     weather: NiuWeatherDisplay?, systemDark: Bool, width: Int, height: Int) -> UIImage? {
         guard width > 0, height > 0, let layout = NiuDashLayout.make(width: width, height: height) else { return nil }
         let night = NiuDashAppearance.isNight(mode: options.mode, systemDark: systemDark)
         let scene = NiuDashAppearance.clampedScene(options.scene)
@@ -480,7 +487,7 @@ private final class NiuDashCanvas {
     let snapshot: NiuRideSnapshot
     let values: NiuDashValues
     let options: NiuDashOptions
-    let weather: NiuAmapWeather?
+    let weather: NiuWeatherDisplay?
     let night: Bool
     let scene: Int
 
@@ -504,7 +511,7 @@ private final class NiuDashCanvas {
     let rangeText: String
 
     init(context: CGContext, layout: NiuDashLayout, snapshot: NiuRideSnapshot, values: NiuDashValues,
-         options: NiuDashOptions, weather: NiuAmapWeather?, night: Bool, scene: Int) {
+         options: NiuDashOptions, weather: NiuWeatherDisplay?, night: Bool, scene: Int) {
         self.ctx = context
         self.layout = layout
         self.snapshot = snapshot
@@ -528,7 +535,7 @@ private final class NiuDashCanvas {
         dialTrack = niuDashColor(isPale ? "#385577" : "#b4dfff")
         dialPlate = niuDashColor(isPale ? (scene == 0 ? "#f5fbff" : "#fff8ef") : "#030711")
         greenBarBack = niuDashColor(isPale ? "#a4bbbe" : "#415261")
-        mask = options.mask & 63
+        mask = options.effectiveMask
         speedText = NiuDashFormatting.speedText(snapshot)
         progress = NiuDashFormatting.gaugeProgress(snapshot)
         socText = socValue
@@ -939,6 +946,28 @@ private final class NiuDashCanvas {
         let needBMS = shows(0) && !options.cloudSoc && values.bmsFresh
         drawHeader(W: W, px: px, top: top, small: small, needBMS: needBMS)
 
+        // On wide instruments the two cloud readings flank the dial. Keep trip
+        // and elapsed time in the footer instead of filling the range column.
+        if wide && options.cloudSoc {
+            drawDial(cx: W / 2, cy: 149, radius: min(127, W * 0.18))
+            let side = W * 0.16
+            let span = min(176, side * 1.55)
+            let valueSize: CGFloat = compact ? 50 : 57
+            drawSymbol(iconName(0), in: CGRect(x: side - 36, y: 67, width: 25, height: 25), color: green)
+            drawText("电量", x: side - 6, baseline: 86, size: 18, weight: .medium, color: dim)
+            drawPercentCentered(value: socText, centerX: side, baseline: 150,
+                                valueSize: valueSize, unitSize: 25, color: green, maxWidth: span)
+            drawChargeBar(x: side - span / 2, y: 166, width: span, height: 8)
+            let right = W - side
+            drawSymbol(iconName(1), in: CGRect(x: right - 51, y: 67, width: 25, height: 25), color: accent)
+            drawText("预计续航", x: right - 21, baseline: 86, size: 18, weight: .medium, color: dim)
+            drawValueUnitCentered(value: rangeText, unit: "km", centerX: right, baseline: 150,
+                                  valueSize: valueSize, unitSize: 22, valueColor: ink, unitColor: dim,
+                                  maxWidth: span)
+            drawFooterAtBottom(W: W, H: H, px: px, small: false, standard: false)
+            return
+        }
+
         if wide {
             let radius = mask != 0 ? min(127, W * 0.18) : min(145, W * 0.19)
             drawDial(cx: W / 2, cy: mask != 0 ? 149 : 162, radius: radius)
@@ -1008,6 +1037,8 @@ private final class NiuDashCanvas {
             let radius: CGFloat
             if square {
                 radius = count > 0 ? (hasLeft ? 89 : 119) : (hasLeft ? 116 : 145)
+            } else if options.cloudSoc {
+                radius = min(172, W * 0.20)
             } else {
                 radius = count > 0 ? (hasLeft ? W * 0.203 : 154) : (hasLeft ? W * 0.22 : 202)
             }
@@ -1471,6 +1502,91 @@ struct NiuRouteOptionCard: Equatable {
     let isSelected: Bool
 }
 
+private struct NiuWeatherRequestSlot {
+    var report: NiuOpenMeteoWeather?
+    var fetchedAt: TimeInterval = -.infinity
+    var fetchedLatitude: Double = .nan
+    var fetchedLongitude: Double = .nan
+    var nextAttemptAt: TimeInterval = 0
+    var failures = 0
+    var inFlight = false
+    var generation = 0
+    var task: URLSessionDataTask?
+    var status: String?
+}
+
+private struct NiuOpenMeteoClientError: Error {
+    let message: String
+}
+
+private final class NiuOpenMeteoHTTPClient: NSObject, URLSessionDataDelegate {
+    func fetch(_ url: URL, timeout: TimeInterval = 8,
+               maximumBytes: Int = NiuOpenMeteoWeather.maximumResponseBytes,
+               completion: @escaping (Result<Data, NiuOpenMeteoClientError>) -> Void) -> URLSessionDataTask? {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == NiuOpenMeteoWeather.host,
+              (url.port == nil || url.port == 443) else {
+            completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 地址无效")))
+            return nil
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout + 3
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let task = session.dataTask(with: request) { data, response, error in
+            session.finishTasksAndInvalidate()
+            DispatchQueue.main.async {
+                if let error {
+                    let message: String
+                    if (error as NSError).code == NSURLErrorCancelled {
+                        message = "Open-Meteo 请求已取消"
+                    } else if (error as NSError).code == NSURLErrorTimedOut {
+                        message = "Open-Meteo 请求超时，请检查网络后重试"
+                    } else {
+                        message = "Open-Meteo 天气请求失败，请检查网络后重试"
+                    }
+                    completion(.failure(NiuOpenMeteoClientError(message: message)))
+                    return
+                }
+                guard let http = response as? HTTPURLResponse else {
+                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 未返回 HTTP 响应")))
+                    return
+                }
+                if (300..<400).contains(http.statusCode) {
+                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 返回重定向，已拒绝")))
+                    return
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 天气服务暂不可用（HTTP \(http.statusCode)）")))
+                    return
+                }
+                guard let data, !data.isEmpty, data.count <= maximumBytes else {
+                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 天气响应无效")))
+                    return
+                }
+                completion(.success(data))
+            }
+        }
+        task.resume()
+        return task
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 private final class NiuAmapHTTPClient: NSObject, URLSessionDataDelegate {
     private var session: URLSession?
 
@@ -1558,8 +1674,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var routeServiceProvider = NiuRouteProviderSettings.provider()
     private var amapVehicleMode = NiuRouteProviderSettings.amapVehicle()
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
-    private var appleWeatherEnabled = NiuRouteProviderSettings.appleWeatherEnabled()
+    private var mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
     private var dashboardWeatherEnabled = false
+    private var mapAppearanceMode = NiuMapAppearanceSettings.mode()
     private var amapKey = ""
     private var routingConfigGeneration = 0
     private var etaEstimator = NiuRouteEtaEstimator()
@@ -1576,14 +1693,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var offRouteReplanThreshold = NiuOffRouteReplanThreshold.load()
     private var offRouteReplanState = NiuOffRouteReplanState()
     private var replanStatusMessage: String?
-    private var amapWeather: NiuAmapWeather?
-    private var weatherFetchedAt: TimeInterval = -.infinity
-    private var weatherNextAttemptAt: TimeInterval = 0
-    private var weatherInFlight = false
-    private var activeWeatherTask: URLSessionDataTask?
-    private var weatherGeneration = 0
-    private let weatherCacheDuration: TimeInterval = 30 * 60
+    private let openMeteoClient = NiuOpenMeteoHTTPClient()
+    private var mapWeatherSlot = NiuWeatherRequestSlot()
+    private var dashboardWeatherSlot = NiuWeatherRequestSlot()
+    private var weatherGPSFix: NiuWeatherFix?
+    private var weatherNetworkFix: NiuWeatherFix?
     private var amapBasemap: NiuAmapBasemap?
+    private var amapBasemapNightImage: UIImage?
     private var amapBasemapTask: URLSessionDataTask?
     private var amapBasemapInFlight = false
     private var amapBasemapGeneration = 0
@@ -1637,7 +1753,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         amapKey = NiuAmapKeyStore.load() ?? ""
+        mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
         dashboardWeatherEnabled = NiuDashWeatherSettings.isEnabled()
+        mapAppearanceMode = NiuMapAppearanceSettings.mode()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = 2
@@ -1663,9 +1781,34 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var currentAmapVehicleMode: NiuAmapVehicleMode { amapVehicleMode }
     var isAmapConsentEnabled: Bool { amapConsent }
     var currentAmapKey: String { amapKey }
-    var isAppleWeatherEnabled: Bool { appleWeatherEnabled }
-    var currentAmapWeather: NiuAmapWeather? { amapWeather }
+    var currentMapAppearanceMode: NiuMapAppearanceMode { mapAppearanceMode }
+    var isMapWeatherEnabled: Bool { mapWeatherEnabled }
+    var currentMapWeather: NiuWeatherDisplay? { mapWeatherSlot.report?.display }
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
+    var mapWeatherStatusText: String {
+        if !mapWeatherEnabled {
+            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地、搜索词或高德 Key。"
+        }
+        if let status = mapWeatherSlot.status, !status.isEmpty {
+            return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
+        }
+        if let report = mapWeatherSlot.report {
+            return "当前天气（Open-Meteo）：\(report.condition) \(report.temperatureC)°C（20 分钟或移动 3 km 后更新；仅发送当前位置）"
+        }
+        return "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。"
+    }
+    var dashboardWeatherStatusText: String {
+        if !dashboardWeatherEnabled {
+            return "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地、搜索词或高德 Key。"
+        }
+        if let status = dashboardWeatherSlot.status, !status.isEmpty {
+            return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
+        }
+        if let report = dashboardWeatherSlot.report {
+            return "当前天气（Open-Meteo）：\(report.condition) \(report.temperatureC)°C（20 分钟或移动 3 km 后更新；仅发送当前位置）"
+        }
+        return "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。"
+    }
     var latestDashValues: NiuDashValues? { lastDashValues }
     var currentSystemIsDark: Bool { currentSystemInterfaceStyle() == .dark }
     var isProjectionBackgroundActive: Bool {
@@ -1752,8 +1895,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapBasemapTask?.cancel(); amapBasemapTask = nil
         amapBasemapInFlight = false
         invalidateWeather(clearData: false)
-        activeWeatherTask?.cancel(); activeWeatherTask = nil
-        weatherInFlight = false
         stopVoiceGuidance(clearMarker: false)
         latestLocation = nil
         lastSnapshotLocation = nil
@@ -1805,7 +1946,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .phoneScreen:
             startScreenRelay(token: token)
         case .liveMap:
-            mapInterfaceStyle = currentSystemInterfaceStyle()
+            mapInterfaceStyle = effectiveMapInterfaceStyle()
             rideTracker.start(at: clock())
             startLocationUpdates()
             startMapTimer(token: token)
@@ -1852,6 +1993,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeAmapSearchTask?.cancel(); activeAmapSearchTask = nil
         activeAmapDirectionsTask?.cancel(); activeAmapDirectionsTask = nil
         cancelAutomaticReroute()
+        weatherGPSFix = nil
+        weatherNetworkFix = nil
         invalidateWeather(clearData: true)
         destinationRequestGeneration += 1
         routeInFlight = false
@@ -2095,6 +2238,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cancelMapSnapshot()
         invalidateAmapBasemap()
         cancelAutomaticReroute()
+        weatherGPSFix = nil
+        weatherNetworkFix = nil
         invalidateWeather(clearData: true)
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
@@ -2133,6 +2278,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard isRunning, !previewSuspended, locationAuthorized,
               mode == .liveMap || mode == .rideDashboard,
               let location = locations.last else { return }
+        recordWeatherLocation(location)
         let accuracy = location.horizontalAccuracy
         guard location.coordinate.latitude.isFinite, location.coordinate.longitude.isFinite,
               accuracy >= 0, accuracy <= NiuRideTracker.maximumAccuracyMeters else {
@@ -2243,6 +2389,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapBasemapTask = nil
         amapBasemapInFlight = false
         amapBasemap = nil
+        amapBasemapNightImage = nil
         amapBasemapLastAttemptAt = -.infinity
         amapBasemapRetryAfter = 0
         amapBasemapBackoff = 0
@@ -2362,8 +2509,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
         }
         invalidateMapSnapshotForExplicitRefresh()
-        invalidateWeather(clearData: true)
-        requestWeatherIfNeeded(force: true)
         publishStatus("正在绘制完整骑行路线…")
         requestImmediateMapRefresh()
     }
@@ -2374,7 +2519,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
-        invalidateWeather(clearData: false)
         selectedRouteIndex = index
         recordRouteGeometry(routeOptions[index].geometry)
         invalidateMapSnapshotForExplicitRefresh()
@@ -2391,183 +2535,211 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         replanStatusMessage = nil
     }
 
-    private func invalidateWeather(clearData: Bool) {
-        weatherGeneration += 1
-        activeWeatherTask?.cancel()
-        activeWeatherTask = nil
-        weatherInFlight = false
+    private enum WeatherChannel {
+        case map
+        case dashboard
+    }
+
+    private func weatherSlot(_ channel: WeatherChannel) -> NiuWeatherRequestSlot {
+        channel == .map ? mapWeatherSlot : dashboardWeatherSlot
+    }
+
+    private func setWeatherSlot(_ channel: WeatherChannel, _ slot: NiuWeatherRequestSlot) {
+        if channel == .map { mapWeatherSlot = slot } else { dashboardWeatherSlot = slot }
+    }
+
+    private func resetWeatherSlot(_ slot: inout NiuWeatherRequestSlot, clearData: Bool) {
+        slot.generation += 1
+        slot.task?.cancel()
+        slot.task = nil
+        slot.inFlight = false
+        slot.nextAttemptAt = 0
         if clearData {
-            amapWeather = nil
-            weatherFetchedAt = -.infinity
-            weatherNextAttemptAt = 0
-        } else if amapWeather == nil {
-            weatherNextAttemptAt = 0
+            slot.report = nil
+            slot.fetchedAt = -.infinity
+            slot.fetchedLatitude = .nan
+            slot.fetchedLongitude = .nan
+            slot.failures = 0
+            slot.status = nil
         }
     }
 
-    private func isCurrentWeatherRequest(token: Int, configGeneration: Int,
-                                         sessionGeneration: UUID, routeGeneration: Int,
-                                         activeRoute: Bool = true) -> Bool {
-        let mapAllowed = NiuAmapConsentPolicy.weatherRequestAllowed(
-            provider: routeServiceProvider, amapConsent: amapConsent,
-            appleWeatherEnabled: appleWeatherEnabled, hasKey: !amapKey.isEmpty, hasLocation: true)
-        let dashboardAllowed = NiuDashWeatherPolicy.dashboardRequestAllowed(
-            weatherEnabled: dashboardWeatherEnabled, hasKey: !amapKey.isEmpty, hasFreshLocation: true)
-        let modeAllowed: Bool
-        switch mode {
-        case .liveMap:
-            modeAllowed = mapAllowed && (!activeRoute || hasSelectedRoute)
-        case .rideDashboard:
-            modeAllowed = dashboardAllowed
-        default:
-            modeAllowed = false
+    private func invalidateWeather(clearData: Bool) {
+        resetWeatherSlot(&mapWeatherSlot, clearData: clearData)
+        resetWeatherSlot(&dashboardWeatherSlot, clearData: clearData)
+    }
+
+    private func invalidateWeather(_ channel: WeatherChannel, clearData: Bool) {
+        if channel == .map {
+            resetWeatherSlot(&mapWeatherSlot, clearData: clearData)
+        } else {
+            resetWeatherSlot(&dashboardWeatherSlot, clearData: clearData)
         }
-        return token == weatherGeneration &&
-            configGeneration == routingConfigGeneration &&
+    }
+
+    private func isCurrentWeatherRequest(token: Int, channel: WeatherChannel,
+                                         sessionGeneration: UUID) -> Bool {
+        let allowed: Bool
+        switch channel {
+        case .map:
+            allowed = mapWeatherEnabled && mode == .liveMap && locationAuthorized
+        case .dashboard:
+            allowed = dashboardWeatherEnabled && mode == .rideDashboard && locationAuthorized
+        }
+        let slot = weatherSlot(channel)
+        return token == slot.generation &&
             sessionGeneration == generation &&
-            routeGeneration == destinationRequestGeneration &&
-            isRunning && !previewSuspended && modeAllowed
+            isRunning && !previewSuspended && allowed
     }
 
-    private func requestWeatherIfNeeded(force: Bool = false) {
-        guard isRunning, !previewSuspended else { return }
-        let now = clock()
-        let snapshot = currentSnapshot
-        let location: CLLocation
-        switch mode {
-        case .liveMap:
-            let allowed = NiuAmapConsentPolicy.weatherRequestAllowed(
-                provider: routeServiceProvider, amapConsent: amapConsent,
-                appleWeatherEnabled: appleWeatherEnabled, hasKey: !amapKey.isEmpty, hasLocation: true)
-            guard allowed, destination != nil, hasSelectedRoute, locationAuthorized,
-                  let currentLocation = latestLocation, !weatherInFlight else { return }
-            guard snapshot.hasFix, !snapshot.signalLost else { return }
-            location = currentLocation
-        case .rideDashboard:
-            let allowed = NiuDashWeatherPolicy.dashboardRequestAllowed(
-                weatherEnabled: dashboardWeatherEnabled, hasKey: !amapKey.isEmpty,
-                hasFreshLocation: snapshot.hasFix && !snapshot.signalLost && latestLocation != nil)
-            guard allowed, NiuDashWeatherPolicy.isFreshFixAge(snapshot.lastFixAge),
-                  locationAuthorized, let currentLocation = latestLocation,
-                  !weatherInFlight else { return }
-            location = currentLocation
-        default:
-            return
-        }
-        guard force || now >= weatherNextAttemptAt else { return }
-        let point = NiuGeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
-        let key = amapKey
-        guard let regeoURL = NiuAmapWeb.regeoURL(locationWgs84: point, key: key) else { return }
-        let token = weatherGeneration
-        let configGeneration = routingConfigGeneration
-        let sessionGeneration = generation
-        let routeGeneration = destinationRequestGeneration
-        weatherInFlight = true
-        weatherNextAttemptAt = now + 60
-        activeWeatherTask = amapClient.fetch(regeoURL, timeout: 8) { [weak self] result in
-            guard let self, self.isCurrentWeatherRequest(token: token, configGeneration: configGeneration,
-                                                         sessionGeneration: sessionGeneration,
-                                                         routeGeneration: routeGeneration) else { return }
-            switch result {
-            case .failure:
-                self.finishWeatherFailure()
-            case .success(let data):
-                do {
-                    let adcode = try NiuAmapWeb.parseAdcode(data: data)
-                    guard let baseURL = NiuAmapWeb.weatherURL(city: adcode, key: key, extensions: "base"),
-                          let allURL = NiuAmapWeb.weatherURL(city: adcode, key: key, extensions: "all") else {
-                        self.finishWeatherFailure()
-                        return
-                    }
-                    self.activeWeatherTask = self.amapClient.fetch(baseURL, timeout: 8) { [weak self] baseResult in
-                        guard let self, self.isCurrentWeatherRequest(token: token, configGeneration: configGeneration,
-                                                                     sessionGeneration: sessionGeneration,
-                                                                     routeGeneration: routeGeneration) else { return }
-                        switch baseResult {
-                        case .failure:
-                            self.finishWeatherFailure()
-                        case .success(let baseData):
-                            do {
-                                var weather = try NiuAmapWeb.parseWeatherBase(data: baseData)
-                                self.activeWeatherTask = self.amapClient.fetch(allURL, timeout: 8) { [weak self] allResult in
-                                    guard let self, self.isCurrentWeatherRequest(token: token, configGeneration: configGeneration,
-                                                                                 sessionGeneration: sessionGeneration,
-                                                                                 routeGeneration: routeGeneration) else { return }
-                                    if case .success(let allData) = allResult,
-                                       let forecast = try? NiuAmapWeb.parseWeatherForecast(data: allData) {
-                                        weather.dayTemp = forecast.dayTemp
-                                        weather.nightTemp = forecast.nightTemp
-                                    }
-                                    self.finishWeatherSuccess(weather)
-                                }
-                            } catch {
-                                self.finishWeatherFailure()
-                            }
-                        }
-                    }
-                } catch {
-                    self.finishWeatherFailure()
-                }
+    private func recordWeatherLocation(_ location: CLLocation) {
+        let accuracy = location.horizontalAccuracy
+        let timestamp = location.timestamp.timeIntervalSince1970
+        let latitude = location.coordinate.latitude
+        let longitude = location.coordinate.longitude
+        guard latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180,
+              timestamp.isFinite, accuracy.isFinite, accuracy >= 0, accuracy <= 5_000 else { return }
+        let source: NiuWeatherFixSource = accuracy <= NiuRideTracker.maximumAccuracyMeters ? .gps : .network
+        let fix = NiuWeatherFix(latitude: latitude, longitude: longitude, timestamp: timestamp, source: source)
+        switch source {
+        case .gps:
+            if weatherGPSFix == nil || timestamp >= (weatherGPSFix?.timestamp ?? -Double.infinity) {
+                weatherGPSFix = fix
+            }
+        case .network:
+            if weatherNetworkFix == nil || timestamp >= (weatherNetworkFix?.timestamp ?? -Double.infinity) {
+                weatherNetworkFix = fix
             }
         }
     }
 
-    private func finishWeatherSuccess(_ weather: NiuAmapWeather) {
+    private func requestWeatherIfNeeded(force: Bool = false) {
+        guard isRunning, !previewSuspended, locationAuthorized else { return }
+        let channel: WeatherChannel
+        switch mode {
+        case .liveMap:
+            guard mapWeatherEnabled else { return }
+            channel = .map
+        case .rideDashboard:
+            guard dashboardWeatherEnabled else { return }
+            channel = .dashboard
+        default:
+            return
+        }
         let now = clock()
-        weatherInFlight = false
-        activeWeatherTask = nil
-        amapWeather = weather
-        weatherFetchedAt = now
-        weatherNextAttemptAt = now + weatherCacheDuration
+        guard let fix = NiuOpenMeteoWeather.chooseFix(gps: weatherGPSFix, network: weatherNetworkFix, now: now) else {
+            return
+        }
+        var slot = weatherSlot(channel)
+        guard !slot.inFlight else { return }
+        if !force {
+            guard NiuOpenMeteoWeather.shouldRefresh(
+                haveReport: slot.report != nil,
+                fetchedAt: slot.fetchedAt,
+                fetchedLatitude: slot.fetchedLatitude,
+                fetchedLongitude: slot.fetchedLongitude,
+                fix: fix,
+                now: now
+            ) else { return }
+            guard now >= slot.nextAttemptAt else { return }
+        }
+        guard let url = NiuOpenMeteoWeather.url(latitude: fix.latitude, longitude: fix.longitude) else { return }
+        slot.inFlight = true
+        slot.generation += 1
+        let token = slot.generation
+        slot.task = nil
+        slot.status = slot.report == nil ? "正在获取 Open-Meteo 天气…" : "正在刷新 Open-Meteo 天气…"
+        setWeatherSlot(channel, slot)
+        let sessionGeneration = generation
+        let task = openMeteoClient.fetch(url, timeout: 8) { [weak self] result in
+            guard let self else { return }
+            let doneNow = self.clock()
+            guard self.isCurrentWeatherRequest(token: token, channel: channel,
+                                               sessionGeneration: sessionGeneration) else { return }
+            var current = self.weatherSlot(channel)
+            switch result {
+            case .success(let data):
+                do {
+                    let report = try NiuOpenMeteoWeather.parse(data: data)
+                    current.report = report
+                    current.fetchedAt = doneNow
+                    current.fetchedLatitude = fix.latitude
+                    current.fetchedLongitude = fix.longitude
+                    current.failures = 0
+                    current.nextAttemptAt = 0
+                    current.status = nil
+                    current.inFlight = false
+                    current.task = nil
+                    self.setWeatherSlot(channel, current)
+                    self.finishWeatherSuccess(channel)
+                } catch let error as NiuOpenMeteoWeatherError {
+                    self.finishWeatherFailure(channel, token: token, reason: error.message)
+                } catch {
+                    self.finishWeatherFailure(channel, token: token, reason: "Open-Meteo 天气数据格式无效")
+                }
+            case .failure(let error):
+                self.finishWeatherFailure(channel, token: token, reason: error.message)
+            }
+        }
+        var latest = weatherSlot(channel)
+        if latest.generation == token && latest.inFlight {
+            latest.task = task
+            setWeatherSlot(channel, latest)
+        } else {
+            task?.cancel()
+        }
+    }
+
+    private func finishWeatherSuccess(_ channel: WeatherChannel) {
         guard isRunning, !previewSuspended else { return }
-        if mode == .liveMap {
+        if channel == .map, mode == .liveMap {
             pendingExplicitMapRefresh = true
             lastReuseStatusKey = nil
             requestImmediateMapRefresh()
-        } else if mode == .rideDashboard {
+        } else if channel == .dashboard, mode == .rideDashboard {
             scheduleDashboardTick(token: generation)
         }
     }
 
-    private func finishWeatherFailure() {
-        weatherInFlight = false
-        activeWeatherTask = nil
-        weatherNextAttemptAt = clock() + 60
+    private func finishWeatherFailure(_ channel: WeatherChannel, token: Int, reason: String) {
+        var slot = weatherSlot(channel)
+        guard token == slot.generation else { return }
+        slot.inFlight = false
+        slot.task = nil
+        slot.failures = min(slot.failures + 1, 10)
+        slot.nextAttemptAt = clock() + NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: slot.failures)
+        slot.status = reason.isEmpty ? "Open-Meteo 天气获取失败" : reason
+        setWeatherSlot(channel, slot)
     }
 
     func setAmapKey(_ key: String, requestWeather: Bool = true) {
         let trimmed = NiuAmapKeyStore.normalized(key)
-        guard trimmed != amapKey else {
-            if requestWeather, isRunning, !previewSuspended, !trimmed.isEmpty {
-                if mode == .liveMap {
-                    requestWeatherIfNeeded(force: true)
-                } else if mode == .rideDashboard {
-                    requestWeatherIfNeeded(force: true)
-                    scheduleDashboardTick(token: generation)
-                }
-            }
-            return
-        }
+        guard trimmed != amapKey else { return }
         amapKey = trimmed
         routingConfigGeneration += 1
-        invalidateWeather(clearData: true)
         guard isRunning, !previewSuspended else { return }
         if mode == .liveMap {
-            if requestWeather, !trimmed.isEmpty { requestWeatherIfNeeded(force: true) }
             invalidateMapSnapshotForExplicitRefresh()
             requestImmediateMapRefresh()
         } else if mode == .rideDashboard {
-            if requestWeather, !trimmed.isEmpty { requestWeatherIfNeeded(force: true) }
             scheduleDashboardTick(token: generation)
         }
     }
 
-    /// 仪表天气显式开关（默认关闭）：关闭/撤销时立即取消在途请求并清空缓存。
+    /// 仪表天气显式开关（Open-Meteo，默认关闭）：关闭/撤销时立即取消在途请求并清空该范围缓存。
     func setDashboardWeatherEnabled(_ enabled: Bool) {
         guard enabled != dashboardWeatherEnabled else { return }
         dashboardWeatherEnabled = enabled
         NiuDashWeatherSettings.setEnabled(enabled)
-        if !enabled { invalidateWeather(clearData: true) }
+        if !enabled {
+            invalidateWeather(.dashboard, clearData: true)
+        } else {
+            var slot = dashboardWeatherSlot
+            slot.failures = 0
+            slot.nextAttemptAt = 0
+            slot.status = nil
+            dashboardWeatherSlot = slot
+        }
         guard isRunning, !previewSuspended, mode == .rideDashboard else { return }
         if enabled { requestWeatherIfNeeded(force: true) }
         scheduleDashboardTick(token: generation)
@@ -2579,12 +2751,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         scheduleDashboardTick(token: generation)
     }
 
-    func setAppleWeatherEnabled(_ enabled: Bool) {
-        guard enabled != appleWeatherEnabled else { return }
-        appleWeatherEnabled = enabled
-        NiuRouteProviderSettings.setAppleWeatherEnabled(enabled)
-        if !enabled { invalidateWeather(clearData: true) }
-        guard isRunning, mode == .liveMap else { return }
+    /// 独立地图天气显式开关（Open-Meteo，默认关闭）：与高德 Key/路线同意完全独立。
+    func setMapWeatherEnabled(_ enabled: Bool) {
+        guard enabled != mapWeatherEnabled else { return }
+        mapWeatherEnabled = enabled
+        NiuRouteProviderSettings.setMapWeatherEnabled(enabled)
+        if !enabled {
+            invalidateWeather(.map, clearData: true)
+        } else {
+            var slot = mapWeatherSlot
+            slot.failures = 0
+            slot.nextAttemptAt = 0
+            slot.status = nil
+            mapWeatherSlot = slot
+        }
+        guard isRunning, !previewSuspended, mode == .liveMap else { return }
         if enabled { requestWeatherIfNeeded(force: true) }
         invalidateMapSnapshotForExplicitRefresh()
         requestImmediateMapRefresh()
@@ -2606,15 +2787,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         NiuRouteProviderSettings.setAmapConsent(consent)
         amapKey = trimmedKey
         routingConfigGeneration += 1
-        invalidateWeather(clearData: true)
         if !providerChanged && !vehicleChanged && !consentChanged {
-            // Key-only changes preserve the selected route/destination.
+            // Key-only changes preserve the selected route/destination and independent weather.
             if isRunning, !previewSuspended, mode == .liveMap {
-                if !trimmedKey.isEmpty { requestWeatherIfNeeded(force: true) }
                 invalidateMapSnapshotForExplicitRefresh()
                 requestImmediateMapRefresh()
             } else if isRunning, !previewSuspended, mode == .rideDashboard {
-                if !trimmedKey.isEmpty { requestWeatherIfNeeded(force: true) }
                 scheduleDashboardTick(token: generation)
             }
             publishStatus(trimmedKey.isEmpty
@@ -2808,6 +2986,43 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return fallback == .dark ? .dark : .light
     }
 
+    private func effectiveMapInterfaceStyle() -> UIUserInterfaceStyle {
+        let systemDark = currentSystemInterfaceStyle() == .dark
+        return mapAppearanceMode.isNight(systemDark: systemDark) ? .dark : .light
+    }
+
+    private func invalidateMapAppearanceForExplicitRefresh() {
+        cancelMapSnapshot()
+        lastSnapshotLocation = nil
+        lastSnapshotWasRoute = false
+        lastSnapshotBuffer = nil
+        lastMapRenderAt = 0
+        nextMapAttemptAt = 0
+        mapBackoff = 0
+        pendingExplicitMapRefresh = true
+        lastNavigationBaseImage = nil
+        lastNavigationHUDModel = nil
+        lastNavigationModelSignature = nil
+        lastReuseStatusKey = nil
+    }
+
+    /// Independent map display mode (auto/day/night): persists separately and refreshes the
+    /// current preview/projection immediately without restarting route, projection or other modes.
+    func setMapAppearanceMode(_ appearance: NiuMapAppearanceMode) {
+        guard appearance != mapAppearanceMode else { return }
+        mapAppearanceMode = appearance
+        NiuMapAppearanceSettings.setMode(appearance)
+        let effective = effectiveMapInterfaceStyle()
+        let changed = effective != mapInterfaceStyle
+        mapInterfaceStyle = effective
+        guard isRunning, !previewSuspended, mode == .liveMap else {
+            if changed { invalidateMapAppearanceForExplicitRefresh() }
+            return
+        }
+        if changed { invalidateMapAppearanceForExplicitRefresh() }
+        requestImmediateMapRefresh()
+    }
+
     private func overviewWGS84Points(for location: CLLocation) -> [NiuGeoPoint] {
         var points: [NiuGeoPoint] = [NiuGeoPoint(latitude: location.coordinate.latitude,
                                                 longitude: location.coordinate.longitude)]
@@ -2957,6 +3172,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     scaleX: plan.scaleX, scaleY: plan.scaleY,
                     following: plan.following
                 )
+                self.amapBasemapNightImage = nil
                 self.amapBasemapBackoff = 0
                 self.amapBasemapRetryAfter = 0
                 self.amapBasemapFallbackActive = false
@@ -3090,7 +3306,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         var drawBase: ((CGContext, UIImage) -> Void)?
         let project: (NiuGeoPoint) -> CGPoint
         if let basemap = usedBasemap {
-            baseImageForScene = basemap.image
+            baseImageForScene = isDark ? nightBasemapImage(for: basemap.image) : basemap.image
             if following {
                 let riderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: currentWGS, zoom: basemap.zoom)
                     ?? NiuMapProjectedPoint(x: basemap.originWorldX + basemap.width / 2,
@@ -3117,10 +3333,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     image.draw(in: CGRect(x: basemap.originWorldX, y: basemap.originWorldY,
                                           width: basemap.width, height: basemap.height))
                     cg.restoreGState()
-                    if isDark {
-                        cg.setFillColor(UIColor.black.withAlphaComponent(0.34).cgColor)
-                        cg.fill(CGRect(origin: .zero, size: self.targetSize))
-                    }
                 }
             } else {
                 project = { point in
@@ -3130,12 +3342,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     return CGPoint(x: (world.x - basemap.originWorldX) * basemap.scaleX,
                                    y: (world.y - basemap.originWorldY) * basemap.scaleY)
                 }
-                drawBase = { cg, image in
+                drawBase = { _, image in
                     image.draw(in: CGRect(origin: .zero, size: self.targetSize))
-                    if isDark {
-                        cg.setFillColor(UIColor.black.withAlphaComponent(0.34).cgColor)
-                        cg.fill(CGRect(origin: .zero, size: self.targetSize))
-                    }
                 }
             }
         } else if following {
@@ -3219,13 +3427,30 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         onPreviewImage?(finalImage, status)
     }
 
+    /// Static AMap base only: desaturate and dim at night; route, markers, HUD and embedded
+    /// attribution stay legible and are never covered by an app overlay.
+    private func nightBasemapImage(for image: UIImage) -> UIImage {
+        if let cached = amapBasemapNightImage { return cached }
+        guard let input = CIImage(image: image),
+              let filter = CIFilter(name: "CIColorControls") else { return image }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(0.35, forKey: kCIInputSaturationKey)
+        filter.setValue(-0.10, forKey: kCIInputBrightnessKey)
+        filter.setValue(0.95, forKey: kCIInputContrastKey)
+        guard let output = filter.outputImage,
+              let cg = ciContext.createCGImage(output, from: input.extent) else { return image }
+        let result = UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
+        amapBasemapNightImage = result
+        return result
+    }
+
     private func mapTick(token: UUID) {
         guard token == generation, isRunning, !previewSuspended, mode == .liveMap else { return }
         requestWeatherIfNeeded()
-        let interfaceStyle = currentSystemInterfaceStyle()
-        if interfaceStyle != mapInterfaceStyle {
-            mapInterfaceStyle = interfaceStyle
-            invalidateMapSnapshotForExplicitRefresh()
+        let effectiveStyle = effectiveMapInterfaceStyle()
+        if effectiveStyle != mapInterfaceStyle {
+            mapInterfaceStyle = effectiveStyle
+            invalidateMapAppearanceForExplicitRefresh()
         }
         refreshNavigationHUDIfNeeded()
         stopVoiceIfStaleOrInactive()
@@ -3453,8 +3678,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             routeRevision: routeGeometryRevision,
             replanMessage: replanStatusMessage,
             offRouteLimit: offRouteDistanceLimit,
-            weatherSymbolName: amapWeather.flatMap { niuWeatherSymbolName(for: $0.condition) },
-            weatherTemperature: amapWeather.flatMap { niuWeatherTemperatureText($0.temperature) }
+            weatherSymbolName: mapWeatherSlot.report.map { niuWeatherSymbolName(for: $0.condition) },
+            weatherTemperature: mapWeatherSlot.report.flatMap { niuWeatherTemperatureText($0.display.temperature) }
         )
     }
 
@@ -3493,8 +3718,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let fraction = progress?.fraction ?? 0
         let speedText = snapshot.displaySpeed
         let isDark = mapInterfaceStyle == .dark
-        let weatherSymbol = amapWeather.flatMap { niuWeatherSymbolName(for: $0.condition) }
-        let weatherTemperature = amapWeather.flatMap { niuWeatherTemperatureText($0.temperature) }
+        let mapWeather = mapWeatherSlot.report?.display
+        let weatherSymbol = mapWeather.map { niuWeatherSymbolName(for: $0.condition) }
+        let weatherTemperature = mapWeather.flatMap { niuWeatherTemperatureText($0.temperature) }
         if stale {
             return NiuNavigationHUDModel(speedText: speedText, symbolName: "exclamationmark.triangle.fill",
                                          distanceText: nil, instructionText: "GPS 信号弱，等待定位更新",
@@ -3830,26 +4056,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 cg.setLineWidth(max(2, radius / 3))
                 cg.strokeEllipse(in: CGRect(x: currentPoint.x - radius, y: currentPoint.y - radius, width: radius * 2, height: radius * 2))
             }
-            // Apple basemap keeps MKMapSnapshotter's native attribution untouched;
-            // only AMap's static basemap carries the app attribution pill.
-            if provider == .amap {
-                let providerLabel = NiuMapAttributionLabel.label(for: .amap) as NSString
-                let providerFont = UIFont.systemFont(ofSize: max(9, min(11, size.height * 0.04)), weight: .semibold)
-                let providerAttributes: [NSAttributedString.Key: Any] = [
-                    .font: providerFont, .foregroundColor: UIColor.white
-                ]
-                let providerSize = providerLabel.size(withAttributes: providerAttributes)
-                let pillHeight = providerSize.height + 4
-                let pillRect = CGRect(x: 10, y: size.height - 10 - pillHeight,
-                                      width: providerSize.width + 10, height: pillHeight)
-                if pillRect.maxX <= size.width - 6 {
-                    let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 4)
-                    UIColor.black.withAlphaComponent(0.55).setFill()
-                    pillPath.fill()
-                    providerLabel.draw(at: CGPoint(x: pillRect.minX + 5, y: pillRect.minY + 2),
-                                       withAttributes: providerAttributes)
-                }
-            }
+            // Native basemap attribution (Apple) / static base image (AMap) is left untouched;
+            // no app-added provider pill is drawn over the bottom-left corner.
             if !following {
                 drawOverviewRouteInfo(in: cg, size: size)
                 drawOverviewWeather(in: cg, size: size)
@@ -3922,7 +4130,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     private func drawOverviewWeather(in cg: CGContext, size: CGSize) {
-        guard let weather = amapWeather,
+        guard let weather = mapWeatherSlot.report?.display,
               let temperature = niuWeatherTemperatureText(weather.temperature) else { return }
         let symbol = niuWeatherSymbolName(for: weather.condition)
         guard !symbol.isEmpty else { return }
@@ -4122,7 +4330,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 triangle.stroke()
             }
 
-            // 右上天气胶囊：仅使用真实高德天气数据，避开左上 HUD。
+            // 右上天气胶囊：仅使用真实 Open-Meteo 天气数据，避开左上 HUD。
             if let weatherSymbol = model.weatherSymbolName,
                let weatherTemperature = model.weatherTemperature, !weatherTemperature.isEmpty {
                 let tempFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 11.5 : 12.5, weight: .semibold)
@@ -4272,7 +4480,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard isRunning, !previewSuspended, mode == .liveMap else { return }
         destination = item
         cancelAutomaticReroute()
-        invalidateWeather(clearData: true)
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         routeOptions = []
@@ -4420,7 +4627,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     func clearDestination() {
         _ = cancelDestinationRequests()
         cancelAutomaticReroute()
-        invalidateWeather(clearData: true)
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         routeAttempted = false
@@ -4459,7 +4665,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         cancelAutomaticReroute()
-        invalidateWeather(clearData: true)
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
@@ -4682,8 +4887,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         recordRouteGeometry(first.geometry)
         routeFailureMessage = nil
         invalidateMapSnapshotForExplicitRefresh()
-        invalidateWeather(clearData: true)
-        requestWeatherIfNeeded(force: true)
         publishStatus("已重新规划路线，继续导航…")
         requestImmediateMapRefresh()
     }
@@ -4721,7 +4924,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     @MainActor
     private func dashboardTick(token: UUID) {
         guard token == generation, isRunning, !previewSuspended, mode == .rideDashboard else { return }
-        let now = clock()
         let snapshot = currentSnapshot
         let options = NiuDashOptions.load()
         // 仅在此处按节流/同意策略异步发起天气请求；渲染函数本身从不访问网络。
@@ -4739,12 +4941,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             status = "等待真实 GPS 定位…"
         }
         statusText = status
-        let weather: NiuAmapWeather? = {
-            guard let weather = amapWeather,
-                  now - weatherFetchedAt >= 0,
-                  now - weatherFetchedAt <= weatherCacheDuration else { return nil }
-            return weather
-        }()
+        let weather: NiuWeatherDisplay? = dashboardWeatherSlot.report?.display
         let systemDark = currentSystemInterfaceStyle() == .dark
         let width = Int(targetSize.width), height = Int(targetSize.height)
         guard let buffer = renderDashboard(snapshot: snapshot, values: values, options: options,
@@ -4758,7 +4955,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     @MainActor
     private func renderDashboard(snapshot: NiuRideSnapshot, values: NiuDashValues, options: NiuDashOptions,
-                                 weather: NiuAmapWeather?, systemDark: Bool,
+                                 weather: NiuWeatherDisplay?, systemDark: Bool,
                                  width: Int, height: Int) -> CVPixelBuffer? {
         guard let image = NiuDashRenderer.shared.renderImage(snapshot: snapshot, values: values,
                                                              options: options, weather: weather,
@@ -4991,14 +5188,16 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let routingSettingsCard = UIView()
     private let routingSettingsStack = UIStackView()
     private let providerControl = UISegmentedControl(items: NiuRouteProvider.allCases.map(\.title))
+    private let mapModeControl = UISegmentedControl(items: NiuMapAppearanceMode.allCases.map(\.title))
     private let amapSettingsStack = UIStackView()
     private let amapKeyField = UITextField()
     private let amapVehicleControl = UISegmentedControl(items: NiuAmapVehicleMode.allCases.map(\.title))
     private let amapConsentSwitch = UISwitch()
     private let amapHowToButton = UIButton(type: .system)
-    private let appleWeatherSwitch = UISwitch()
-    private let appleWeatherRow = UIStackView()
-    private let appleWeatherNote = UILabel()
+    private let mapWeatherSwitch = UISwitch()
+    private let mapWeatherRow = UIStackView()
+    private let mapWeatherNote = UILabel()
+    private let mapWeatherStatusLabel = UILabel()
     private let amapVehicleLabel = UILabel()
     private let amapConsentRow = UIStackView()
     private let replanCard = UIView()
@@ -5029,7 +5228,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private var lastRoutingProvider: NiuRouteProvider?
     private var lastAmapVehicle: NiuAmapVehicleMode?
     private var lastAmapConsent: Bool?
-    private var lastAppleWeather: Bool?
+    private var lastMapWeather: Bool?
+    private var lastMapAppearanceMode: NiuMapAppearanceMode?
     private var lastReplanThreshold: NiuOffRouteReplanThreshold?
     private var keyPersistenceWorkItem: DispatchWorkItem?
     private var pendingKeyPersistenceText: String?
@@ -5039,16 +5239,20 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let dashboardStack = UIStackView()
     private let dashModeControl = UISegmentedControl(items: ["自动", "日间", "夜间"])
     private let dashModeStatusLabel = UILabel()
-    private let dashSceneButtons: [UIButton] = (0..<3).map { _ in UIButton(type: .system) }
+    private let dashSceneButtons = (0..<3).map { _ in UIButton(type: .custom) }
+    private let dashSceneImages = (0..<3).map { _ in UIImageView() }
+    private let dashSceneCaptions = (0..<3).map { _ in UILabel() }
     private let dashSocControl = UISegmentedControl(items: ["BMS", "云端"])
     private let dashRangeControl = UISegmentedControl(items: ["实时", "云端"])
+    private let dashBMSControls = UIStackView()
     private let dashMasterSwitch = UISwitch()
     private let dashFieldSwitches: [UISwitch] = (0..<6).map { _ in UISwitch() }
     private let dashNoteLabel = UILabel()
     private let dashWeatherSwitch = UISwitch()
     private let dashWeatherStatusLabel = UILabel()
-    private let dashAmapKeyField = UITextField()
-    private var dashKeyWorkItem: DispatchWorkItem?
+    private let dashCloudRow = UIStackView()
+    private let dashCloudStatusLabel = UILabel()
+    private let dashCloudRefreshButton = UIButton(type: .system)
     private var dashOptions = NiuDashOptions()
     private var dashStoredBits = 63
     private let dashFieldLabels = NiuDashFormatting.metricLabels
@@ -5073,7 +5277,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
-            self?.flushDashboardAmapKey(requestWeather: true)
             self?.endSearchEditing()
             self?.dismiss(animated: true)
         })
@@ -5298,21 +5501,32 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         sceneRow.distribution = .fillEqually
         let sceneTitles = ["雪山", "日落余晖", "纯黑"]
         for (index, button) in dashSceneButtons.enumerated() {
-            var configuration = UIButton.Configuration.plain()
-            configuration.title = sceneTitles[index]
-            configuration.imagePlacement = .top
-            configuration.imagePadding = 4
-            configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
-            configuration.titleAlignment = .center
-            configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var outgoing = incoming
-                outgoing.font = UIFont.preferredFont(forTextStyle: .caption1)
-                return outgoing
-            }
-            button.configuration = configuration
-            button.layer.cornerRadius = 9
-            button.layer.borderWidth = 1
-            button.clipsToBounds = true
+            let image = dashSceneImages[index]
+            image.contentMode = .scaleAspectFill
+            image.clipsToBounds = true
+            image.layer.cornerRadius = 9
+            image.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            image.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+            let caption = dashSceneCaptions[index]
+            caption.text = sceneTitles[index]
+            caption.font = .preferredFont(forTextStyle: .caption1)
+            caption.adjustsFontForContentSizeCategory = true
+            caption.numberOfLines = 0
+            caption.textAlignment = .center
+            let content = UIStackView(arrangedSubviews: [image, caption])
+            content.axis = .vertical
+            content.spacing = 4
+            content.isUserInteractionEnabled = false
+            content.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: button.topAnchor),
+                content.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+                image.heightAnchor.constraint(equalTo: image.widthAnchor, multiplier: 0.45),
+                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            ])
             button.accessibilityLabel = "背景：\(sceneTitles[index])"
             button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(index) }, for: .touchUpInside)
         }
@@ -5325,9 +5539,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         socGroup.addArrangedSubview(makeDashboardTitleLabel("电量来源"))
         dashSocControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.dashOptions.cloudSoc = self.dashSocControl.selectedSegmentIndex == 1
+            let cloud = self.dashSocControl.selectedSegmentIndex == 1
+            self.dashOptions.cloudSoc = cloud
             self.saveAndApplyDashboardOptions()
+            if cloud { self.refreshCloudFromSelector() }
         }, for: .valueChanged)
+        let socRetap = UITapGestureRecognizer(target: self, action: #selector(dashboardSocRetapped))
+        socRetap.cancelsTouchesInView = false
+        dashSocControl.addGestureRecognizer(socRetap)
         socGroup.addArrangedSubview(dashSocControl)
         let rangeGroup = UIStackView()
         rangeGroup.axis = .vertical
@@ -5335,9 +5554,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         rangeGroup.addArrangedSubview(makeDashboardTitleLabel("预计续航"))
         dashRangeControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.dashOptions.cloudRange = self.dashRangeControl.selectedSegmentIndex == 1
+            let cloud = self.dashRangeControl.selectedSegmentIndex == 1
+            self.dashOptions.cloudRange = cloud
             self.saveAndApplyDashboardOptions()
+            if cloud { self.refreshCloudFromSelector() }
         }, for: .valueChanged)
+        let rangeRetap = UITapGestureRecognizer(target: self, action: #selector(dashboardRangeRetapped))
+        rangeRetap.cancelsTouchesInView = false
+        dashRangeControl.addGestureRecognizer(rangeRetap)
         rangeGroup.addArrangedSubview(dashRangeControl)
         let selectRow = UIStackView(arrangedSubviews: [socGroup, rangeGroup])
         selectRow.axis = .horizontal
@@ -5346,6 +5570,28 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         selectRow.alignment = .top
         dashboardStack.addArrangedSubview(selectRow)
 
+        dashCloudStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashCloudStatusLabel.textColor = .secondaryLabel
+        dashCloudStatusLabel.adjustsFontForContentSizeCategory = true
+        dashCloudStatusLabel.numberOfLines = 0
+        dashCloudStatusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        dashCloudRefreshButton.configuration = .plain()
+        dashCloudRefreshButton.configuration?.title = "刷新云端数据"
+        dashCloudRefreshButton.configuration?.baseForegroundColor = .systemBlue
+        dashCloudRefreshButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 0)
+        dashCloudRefreshButton.contentHorizontalAlignment = .trailing
+        dashCloudRefreshButton.setContentHuggingPriority(.required, for: .horizontal)
+        dashCloudRefreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dashCloudRefreshButton.addAction(UIAction { [weak self] _ in self?.refreshCloudFromSelector() }, for: .touchUpInside)
+        dashCloudRow.axis = .horizontal
+        dashCloudRow.spacing = 8
+        dashCloudRow.alignment = .center
+        dashCloudRow.addArrangedSubview(dashCloudStatusLabel)
+        dashCloudRow.addArrangedSubview(makeSpacer())
+        dashCloudRow.addArrangedSubview(dashCloudRefreshButton)
+        dashCloudRow.isHidden = true
+        dashboardStack.addArrangedSubview(dashCloudRow)
+
         // 电池与 BMS 总开关 + 六项独立开关
         let batteryHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel("电池与 BMS"), makeSpacer(), dashMasterSwitch])
         batteryHeader.axis = .horizontal
@@ -5353,7 +5599,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         batteryHeader.alignment = .center
         dashMasterSwitch.accessibilityLabel = "显示电池与 BMS"
         dashMasterSwitch.addAction(UIAction { [weak self] _ in self?.dashboardMasterChanged() }, for: .valueChanged)
-        dashboardStack.addArrangedSubview(batteryHeader)
+        dashBMSControls.axis = .vertical
+        dashBMSControls.spacing = dashboardStack.spacing
+        dashBMSControls.addArrangedSubview(batteryHeader)
 
         let fieldsGrid = UIStackView()
         fieldsGrid.axis = .vertical
@@ -5382,21 +5630,22 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             }
             fieldsGrid.addArrangedSubview(rowStack)
         }
-        dashboardStack.addArrangedSubview(fieldsGrid)
+        dashBMSControls.addArrangedSubview(fieldsGrid)
 
         dashNoteLabel.font = .preferredFont(forTextStyle: .caption1)
         dashNoteLabel.textColor = .secondaryLabel
         dashNoteLabel.adjustsFontForContentSizeCategory = true
         dashNoteLabel.numberOfLines = 0
-        dashboardStack.addArrangedSubview(dashNoteLabel)
+        dashBMSControls.addArrangedSubview(dashNoteLabel)
+        dashboardStack.addArrangedSubview(dashBMSControls)
 
         let separator = makeHairline()
         dashboardStack.addArrangedSubview(separator)
 
-        // 可选高德天气（默认关闭，仅发送当前位置）
-        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("仪表天气"))
+        // 可选 Open-Meteo 天气（默认关闭，仅发送当前位置 WGS84 坐标）
+        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("仪表天气（Open-Meteo）"))
         let weatherLabel = UILabel()
-        weatherLabel.text = "在骑行仪表显示天气"
+        weatherLabel.text = "在骑行仪表显示天气（Open-Meteo）"
         weatherLabel.font = .preferredFont(forTextStyle: .footnote)
         weatherLabel.textColor = .label
         weatherLabel.adjustsFontForContentSizeCategory = true
@@ -5405,7 +5654,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         weatherRow.axis = .horizontal
         weatherRow.spacing = 8
         weatherRow.alignment = .center
-        dashWeatherSwitch.accessibilityLabel = "在骑行仪表显示天气"
+        dashWeatherSwitch.accessibilityLabel = "在骑行仪表显示 Open-Meteo 天气"
         dashWeatherSwitch.addAction(UIAction { [weak self] _ in self?.dashboardWeatherChanged() }, for: .valueChanged)
         dashboardStack.addArrangedSubview(weatherRow)
 
@@ -5414,37 +5663,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         dashWeatherStatusLabel.adjustsFontForContentSizeCategory = true
         dashWeatherStatusLabel.numberOfLines = 0
         dashboardStack.addArrangedSubview(dashWeatherStatusLabel)
-
-        dashAmapKeyField.placeholder = "高德 Web 服务 Key（保存在本机钥匙串，清空即删除）"
-        dashAmapKeyField.borderStyle = .roundedRect
-        dashAmapKeyField.isSecureTextEntry = true
-        dashAmapKeyField.autocapitalizationType = .none
-        dashAmapKeyField.autocorrectionType = .no
-        dashAmapKeyField.spellCheckingType = .no
-        dashAmapKeyField.clearButtonMode = .whileEditing
-        dashAmapKeyField.returnKeyType = .done
-        dashAmapKeyField.textContentType = .none
-        dashAmapKeyField.text = coordinator.producer.currentAmapKey
-        dashAmapKeyField.addAction(UIAction { [weak self] _ in
-            self?.scheduleDashboardAmapKeyPersistence()
-        }, for: .editingChanged)
-        dashAmapKeyField.addAction(UIAction { [weak self] _ in
-            self?.flushDashboardAmapKey(requestWeather: true)
-        }, for: .editingDidEnd)
-        dashAmapKeyField.addAction(UIAction { [weak self] _ in
-            self?.flushDashboardAmapKey(requestWeather: true)
-            self?.dashAmapKeyField.resignFirstResponder()
-        }, for: .editingDidEndOnExit)
-        dashboardStack.addArrangedSubview(dashAmapKeyField)
-
-        let howToButton = UIButton(type: .system)
-        howToButton.configuration = .plain()
-        howToButton.configuration?.title = "如何获取高德 Web 服务 Key"
-        howToButton.configuration?.baseForegroundColor = .systemBlue
-        howToButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
-        howToButton.contentHorizontalAlignment = .leading
-        howToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
-        dashboardStack.addArrangedSubview(howToButton)
 
         refreshDashboardControls()
     }
@@ -5491,67 +5709,39 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         saveAndApplyDashboardOptions()
     }
 
+    private func refreshCloudFromSelector() {
+        NiuDashData.requestCloudRefresh()
+        coordinator.producer.refreshDashboardNow()
+        refreshDashboardControls()
+    }
+
+    @objc private func dashboardSocRetapped() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.dashSocControl.selectedSegmentIndex == 1, self.dashOptions.cloudSoc else { return }
+            self.refreshCloudFromSelector()
+        }
+    }
+
+    @objc private func dashboardRangeRetapped() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.dashRangeControl.selectedSegmentIndex == 1, self.dashOptions.cloudRange else { return }
+            self.refreshCloudFromSelector()
+        }
+    }
+
     private func dashboardWeatherChanged() {
-        flushDashboardAmapKey(requestWeather: false)
         let enabled = dashWeatherSwitch.isOn
         coordinator.producer.setDashboardWeatherEnabled(enabled)
-        if enabled, coordinator.producer.currentAmapKey.isEmpty {
-            statusLabel.text = "在骑行仪表显示天气需要先保存高德 Web 服务 Key。"
-        } else {
-            statusLabel.text = coordinator.currentStatus
-        }
+        statusLabel.text = coordinator.currentStatus
         refreshDashboardControls()
         refreshLiveMapSection()
         coordinator.producer.refreshDashboardNow()
-    }
-
-    private func scheduleDashboardAmapKeyPersistence() {
-        dashKeyWorkItem?.cancel()
-        let text = dashAmapKeyField.text ?? ""
-        if NiuAmapKeyStore.normalized(text).isEmpty {
-            coordinator.producer.setAmapKey("", requestWeather: false)
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.applyDashboardAmapKey(requestWeather: false, showFailure: true)
-        }
-        dashKeyWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
-    }
-
-    private func flushDashboardAmapKey(requestWeather: Bool) {
-        let hadPending = dashKeyWorkItem != nil
-        dashKeyWorkItem?.cancel()
-        dashKeyWorkItem = nil
-        let raw = NiuAmapKeyStore.normalized(dashAmapKeyField.text ?? "")
-        guard hadPending || raw != coordinator.producer.currentAmapKey else { return }
-        applyDashboardAmapKey(requestWeather: requestWeather, showFailure: true)
-    }
-
-    private func applyDashboardAmapKey(requestWeather: Bool, showFailure: Bool) {
-        let raw = NiuAmapKeyStore.normalized(dashAmapKeyField.text ?? "")
-        coordinator.producer.setAmapKey(raw, requestWeather: requestWeather)
-        let saved = NiuAmapKeyStore.save(raw)
-        if !saved, showFailure {
-            statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
-        }
-        if !amapKeyField.isFirstResponder, amapKeyField.text != raw {
-            amapKeyField.text = raw
-        }
-        refreshDashboardControls()
     }
 
     private func dashboardNoteText() -> String {
         let mask = dashOptions.mask & NiuDashOptions.allVisibleMask
         if mask == 0 { return "电池信息已隐藏，重新开启可恢复之前的选择。" }
         var parts: [String] = []
-        let cloudNote = coordinator.producer.latestDashValues?.cloudNote
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let visibleCloudSoc = (mask & 1) != 0 && dashOptions.cloudSoc
-        let visibleCloudRange = (mask & 2) != 0 && dashOptions.cloudRange
-        if visibleCloudSoc || visibleCloudRange {
-            if !cloudNote.isEmpty { parts.append(cloudNote) }
-            parts.append("云端数据需要登录小牛账号。")
-        }
         let localRangeVisible = (mask & 2) != 0 && !dashOptions.cloudRange
         let energyVisible = (mask & 4) != 0
         if localRangeVisible {
@@ -5583,16 +5773,15 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         lastDashSceneNight = night
         let titles = ["雪山", "日落余晖", "纯黑"]
         for (index, button) in dashSceneButtons.enumerated() {
-            if sceneAppearanceChanged || button.configuration?.image == nil {
-                let image = NiuDashRenderer.shared.sceneThumbnail(scene: index, night: night,
-                                                                  size: CGSize(width: 90, height: 29))
-                    .withRenderingMode(.alwaysOriginal)
-                button.configuration?.image = image
+            let thumbnail = dashSceneImages[index]
+            if sceneAppearanceChanged || thumbnail.image == nil {
+                thumbnail.image = NiuDashRenderer.shared.sceneThumbnail(
+                    scene: index, night: night, size: CGSize(width: 540, height: 243))
             }
             let selected = dashOptions.scene == index
-            button.layer.borderWidth = selected ? 2 : 1
-            button.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
-            button.configuration?.baseForegroundColor = selected ? .systemBlue : .secondaryLabel
+            thumbnail.layer.borderWidth = selected ? 2 : 1
+            thumbnail.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
+            dashSceneCaptions[index].textColor = selected ? .systemBlue : .secondaryLabel
             button.accessibilityLabel = "背景：\(titles[index])\(selected ? "，已选择" : "")"
             button.accessibilityTraits = selected ? [.button, .selected] : [.button]
         }
@@ -5602,7 +5791,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let rangeIndex = dashOptions.cloudRange ? 1 : 0
         if dashRangeControl.selectedSegmentIndex != rangeIndex { dashRangeControl.selectedSegmentIndex = rangeIndex }
 
-        let masterOn = dashOptions.mask != 0
+        // Hiding the entire arranged stack also collapses the grid and help text.
+        // The stored BMS switches are left untouched when changing sources.
+        if dashBMSControls.isHidden != dashOptions.cloudSoc {
+            dashBMSControls.isHidden = dashOptions.cloudSoc
+        }
+        let masterOn = !dashOptions.cloudSoc && dashOptions.mask != 0
         if dashMasterSwitch.isOn != masterOn { dashMasterSwitch.setOn(masterOn, animated: false) }
         let bits = masterOn ? dashOptions.mask : dashStoredBits
         for (index, toggle) in dashFieldSwitches.enumerated() {
@@ -5615,21 +5809,27 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let note = dashboardNoteText()
         if dashNoteLabel.text != note { dashNoteLabel.text = note }
 
+        let cloudVisible = ((dashOptions.effectiveMask & 1) != 0 && dashOptions.cloudSoc) ||
+            ((dashOptions.effectiveMask & 2) != 0 && dashOptions.cloudRange)
+        if dashCloudRow.isHidden == cloudVisible { dashCloudRow.isHidden = !cloudVisible }
+        if cloudVisible {
+            let latestNote = coordinator.producer.latestDashValues?.cloudNote
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let cloudStatus: String
+            if !latestNote.isEmpty {
+                cloudStatus = latestNote
+            } else if NiuKqiCloudMemorySession.current() == nil {
+                cloudStatus = NiuDashCloudLoginNote
+            } else {
+                cloudStatus = "正在获取云端数据…"
+            }
+            if dashCloudStatusLabel.text != cloudStatus { dashCloudStatusLabel.text = cloudStatus }
+        }
+
         let weatherEnabled = coordinator.producer.isDashboardWeatherEnabled
         if dashWeatherSwitch.isOn != weatherEnabled { dashWeatherSwitch.setOn(weatherEnabled, animated: false) }
-        let hasKey = !coordinator.producer.currentAmapKey.isEmpty
-        let weatherStatus: String
-        if !weatherEnabled {
-            weatherStatus = "默认关闭；开启后仅将当前位置发送至高德获取本地天气，需要先保存高德 Web 服务 Key。"
-        } else if !hasKey {
-            weatherStatus = "已开启，但尚未保存高德 Web 服务 Key，无法获取天气。"
-        } else {
-            weatherStatus = "已开启：仅将当前位置发送至高德获取本地天气，不会发送路线、目的地或搜索词。"
-        }
+        let weatherStatus = coordinator.producer.dashboardWeatherStatusText
         if dashWeatherStatusLabel.text != weatherStatus { dashWeatherStatusLabel.text = weatherStatus }
-        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != coordinator.producer.currentAmapKey {
-            dashAmapKeyField.text = coordinator.producer.currentAmapKey
-        }
     }
 
     private func configureDestinationCard() {
@@ -5864,6 +6064,16 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         providerControl.selectedSegmentIndex = NiuRouteProvider.allCases.firstIndex(of: coordinator.producer.currentRouteProvider) ?? 0
         providerControl.addAction(UIAction { [weak self] _ in self?.syncRoutingSettingsFromUI() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(providerControl)
+        let mapModeLabel = UILabel()
+        mapModeLabel.text = "地图显示模式"
+        mapModeLabel.font = .preferredFont(forTextStyle: .footnote)
+        mapModeLabel.textColor = .secondaryLabel
+        mapModeLabel.adjustsFontForContentSizeCategory = true
+        routingSettingsStack.addArrangedSubview(mapModeLabel)
+        mapModeControl.selectedSegmentIndex = NiuMapAppearanceMode.allCases.firstIndex(of: coordinator.producer.currentMapAppearanceMode) ?? 0
+        mapModeControl.accessibilityLabel = "独立地图显示模式"
+        mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
+        routingSettingsStack.addArrangedSubview(mapModeControl)
 
         amapSettingsStack.axis = .vertical
         amapSettingsStack.spacing = 8
@@ -5901,7 +6111,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapConsentRow.spacing = 8
         amapConsentRow.alignment = .center
         let consentLabel = UILabel()
-        consentLabel.text = "同意将搜索词、当前位置（含底图中心与天气）和目的地发送至高德，用于搜索、路线规划、偏航重算、底图与本地天气"
+        consentLabel.text = "同意将搜索词、当前位置（含底图中心）和目的地发送至高德，用于搜索、路线规划、偏航重算与底图加载"
         consentLabel.font = .preferredFont(forTextStyle: .footnote)
         consentLabel.textColor = .label
         consentLabel.numberOfLines = 0
@@ -5918,32 +6128,39 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapConsentRow.addArrangedSubview(consentLabel)
         amapConsentRow.addArrangedSubview(amapConsentSwitch)
         amapSettingsStack.addArrangedSubview(amapConsentRow)
-        appleWeatherRow.axis = .horizontal
-        appleWeatherRow.spacing = 8
-        appleWeatherRow.alignment = .center
-        let appleWeatherLabel = UILabel()
-        appleWeatherLabel.text = "在 Apple 地图上显示高德天气"
-        appleWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
-        appleWeatherLabel.textColor = .label
-        appleWeatherLabel.numberOfLines = 0
-        appleWeatherLabel.lineBreakMode = .byWordWrapping
-        appleWeatherLabel.adjustsFontForContentSizeCategory = true
-        appleWeatherLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        appleWeatherLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        appleWeatherLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        appleWeatherSwitch.isOn = coordinator.producer.isAppleWeatherEnabled
-        appleWeatherSwitch.addAction(UIAction { [weak self] _ in self?.appleWeatherChanged() }, for: .valueChanged)
-        appleWeatherSwitch.setContentHuggingPriority(.required, for: .horizontal)
-        appleWeatherSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
-        appleWeatherSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
-        appleWeatherRow.addArrangedSubview(appleWeatherLabel)
-        appleWeatherRow.addArrangedSubview(appleWeatherSwitch)
-        amapSettingsStack.addArrangedSubview(appleWeatherRow)
-        appleWeatherNote.text = "开启后仅将当前位置发送至高德用于本地天气（需先保存高德 Web 服务 Key）；不会向高德发送 Apple 路线、目的地或搜索词。"
-        appleWeatherNote.font = .preferredFont(forTextStyle: .caption1)
-        appleWeatherNote.textColor = .secondaryLabel
-        appleWeatherNote.numberOfLines = 0
-        amapSettingsStack.addArrangedSubview(appleWeatherNote)
+        mapWeatherRow.axis = .horizontal
+        mapWeatherRow.spacing = 8
+        mapWeatherRow.alignment = .center
+        let mapWeatherLabel = UILabel()
+        mapWeatherLabel.text = "在独立地图上显示天气（Open-Meteo）"
+        mapWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
+        mapWeatherLabel.textColor = .label
+        mapWeatherLabel.numberOfLines = 0
+        mapWeatherLabel.lineBreakMode = .byWordWrapping
+        mapWeatherLabel.adjustsFontForContentSizeCategory = true
+        mapWeatherLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        mapWeatherLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        mapWeatherLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        mapWeatherSwitch.isOn = coordinator.producer.isMapWeatherEnabled
+        mapWeatherSwitch.accessibilityLabel = "在独立地图上显示 Open-Meteo 天气"
+        mapWeatherSwitch.addAction(UIAction { [weak self] _ in self?.mapWeatherChanged() }, for: .valueChanged)
+        mapWeatherSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+        mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
+        mapWeatherRow.addArrangedSubview(mapWeatherLabel)
+        mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
+        amapSettingsStack.addArrangedSubview(mapWeatherRow)
+        mapWeatherNote.text = "默认关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（20 分钟或移动 3 km 后刷新，失败自动退避）；不发送路线、目的地、搜索词或高德 Key，也不需要高德 Key。"
+        mapWeatherNote.font = .preferredFont(forTextStyle: .caption1)
+        mapWeatherNote.textColor = .secondaryLabel
+        mapWeatherNote.numberOfLines = 0
+        amapSettingsStack.addArrangedSubview(mapWeatherNote)
+        mapWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        mapWeatherStatusLabel.textColor = .secondaryLabel
+        mapWeatherStatusLabel.numberOfLines = 0
+        mapWeatherStatusLabel.adjustsFontForContentSizeCategory = true
+        mapWeatherStatusLabel.text = coordinator.producer.mapWeatherStatusText
+        amapSettingsStack.addArrangedSubview(mapWeatherStatusLabel)
         amapHowToButton.configuration = .plain()
         amapHowToButton.configuration?.title = "如何获取高德 Web 服务 Key"
         amapHowToButton.configuration?.baseForegroundColor = .systemBlue
@@ -5952,7 +6169,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索、路线与天气；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。摩托车不提交号牌，无法校验限行或通行权限，请自行确认。"
+        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。天气由独立的 Open-Meteo 开关控制，不使用高德 Key。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。摩托车不提交号牌，无法校验限行或通行权限，请自行确认。"
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -5992,20 +6209,21 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if !saved, showFailure {
             statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
         }
-        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != raw {
-            dashAmapKeyField.text = raw
-        }
     }
 
-    private func appleWeatherChanged() {
+    private func mapWeatherChanged() {
         flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
-        let enabled = appleWeatherSwitch.isOn
-        coordinator.producer.setAppleWeatherEnabled(enabled)
-        if enabled, coordinator.producer.currentAmapKey.isEmpty {
-            statusLabel.text = "在 Apple 地图上显示高德天气需要先在本页保存高德 Web 服务 Key。"
-        } else {
-            statusLabel.text = coordinator.currentStatus
-        }
+        let enabled = mapWeatherSwitch.isOn
+        coordinator.producer.setMapWeatherEnabled(enabled)
+        statusLabel.text = coordinator.currentStatus
+        updateRoutingSettingsUI()
+        refreshLiveMapSection()
+    }
+
+    private func mapAppearanceChanged() {
+        let modes = NiuMapAppearanceMode.allCases
+        guard modes.indices.contains(mapModeControl.selectedSegmentIndex) else { return }
+        coordinator.producer.setMapAppearanceMode(modes[mapModeControl.selectedSegmentIndex])
         updateRoutingSettingsUI()
         refreshLiveMapSection()
     }
@@ -6052,9 +6270,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if !NiuAmapKeyStore.save(rawKey) {
             statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
         }
-        if !dashAmapKeyField.isFirstResponder, dashAmapKeyField.text != rawKey {
-            dashAmapKeyField.text = rawKey
-        }
         let providers = NiuRouteProvider.allCases
         let provider = providers.indices.contains(providerControl.selectedSegmentIndex)
             ? providers[providerControl.selectedSegmentIndex] : .apple
@@ -6084,8 +6299,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if amapConsentSwitch.isOn != producer.isAmapConsentEnabled {
             amapConsentSwitch.setOn(producer.isAmapConsentEnabled, animated: false)
         }
-        if appleWeatherSwitch.isOn != producer.isAppleWeatherEnabled {
-            appleWeatherSwitch.setOn(producer.isAppleWeatherEnabled, animated: false)
+        if let mapIndex = NiuMapAppearanceMode.allCases.firstIndex(of: producer.currentMapAppearanceMode),
+           mapModeControl.selectedSegmentIndex != mapIndex {
+            mapModeControl.selectedSegmentIndex = mapIndex
+        }
+        if mapWeatherSwitch.isOn != producer.isMapWeatherEnabled {
+            mapWeatherSwitch.setOn(producer.isMapWeatherEnabled, animated: false)
         }
         if let index = NiuOffRouteReplanThreshold.allCases.firstIndex(of: producer.currentOffRouteReplanThreshold),
            replanControl.selectedSegmentIndex != index {
@@ -6101,17 +6320,17 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if amapConsentRow.isHidden != routeControlsHidden {
             amapConsentRow.isHidden = routeControlsHidden
         }
-        let appleWeatherHidden = provider != .apple
-        if appleWeatherRow.isHidden != appleWeatherHidden {
-            appleWeatherRow.isHidden = appleWeatherHidden
-        }
-        if appleWeatherNote.isHidden != appleWeatherHidden {
-            appleWeatherNote.isHidden = appleWeatherHidden
-        }
+        // Open-Meteo weather is available for the independent map regardless of AMap/Apple route provider.
+        if mapWeatherRow.isHidden { mapWeatherRow.isHidden = false }
+        if mapWeatherNote.isHidden { mapWeatherNote.isHidden = false }
+        if mapWeatherStatusLabel.isHidden { mapWeatherStatusLabel.isHidden = false }
+        let weatherStatus = producer.mapWeatherStatusText
+        if mapWeatherStatusLabel.text != weatherStatus { mapWeatherStatusLabel.text = weatherStatus }
         lastRoutingProvider = producer.currentRouteProvider
         lastAmapVehicle = producer.currentAmapVehicleMode
         lastAmapConsent = producer.isAmapConsentEnabled
-        lastAppleWeather = producer.isAppleWeatherEnabled
+        lastMapWeather = producer.isMapWeatherEnabled
+        lastMapAppearanceMode = producer.currentMapAppearanceMode
         lastReplanThreshold = producer.currentOffRouteReplanThreshold
     }
 
@@ -6130,8 +6349,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：\(bundleID)（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
-        5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，路线激活时会发送当前位置用于本地天气与底图中心；高德路线需先勾选同意。Apple 模式开启「在 Apple 地图上显示高德天气」后仅发送当前位置用于天气，不发送 Apple 路线、目的地或搜索词。骑行仪表开启「在骑行仪表显示天气」后同样仅发送当前位置用于天气，不发送路线、目的地或搜索词（默认关闭，可随时关闭）。
-        6. 高德模式由高德 Web 服务提供静态底图、搜索、路线与天气；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
+        5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
+        6. 独立地图与骑行仪表天气使用独立的 Open-Meteo 开关（默认关闭），开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气（20 分钟或移动 3 km 后刷新，失败自动退避），不发送路线、目的地、搜索词或高德 Key，也不需要高德 Key。
+        7. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
         """
         let alert = UIAlertController(title: "如何获取高德 Web 服务 Key", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "复制 Bundle ID", style: .default) { _ in
@@ -6320,7 +6540,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     }
 
     private func showRouteInfo() {
-        let alert = UIAlertController(title: "骑行路线说明", message: "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索、路线与天气）。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。最近目的地仅保存在本机，可在「查看全部」中删除或清空。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "骑行路线说明", message: "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表的天气使用独立的 Open-Meteo 开关（默认关闭），仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。最近目的地仅保存在本机，可在「查看全部」中删除或清空。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "知道了", style: .default))
         present(alert, animated: true)
     }
@@ -6329,14 +6549,16 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let producer = coordinator.producer
         let isLiveMap = selectedMode == .liveMap
         let running = isLiveMap && coordinator.isRunningIndependent && coordinator.activeMode == .liveMap
-        let casting = running && coordinator.isCastingIndependent
         let routeReady = running && producer.hasReadyNavigationRoute
         let summary = running ? producer.routeDisplaySummary() : nil
         let isDashboard = selectedMode == .rideDashboard
-        sourceHeadingLabel.isHidden = isLiveMap
-        detailLabel.isHidden = isLiveMap
-        warningLabel.isHidden = isLiveMap
-        liveMapStatusContainer.isHidden = !isLiveMap
+        let topControl = isLiveMap || isDashboard
+        let projectionActive = topControl && coordinator.isRunningIndependent && coordinator.activeMode == selectedMode
+        let casting = projectionActive && coordinator.isCastingIndependent
+        sourceHeadingLabel.isHidden = topControl
+        detailLabel.isHidden = topControl
+        warningLabel.isHidden = topControl
+        liveMapStatusContainer.isHidden = !topControl
         dashboardControls.isHidden = !isDashboard
         if isDashboard { refreshDashboardControls() }
         mapControls.isHidden = !running
@@ -6345,10 +6567,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         replanCard.isHidden = !isLiveMap
         voiceCard.isHidden = !isLiveMap
         routeInfoButton.isHidden = !isLiveMap
-        startButton.isHidden = isLiveMap || !selectedMode.isIndependent
+        startButton.isHidden = topControl || !selectedMode.isIndependent
         statusLabel.isHidden = isLiveMap && !running
 
-        if running {
+        liveMapStartButton.isEnabled = selectedMode.isIndependent
+        stopProjectionButton.isEnabled = true
+        if projectionActive {
             let status = casting
                 ? "投屏中 · \(producer.targetResolutionText)"
                 : "本机预览中（未投屏） · \(producer.targetResolutionText)"
@@ -6363,6 +6587,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             liveMapStartButton.configuration?.title = "开始独立投屏"
             stopProjectionButton.isHidden = false
         }
+        let mapWeatherStatus = producer.mapWeatherStatusText
+        if mapWeatherStatusLabel.text != mapWeatherStatus { mapWeatherStatusLabel.text = mapWeatherStatus }
 
         if lastRouteReady != routeReady || lastDestinationEditing != isEditingDestination {
             lastRouteReady = routeReady
@@ -6406,7 +6632,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if lastRoutingProvider != producer.currentRouteProvider ||
             lastAmapVehicle != producer.currentAmapVehicleMode ||
             lastAmapConsent != producer.isAmapConsentEnabled ||
-            lastAppleWeather != producer.isAppleWeatherEnabled ||
+            lastMapWeather != producer.isMapWeatherEnabled ||
+            lastMapAppearanceMode != producer.currentMapAppearanceMode ||
             lastReplanThreshold != producer.currentOffRouteReplanThreshold {
             updateRoutingSettingsUI()
         }
@@ -6488,7 +6715,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
-        flushDashboardAmapKey(requestWeather: true)
         previewTimer?.invalidate()
         previewTimer = nil
     }
@@ -6543,7 +6769,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let modes = NiuProjectionSourceMode.allCases
         guard modes.indices.contains(modeControl.selectedSegmentIndex) else { return }
         flushAmapKeyPersistence(applyToProducer: true, requestWeather: false)
-        flushDashboardAmapKey(requestWeather: true)
         if coordinator.isPreviewOnly { coordinator.stopPreviewIfActive() }
         endSearchEditing()
         isEditingDestination = false

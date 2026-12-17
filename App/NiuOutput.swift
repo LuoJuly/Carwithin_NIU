@@ -331,6 +331,8 @@ final class NiuOutput: @unchecked Sendable {
         let settings: NiuVideoSettings
         let geometry: NiuAspectGeometry
         let independentSource: Bool
+        /// True only for NX 风速 Pro 2026 + Wi-Fi 直连 + 兼容启动策略。
+        let nxDirectCompatibility: Bool
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let onStatus: ((NiuOutputRuntimeStatus) -> Void)?
@@ -364,6 +366,8 @@ final class NiuOutput: @unchecked Sendable {
         private var heartbeat = NiuHeartbeatState()
         private var connectionStartedAt = 0.0
         private let diagnosticSessionID = UUID().uuidString
+        private var responseLog = NiuResponseLogTracker()
+        private var didLogRuntimeHeartbeat = false
 
         private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind) {
             let session = diagnosticSessionID
@@ -420,6 +424,8 @@ final class NiuOutput: @unchecked Sendable {
             self.independentSource = independent
             let adaptedSettings = settings.adapted(for: linkMode)
             self.settings = adaptedSettings
+            self.nxDirectCompatibility = adaptedSettings.usesNXDirectP2PProfile(for: linkMode) &&
+                adaptedSettings.transport.nxDirectStartupPolicy == .compatible
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
                                               compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
@@ -439,7 +445,8 @@ final class NiuOutput: @unchecked Sendable {
                 let heartbeatSummary: String
                 if settings.periodicHeartbeat {
                     if settings.idleHeartbeatCompat {
-                        heartbeatSummary = CWL("心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
+                        heartbeatSummary = CWL("心跳：空闲兼容（写空闲>{1}s / 读空闲>10s）",
+                            [String(Int(settings.transport.idleHeartbeatWriteInterval))])
                     } else {
                         heartbeatSummary = CWL("心跳：周期 {1}s / 超时 {2}",
                             [String(Int(settings.heartbeatInterval.seconds)),
@@ -480,13 +487,13 @@ final class NiuOutput: @unchecked Sendable {
                     self.mapSpeed.start()
                 }
             }
-            if settings.model == .fxPro2025 {
+            if settings.model == .fxPro2025 || settings.model == .nxPro2025 {
                 let policy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                         format: settings.format,
                                                         mergeEnabled: settings.mergeKeyframeParameterSets)
                 onLog(policy.mergesParameterSets
                     ? CWL("小牛投屏：FX Pro 关键帧合并发送（实验）已用于本次会话：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍正常分片）；写入不代表仪表已显示")
-                    : CWL("小牛投屏：FX Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示"))
+                    : CWL("小牛投屏：2025 Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示"))
             }
             report("正在连接小牛仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -557,12 +564,25 @@ final class NiuOutput: @unchecked Sendable {
                         if settings.strictStart {
                             // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
                             try socket.write(NiuProtocol.start)
+                            if settings.responseLogging {
+                                onLog("小牛启动阶段：已发送启动包 05/07（严格确认，等待有效 06/07 后才放行首帧）")
+                            }
                         } else {
-                            // 旧握手保持原样：05/09 → 350 ms → 05/07。
+                            // 旧握手/NX 兼容启动保持原样：05/09 → 350 ms → 05/07。
                             try socket.write(NiuProtocol.handshake)
+                            if settings.responseLogging {
+                                onLog(nxDirectCompatibility
+                                    ? "小牛启动阶段：已发送首次心跳 05/09（NX 兼容启动，写空闲严格超过 2 秒才补心跳；明确有效拒绝仍停发）"
+                                    : "小牛启动阶段：已发送首次心跳 05/09（旧握手，350 ms 后发送启动包）")
+                            }
                             Thread.sleep(forTimeInterval: 0.35)
                             guard active else { socket.close(); return }
                             try socket.write(NiuProtocol.start)
+                            if settings.responseLogging {
+                                onLog(nxDirectCompatibility
+                                    ? "小牛启动阶段：已发送启动包 05/07（NX 兼容启动，不等待 06/07 即放行首帧；明确有效拒绝仍停发）"
+                                    : "小牛启动阶段：已发送启动包 05/07（旧握手完成）")
+                            }
                         }
                         navigationRequested = true
                         let activeLink = install(socket)
@@ -711,8 +731,12 @@ final class NiuOutput: @unchecked Sendable {
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
                                               timeout: settings.heartbeatTimeout.seconds,
-                                              idleHeartbeatCompat: settings.idleHeartbeatCompat)
+                                              idleHeartbeatCompat: settings.idleHeartbeatCompat,
+                                              idleWriteInterval: settings.transport.idleHeartbeatWriteInterval,
+                                              idleReadTimeout: NiuHeartbeatState.idleReadTimeout)
                 heartbeat.restart(at: now)
+                responseLog = NiuResponseLogTracker()
+                didLogRuntimeHeartbeat = false
                 firstFrameWritten = false
                 return installed
             }
@@ -750,30 +774,64 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        private func recordReaderFailure(_ category: NiuResponseLogCategory, generation: Int) {
+            guard settings.responseLogging else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let line = lock.withLock { () -> String? in
+                guard generation == socketGeneration, !cancelled else { return nil }
+                return responseLog.record(category, at: now)
+            }
+            if let line { onLog(line) }
+        }
+
         private func startReader(_ socket: TailingSocket, generation: Int) {
             // Even in compatibility mode an explicit, validated refusal ends this attempt.
             DispatchQueue.global(qos: .utility).async { [self] in
                 do {
                     while active {
-                        let header = try socket.readExactly(4, timeout: nil, waitForFirstByte: true)
-                        guard header[0] == 0x5A, header[1] == 0xA5 else {
-                            throw TailingError.protocolFailure(CWL("小牛回包帧头错误"))
+                        var frameBytes = 0
+                        var failureCategory: NiuResponseLogCategory?
+                        do {
+                            let header = try socket.readExactly(4, timeout: nil, waitForFirstByte: true,
+                                                                 progress: { frameBytes = $0 })
+                            guard header[0] == 0x5A, header[1] == 0xA5 else {
+                                failureCategory = .lengthMismatch
+                                throw TailingError.protocolFailure(CWL("小牛回包帧头错误"))
+                            }
+                            let length = Int(header[2]) << 8 | Int(header[3])
+                            guard length <= 4096 else {
+                                failureCategory = .lengthMismatch
+                                throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
+                            }
+                            let body = length > 0 ? try socket.readExactly(length, timeout: 5,
+                                progress: { frameBytes = 4 + $0 }) : Data()
+                            var frame = Data(capacity: 4 + length)
+                            frame.append(header)
+                            frame.append(body)
+                            handleResponse(frame, generation: generation)
+                        } catch TailingError.protocolFailure(let message) {
+                            recordReaderFailure(failureCategory ?? .lengthMismatch, generation: generation)
+                            // A malformed response does not imply that the write side is closed.
+                            lock.withLock { if generation == socketGeneration { readerFailure = message } }
+                        } catch TailingError.timeout(let operation) {
+                            recordReaderFailure(
+                                NiuResponseFrameLogClassifier.classifyReadFailure(bytesReceived: frameBytes),
+                                generation: generation)
+                            lock.withLock { if generation == socketGeneration { readerFailure = operation } }
+                        } catch TailingError.closed {
+                            if frameBytes > 0 {
+                                recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
+                                                    generation: generation)
+                            }
+                            markClosed(generation)
+                        } catch {
+                            if frameBytes > 0 {
+                                recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
+                                                    generation: generation)
+                            }
+                            markClosed(generation)
                         }
-                        let length = Int(header[2]) << 8 | Int(header[3])
-                        guard length <= 4096 else {
-                            throw TailingError.protocolFailure(CWL("小牛回包长度异常"))
-                        }
-                        let body = length > 0 ? try socket.readExactly(length, timeout: 5) : Data()
-                        var frame = Data(capacity: 4 + length)
-                        frame.append(header)
-                        frame.append(body)
-                        handleResponse(frame, generation: generation)
                     }
-                } catch TailingError.protocolFailure(let message) {
-                    // A malformed response does not imply that the write side is closed.
-                    lock.withLock { if generation == socketGeneration { readerFailure = message } }
-                } catch TailingError.timeout(let operation) {
-                    lock.withLock { if generation == socketGeneration { readerFailure = operation } }
                 } catch {
                     markClosed(generation)
                 }
@@ -783,21 +841,29 @@ final class NiuOutput: @unchecked Sendable {
         /// 解析一帧仪表回包并按连接代次更新状态；旧连接的迟到回包不会影响新连接。
         private func handleResponse(_ frame: Data, generation: Int) {
             let kind = NiuResponseFrameDecoder.decode(frame)
-            let metadata = settings.responseLogging ? NiuResponseFrameDecoder.metadata(frame) : nil
+            let category = NiuResponseFrameLogClassifier.classify(kind, frame: frame)
             let now = ProcessInfo.processInfo.systemUptime
             var logLine: String?
             var validResponseRecorded = false
             lock.withLock {
                 guard generation == socketGeneration, !cancelled else { return }
-                startGate.record(kind, at: now)
+                startGate.record(kind, at: now,
+                                 deadline: nxDirectCompatibility ? .infinity
+                                     : NiuResponseFrameDecoder.acknowledgementDeadline)
+                if startGate.refusedStatus != nil {
+                    // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
+                    link?.beginClosing()
+                }
                 if kind.isLiveResponse {
                     heartbeat.recordValidResponse(at: now)
                     validResponseRecorded = true
                 }
-                if let metadata {
-                    // 这是从连接建立到收到回包的时间，不是请求往返延迟。
+                if settings.responseLogging {
+                    // 这是从连接建立到收到回包的时间，不是请求往返延迟；元数据已脱敏。
                     let elapsed = Int(max(0, now - connectionStartedAt) * 1000)
-                    logLine = "小牛\(metadata.summary) · 连接后 \(elapsed) ms"
+                    let detail = NiuResponseFrameDecoder.metadata(frame)
+                        .map { "\($0.summary) · 连接后 \(elapsed) ms" }
+                    logLine = responseLog.record(category, detail: detail, at: now)
                 }
             }
             if let logLine { onLog(logLine) }
@@ -814,6 +880,8 @@ final class NiuOutput: @unchecked Sendable {
             var failure: String?
             var closeConnection = false
             var strictPending = false
+            var timeoutDescription: String?
+            var logFirstRuntimeBeat = false
             lock.withLock {
                 guard generation == socketGeneration else {
                     // 旧连接代次的 pump 不能再发视频或心跳。
@@ -834,6 +902,7 @@ final class NiuOutput: @unchecked Sendable {
                     case .timedOut:
                         failure = CWL("仪表未在 {1} 秒内确认导航启动",
                                       [String(Int(NiuResponseFrameDecoder.acknowledgementDeadline))])
+                        timeoutDescription = CWL("启动等待超时（严格确认未收到有效 06/07）")
                     case .cancelled:
                         // 深度刷新/停止主动取消：走 closed 路径，由现有重连逻辑处理。
                         closeConnection = true
@@ -849,15 +918,37 @@ final class NiuOutput: @unchecked Sendable {
                         ? NiuHeartbeatState.idleReadTimeout : settings.heartbeatTimeout.seconds
                     failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
                                   [String(Int(timeoutSeconds))])
+                    timeoutDescription = nxDirectCompatibility
+                        ? CWL("{1} 超时（{2} 秒未收到有效回包；启动等待与运行保护分开记录）",
+                              [firstFrameWritten ? CWL("运行期读保护") : CWL("启动等待读保护"),
+                               String(Int(timeoutSeconds))])
+                        : CWL("{1} 秒未收到有效回包", [String(Int(timeoutSeconds))])
                 }
-                if !strictPending, allowed, heartbeat.takeBeatIfDue(at: now) { sendBeat = true }
+                if !strictPending, allowed, heartbeat.takeBeatIfDue(at: now) {
+                    sendBeat = true
+                    if settings.responseLogging, !didLogRuntimeHeartbeat {
+                        didLogRuntimeHeartbeat = true
+                        logFirstRuntimeBeat = true
+                    }
+                }
             }
             if closeConnection { throw TailingError.closed }
-            if let failure { throw TailingError.protocolFailure(failure) }
+            if let failure {
+                if let timeoutDescription, settings.responseLogging {
+                    let summary = lock.withLock { responseLog.flush(at: now) }
+                    let suffix = summary.map { " · \($0)" } ?? ""
+                    onLog("小牛超时阶段：\(timeoutDescription) · \(failure)\(suffix)")
+                }
+                throw TailingError.protocolFailure(failure)
+            }
             if sendBeat {
                 try link.writeHeartbeat(timeout: 2)
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
-                if settings.responseLogging { onLog("小牛投屏：已发送周期心跳 05/09") }
+                if logFirstRuntimeBeat {
+                    onLog(nxDirectCompatibility
+                        ? "小牛心跳阶段：首次空闲补发 05/09（写空闲严格超过 2 秒；持续视频写入期间不补发）"
+                        : "小牛投屏：已发送周期心跳 05/09")
+                }
             }
             return allowed
         }
@@ -874,6 +965,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func prepareFirstPicture() -> H264EncodedFrame? {
             report("正在准备小牛投屏首帧，尚未启动仪表投屏…")
+            let startedAt = ProcessInfo.processInfo.systemUptime
             queue.sync { [self] in
                 encoder?.invalidate()
                 encoder = nil
@@ -882,13 +974,17 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentAt = -.infinity
                 lastSentWasKeyframe = false
             }
-            let deadline = ProcessInfo.processInfo.systemUptime + 15
             var waitingReported = false
-            while active && (independentSource || ProcessInfo.processInfo.systemUptime < deadline) {
+            while NiuFirstPicturePolicy.isWaiting(active: active,
+                                                  now: ProcessInfo.processInfo.systemUptime,
+                                                  startedAt: startedAt,
+                                                  independentSource: independentSource) {
                 let first: H264EncodedFrame? = queue.sync { [self] in
                     guard active, !waitingForIDR, latest != nil,
                           let frame = encode(at: ProcessInfo.processInfo.systemUptime),
-                          frame.isKeyframe, H264AnnexB.containsNAL(type: 5, in: frame.data) else { return nil }
+                          NiuFirstPicturePolicy.isUsableFirstFrame(
+                              isKeyframe: frame.isKeyframe,
+                              containsIDR: H264AnnexB.containsNAL(type: 5, in: frame.data)) else { return nil }
                     return frame
                 }
                 if let first { return first }
@@ -903,7 +999,7 @@ final class NiuOutput: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.08)
             }
             if active && !independentSource {
-                let reason = "15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源并重新启动。"
+                let reason = NiuFirstPicturePolicy.carPlayTimeoutMessage
                 report(reason)
                 onLog(reason)
             }
@@ -1012,12 +1108,19 @@ final class NiuOutput: @unchecked Sendable {
                     }
                     if pending != nil && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
                     if !packets.isEmpty {
+                        if let status = lock.withLock({ startGate.refusedStatus }) {
+                            throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+                        }
                         // 整帧（含所有分片）在同一条连接的写锁内一次串行写完；
                         // 停止只禁止下一帧，已开始的整帧要么写完，要么等待超时后随原 socket 一起关闭。
                         try link.writeFrame(packets,
                                             fragmented: settings.fragmentedWrite,
                                             delayMs: settings.fragmentDelayMs,
                                             timeout: 2)
+                        if let status = lock.withLock({ startGate.refusedStatus }) {
+                            // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
+                            throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+                        }
                         recordSuccessfulWrite(generation: generation,
                                               at: ProcessInfo.processInfo.systemUptime)
                         bytesSent += packets.reduce(0) { $0 + $1.count }
@@ -1090,10 +1193,6 @@ final class NiuOutput: @unchecked Sendable {
         /// Android 标准预设按尺寸/帧率预算选择 High 3.0 或 3.1，超出预算用 AutoLevel。
         /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc，不在这里强制。
         private var encoderProfileLevel: CFString {
-            if settings.model == .nxPro2025, settings.spsLevel == .level31,
-               settings.resolution == .w800, settings.effectiveFrameRate <= 30 {
-                return kVTProfileLevel_H264_High_3_1
-            }
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             switch NiuEncoderProfilePolicy.choice(width: settings.resolution.width,
                                                  height: settings.resolution.height,
@@ -1724,9 +1823,10 @@ struct NiuVideoSettings: Equatable {
     var transport = NiuTransportSettings()
 
     /// NX 风速 Pro 2026 5 寸 + Wi-Fi 直连（P2P）的会话固定项：
-    /// - 只发 `05 07` 启动包，收到有效 `06/07` 后才发视频；
     /// - 分片用时间戳＋倒计数＋CRC16（该格式固定 CRC16）；
-    /// - 不发主动 `05/09` 心跳，仍保留用户设置的回包超时检测和日志；
+    /// - 启动策略独立保存：兼容启动（默认）复用旧 05/09→350ms→05/07 流程，不等 06/07
+    ///   即放行首帧，明确有效拒绝仍停发；写空闲严格超过 2 秒补心跳，10 秒无有效回包保护；
+    ///   严格确认保持旧路径：只发 05/07，收到有效 06/07 后才发视频，关闭主动心跳；
     /// - SPS 等级保持用户选择（默认自动），不再按帧率强制 2.2/3.0。
     ///
     /// 其他车型和连接方式保持用户设置，避免影响已经实车出图的仪表 Wi-Fi / 热点 / U3 配置。
@@ -1873,8 +1973,12 @@ struct NiuVideoSettings: Equatable {
         } else {
             settings.format = NiuFragmentFormatStore.load(defaults: defaults)
         }
-        // 互通开关各自独立；缺失时保持旧默认（严格/心跳/超时/回包日志全部关闭）。
+        // Shared 2025 profile: NX Pro 2025 and FX Pro 2025 keep separate packet
+        // preference keys for user customizations, with the same auto SPS default.
         settings.transport = NiuTransportSettings.load(defaults: defaults)
+        if Self.migrateUnmodifiedNx2025OldStock(&settings, defaults: defaults) {
+            settings.save(defaults: defaults)
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -1909,7 +2013,7 @@ struct NiuVideoSettings: Equatable {
         return settings
     }
 
-    // Keep the NX 2025 pacing and SPS choices separate from previously saved manual settings.
+    // Keep the 2025 model packet choices separate from previously saved manual settings.
     private func packetKey(_ key: String) -> String {
         if model == .fxPro2025 { return key + ".fxPro2025" }
         return model == .nxPro2025 ? key + ".nxPro2025" : key
@@ -1919,9 +2023,65 @@ struct NiuVideoSettings: Equatable {
         fragmentedWrite = defaults.object(forKey: packetKey(Self.fragmentedWriteKey)) as? Bool ?? true
         fragmentDelayMs = max(0, defaults.object(forKey: packetKey(Self.fragmentDelayKey)) as? Int ?? 1)
         let level = defaults.object(forKey: packetKey(Self.spsLevelKey)) as? Int
-        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? (model == .nxPro2025 ? .level31 : .auto)
+        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? .auto
         let savedChecksum = defaults.object(forKey: packetKey(Self.checksumKey)) as? Int
         checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? .crc16
+    }
+
+    /// Migrates only an exact unmodified stock NX Pro 2025 standard profile from
+    /// the previous restore (800×480 / 20 FPS / 2 Mbps / manual dashboard Wi-Fi)
+    /// or the earlier 2025 experimental stock (800×336 / 15 FPS / 1 Mbps), to
+    /// the shared NX/FX 2025 defaults. Any custom value or snapshot is preserved.
+    private static func migrateUnmodifiedNx2025OldStock(_ settings: inout NiuVideoSettings,
+                                                        defaults: UserDefaults) -> Bool {
+        guard settings.model == .nxPro2025, settings.preset == .nxPro2025,
+              settings.quality == .extreme, settings.keyframeInterval == .second1,
+              settings.autoRefresh == .ms3000, settings.refreshAfterMotion,
+              settings.fragmentedWrite, settings.fragmentDelayMs == 1,
+              settings.checksum == .crc16, settings.format == .timestampCountdown,
+              settings.sourceFrameRate == .fps30, settings.spsLevel == .level31,
+              !settings.mergeKeyframeParameterSets,
+              settings.aspectCompensation == .disabled,
+              settings.transport == NiuTransportSettings(
+                strictStart: true, periodicHeartbeat: false,
+                heartbeatInterval: .second3, heartbeatTimeout: .off,
+                responseLogging: false, idleHeartbeatCompat: false)
+        else { return false }
+        let previousRestoreStock = settings.resolution == .w800 &&
+            settings.frameRate == .fps20 && settings.bitrateLimit == .mbps2
+        let originalExperimentalStock = settings.resolution == .w336 &&
+            settings.frameRate == .fps15 && settings.bitrateLimit == .mbps1
+        guard previousRestoreStock || originalExperimentalStock else { return false }
+        settings.resolution = .w336
+        settings.frameRate = .fps15
+        settings.bitrateLimit = .mbps1
+        settings.sourceFrameRate = .fps30
+        settings.keyframeInterval = .second1
+        settings.spsLevel = .auto
+        settings.format = .timestampCountdown
+        settings.checksum = .crc16
+        settings.fragmentedWrite = true
+        settings.fragmentDelayMs = 1
+        settings.autoRefresh = .ms3000
+        settings.refreshAfterMotion = true
+        settings.quality = .extreme
+        settings.mergeKeyframeParameterSets = false
+        settings.strictStart = true
+        settings.periodicHeartbeat = true
+        settings.heartbeatInterval = .second3
+        settings.heartbeatTimeout = .second15
+        settings.responseLogging = true
+        settings.idleHeartbeatCompat = false
+        settings.aspectCompensation = .disabled
+        var link = NiuWifiLinkSettings.load(defaults: defaults)
+        if link.mode == .instrumentWiFi {
+            let target = link.target(for: .instrumentWiFi)
+            if target.isEmpty || target == NiuWifiLinkSettings.defaultDashboardTarget {
+                link.select(mode: .phoneHotspot)
+                link.saveMode(defaults: defaults)
+            }
+        }
+        return true
     }
 
     func save(defaults: UserDefaults = .standard) {

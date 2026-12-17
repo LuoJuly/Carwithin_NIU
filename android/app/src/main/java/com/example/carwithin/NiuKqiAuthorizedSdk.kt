@@ -164,6 +164,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
                 supportsVehicleNetwork = credentials.projectionFeatures["sup_conf_network"] == true,
                 deviceDigest = niuCurrentVehicleDigest(credentials),
+                notificationsReady = { controller.liveConnectionContext()?.sameAs(context) == true },
             ) { operation, timeout ->
                 controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }

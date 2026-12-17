@@ -460,4 +460,64 @@ class NiuWifiJoinTest {
         assertEquals(2_000L, NiuNetworkWaitRoute.TCP.delayMs(true))
         assertEquals(500L, NiuNetworkWaitRoute.TCP.delayMs(false))
     }
+
+    @Test fun phoneHotspotStartupDiagnosisIsSpecificAndNeverRejectsValidRoutes() {
+        fun diagnose(
+            target: Boolean = false,
+            matching: Boolean = true,
+            bt: NiuHotspotBluetoothState = NiuHotspotBluetoothState.UNKNOWN,
+            vehicle: NiuHotspotVehicleState = NiuHotspotVehicleState.UNKNOWN,
+            temp: NiuHotspotTempHotspotState = NiuHotspotTempHotspotState.None,
+        ) = niuPhoneHotspotStartupProblem(target, matching, bt, vehicle, temp)
+
+        // Manual/fresh target plus matching hotspot route works without BLE.
+        assertNull(diagnose(target = true, matching = true, bt = NiuHotspotBluetoothState.DISCONNECTED,
+            vehicle = NiuHotspotVehicleState.NETWORK_FAILED))
+        // Missing local hotspot interface is not a missing-BLE diagnosis.
+        assertEquals(NiuHotspotStartupProblem.NoHotspotNetwork,
+            diagnose(target = true, matching = false, bt = NiuHotspotBluetoothState.DISCONNECTED))
+        assertEquals(NiuHotspotStartupProblem.NoHotspotNetwork, diagnose(matching = false))
+        assertEquals(NiuHotspotStartupProblem.TempHotspotFailed("无法创建"),
+            diagnose(matching = false, temp = NiuHotspotTempHotspotState.Failed("无法创建")))
+        assertEquals(NiuHotspotStartupProblem.TempHotspotLost("热点已关闭"),
+            diagnose(matching = false, temp = NiuHotspotTempHotspotState.Lost("热点已关闭")))
+        // Actionable Bluetooth/authorization/vehicle distinctions.
+        assertEquals(NiuHotspotStartupProblem.BluetoothDisconnected,
+            diagnose(bt = NiuHotspotBluetoothState.DISCONNECTED))
+        assertEquals(NiuHotspotStartupProblem.BluetoothAuthorizationUnavailable,
+            diagnose(bt = NiuHotspotBluetoothState.CONNECTED_UNAUTHORIZED))
+        assertEquals(NiuHotspotStartupProblem.MissingAuthorizedBluetooth,
+            diagnose(bt = NiuHotspotBluetoothState.UNKNOWN))
+        assertEquals(NiuHotspotStartupProblem.MissingVehicleAddressOrPairing,
+            diagnose(bt = NiuHotspotBluetoothState.AUTHORIZED,
+                vehicle = NiuHotspotVehicleState.MISSING_ADDRESS_OR_PAIRING))
+        assertEquals(NiuHotspotStartupProblem.VehicleNetworkFailed,
+            diagnose(bt = NiuHotspotBluetoothState.AUTHORIZED, vehicle = NiuHotspotVehicleState.NETWORK_FAILED))
+        assertEquals(NiuHotspotStartupProblem.TcpNotReady,
+            diagnose(bt = NiuHotspotBluetoothState.AUTHORIZED, vehicle = NiuHotspotVehicleState.TCP_NOT_READY))
+        assertEquals(NiuHotspotStartupProblem.TcpNotReady,
+            diagnose(vehicle = NiuHotspotVehicleState.TCP_NOT_READY))
+
+        val messages = listOf(
+            NiuHotspotStartupProblem.BluetoothDisconnected.message,
+            NiuHotspotStartupProblem.BluetoothAuthorizationUnavailable.message,
+            NiuHotspotStartupProblem.MissingAuthorizedBluetooth.message,
+            NiuHotspotStartupProblem.MissingVehicleAddressOrPairing.message,
+            NiuHotspotStartupProblem.VehicleNetworkFailed.message,
+            NiuHotspotStartupProblem.TcpNotReady.message,
+            NiuHotspotStartupProblem.NoHotspotNetwork.message,
+            NiuHotspotStartupProblem.TempHotspotFailed("无法创建").message,
+            NiuHotspotStartupProblem.TempHotspotLost("热点已关闭").message,
+        )
+        assertTrue(messages[0].contains("未连接仪表蓝牙") && messages[0].contains("小牛蓝牙连接"))
+        assertTrue(messages[1].contains("已连接仪表蓝牙") && messages[1].contains("授权不可用"))
+        assertTrue(messages[2].contains("未检测到已授权的仪表蓝牙连接"))
+        assertTrue(messages[3].contains("车辆仪表 IP") && messages[3].contains("车辆 Wi-Fi 配网"))
+        assertTrue(messages[4].contains("车辆加入手机热点失败"))
+        assertTrue(messages[5].contains("TCP 11119"))
+        assertTrue(messages[6].contains("未检测到手机热点网络") && messages[6].contains("临时热点"))
+        assertTrue(messages[7].contains("无法创建") && messages[7].contains("创建临时热点"))
+        assertTrue(messages[8].contains("热点已关闭") && messages[8].contains("重新开启热点"))
+        assertTrue(messages.none { it.contains("test-only") || it.contains("password") })
+    }
 }

@@ -864,7 +864,7 @@ private class DashDraw(
     }
 
     fun draw() {
-        val mask = options.mask and NIU_DASH_MASK_ALL
+        val mask = options.effectiveMask
         val show = BooleanArray(6) { (mask and (1 shl it)) != 0 }
         val hasLeft = (mask and 3) != 0
         val rows = listOf(2, 3, 4, 5).filter { show[it] }
@@ -954,12 +954,30 @@ private class DashDraw(
             )
         }
 
-        if (standard || square) {
+        val cloudWide = wide && options.cloudSoc
+        if (cloudWide) {
+            // Match the iOS 260-unit canvas. The two readings flank the dial,
+            // leaving the entire bottom row for trip distance and elapsed time.
+            dial(W / 2f, 149f, min(127f, W * 0.18f), accent, startColor, speedValue)
+            val side = W * 0.16f
+            val span = min(176f, side * 1.55f)
+            val valueSize = if (compact) 50f else 57f
+            icon(0, side - 36f, 67f, 25f, green)
+            text("电量", side - 6f, 86f, 18f, 500, dim, Paint.Align.LEFT, maxWidth = 60f, minSize = 12f)
+            valueUnitCentered(socText, "%", side, 150f, valueSize, 25f, 750, 650, green, green, span)
+            chargeBar(side - span / 2f, 166f, span, 8f)
+            val right = W - side
+            icon(1, right - 51f, 67f, 25f, accent)
+            text("预计续航", right - 21f, 86f, 18f, 500, dim, Paint.Align.LEFT, maxWidth = 86f, minSize = 12f)
+            valueUnitCentered(rangeText, "km", right, 150f, valueSize, 22f, 700, 500, ink, dim, span)
+        } else if (standard || square) {
             val n = rows.size
             val split = show[0] && show[1]
             val mid = W / 2f
             val r = if (square) {
                 if (n > 0) { if (hasLeft) 89f else 119f } else { if (hasLeft) 116f else 145f }
+            } else if (options.cloudSoc) {
+                min(172f, W * 0.20f)
             } else {
                 if (n > 0) { if (hasLeft) W * 0.203f else 154f } else { if (hasLeft) W * 0.22f else 202f }
             }
@@ -1171,7 +1189,7 @@ private class DashDraw(
 
         val tripText = niuDashFormatTripKm(stats.tripMeters)
         val elapsedText = niuDashFormatElapsed(stats.elapsedMs)
-        if (wide && mask != 0 && (rows.isEmpty() || !hasLeft)) {
+        if (wide && !cloudWide && mask != 0 && (rows.isEmpty() || !hasLeft)) {
             val side = if (hasLeft) W - (if (compact) 194f else 246f) else px
             canvas.save()
             canvas.translate(side, 0f)

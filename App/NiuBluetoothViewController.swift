@@ -1272,6 +1272,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var liveNavigationAttachSkipped = false
     private var liveOwnedProjectionSource: NiuWiFiProjectionInfoSource?
     private var liveHotspot: NiuHotspotAdapter?
+    private var directStartupProbeToken: UUID?
+    private var directStartupProbePending: ((NiuBLEDirectPreflightResult) -> Void)?
     var retainNetworkOwner: ((NiuBluetoothViewController) -> Void)?
     var allowNetworkSubmission: (() -> Bool)?
     var networkSubmissionBlockReason: (() -> String?)?
@@ -1617,6 +1619,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        Self.activeControllers.add(self)
         switch presentationMode {
         case .diagnostics: title = CWL("蓝牙连接与调试")
         case .presets: title = CWL("蓝牙预设")
@@ -2782,6 +2785,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if state.isAuthorized && !previous.isAuthorized {
                 installLiveSessionCapabilities()
             } else if previous.isAuthorized && !state.isAuthorized {
+                cancelDirectStartupProbe(CWL("车辆蓝牙会话已结束，本次预检已中止；请重新点击启动。"))
                 pendingOutputJPEG = nil
                 onConfirmedJPEG?(nil)
                 detachLiveSessionCapabilities()
@@ -2870,8 +2874,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private static weak var addressOwner: NiuBluetoothViewController?
+    private static let activeControllers = NSHashTable<NiuBluetoothViewController>.weakObjects()
     private var addressEpoch = UUID()
     private var addressObservation: (ip: String?, time: TimeInterval, ready: Bool, state: NiuHotspotState)?
+
+    /// Live presence from existing controllers only; nil means there is no
+    /// authoritative Bluetooth status to report as disconnected/unauthorized.
+    static var connectionPresence: NiuBluetoothConnectionPresence? {
+        let controllers = activeControllers.allObjects
+        guard !controllers.isEmpty else { return nil }
+        if controllers.contains(where: { $0.connectingPeripheral != nil }) { return nil }
+        let connected = controllers.filter { $0.connectedPeripheral?.state == .connected }
+        if connected.isEmpty { return .disconnected }
+        if connected.contains(where: { owner in
+            owner.liveSessionController.state.isAuthorized && owner.liveSessionBindingMatches()
+        }) { return .authorized }
+        return .connectedUnauthorized
+    }
 
     static var liveDashboardEpoch: UUID? {
         guard let owner = addressOwner, owner.liveSessionController.state.isAuthorized,
@@ -2892,6 +2911,125 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let value = owner.addressObservation, let ip = value.ip,
               ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return nil }
         return (ip, owner.addressEpoch, value.ready)
+    }
+
+    /// NX direct startup asks the one already-authorized, current-vehicle-bound,
+    /// notification-active controller for a read-only occupancy/service check.
+    /// Returns false when no such live BLE controller exists (startup keeps the
+    /// manually joined direct network usable and reports unverified).
+    static func requestDirectStartupOccupancyProbe(
+        completion: @escaping (NiuBLEDirectPreflightResult) -> Void
+    ) -> Bool {
+        let work = { () -> Bool in
+            guard let owner = activeControllers.allObjects.first(where: {
+                $0.directStartupProbeEligible
+            }) else { return false }
+            owner.beginDirectStartupOccupancyProbe(completion: completion)
+            return true
+        }
+        if Thread.isMainThread { return work() }
+        return DispatchQueue.main.sync { work() }
+    }
+
+    /// Opaque, read-only identifier for the currently eligible BLE vehicle/
+    /// session/projection source. Returns nil whenever authorization, current
+    /// vehicle binding, notifications, connection or source is uncertain.
+    static func currentDirectStartupBinding() -> NiuDirectStartupBLEBinding? {
+        let work = { () -> NiuDirectStartupBLEBinding? in
+            guard let owner = activeControllers.allObjects.first(where: {
+                $0.directStartupProbeEligible
+            }),
+            let coordinator = owner.liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+            let context = owner.liveSessionController.context else { return nil }
+            let generation = coordinator.projectionConnectionGeneration
+            let activation = coordinator.projectionActivationToken
+            guard generation > 0, activation > 0,
+                  UInt64(generation) == context.connectionGeneration,
+                  owner.liveSessionBindingMatches() else { return nil }
+            return NiuDirectStartupBLEBinding(sessionEpoch: owner.addressEpoch,
+                                              sourceGeneration: generation,
+                                              sourceActivation: activation)
+        }
+        if Thread.isMainThread { return work() }
+        return DispatchQueue.main.sync { work() }
+    }
+
+    /// Only an already-authorized, current-vehicle-bound, notification-active
+    /// controller is used for NX direct occupancy/service preflight.
+    private var directStartupProbeEligible: Bool {
+        guard !isDisposed,
+              liveSessionController.state.isAuthorized,
+              liveSessionBindingMatches(),
+              let peripheral = connectedPeripheral, peripheral.state == .connected,
+              notificationPhase == .listening, notificationEpoch == connectionEpoch,
+              let adapter = liveHotspot, adapter.projectionSessionIsActive,
+              let coordinator = liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === coordinator,
+              let evidence = networkProvisioningEvidence(matches: coordinator.networkSetup),
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              let bound = summary.boundPeerDigest, !bound.isEmpty,
+              NiuKqiCredentialVault.shared.boundPeerDigest() == bound,
+              evidence.peerDigest == bound,
+              let vehicle = NiuKqiCredentialVault.shared.selectedVehicle(), !vehicle.isEmpty,
+              let context = liveSessionController.context,
+              let session = liveSessionController.session,
+              context == session.boundContext,
+              liveSessionContext() == context,
+              let auth = session.authorizationProvider as? NiuKqiAuthorizationProvider,
+              auth.authorizedConnectionGeneration == context.connectionGeneration else {
+            return false
+        }
+        return true
+    }
+
+    private func beginDirectStartupOccupancyProbe(
+        completion: @escaping (NiuBLEDirectPreflightResult) -> Void
+    ) {
+        guard directStartupProbeEligible,
+              let adapter = liveHotspot,
+              let coordinator = liveOwnedProjectionSource as? NiuProjectionSessionCoordinator else {
+            completion(.cancelled(CWL("仪表蓝牙授权、当前车辆绑定或通知状态已变化，本次预检未继续；请重新点击启动。")))
+            return
+        }
+        guard directStartupProbePending == nil else {
+            completion(.cancelled(CWL("已有蓝牙只读核验进行中，本次不并发写入也未启动；请等待当前核验或重新点击启动。")))
+            return
+        }
+        let generation = coordinator.projectionConnectionGeneration
+        guard generation > 0,
+              let context = liveSessionController.context,
+              UInt64(generation) == context.connectionGeneration,
+              let session = liveSessionController.session,
+              session.boundContext == context else {
+            completion(.cancelled(CWL("车辆蓝牙会话代次已变化，本次预检已中止；请重新点击启动。")))
+            return
+        }
+        let token = UUID()
+        directStartupProbeToken = token
+        directStartupProbePending = completion
+        adapter.probeDirectStartupOccupancy(generation: generation) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.directStartupProbeToken == token,
+                      let pending = self.directStartupProbePending else { return }
+                self.directStartupProbeToken = nil
+                self.directStartupProbePending = nil
+                guard self.directStartupProbeEligible,
+                      let current = self.liveOwnedProjectionSource as? NiuProjectionSessionCoordinator,
+                      current === coordinator,
+                      current.projectionConnectionGeneration == generation else {
+                    pending(.cancelled(CWL("车辆、代次或蓝牙绑定已变化，本次预检未继续且未启动；请重新点击启动。")))
+                    return
+                }
+                pending(result)
+            }
+        }
+    }
+
+    private func cancelDirectStartupProbe(_ reason: String) {
+        guard let pending = directStartupProbePending else { return }
+        directStartupProbeToken = nil
+        directStartupProbePending = nil
+        pending(.cancelled(reason))
     }
 
     private func installLiveSessionCapabilities() {
@@ -2960,6 +3098,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func detachLiveSessionCapabilities() {
+        cancelDirectStartupProbe(CWL("车辆蓝牙授权已结束，本次预检已中止；请重新点击启动。"))
         if Self.addressOwner === self { Self.addressOwner = nil }
         addressObservation = nil
         if let source = liveAttachedNavigationSource,
@@ -6524,6 +6663,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func finishConnectionState(reason: Int = 0) {
+        cancelDirectStartupProbe(CWL("蓝牙连接已断开，本次预检已中止；请重新点击启动。"))
         if pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight {
             abandonPendingNetwork()
         }
@@ -7338,6 +7478,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
+        cancelDirectStartupProbe(CWL("蓝牙页面已关闭，本次预检已中止；请重新点击启动。"))
         if presentationMode == .networkProvisioning {
             if let gate = provisioningGate, gate.isActive {
                 gate.cancel()
@@ -8630,6 +8771,50 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             guard let self, self.authorized, self.navigationIdle,
                   generation == self.generation else { completion(nil); return }
             completion(data?.count == 40 ? data : nil)
+        }
+    }
+
+    /// NX direct preflight only: forwards the validated NiuHotspot20 query
+    /// business result (wifiOccupied / bluetoothOccupied / abnormalCode) while
+    /// keeping the existing readTCPStatus 40-byte-only contract unchanged.
+    func readDirectPreflightStatus(generation: UInt32,
+                                   completion: @escaping (NiuBLEDirectQueryObservation) -> Void) {
+        guard let host, generation == self.generation, let secret = key(),
+              let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
+                                                  canBus: canBus) else {
+            completion(.noData)
+            return
+        }
+        host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
+            guard let self, self.authorized, self.navigationIdle,
+                  generation == self.generation else {
+                completion(.noData)
+                return
+            }
+            switch read.result {
+            case .wifiOccupied:
+                completion(.wifiOccupied)
+            case .bluetoothOccupied:
+                completion(.bluetoothOccupied)
+            case .abnormalCode(let code):
+                completion(.abnormalCode(code))
+            case .success:
+                if let data, data.count == 40 {
+                    completion(.status(data))
+                } else {
+                    completion(.invalid)
+                }
+            case .rejected:
+                completion(.invalid)
+            case .pending, .statusCode(_):
+                if let data, data.count == 40 {
+                    completion(.status(data))
+                } else if data != nil {
+                    completion(.invalid)
+                } else {
+                    completion(.noData)
+                }
+            }
         }
     }
     func readPhoneHotspotCompatibilityStatus(generation: UInt32,

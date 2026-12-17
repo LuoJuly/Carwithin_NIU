@@ -65,17 +65,24 @@ class NiuInstrumentTest {
     }
 
     @Test
-    fun nxProDefaultsToP2pTimestampCountdownAndKeepsManualChoiceOutsideP2p() {
+    fun nxProDefaultsToP2pTimestampCountdownAndCompatibleStartupKeepingManualChoiceOutsideP2p() {
         val p2p = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, p2p.connectionMode)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, p2p.packetFormat)
         assertTrue(p2p.strictNavigation)
         assertFalse(p2p.heartbeatEnabled)
         assertTrue(p2p.p2pTransmitActive)
+        assertEquals(NiuNxStartupStrategy.COMPATIBLE, p2p.nxStartupStrategy)
+        assertTrue(p2p.nxCompatibleStartupActive)
         assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, p2p.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
-        assertTrue(p2p.toStreamOptions().checksum())
-        assertTrue(p2p.toStreamOptions().strictNavigation())
-        assertFalse(p2p.toStreamOptions().heartbeatEnabled())
+        val options = p2p.toStreamOptions()
+        assertTrue(options.checksum())
+        assertFalse(options.strictNavigation())
+        assertTrue(options.heartbeatEnabled())
+        assertTrue(options.idleHeartbeatEnabled())
+        assertTrue(options.nxCompatibleStartup())
+        assertEquals(2, options.heartbeatIntervalSeconds())
+        assertEquals(10, options.heartbeatTimeoutSeconds())
 
         val dashboard = p2p.copy(
             connectionMode = NiuConnectionMode.DASHBOARD_WIFI,

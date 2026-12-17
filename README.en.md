@@ -22,8 +22,8 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | --- | --- | --- | --- |
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. Android defaults to Wi-Fi Direct |
-| 小牛 NX Pro 2025 5 寸 | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×480 | 10 FPS · 1 Mbps | Phone hotspot, 30 FPS source. Awaiting vehicle testing |
+| 小牛 NX Pro 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Phone hotspot, 30 FPS source, 3 s heartbeat and 15 s timeout. Awaiting vehicle testing. |
+| 小牛 FX Pro 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Phone hotspot, 30 FPS source, 3 s heartbeat and 15 s timeout. Awaiting vehicle testing. |
 | 小牛 NXT Ultra 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 | 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
 
@@ -88,22 +88,32 @@ These instructions describe the current source tree. Published builds may have f
 - Sign in to select a linked vehicle and review its resolution and capabilities. Apply the recommendation or keep your manual settings, especially for a replacement dashboard. A matching non-Direct profile with vehicle network support can recommend a shared network. Applying a profile sends no passwords.
 - Wi-Fi carries H.264 video. BLE can help configure the network or carry JPEG images independently. Turn prompts alone do not establish image support.
 
+### Independent projection and navigation
+
+Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Map, dashboard and screen sharing work independently of CarPlay and CarLife. Whole-screen sharing requires system permission and can expose notifications.
+
+- **Maps.** Use Apple Maps on iOS or AMap Web Services on either platform. Android also accepts offline GPX tracks. Enter your own AMap Web Services key and opt in to online requests. The key is saved locally in the iOS Keychain or encrypted Android storage. Clear the key to remove it.
+- **Navigation.** Search for a destination, compare routes when available and start guidance. Apple cycling times and missing AMap durations use 25 km/h before departure and adapt to the moving average. Valid AMap durations take priority. Voice prompts are optional. Online rerouting can be turned off or set to 30, 50 or 100 metres. Guidance does not include lane selection.
+- **Ride dashboard.** Select a background, battery source and range source. Selecting cloud battery requests fresh data for the signed-in vehicle and hides BMS-only fields. A stored Bluetooth credential alone cannot fetch cloud data. Choosing cloud range alone keeps the BMS controls available.
+- **Appearance and weather.** The map and dashboard have separate automatic, day and night modes. Each has its own opt-in Open-Meteo switch. Weather uses the current location without sending your route, destination or AMap key. It refreshes after about 20 minutes or 3 km of movement.
+
 ### Wi-Fi modes
 
 | Mode | Setup | Dashboard address |
 | --- | --- | --- |
 | Dashboard Wi-Fi | Bind a standard Wi-Fi QR code or enter the credentials in 启动时加入 Wi-Fi. After BLE authorization, 仅请求 asks the dashboard to enable its hotspot. 请求并加入 also requests that the phone join using the bound preset. | For manual projection use the gateway or enter the dashboard IPv4 address. |
-| Phone hotspot | Enable tethering in system settings or create a temporary local-only hotspot on Android. Authorize the vehicle and confirm the network in 车辆 Wi-Fi 配网. | Read the vehicle address, discover it locally or enter it manually. |
+| Phone hotspot | Select the vehicle and Bluetooth preset. Enable Personal Hotspot manually on iOS. Android requests a local-only hotspot automatically. Tap Start to provision over the authorized BLE connection when needed. | Use the reported instrument IP or enter it manually. |
+| Wi-Fi Direct (P2P) | Scan for the group owner on Android or join a compatible existing network on iOS. | Use the peer address. |
 | Configured network | Connect the phone to the target Wi-Fi. With vehicle network support, scan or enter its details and confirm the BLE submission. Skip setup if both devices already share the LAN. | Use a reachable address on the same LAN. Manual entries take priority. |
 
-Wi-Fi Direct is a separate mode. Android can connect to a group owner. On iOS use a compatible existing connection. Network settings are separate for each mode.
+Select Wi-Fi 预设 on the home screen to change networks. Configured networks are under 其他配置方式. Each mode keeps its own address.
 
 ### BLE provisioning and Wi-Fi transport
 
-1. Skip provisioning if the dashboard is online. You can fill in the hotspot or network details before connecting over BLE. Sign in, select the vehicle and choose its Bluetooth preset. Confirm in Wi-Fi 输出设置 → 车辆 Wi-Fi 配网. The app reuses a matching authorized session or attempts to connect, enable notifications and authorize the selected dashboard. It withholds credentials if verification fails.
+1. Check the vehicle and Bluetooth preset. If the instrument is already reachable, start directly. In phone hotspot mode, starting projection can send the hotspot details to the authorized vehicle automatically. Shared-network setup still uses a separate confirmation.
 2. The built-in adapter checks protocol 20 or 21, current authorization, Wi-Fi navigation and a known vehicle network flag. It stops on a busy or changed session and avoids overwriting an active or pending connection.
 3. Dashboard AP requests use mode 0 without credentials. A regular phone hotspot uses mode 1. Vehicles advertising feature 52 use mode 4 for network setup, including phone hotspots. Each confirmation submits at most once. The app checks association, TCP readiness and the address after the reply. If the channel is occupied, stop any other projection before retrying.
-4. The vehicle setup form does not store passwords. The wire format has no additional application-layer encryption. Prefer a temporary password. Saving a phone Wi-Fi preset is a separate action and does not submit it to the vehicle.
+4. Manual phone hotspot profiles use Keychain on iOS or encrypted local storage on Android. Android keeps system-generated hotspot credentials in memory. The provisioning payload has no additional application-layer encryption. Prefer a temporary password.
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
 When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS tap 读取当前 NIU Link+ 热点. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
@@ -114,9 +124,9 @@ If an FX Pro dashboard stays blank while the preview works, park first and check
 
 After confirming a stable image, stop projection and select 保存实测参数 in the output settings. Restore or clear the local settings for that model at any time while stopped. Wi-Fi records also distinguish connection modes. The records exclude credentials.
 
-**Start after setup** is off by default. Select 配网后启动投屏（仅本次） for this attempt. The app checks the current authorization, a positive setup reply, fresh TCP status, address and phone network before starting. An unknown reply or a pending connection allows status checks only. The list of previous networks comes from the phone.
+**Starting projection.** Phone hotspot setup checks authorization, association and TCP readiness before resuming the requested source. The optional start-after-setup checkbox applies to manual provisioning flows.
 
-**Android local-only hotspot** is experimental. Save 手机热点 as the connection mode. Open 车辆 Wi-Fi 配网 → 创建临时热点, allow the required permissions, check the vehicle and tap 确认发送. The app keeps the temporary WPA2 details in memory. This hotspot provides local connectivity only. An unused hotspot expires after about two minutes. Once the vehicle has joined, you may close the setup page. Tap 关闭临时热点 when finished. On iOS enable Personal Hotspot manually.
+**Android local-only hotspot.** Grant the requested permissions when selecting phone hotspot mode. This network is for local communication only. Retry or choose a manually configured hotspot if creation fails. On iOS, enable Personal Hotspot in Settings and enter the same name and password in the preset.
 
 **Vehicle testing is still needed** for BLE activation of the dashboard AP and standalone provisioning of phone and shared networks. TCP readiness and a successful write cannot confirm a visible image. A lost link can prevent the dashboard from receiving the stop request.
 
@@ -156,7 +166,9 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-Android Wi-Fi projection has been tested on the **NX Wind Pro 2026**. Select this model in the vehicle presets. Changing the resolution to 800×480 alone leaves the selected vehicle unchanged. In Wi-Fi Direct mode the app waits for navigation confirmation and listens for dashboard heartbeats without sending its own. Keep the H.264 level on Auto. If Android has a different connection mode saved for this model, select Wi-Fi Direct in connection settings.
+Select the **NX Wind Pro 2026** profile to enable its Wi-Fi Direct settings. Changing the resolution alone keeps your current profile. On Android, scan for the dashboard and select it. On iPhone, first join a compatible network offered by the dashboard. Leave the H.264 level on Auto.
+
+In Wi-Fi output settings, the default compatible mode sends a heartbeat and a start request, then allows the first frame without waiting for an acknowledgment. Select strict confirmation to use the previous startup sequence. An explicit refusal stops startup in either mode. Earlier Android builds were tested on a vehicle. The new startup policy still needs vehicle testing.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 

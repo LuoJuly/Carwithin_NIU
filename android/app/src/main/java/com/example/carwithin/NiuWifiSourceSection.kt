@@ -96,6 +96,7 @@ internal fun NiuSourcePreview(
     val heading by NiuRideTracker.heading.collectAsState()
     val nav by NiuNavigationStore.state.collectAsState()
     val dashOptions by NiuDashPrefs.options.collectAsState()
+    val cloudRevision by NiuDashCloud.revision.collectAsState()
     val configuration = LocalConfiguration.current
     val darkTheme = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     val settings = remember(state.model) { service.niuSettings(state.model) }
@@ -123,8 +124,10 @@ internal fun NiuSourcePreview(
             view.navigationActive = nav.navigationActive
             view.etaAverageSpeedKmh = nav.navigationAverageSpeedKmh
             view.darkTheme = darkTheme
+            view.mapDarkTheme = nav.mapAppearanceMode.isNight(darkTheme)
             view.dashOptions = dashOptions
-            view.dashWeather = if (nav.dashboardWeatherConsent) nav.weather else null
+            view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
+            view.dashCloudRevision = cloudRevision
             view.dashLogicalHeight = settings.height.toFloat()
             view.invalidate()
         },
@@ -261,8 +264,10 @@ private class NiuPreviewView(context: Context) : View(context) {
     var navigationActive: Boolean = false
     var etaAverageSpeedKmh: Double? = null
     var darkTheme: Boolean = true
+    var mapDarkTheme: Boolean = true
     var dashOptions: NiuDashOptions = NiuDashOptions()
     var dashWeather: NiuWeather? = null
+    var dashCloudRevision: Long = 0L
     var dashLogicalHeight: Float = 260f
 
     override fun onDraw(target: Canvas) {
@@ -272,7 +277,7 @@ private class NiuPreviewView(context: Context) : View(context) {
         if (mode == NiuWifiSourceMode.NAVIGATION) {
             NiuNavRenderer.render(
                 target, width, height, route, stats, heading, gpsStatus, vehicleMode,
-                navigationActive, darkTheme, routeAlternatives = routeAlternatives, weather = weather,
+                navigationActive, mapDarkTheme, routeAlternatives = routeAlternatives, weather = weather,
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
             )
         } else {

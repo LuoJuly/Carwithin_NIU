@@ -2,6 +2,8 @@ package com.example.carwithin
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -102,7 +104,7 @@ internal object NiuNavRenderer {
     internal fun routeMapSourceText(route: NiuRoute?, basemapReady: Boolean): String = when {
         route == null -> "路线示意（无底图）"
         route.vehicleMode == null -> "${route.mapLabel} · GPX 离线路线"
-        basemapReady -> "高德地图底图 · 高德路线"
+        basemapReady -> "底图 · 高德路线"
         else -> "${route.mapLabel} · 高德路线"
     }
 
@@ -142,7 +144,7 @@ internal object NiuNavRenderer {
         canvas.drawColor(palette.mapBackground)
         val basemapDrawn = drawMap(
             canvas, w, h, s, route, stats, headingDeg, status, position, follow, navigationActive, palette,
-            alternatives, if (basemapUsable) basemap else null,
+            alternatives, if (basemapUsable) basemap else null, night = darkTheme,
         )
 
         drawSpeedCard(canvas, w, h, s, stats, palette)
@@ -170,10 +172,11 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         alternatives: List<NiuRoute>,
         basemap: NiuBasemapTile?,
+        night: Boolean,
     ): Boolean {
         if (route == null || route.points.size < 2) {
             if (route == null && basemap != null && position != null) {
-                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap)
+                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap, night)
                 return true
             }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -203,11 +206,11 @@ internal object NiuNavRenderer {
         }
         if (basemap != null && route.vehicleMode != null) {
             if (navigationActive && position != null) {
-                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap)
+                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap, night)
                 return true
             }
             if (!navigationActive) {
-                drawOverviewBasemap(canvas, w, h, s, route, position, palette, alternatives, basemap)
+                drawOverviewBasemap(canvas, w, h, s, route, position, palette, alternatives, basemap, night)
                 return true
             }
         }
@@ -217,6 +220,16 @@ internal object NiuNavRenderer {
             drawOverviewMap(canvas, w, h, s, route, position, palette, alternatives)
         }
         return false
+    }
+
+    private fun basemapPaint(night: Boolean): Paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        if (night) {
+            // Night mode only desaturates/dims the static base bitmap; markers and attribution stay intact.
+            val desaturate = ColorMatrix().apply { setSaturation(0.35f) }
+            val dim = ColorMatrix().apply { setScale(0.78f, 0.78f, 0.82f, 1f) }
+            desaturate.postConcat(dim)
+            colorFilter = ColorMatrixColorFilter(desaturate)
+        }
     }
 
     private fun drawPreRouteBasemap(
@@ -229,6 +242,7 @@ internal object NiuNavRenderer {
         position: NiuGeoPoint,
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
+        night: Boolean,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, null) ?: 0.0
         val posGcj = niuWgs84ToGcj02(position)
@@ -258,10 +272,7 @@ internal object NiuNavRenderer {
             ((dxWorld + tile.widthPx / 2.0) * k).toFloat(),
             ((dyWorld + tile.heightPx / 2.0) * k).toFloat(),
         )
-        canvas.drawBitmap(tile.bitmap, null, imageRect, Paint(Paint.FILTER_BITMAP_FLAG))
-        if (palette.mapBackground == 0xFF070B12.toInt()) {
-            canvas.drawRect(imageRect, Paint().apply { color = 0x66000000 })
-        }
+        canvas.drawBitmap(tile.bitmap, null, imageRect, basemapPaint(night))
         canvas.restore()
         drawRider(canvas, centerX, centerY, s, palette)
     }
@@ -276,18 +287,16 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         alternatives: List<NiuRoute>,
         tile: NiuBasemapTile,
+        night: Boolean,
     ) {
         val worldCenter = niuProjectMercator(tile.centerGcj, tile.zoom)
         val scale = niuBasemapOverviewScale(w, h, tile.widthPx, tile.heightPx)
         val baseLeft = (w - tile.widthPx * scale) / 2f
         val baseTop = (h - tile.heightPx * scale) / 2f
         val dest = RectF(baseLeft, baseTop, baseLeft + tile.widthPx * scale, baseTop + tile.heightPx * scale)
-        canvas.drawBitmap(tile.bitmap, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(tile.bitmap, null, dest, basemapPaint(night))
         val worldLeft = worldCenter.x - tile.widthPx / 2.0
         val worldTop = worldCenter.y - tile.heightPx / 2.0
-        if (palette.mapBackground == 0xFF070B12.toInt()) {
-            canvas.drawRect(dest, Paint().apply { color = 0x66000000 })
-        }
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
             val wp = niuProjectMercator(niuWgs84ToGcj02(p), tile.zoom)
             return Pair(
@@ -322,6 +331,7 @@ internal object NiuNavRenderer {
         follow: NiuRouteFollow?,
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
+        night: Boolean,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, follow) ?: 0.0
         val posGcj = niuWgs84ToGcj02(position)
@@ -351,10 +361,7 @@ internal object NiuNavRenderer {
             ((dxWorld + tile.widthPx / 2.0) * k).toFloat(),
             ((dyWorld + tile.heightPx / 2.0) * k).toFloat(),
         )
-        canvas.drawBitmap(tile.bitmap, null, imageRect, Paint(Paint.FILTER_BITMAP_FLAG))
-        if (palette.mapBackground == 0xFF070B12.toInt()) {
-            canvas.drawRect(imageRect, Paint().apply { color = 0x66000000 })
-        }
+        canvas.drawBitmap(tile.bitmap, null, imageRect, basemapPaint(night))
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
             val wp = niuProjectMercator(niuWgs84ToGcj02(p), tile.zoom)
             return Pair(
@@ -947,17 +954,5 @@ internal object NiuNavRenderer {
             val maxWidth = (w - etaReserve - 8f * s - left).coerceAtLeast(32f * s)
             canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, h - 36f * s, paint)
         }
-        val provider = niuMapProviderName(route) ?: if (basemapDrawn) "高德地图" else null
-        if (provider == null) return
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textPrimary
-            typeface = Typeface.DEFAULT_BOLD
-            textSize = 10f * s
-        }
-        val badgeWidth = badgePaint.measureText(provider) + 16f * s
-        val badgeHeight = 22f * s
-        val badge = RectF(12f * s, h - 10f * s - badgeHeight, 12f * s + badgeWidth, h - 10f * s)
-        drawOpaquePill(canvas, badge, 7f * s, s, palette)
-        canvas.drawText(provider, badge.left + 8f * s, badge.bottom - 7f * s, badgePaint)
     }
 }

@@ -12,15 +12,20 @@ class NiuProjectionRecommendationTest {
 
     @Test fun configuredNetworkRequiresMatchingProfileAndExplicitCapability() {
         val shared = wifi + ("sup_conf_network" to true)
-        // NX Pro 2025 / FX Pro 2025 prefer the phone-hotspot compatibility flow over configured network.
-        for ((sku, panel) in listOf("NX Pro 2025" to "800×480", "FX Pro 2025" to "800×480")) {
-            val advice = suggest(sku, panel, shared)
-            val model = requireNotNull(advice.model)
-            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, advice.preferredMode)
-            val settings = NiuProjectionRecommendation.settingsFor(model, NiuSettings.defaultFor(model), advice.preferredMode)
-            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
-            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest(sku, panel, wifi).preferredMode)
-        }
+        // FX Pro 2025 prefers the phone-hotspot compatibility flow over configured network.
+        val fxAdvice = suggest("FX Pro 2025", "800×480", shared)
+        val fxModel = requireNotNull(fxAdvice.model)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, fxAdvice.preferredMode)
+        val fxSettings = NiuProjectionRecommendation.settingsFor(
+            fxModel, NiuSettings.defaultFor(fxModel), fxAdvice.preferredMode,
+        )
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, fxSettings.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("FX Pro 2025", "800×480", wifi).preferredMode)
+        // NX Pro 2025 shares the phone-hotspot compatibility preference and defaults with FX.
+        val nxAdvice = suggest("NX Pro 2025", "800×480", shared)
+        assertEquals(InstrumentModel.NIU_NX_PRO_2025, nxAdvice.model)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxAdvice.preferredMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("NX Pro 2025", "800×480", wifi).preferredMode)
         // Other models keep the existing configured-network suggestion.
         val other = suggest("NXT Ultra", "800×336", shared)
         assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, other.model)
@@ -50,9 +55,9 @@ class NiuProjectionRecommendationTest {
         val options = settings.toStreamOptions()
         assertTrue(options.strictNavigation() && options.separateParameterSets() && options.sendParameterSetsOnChange())
         assertTrue(options.replyLogging())
-        assertFalse(NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025).toStreamOptions().sendParameterSetsOnChange())
-        assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
-            suggest("NX Pro 2025", "800×480").preferredMode)
+        val nxDefaults = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        assertTrue(nxDefaults.toStreamOptions().sendParameterSetsOnChange())
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("NX Pro 2025", "800×480").preferredMode)
         assertNull(suggest("FX Pro 2026", "800×480").model)
         // Physical 800×480 and new 800×336 capability panels both resolve to this exact model.
         assertEquals(InstrumentModel.NIU_FX_PRO_2025, suggest("FX 顶配版", "800×336").model)
@@ -61,34 +66,59 @@ class NiuProjectionRecommendationTest {
         assertNull(suggest("FX 顶配版", "800×260").model)
     }
 
-    @Test fun nxAndFxAcceptBothCompatibilityPanelSizesAndApplyNewPresetWithoutStealingOtherModels() {
-        val wifi = mapOf("wifi_navigation" to true, "p2p_navigation" to false)
-        for ((sku, model) in listOf(
-            "NX Pro 2025" to InstrumentModel.NIU_NX_PRO_2025,
-            "FX Pro 2025" to InstrumentModel.NIU_FX_PRO_2025,
-        )) {
-            for (panel in listOf("800×480", "800×336")) {
-                val advice = suggest(sku, panel, wifi)
-                assertEquals(model, advice.model)
-                assertEquals(NiuConnectionMode.PHONE_HOTSPOT, advice.preferredMode)
-                assertTrue(advice.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
-                val current = NiuSettings.defaultFor(model).copy(
-                    width = 640, height = 384, preset = NiuPresetKind.CUSTOM,
-                    ipOverride = "192.168.1.9", fps = 30,
-                )
-                val applied = NiuProjectionRecommendation.settingsFor(model, current, advice.preferredMode)
-                assertEquals(800, applied.width)
-                assertEquals(336, applied.height)
-                assertEquals(15, applied.fps)
-                assertEquals(1, applied.fixedMbps)
-                assertEquals(1_000_000, applied.effectiveBitrate)
-                assertEquals(NiuConnectionMode.PHONE_HOTSPOT, applied.connectionMode)
-                assertEquals(current.ipOverride, applied.ipOverride)
-                assertEquals(NiuPresetKind.STANDARD, applied.preset)
-            }
-            assertNull(suggest(sku, "800×260", wifi).model)
-            assertNull(suggest(sku, "1024×600", wifi).model)
+    @Test fun fxAcceptsBothCompatibilityPanelSizesAndNxSharesSharedDefaults() {
+        val fx = InstrumentModel.NIU_FX_PRO_2025
+        for (panel in listOf("800×480", "800×336")) {
+            val advice = suggest("FX Pro 2025", panel, wifi)
+            assertEquals(fx, advice.model)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, advice.preferredMode)
+            assertTrue(advice.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
+            val current = NiuSettings.defaultFor(fx).copy(
+                width = 640, height = 384, preset = NiuPresetKind.CUSTOM,
+                ipOverride = "192.168.1.9", fps = 30,
+            )
+            val applied = NiuProjectionRecommendation.settingsFor(fx, current, advice.preferredMode)
+            assertEquals(800, applied.width)
+            assertEquals(336, applied.height)
+            assertEquals(15, applied.fps)
+            assertEquals(1, applied.fixedMbps)
+            assertEquals(1_000_000, applied.effectiveBitrate)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, applied.connectionMode)
+            assertEquals(current.ipOverride, applied.ipOverride)
+            assertEquals(NiuPresetKind.STANDARD, applied.preset)
         }
+        assertNull(suggest("FX Pro 2025", "800×260", wifi).model)
+        assertNull(suggest("FX Pro 2025", "1024×600", wifi).model)
+
+        // NX Pro 2025 shares 800×336 / 15 FPS / 1 Mbps phone-hotspot compatibility defaults.
+        val nx = InstrumentModel.NIU_NX_PRO_2025
+        for (panel in listOf("800×480", "800×336")) {
+            val nxAdvice = suggest("NX Pro 2025", panel, wifi)
+            assertEquals(nx, nxAdvice.model)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxAdvice.preferredMode)
+            assertTrue(nxAdvice.preview!!.contains("800×336 · 15 FPS · 1 Mbps"))
+        }
+        assertNull(suggest("NX Pro 2025", "800×260", wifi).model)
+        assertNull(suggest("NX Pro 2025", "1024×600", wifi).model)
+        val nxCurrent = NiuSettings.defaultFor(nx).copy(
+            width = 640, height = 384, preset = NiuPresetKind.CUSTOM,
+            ipOverride = "192.168.1.9", fps = 30,
+        )
+        val nxApplied = NiuProjectionRecommendation.settingsFor(nx, nxCurrent)
+        assertEquals(800, nxApplied.width)
+        assertEquals(336, nxApplied.height)
+        assertEquals(15, nxApplied.fps)
+        assertEquals(1, nxApplied.fixedMbps)
+        assertEquals(1_000_000, nxApplied.effectiveBitrate)
+        assertEquals(0, nxApplied.spsLevel)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxApplied.connectionMode)
+        assertEquals(nxCurrent.ipOverride, nxApplied.ipOverride)
+        assertEquals(NiuPresetKind.STANDARD, nxApplied.preset)
+        assertEquals(
+            NiuSettings.defaultFor(nx).copy(ipOverride = nxCurrent.ipOverride,
+                nxPro2025 = true, fxPro2025 = false),
+            nxApplied,
+        )
         // Generic 800×336 does not steal NXT Ultra identity, and NXT Ultra keeps its own panel check.
         assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, suggest("NXT Ultra", "800×336", wifi).model)
         assertNull(suggest("NXT Ultra", "800×480", wifi).model)

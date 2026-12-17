@@ -111,7 +111,8 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
-    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false) throws -> Data {
+    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false,
+                     progress: ((Int) -> Void)? = nil) throws -> Data {
         guard count >= 0, count <= 8 * 1_024 * 1_024 else {
             throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
         }
@@ -131,6 +132,7 @@ final class TailingSocket: @unchecked Sendable {
                     deadline = timeout.map { Self.now + $0 }
                 }
                 offset += received
+                progress?(offset)
             } else if received == 0 { throw TailingError.closed }
             else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
                 throw TailingError.system(CWL("接收 TCP"), errno)

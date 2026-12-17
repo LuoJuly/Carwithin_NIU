@@ -64,7 +64,7 @@ internal data class NiuProjectionRecommendation(
                 else -> {
                     val defaults = NiuSettings.defaultFor(candidate)
                     val acceptedPanels = if (niuPhoneHotspotCompatibilityModel(candidate)) {
-                        // These panels report 800×480 while the new output preset is 800×336.
+                        // 2025 Pro panels report 800×480 while the shared output preset is 800×336.
                         setOf("800×480", "800×336")
                     } else {
                         setOf("${defaults.width}×${defaults.height}")
@@ -76,7 +76,7 @@ internal data class NiuProjectionRecommendation(
             }
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 return NiuProjectionRecommendation("手机热点",
-                    "开启手机热点；NX Pro 2025 / FX Pro 2025 默认使用手机热点兼容配网流程，推荐预设 800×336 · 15 FPS · 1 Mbps；授权后在本机确认发送。请勿同时启动两路投屏。",
+                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 默认使用手机热点兼容配网流程，推荐预设 800×336 · 15 FPS · 1 Mbps；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
                     candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {

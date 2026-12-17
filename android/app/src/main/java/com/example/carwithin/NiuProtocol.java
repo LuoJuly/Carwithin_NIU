@@ -275,12 +275,39 @@ final class NiuProtocol {
         out.write(value & 0xff);
     }
 
+    /** Typed diagnostics only; never carries raw reply bytes. */
+    static final class InvalidHeaderException extends IOException {
+        InvalidHeaderException() { super("NIU dashboard reply header is invalid"); }
+    }
+
+    static final class InvalidLengthException extends IOException {
+        final int length;
+        InvalidLengthException(int length) {
+            super("NIU dashboard reply length is invalid: " + length);
+            this.length = length;
+        }
+    }
+
+    static final class InvalidTailException extends IOException {
+        InvalidTailException() { super("NIU dashboard reply tail is invalid"); }
+    }
+
+    static final class IncompleteFrameException extends EOFException {
+        final int received;
+        final int expected;
+        IncompleteFrameException(int received, int expected) {
+            super("NIU dashboard reply is incomplete");
+            this.received = received;
+            this.expected = expected;
+        }
+    }
+
     /** Reads one whole {@code 5A A5} reply and returns its payload without the trailing 0x96. */
     static byte[] readReply(InputStream in) throws IOException {
         byte[] header = readHeader(in);
         int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
         if (length <= 0 || length > MAX_FRAME_LENGTH) {
-            throw new IOException("NIU dashboard reply length is invalid: " + length);
+            throw new InvalidLengthException(length);
         }
         byte[] payload = new byte[length];
         readFully(in, payload);
@@ -300,12 +327,12 @@ final class NiuProtocol {
         byte[] header = readHeader(in);
         int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
         if (length < 6 || length > MAX_FRAME_LENGTH) {
-            throw new IOException("NIU dashboard reply length is invalid: " + length);
+            throw new InvalidLengthException(length);
         }
         byte[] body = new byte[length];
         readFully(in, body);
         if ((body[length - 1] & 0xff) != 0x96) {
-            throw new IOException("NIU dashboard reply tail is invalid");
+            throw new InvalidTailException();
         }
         int actual = ((body[length - 3] & 0xff) << 8) | (body[length - 2] & 0xff);
         byte[] checked = new byte[4 + length - 3];
@@ -353,7 +380,7 @@ final class NiuProtocol {
         byte[] header = new byte[4];
         readFully(in, header);
         if ((header[0] & 0xff) != 0x5a || (header[1] & 0xff) != 0xa5) {
-            throw new IOException("NIU dashboard reply header is invalid");
+            throw new InvalidHeaderException();
         }
         return header;
     }
@@ -362,7 +389,10 @@ final class NiuProtocol {
         int offset = 0;
         while (offset < target.length) {
             int read = in.read(target, offset, target.length - offset);
-            if (read < 0) throw new EOFException("NIU dashboard closed the connection");
+            if (read < 0) {
+                if (offset == 0) throw new EOFException("NIU dashboard closed the connection");
+                throw new IncompleteFrameException(offset, target.length);
+            }
             offset += read;
         }
     }

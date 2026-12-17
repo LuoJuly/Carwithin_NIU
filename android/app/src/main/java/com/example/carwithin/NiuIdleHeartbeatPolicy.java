@@ -9,6 +9,9 @@ package com.example.carwithin;
 final class NiuIdleHeartbeatPolicy {
     static final long WRITE_IDLE_NANOS = 3_000_000_000L;
     static final long READ_IDLE_NANOS = 10_000_000_000L;
+    /** NX 风速 Pro 2026 direct compatible launch: 2s write idle only, 10s read protection. */
+    static final long NX_COMPATIBLE_WRITE_IDLE_NANOS = 2_000_000_000L;
+    static final long NX_COMPATIBLE_READ_IDLE_NANOS = 10_000_000_000L;
 
     private NiuIdleHeartbeatPolicy() {}
 
@@ -23,13 +26,37 @@ final class NiuIdleHeartbeatPolicy {
     }
 
     static boolean writeIdleDue(boolean enabled, long lastSuccessfulWriteNanos, long nowNanos) {
+        return writeIdleDue(enabled, lastSuccessfulWriteNanos, nowNanos, WRITE_IDLE_NANOS);
+    }
+
+    static boolean writeIdleDue(boolean enabled, long lastSuccessfulWriteNanos, long nowNanos,
+                                long idleWindowNanos) {
         return enabled && lastSuccessfulWriteNanos > 0 && nowNanos > lastSuccessfulWriteNanos
-            && nowNanos - lastSuccessfulWriteNanos > WRITE_IDLE_NANOS;
+            && nowNanos - lastSuccessfulWriteNanos > idleWindowNanos;
     }
 
     static boolean readIdleExpired(boolean enabled, long lastValidReplyNanos, long nowNanos) {
+        return readIdleExpired(enabled, lastValidReplyNanos, nowNanos, READ_IDLE_NANOS);
+    }
+
+    static boolean readIdleExpired(boolean enabled, long lastValidReplyNanos, long nowNanos,
+                                   long idleWindowNanos) {
         return enabled && lastValidReplyNanos > 0 && nowNanos > lastValidReplyNanos
-            && nowNanos - lastValidReplyNanos > READ_IDLE_NANOS;
+            && nowNanos - lastValidReplyNanos > idleWindowNanos;
+    }
+
+    /** NX compatible runtime writes idle over 2s; continuous video writes never trigger it. */
+    static boolean nxCompatibleIdleHeartbeatDue(boolean runtimeStarted, long lastSuccessfulWriteNanos,
+                                                long nowNanos) {
+        return runtimeStarted && writeIdleDue(true, lastSuccessfulWriteNanos, nowNanos,
+            NX_COMPATIBLE_WRITE_IDLE_NANOS);
+    }
+
+    /** NX compatible runtime read protection is 10s of no valid reply; startup wait is excluded. */
+    static boolean nxCompatibleReadIdleExpired(boolean runtimeStarted, long lastValidReplyNanos,
+                                               long nowNanos) {
+        return runtimeStarted && readIdleExpired(true, lastValidReplyNanos, nowNanos,
+            NX_COMPATIBLE_READ_IDLE_NANOS);
     }
 
     /** Periodic heartbeat is never sent before the first frame has actually started the session. */

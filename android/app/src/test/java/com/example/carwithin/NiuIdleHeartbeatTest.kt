@@ -8,6 +8,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuIdleHeartbeatTest {
+    @Test fun nxCompatiblePolicyUsesTwoSecondWriteIdleTenSecondReadProtectionAndRuntimeGate() {
+        val last = 1_000_000_000L
+        assertFalse(NiuIdleHeartbeatPolicy.writeIdleDue(
+            true, last, last + 2_000_000_000L, NiuIdleHeartbeatPolicy.NX_COMPATIBLE_WRITE_IDLE_NANOS))
+        assertFalse(NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
+            false, last, last + 9_000_000_000L))
+        assertFalse(NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
+            true, last, last + 2_000_000_000L))
+        assertTrue(NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
+            true, last, last + 2_000_000_001L))
+        // Continuous video writes refresh lastSuccessfulWriteNanos and never add a heartbeat.
+        val newer = last + 1_500_000_000L
+        assertFalse(NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
+            true, newer, last + 3_000_000_001L))
+        assertFalse(NiuIdleHeartbeatPolicy.nxCompatibleReadIdleExpired(
+            false, last, last + 99_000_000_000L))
+        assertFalse(NiuIdleHeartbeatPolicy.nxCompatibleReadIdleExpired(
+            true, last, last + 10_000_000_000L))
+        assertTrue(NiuIdleHeartbeatPolicy.nxCompatibleReadIdleExpired(
+            true, last, last + 10_000_000_001L))
+    }
+
     @Test fun writeIdleUsesStrictThreeSecondBoundaryAndRequiresExplicitEnable() {
         val last = 1_000_000_000L
         assertFalse(NiuIdleHeartbeatPolicy.writeIdleDue(false, last, last + 3_000_000_000L))
@@ -37,9 +59,24 @@ class NiuIdleHeartbeatTest {
         for (model in InstrumentModel.entries.filter { it.usesNiu }) {
             val defaults = NiuSettings.defaultFor(model)
             assertFalse("$model idle must default off", defaults.idleHeartbeatEnabled)
-            assertFalse(defaults.toStreamOptions().idleHeartbeatEnabled())
+            val options = defaults.toStreamOptions()
+            if (model == InstrumentModel.NIU_OS_FIVE) {
+                // NX direct defaults to compatible launch with fixed 2s/10s idle policy,
+                // while its ordinary saved switches remain independent.
+                assertTrue(defaults.p2pTransmitActive)
+                assertTrue(defaults.nxCompatibleStartupActive)
+                assertTrue(options.idleHeartbeatEnabled())
+                assertTrue(options.heartbeatEnabled())
+                assertTrue(options.nxCompatibleStartup())
+                assertEquals(2, options.heartbeatIntervalSeconds())
+                assertEquals(10, options.heartbeatTimeoutSeconds())
+            } else {
+                assertFalse(options.idleHeartbeatEnabled())
+            }
             assertEquals(3_000L, NiuStreamOptions.IDLE_HEARTBEAT_WRITE_MS)
             assertEquals(10_000L, NiuStreamOptions.IDLE_HEARTBEAT_READ_MS)
+            assertEquals(2_000L, NiuStreamOptions.NX_COMPATIBLE_WRITE_IDLE_MS)
+            assertEquals(10_000L, NiuStreamOptions.NX_COMPATIBLE_READ_IDLE_MS)
         }
         val model = InstrumentModel.NIU_FX_PRO_2025
         val base = NiuSettings.defaultFor(model)

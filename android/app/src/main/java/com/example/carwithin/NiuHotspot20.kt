@@ -132,7 +132,7 @@ internal class NiuHotspot20 private constructor(
         val data = ByteArray(size) { (frame[it + 5] - 0x33).toByte() }
         val value = data[0].toInt() and 255
         if (code != expected) {
-            channelOccupied = !isQuery && value == 9
+            channelOccupied = value == 9
             result = when (value) {
                 9 -> NiuHotspotResult.WifiOccupied
                 6 -> NiuHotspotResult.BluetoothOccupied
@@ -214,8 +214,10 @@ internal class NiuPhoneHotspot20(
     private val canBus: Boolean = false,
     override val supportsVehicleNetwork: Boolean = false,
     override val deviceDigest: String? = null,
+    private val notificationsReady: () -> Boolean = { true },
     private val exchange: (NiuHotspot20, Long) -> ByteArray?,
 ) : NiuHotspotBusiness {
+    override val notificationsAvailable: Boolean get() = notificationsReady()
     override fun authorized() = sessionKey() != null
     override fun navigationIdle() = idle()
     private fun current(id: Long) = generation == id && authorized() && navigationIdle()
@@ -298,7 +300,25 @@ internal class NiuPhoneHotspot20(
         if (timeoutMs <= 0 || !current(generation)) return null
         val query = NiuHotspot20.query(sessionKey() ?: return null, protocolVersion, canBus)
         val data = exchange(query, timeoutMs) ?: return null
-        if (!current(generation) || data.size != 40) return null
+        if (!current(generation)) return null
+        // Only a structurally valid explicit business code is promoted; timeouts/malformed
+        // frames stay null (unverified) rather than pretending to be occupancy.
+        when (val outcome = query.result) {
+            is NiuHotspotResult.WifiOccupied ->
+                return NiuAuthorizedProjectionStatusReply(
+                    generation, NiuProjectionNavigationReply.BUSY, byteArrayOf(), 9,
+                )
+            is NiuHotspotResult.BluetoothOccupied ->
+                return NiuAuthorizedProjectionStatusReply(
+                    generation, NiuProjectionNavigationReply.BUSY, byteArrayOf(), 6,
+                )
+            is NiuHotspotResult.AbnormalCode ->
+                return NiuAuthorizedProjectionStatusReply(
+                    generation, NiuProjectionNavigationReply.REJECTED, byteArrayOf(), outcome.code,
+                )
+            else -> Unit
+        }
+        if (data.size != 40) return null
         return NiuAuthorizedProjectionStatusReply(generation, NiuProjectionNavigationReply.ALLOWED_IDLE, data)
     }
 

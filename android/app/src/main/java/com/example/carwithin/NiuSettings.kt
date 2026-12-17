@@ -152,6 +152,20 @@ internal fun niuIdleHeartbeatEffectiveLabel(heartbeatEnabled: Boolean, idleEnabl
     else -> "关闭：按上方原周期心跳间隔与原超时配置执行"
 }
 
+/** NX 风速 Pro 2026 over direct P2P only: compatible launch or the old strict confirmation. */
+internal enum class NiuNxStartupStrategy(val title: String, val summary: String) {
+    COMPATIBLE(
+        "兼容启动",
+        "复用旧版非严格启动：先 05/09 握手，再 05/07 启动，不等待 06/07 即允许首帧；写空闲超过 2 秒补发心跳，10 秒无有效接收保护。",
+    ),
+    STRICT(
+        "严格确认",
+        "仅发 05/07，收到 06/07 seq0 状态 0 后才允许首帧；10 秒确认超时，关闭主动心跳。",
+    ),
+}
+
+internal val niuNxStartupStrategies = NiuNxStartupStrategy.entries
+
 internal enum class NiuSourceFrameRate(val raw: Int, val title: String) {
     AUTO(0, "自动"),
     FPS30(30, "30 FPS"),
@@ -178,7 +192,7 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
     ),
     PHONE_HOTSPOT(
         "手机热点",
-        "仪表加入手机个人热点；先在官方 App 完成连接与配置，支持车辆配网的授权会话也可在此确认发送。",
+        "仪表加入手机个人热点；Android 自动创建临时热点（不可用时手动填写），开始投屏时通过已授权蓝牙自动配网。",
     ),
     CONFIGURED_NETWORK(
         "已配置网络",
@@ -192,6 +206,23 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
 
 internal fun niuConnectionMode(raw: String?, fallback: NiuConnectionMode) =
     NiuConnectionMode.entries.firstOrNull { it.name == raw } ?: fallback
+
+/** Home Wi-Fi shortcut selection; actual SSID with no mode prefix, never generic CarPlay SSID. */
+internal fun niuWifiPresetSelectionLabel(mode: NiuConnectionMode, boundSSID: String?): String {
+    val ssid = boundSSID?.trim().orEmpty()
+    return when (mode) {
+        NiuConnectionMode.DASHBOARD_WIFI ->
+            if (ssid.isEmpty()) "仪表 Wi-Fi · 仅使用当前网络" else ssid
+        NiuConnectionMode.PHONE_HOTSPOT ->
+            if (ssid.isEmpty()) "手机热点 · 未设置" else ssid
+        NiuConnectionMode.CONFIGURED_NETWORK ->
+            if (ssid.isEmpty()) "已配置网络" else ssid
+        NiuConnectionMode.WIFI_DIRECT_P2P -> "Wi-Fi 直连（P2P）"
+    }
+}
+
+internal fun niuWifiPresetShortcutText(mode: NiuConnectionMode, boundSSID: String?): String =
+    "Wi-Fi 预设：" + niuWifiPresetSelectionLabel(mode, boundSSID) + "  ›"
 
 internal data class NiuSettings(
     val width: Int = 800,
@@ -227,6 +258,8 @@ internal data class NiuSettings(
     val sourceFrameRate: NiuSourceFrameRate = NiuSourceFrameRate.AUTO,
     /** Wi-Fi-only pixel aspect compensation; encoded output size never changes. */
     val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
+    /** NX direct launch strategy; independent of normal routes and other models. Default compatible. */
+    val nxStartupStrategy: NiuNxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
     /** Model identity from [defaultFor], never persisted; dimensions never imply this policy. */
     val nxPro2026: Boolean = false,
     val nxPro2025: Boolean = false,
@@ -244,21 +277,39 @@ internal data class NiuSettings(
     fun effectiveFps(): Int = if (dynamicFps) resolvedSourceFps() else fps
 
     /**
-     * NX 风速 Pro 2026 over Wi-Fi Direct uses timestamp + countdown framing, CRC16, strict
-     * navigation and no outbound heartbeat. Other models and routes keep their saved choices.
+     * NX 风速 Pro 2026 over Wi-Fi Direct uses timestamp + countdown framing and CRC16.
+     * Its startup strategy is chosen independently (compatible default, strict opt-in);
+     * other models and ordinary routes keep their saved choices untouched.
      */
     val p2pTransmitActive: Boolean
         get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
+
+    val nxCompatibleStartupActive: Boolean
+        get() = p2pTransmitActive && nxStartupStrategy == NiuNxStartupStrategy.COMPATIBLE
 
     val effectivePacketFormat: NiuPacketFormat
         get() = if (p2pTransmitActive) NiuPacketFormat.TIMESTAMP_COUNTDOWN else packetFormat
 
     val effectiveChecksum: Boolean get() = if (p2pTransmitActive) true else checksum
 
-    val effectiveStrictNavigation: Boolean get() = if (p2pTransmitActive) true else strictNavigation
+    val effectiveStrictNavigation: Boolean
+        get() = if (p2pTransmitActive) nxStartupStrategy == NiuNxStartupStrategy.STRICT else strictNavigation
 
-    /** Only the outbound heartbeat stops; the inbound timeout still applies. */
-    val effectiveHeartbeatEnabled: Boolean get() = if (p2pTransmitActive) false else heartbeatEnabled
+    /**
+     * Compatible NX direct enables the 2s/10s idle policy; strict NX direct keeps active
+     * heartbeats off. Other models/routes keep their configured heartbeat switch.
+     */
+    val effectiveHeartbeatEnabled: Boolean
+        get() = if (p2pTransmitActive) nxCompatibleStartupActive else heartbeatEnabled
+
+    val effectiveIdleHeartbeatEnabled: Boolean
+        get() = if (p2pTransmitActive) nxCompatibleStartupActive else idleHeartbeatEnabled
+
+    val effectiveHeartbeatIntervalSeconds: Int
+        get() = if (nxCompatibleStartupActive) 2 else heartbeatIntervalSeconds
+
+    val effectiveHeartbeatTimeoutSeconds: Int
+        get() = if (nxCompatibleStartupActive) 10 else heartbeatTimeoutSeconds
 
     val fpsLabel: String
         get() = when {
@@ -322,7 +373,8 @@ internal data class NiuSettings(
             NiuPacketFormat.TIMESTAMP_COUNTDOWN -> "CRC16（固定）"
             NiuPacketFormat.COUNTDOWN -> if (effectiveChecksum) "CRC16" else "00 00"
         }
-        return "${shortSummary(model)} · 源 $sourceFps FPS · $transport 11119 · $checksumLabel · 4096 字节分片"
+        val startupStrategy = if (p2pTransmitActive) " · 启动策略 ${nxStartupStrategy.title}" else ""
+        return "${shortSummary(model)} · 源 $sourceFps FPS · $transport 11119 · $checksumLabel$startupStrategy · 4096 字节分片"
     }
 
     val packetFormatLabel: String
@@ -400,6 +452,11 @@ internal data class NiuSettings(
                     it in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
                 } ?: aspectDefaults.verticalPercent,
             ),
+            nxStartupStrategy = if (model == InstrumentModel.NIU_OS_FIVE) {
+                next.nxStartupStrategy
+            } else {
+                NiuNxStartupStrategy.COMPATIBLE
+            },
             nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
             nxPro2025 = model == InstrumentModel.NIU_NX_PRO_2025,
             fxPro2025 = model == InstrumentModel.NIU_FX_PRO_2025,
@@ -437,15 +494,16 @@ internal data class NiuSettings(
         spsLevel,
         effectiveStrictNavigation,
         effectiveHeartbeatEnabled,
-        heartbeatIntervalSeconds,
-        heartbeatTimeoutSeconds,
+        effectiveHeartbeatIntervalSeconds,
+        effectiveHeartbeatTimeoutSeconds,
         replyLogging,
         dynamicFps,
         resolvedSourceFps,
         nxPro2025 || fxPro2025,
-        fxPro2025,
-        idleHeartbeatEnabled,
+        nxPro2025 || fxPro2025,
+        effectiveIdleHeartbeatEnabled,
         effectiveKeyframeMerge,
+        nxCompatibleStartupActive,
     )
 
     companion object {
@@ -456,14 +514,15 @@ internal data class NiuSettings(
             val nxProReference = model == InstrumentModel.NIU_OS_FIVE
             val nx25 = model == InstrumentModel.NIU_NX_PRO_2025
             val fx25 = model == InstrumentModel.NIU_FX_PRO_2025
-            val strict = u3Reference || nxProReference || nx25 || fx25
+            val shared2025 = nx25 || fx25
+            val strict = u3Reference || nxProReference || shared2025
             return NiuSettings(
                 width = width,
                 height = height,
                 preset = NiuPresetKind.STANDARD,
-                fps = if (u3Reference || nx25 || fx25) 15 else 60,
+                fps = if (shared2025 || u3Reference) 15 else 60,
                 autoBitrate = false,
-                fixedMbps = if (u3Reference || nx25 || fx25) 1 else 6,
+                fixedMbps = if (shared2025 || u3Reference) 1 else 6,
                 quality = NiuQuality.EXTREME,
                 gopSeconds = 1,
                 fragmentedWrite = true,
@@ -471,24 +530,25 @@ internal data class NiuSettings(
                 autoRefreshMs = 3000,
                 refreshAfterMotion = true,
                 checksum = true,
-                spsLevel = if (nx25) 31 else 0,
+                spsLevel = 0,
                 packetFormat = if (strict) {
                     NiuPacketFormat.TIMESTAMP_COUNTDOWN
                 } else {
                     NiuPacketFormat.COUNTDOWN
                 },
                 connectionMode = when {
-                    niuPhoneHotspotCompatibilityModel(model) -> NiuConnectionMode.PHONE_HOTSPOT
+                    shared2025 -> NiuConnectionMode.PHONE_HOTSPOT
                     nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
                 strictNavigation = strict,
-                heartbeatEnabled = !nxProReference && !nx25,
-                heartbeatIntervalSeconds = if (u3Reference || fx25) 3 else 2,
-                heartbeatTimeoutSeconds = if (fx25) 15 else if (u3Reference) 10 else 0,
-                replyLogging = fx25,
-                sourceFrameRate = if (u3Reference || nx25 || fx25) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
+                heartbeatEnabled = !nxProReference,
+                heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
+                heartbeatTimeoutSeconds = if (shared2025) 15 else if (u3Reference) 10 else 0,
+                replyLogging = shared2025,
+                sourceFrameRate = if (shared2025 || u3Reference) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
+                nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
                 nxPro2026 = nxProReference,
                 nxPro2025 = nx25,
                 fxPro2025 = fx25,
@@ -551,6 +611,7 @@ internal object NiuSettingsCodec {
         put("aspect", settings.aspectCompensation.enabled)
         put("aspectH", settings.aspectCompensation.horizontalPercent)
         put("aspectV", settings.aspectCompensation.verticalPercent)
+        put("nxStartup", settings.nxStartupStrategy.name)
     }.toString()
 
     fun decode(
@@ -570,6 +631,14 @@ internal object NiuSettingsCodec {
         val (modelWidth, modelHeight) = niuModelDefaultVideoSize(model)
         val storedWidth = json.optInt("w", fallback.width)
         val storedHeight = json.optInt("h", fallback.height)
+        // Exact unmodified old NX Pro 2025 stock defaults migrate to the shared
+        // NX/FX 2025 profile; any manual change or custom profile is preserved below.
+        if (model == InstrumentModel.NIU_NX_PRO_2025 &&
+            selectedPreset == NiuPresetKind.STANDARD &&
+            (isUnmodifiedPreviousNxPro2025Default(json) ||
+                isUnmodifiedRestoredNxPro2025Default(json))) {
+            return NiuSettings.defaultFor(model).sanitizedFor(model)
+        }
         // Defaults that moved (NXT Hyper -> 800×260, NX/FX Pro 2025 -> 800×336) keep any
         // previous saved size/frame rate as CUSTOM instead of overwriting the user's choice.
         val movedDefault = model == InstrumentModel.NIU_NXT_HYPER ||
@@ -625,6 +694,11 @@ internal object NiuSettingsCodec {
             replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
             aspectCompensation = NiuAspectCompensation.NONE,
+            // Legacy saves without nxStartup default to the new compatible NX direct startup.
+            nxStartupStrategy = enumValue(
+                json.optString("nxStartup"),
+                NiuNxStartupStrategy.COMPATIBLE,
+            ),
         )
         val sanitized = candidate.sanitizedFor(model)
         val aspectDefaults = NiuAspectCompensation.defaultFor(model, sanitized.width, sanitized.height)
@@ -652,6 +726,74 @@ internal object NiuSettingsCodec {
 
     private inline fun <reified T : Enum<T>> enumValue(raw: String, fallback: T): T =
         enumValues<T>().firstOrNull { it.name == raw } ?: fallback
+
+    /** Exact match for the unmodified restored NX Pro 2025 standard only. */
+    private fun isUnmodifiedRestoredNxPro2025Default(json: JSONObject): Boolean =
+        json.optInt("v", 0) == 2 &&
+            json.optInt("w", -1) == 800 && json.optInt("h", -1) == 480 &&
+            json.optInt("fps", -1) == 20 &&
+            !json.optBoolean("auto", true) &&
+            json.optInt("mbps", -1) == 2 &&
+            json.optString("quality") == NiuQuality.EXTREME.name &&
+            json.optInt("gop", -1) == 1 &&
+            json.optBoolean("frag", false) &&
+            json.optInt("delay", -1) == 1 &&
+            json.optInt("refresh", -1) == 3000 &&
+            json.optBoolean("motion", false) &&
+            json.optBoolean("checksum", false) &&
+            json.optInt("level", -1) == 31 &&
+            json.optString("format") == NiuPacketFormat.TIMESTAMP_COUNTDOWN.name &&
+            json.optString("ip").isEmpty() &&
+            json.optString("mode") == NiuConnectionMode.DASHBOARD_WIFI.name &&
+            json.optString("hotspotIp").isEmpty() &&
+            json.optString("configuredIp").isEmpty() &&
+            !json.optBoolean("wheel", true) &&
+            !json.optBoolean("wheelInvert", true) &&
+            json.optBoolean("strict", false) &&
+            !json.optBoolean("beat", true) &&
+            json.optInt("beatInt", -1) == 2 &&
+            json.optInt("beatTimeout", -1) == 0 &&
+            !json.optBoolean("idleBeat", true) &&
+            !json.optBoolean("keyframeMerge", true) &&
+            !json.optBoolean("replyLog", true) &&
+            json.optString("source") == NiuSourceFrameRate.FPS30.name &&
+            !json.optBoolean("aspect", true) &&
+            json.optInt("aspectH", 100) == 100 &&
+            json.optInt("aspectV", 100) == 100
+
+    /** Exact match for the unmodified 1947459 NX Pro 2025 accidental default only. */
+    private fun isUnmodifiedPreviousNxPro2025Default(json: JSONObject): Boolean =
+        json.optInt("v", 0) == 2 &&
+            json.optInt("w", -1) == 800 && json.optInt("h", -1) == 336 &&
+            json.optInt("fps", -1) == 15 &&
+            !json.optBoolean("auto", true) &&
+            json.optInt("mbps", -1) == 1 &&
+            json.optString("quality") == NiuQuality.EXTREME.name &&
+            json.optInt("gop", -1) == 1 &&
+            json.optBoolean("frag", false) &&
+            json.optInt("delay", -1) == 1 &&
+            json.optInt("refresh", -1) == 3000 &&
+            json.optBoolean("motion", false) &&
+            json.optBoolean("checksum", false) &&
+            json.optInt("level", -1) == 31 &&
+            json.optString("format") == NiuPacketFormat.TIMESTAMP_COUNTDOWN.name &&
+            json.optString("ip").isEmpty() &&
+            json.optString("mode") == NiuConnectionMode.PHONE_HOTSPOT.name &&
+            json.optString("hotspotIp").isEmpty() &&
+            json.optString("configuredIp").isEmpty() &&
+            !json.optBoolean("wheel", true) &&
+            !json.optBoolean("wheelInvert", true) &&
+            json.optBoolean("strict", false) &&
+            !json.optBoolean("beat", true) &&
+            json.optInt("beatInt", -1) == 2 &&
+            json.optInt("beatTimeout", -1) == 0 &&
+            !json.optBoolean("idleBeat", true) &&
+            !json.optBoolean("keyframeMerge", true) &&
+            !json.optBoolean("replyLog", true) &&
+            json.optString("source") == NiuSourceFrameRate.FPS30.name &&
+            !json.optBoolean("aspect", true) &&
+            json.optInt("aspectH", 100) == 100 &&
+            json.optInt("aspectV", 100) == 100
 }
 
 internal object NiuSettingsStore {
