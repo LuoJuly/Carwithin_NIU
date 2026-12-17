@@ -1288,9 +1288,9 @@ struct NiuBLEProjectionSmoke {
                   demux.consume(Data(negativeQueryStatus.dropFirst(5))) == [.status(negativeQueryStatus)],
                   "negative 0xc1 poll status is distinguished and forwarded")
             demux.reset()
-            check(demux.consume(Data([0x5a, 0xa5, 0x00, 0x05, 0x93])) == [.malformed] &&
-                  demux.isIdle,
-                  "malformed late setup header invalidates pending setup")
+            check(demux.consume(Data([0x5a, 0xa5, 0x00, 0x05, 0x93]))
+                    == [.malformed, .passthrough(Data([0x93]))] && demux.isIdle,
+                  "malformed late setup header invalidates pending setup and passes trailing byte through")
             demux.reset()
             check(demux.consume(Data(ack21.prefix(4))).isEmpty &&
                   demux.consume(state21).contains(.malformed),

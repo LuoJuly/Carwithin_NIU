@@ -5984,6 +5984,7 @@ struct NiuDisplaySmoke {
         let explicitWifiFalse = ["wifi_navigation": false]
         let explicitWifiFalseWithNetwork = ["wifi_navigation": false, "sup_conf_network": true]
         let fx = NiuModelIdentity.fxPro2025
+        let allTicketModels: [NiuModelIdentity?] = [.fxPro2025, .nxPro2025, .nxWindPro2026, nil]
         for version in [20, 21] {
             for flags in [missingNetworkFlag, missingWifiTrueNetwork,
                           missingWifiFalseNetwork, missingBothFlags] {
