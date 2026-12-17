@@ -2542,7 +2542,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
         let minutesText = display.minutes.map { display.estimated ? "约 \($0) 分钟" : "\($0) 分钟" } ?? "--"
-        let arrivalText = display.minutes.map { display.estimated ? "约 \(display.arrival) 到达" : "\(display.arrival) 到达" } ?? "--"
+        let arrivalText = display.minutes.map { _ in display.estimated ? "约 \(display.arrival) 到达" : "\(display.arrival) 到达" } ?? "--"
         return NiuIndependentRouteSummary(destinationName: destinationName,
                                           remainingKm: "\(display.km) km",
                                           remainingMinutes: minutesText,
