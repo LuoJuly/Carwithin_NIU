@@ -178,6 +178,11 @@ struct NiuSourceSmoke {
     expect(firstManeuver.instruction == "左转进入台山溪西路", "下一动作应来自累计 step 起点")
     expect(abs(firstManeuver.distanceMeters - 300) < 1, "到下一动作距离应按累计 step 起点计算")
     expect(firstManeuver.direction == .left, "左转指令应识别为左转")
+    let remaining = navRoute.remainingPolyline(at: NiuGeoPoint(latitude: 31, longitude: 121.003), maxDistance: 50)
+    expect(remaining.count == 3 && abs(remaining[0].longitude - 121.003) < 0.00001, "隐藏已走过的路线")
+    expect(navRoute.remainingPolyline(at: navPoints[3], maxDistance: 50).count == 1, "终点不留轨迹")
+    expect(navRoute.remainingPolyline(at: NiuGeoPoint(latitude: 32, longitude: 121.003), maxDistance: 50) == navPoints,
+           "偏航时保留完整路线")
     let navMid = navRoute.progress(at: navPoints[2])!
     expect(navMid.traveledMeters > navStart.traveledMeters && navMid.fraction > 0.5 && navMid.fraction < 0.8,
            "中段投影应推进沿路线进度")
@@ -199,10 +204,10 @@ struct NiuSourceSmoke {
 
     // 3e. HUD 布局：800×260 精确尺寸；345×255 紧凑适配不越界/不重叠。
     let wideHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 800, height: 260))
-    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 50, height: 50),
-           "800×260 速度圆牌应为 50×50 @ (12,12)")
-    expect(wideHUD.navigationCardRect == CGRect(x: 72, y: 12, width: 198, height: 50),
-           "800×260 导航卡片应为 198×50 且与圆牌垂直居中")
+    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 58, height: 58),
+           "宽屏速度圆牌逻辑尺寸应为 58×58 @ (12,12)")
+    expect(wideHUD.navigationCardRect == CGRect(x: 80, y: 12, width: 198, height: 58),
+           "宽屏导航卡片逻辑尺寸应为 198×58 且与圆牌垂直居中")
     let compactHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 345, height: 255))
     expect(compactHUD.speedBadgeRect.height == compactHUD.navigationCardRect.height &&
            compactHUD.speedBadgeRect.minX == 10 &&
@@ -214,8 +219,22 @@ struct NiuSourceSmoke {
     expect(compactHUD.progressTrackTopY > compactHUD.speedBadgeRect.maxY &&
            compactHUD.progressTrackBottomY < 255 - compactHUD.inset,
            "进度轨道应在圆牌下方且离开底部署名区")
-    expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 50,
-           "345×255 紧凑导航卡片高 48，800×260 宽屏高 50")
+    expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 58,
+           "345×255 紧凑导航卡片高 48，宽屏逻辑高度 58")
+    for height in [400, 480] {
+        let frame = CGSize(width: 800, height: height - 32)
+        let factor = NiuNavigationHUDLayout.renderScale(for: frame)
+        let logical = CGSize(width: frame.width / factor, height: frame.height / factor)
+        let hud = NiuNavigationHUDLayout.make(in: logical)
+        let edge = hud.navigationCardRect.maxX
+        let right = hud.weatherFrame(in: logical, measuredWidth: 128, occupiedUntil: edge)
+        let down = hud.weatherFrame(in: logical, measuredWidth: 128, occupiedUntil: edge, vertical: 96 / factor)
+        expect(abs((down.minY - right.minY) * factor - 96) < 0.01, "天气按实际输出像素下移")
+        let shifted = hud.weatherFrame(in: logical, measuredWidth: 128, occupiedUntil: edge, leftShift: 144 / factor)
+        expect(abs((right.minX - shifted.minX) * factor - 144) < 0.01, "天气按实际输出像素左移")
+        let limit = hud.weatherFrame(in: logical, measuredWidth: 150, occupiedUntil: edge, leftShift: 240)
+        expect(limit.minX > edge, "大幅左移时天气不能遮住转向")
+    }
     for (w, h) in [(240,240), (345,255), (480,192), (480,272), (800,260), (800,336),
                    (800,480), (1024,600), (1280,520), (1920,240)] {
         let output = CGSize(width: CGFloat(w), height: CGFloat(h))
@@ -1306,9 +1325,9 @@ struct NiuSourceSmoke {
            "地图显示模式不得改写仪表天气开关（默认开启）")
 
     for width in [480.0, 568.0, 800.0, 1024.0] {
-        let route = NiuAlternativeRouteStyle(night: false, viewportWidth: width)
-        expect(route.gap - route.outerWidth >= 3 && route.width >= 2.5 &&
-               route.outerWidth - route.width >= 2, "圆头描边后备用路线仍需保持可见间隔")
+        let route = NiuRouteLineStyle(night: false, viewportWidth: width)
+        expect(route.mainOuterWidth > route.outerWidth && route.mainWidth > route.width && route.width >= 2.5 &&
+               route.outerWidth - route.width >= 2, "备用路线保留描边且比主线细")
     }
     let dayBox = NiuMapInfoBoxColors.palette(night: false)
     let nightBox = NiuMapInfoBoxColors.palette(night: true)

@@ -1817,6 +1817,52 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var lastNavigationModelSignature: NiuNavigationModelSignature?
     private var lastReuseStatusKey: String?
     private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
+    private(set) var mapZoomStep = 0
+    private var mapZoomFactor: Double { pow(2.0, Double(mapZoomStep)) }
+
+    func setMapZoom(_ step: Int) {
+        let value = min(2, max(-2, step))
+        guard mapZoomStep != value else { return }
+        mapZoomStep = value
+        guard isRunning, mode == .liveMap else { return }
+        let lastAttempt = amapBasemapLastAttemptAt
+        let retryAfter = amapBasemapRetryAfter
+        let backoff = amapBasemapBackoff
+        invalidateMapSnapshotForExplicitRefresh()
+        amapBasemapLastAttemptAt = lastAttempt
+        amapBasemapRetryAfter = retryAfter
+        amapBasemapBackoff = backoff
+        requestImmediateMapRefresh()
+    }
+
+    private var mapWeatherOffsetKey = "niu.map.weatherLeft.default"
+    private(set) var weatherLeftPx = 0
+    private(set) var weatherDownPx = 0
+    static let maxWeatherLeftPx = 240
+
+    func configureWeatherOffset(scope: String, initial: Int) {
+        mapWeatherOffsetKey = "niu.map.weatherLeft." + scope
+        let value = UserDefaults.standard.object(forKey: mapWeatherOffsetKey) as? Int ?? 0
+        let down = UserDefaults.standard.object(forKey: mapWeatherOffsetKey + ".down") as? Int ?? initial
+        weatherDownPx = min(240, max(-240, down))
+        weatherLeftPx = min(Self.maxWeatherLeftPx, max(0, value))
+    }
+
+    func setWeatherDownPx(_ value: Int) {
+        let px = min(240, max(-240, value))
+        guard px != weatherDownPx else { return }
+        weatherDownPx = px
+        UserDefaults.standard.set(px, forKey: mapWeatherOffsetKey + ".down")
+        redrawCurrentMapInfoBoxesForTransparencyChange()
+    }
+
+    func setWeatherLeftPx(_ value: Int) {
+        let px = min(Self.maxWeatherLeftPx, max(0, value))
+        guard px != weatherLeftPx else { return }
+        weatherLeftPx = px
+        UserDefaults.standard.set(px, forKey: mapWeatherOffsetKey)
+        redrawCurrentMapInfoBoxesForTransparencyChange()
+    }
     private var mapInterfaceStyle: UIUserInterfaceStyle = .light
     private var destination: MKMapItem?
     private(set) var destinationRequestGeneration = 0
@@ -3194,6 +3240,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 viaText = option.provider.title
             }
             var badges: [String] = []
+            if index == 0 && routeOptions.count > 1 { badges.append("建议") }
             if fastestIndex == index { badges.append("最快") }
             if shortestIndex == index { badges.append("最短") }
             return NiuRouteOptionCard(
@@ -3373,16 +3420,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if following {
             let requestWidth = 1024
             let requestHeight = 1024
-            let zoom = NiuAmapStaticMapProjection.followingZoom(
+            let zoom = max(1, min(0, mapZoomStep) + NiuAmapStaticMapProjection.followingZoom(
                 latitude: currentPoint.latitude,
                 targetHeightPixels: Double(targetSize.height),
                 speedKmh: snapshot.speedKmh
-            )
+            ))
             let scale = NiuAmapStaticMapProjection.followingPixelsPerWorldPixel(
                 latitude: currentPoint.latitude, zoom: zoom,
                 targetWidth: Double(targetSize.width), targetHeight: Double(targetSize.height),
                 speedKmh: snapshot.speedKmh
-            )
+            ) * max(1, mapZoomFactor)
             let rawCenterGcj = NiuAmapCoordinate.wgs84ToGcj02(currentPoint)
             let centerGcj = NiuAmapWeb.roundedGcj02Coordinate(rawCenterGcj)
             guard let centerWorld = NiuAmapStaticMapProjection.worldPoint(forGcj02: centerGcj, zoom: zoom) else {
@@ -3412,11 +3459,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             pointsWGS84: points, width: Double(requestWidth), height: Double(requestHeight), padding: requestPadding
         ) else { return nil }
         let centerGcj = NiuAmapWeb.roundedGcj02Coordinate(viewport.centerGcj02)
-        guard let centerWorld = NiuAmapStaticMapProjection.worldPoint(forGcj02: centerGcj, zoom: viewport.zoom) else {
+        let overviewZoom = max(1, viewport.zoom + min(0, mapZoomStep))
+        guard let centerWorld = NiuAmapStaticMapProjection.worldPoint(forGcj02: centerGcj, zoom: overviewZoom) else {
             return nil
         }
         return NiuAmapBasemapRequestPlan(
-            following: false, zoom: viewport.zoom, centerGcj02: centerGcj,
+            following: false, zoom: overviewZoom, centerGcj02: centerGcj,
             requestWidth: requestWidth, requestHeight: requestHeight,
             originWorldX: centerWorld.x - Double(requestWidth) / 2,
             originWorldY: centerWorld.y - Double(requestHeight) / 2,
@@ -3648,23 +3696,24 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     cg.restoreGState()
                 }
             } else {
+                let scale = CGFloat(max(1, mapZoomFactor))
+                let frame = CGRect(origin: .zero, size: targetSize)
+                let bounds = frame.insetBy(dx: frame.width * (1 - scale) / 2, dy: frame.height * (1 - scale) / 2)
                 project = { point in
                     guard let world = NiuAmapStaticMapProjection.worldPoint(forWGS84: point, zoom: basemap.zoom) else {
                         return CGPoint(x: -10000, y: -10000)
                     }
-                    return CGPoint(x: (world.x - basemap.originWorldX) * basemap.scaleX,
-                                   y: (world.y - basemap.originWorldY) * basemap.scaleY)
+                    return CGPoint(x: bounds.minX + CGFloat((world.x - basemap.originWorldX) * basemap.scaleX) * scale,
+                                   y: bounds.minY + CGFloat((world.y - basemap.originWorldY) * basemap.scaleY) * scale)
                 }
-                drawBase = { _, image in
-                    image.draw(in: CGRect(origin: .zero, size: self.targetSize))
-                }
+                drawBase = { _, image in image.draw(in: bounds) }
             }
         } else if following {
-            let zoom = NiuAmapStaticMapProjection.followingZoom(
+            let zoom = max(1, min(0, mapZoomStep) + NiuAmapStaticMapProjection.followingZoom(
                 latitude: currentWGS.latitude,
                 targetHeightPixels: Double(targetSize.height),
                 speedKmh: snapshot.speedKmh
-            )
+            ))
             let riderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: currentWGS, zoom: zoom)
                 ?? NiuMapProjectedPoint(x: 0, y: 0)
             let anchor = NiuAmapStaticMapProjection.followingAnchor(width: Double(targetSize.width),
@@ -3673,7 +3722,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 latitude: currentWGS.latitude, zoom: zoom,
                 targetWidth: Double(targetSize.width), targetHeight: Double(targetSize.height),
                 speedKmh: snapshot.speedKmh
-            )
+            ) * max(1, mapZoomFactor)
             let affine = NiuAmapStaticMapProjection.followingAffine(riderWorld: riderWorld,
                                                                    headingDegrees: heading,
                                                                    anchor: anchor, scale: scale)
@@ -3690,11 +3739,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 pointsWGS84: points, width: Double(targetSize.width),
                 height: Double(targetSize.height), padding: 24
             )
+            let cx = Double(targetSize.width) / 2
+            let cy = Double(targetSize.height) / 2
+            let scale = mapZoomFactor
             project = { point in
                 guard let viewport, let mapped = viewport.screenPoint(forWGS84: point) else {
                     return CGPoint(x: -10000, y: -10000)
                 }
-                return CGPoint(x: mapped.x, y: mapped.y)
+                return CGPoint(x: cx + (mapped.x - cx) * scale, y: cy + (mapped.y - cy) * scale)
             }
         }
         let mapImage = renderMapImage(
@@ -3864,7 +3916,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard let fitted = NiuMapBounds.fitted(points: points, aspectRatio: Double(aspect)) else { return }
         request.region = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: fitted.center.latitude, longitude: fitted.center.longitude),
-            span: MKCoordinateSpan(latitudeDelta: fitted.latitudeDelta, longitudeDelta: fitted.longitudeDelta)
+            span: MKCoordinateSpan(latitudeDelta: min(180, fitted.latitudeDelta / mapZoomFactor),
+                                       longitudeDelta: min(360, fitted.longitudeDelta / mapZoomFactor))
         )
         lastMapRenderAt = now
         mapRequestGeneration += 1
@@ -4216,11 +4269,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let progress = currentRouteProgress(for: location)
         let heading = navigationHeading(for: location, progress: progress)
         let centerPoint = NiuNavigationGeometry.offsetCoordinate(from: point, headingDegrees: heading,
-                                                                distanceMeters: 55)
+                                                                distanceMeters: 55 / mapZoomFactor)
         request.camera = MKMapCamera(
             lookingAtCenter: CLLocationCoordinate2D(latitude: centerPoint.latitude,
                                                      longitude: centerPoint.longitude),
-            fromDistance: 480, pitch: 0, heading: heading
+            fromDistance: 480 / mapZoomFactor, pitch: 0, heading: heading
         )
         let liveBasemapDisplayed = appleDisplayedKind == .basemap &&
             lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
@@ -4434,7 +4487,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let heading = navigationHeading(for: location, progress: progress)
         let affine = NiuAppleRouteSchematic.followingAffine(
             rider: currentWGS, headingDegrees: heading,
-            width: Double(targetSize.width), height: Double(targetSize.height)
+            width: Double(targetSize.width), height: Double(targetSize.height),
+            visibleMeters: NiuAppleMapPolicy.schematicVisibleMeters / mapZoomFactor
         )
         let project: (NiuGeoPoint) -> CGPoint = { point in
             let mapped = affine.apply(NiuAppleRouteSchematic.localOffsetMeters(from: currentWGS, to: point))
@@ -4869,6 +4923,104 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return "\(fallbackPrefix)\(modeLabel) · 即将到达目的地"
     }
 
+    private func drawRouteArrows(_ line: [CGPoint], size: CGSize, scale: CGFloat) {
+        let path = UIBezierPath()
+        let spacing = 54 * scale
+        let bounds = CGRect(origin: .zero, size: size).insetBy(dx: -6, dy: -6)
+        var offset = spacing / 2
+        for (a, b) in zip(line, line.dropFirst()) {
+            let length = hypot(b.x - a.x, b.y - a.y)
+            guard length > 0, length.isFinite else { continue }
+            let dx = (b.x - a.x) / length, dy = (b.y - a.y) / length
+            // Skip samples outside the viewport even when a segment spans many kilometres.
+            let center = (bounds.midX - a.x) * dx + (bounds.midY - a.y) * dy
+            let radius = hypot(bounds.width, bounds.height) / 2
+            var d = offset + max(0, ceil((center - radius - offset) / spacing)) * spacing
+            while d < min(length, center + radius) {
+                let x = a.x + d * dx, y = a.y + d * dy
+                let tip = CGPoint(x: x + 2 * scale * dx, y: y + 2 * scale * dy)
+                let bx = x - 2 * scale * dx, by = y - 2 * scale * dy
+                path.move(to: CGPoint(x: bx - 3 * scale * dy, y: by + 3 * scale * dx))
+                path.addLine(to: tip)
+                path.addLine(to: CGPoint(x: bx + 3 * scale * dy, y: by - 3 * scale * dx))
+                d += spacing
+            }
+            offset = (offset - length).truncatingRemainder(dividingBy: spacing)
+            if offset < 0 { offset += spacing }
+        }
+        path.lineWidth = 2.3 * scale
+        path.lineJoinStyle = .round
+        UIColor.white.setStroke()
+        path.stroke()
+    }
+
+    private func drawRouteLabels(_ paths: [Int: [CGPoint]], selected: Int, avoid: [CGPoint],
+                                 size: CGSize, night: Bool) {
+        let cards = routeOptionCards()
+        let s = min(2, max(0.62, size.width / 800))
+        let hud = NiuNavigationHUDLayout.renderScale(for: size)
+        let safe = CGRect(x: 6*s, y: 74*hud, width: size.width - 12*s, height: size.height - 80*hud)
+        var blocked = avoid.map { CGRect(x: $0.x - 19*s, y: $0.y - 19*s, width: 38*s, height: 38*s) }
+        for index in [selected] + cards.indices.filter({ $0 != selected }) {
+            guard let line = paths[index], cards.indices.contains(index) else { continue }
+            let card = cards[index]
+            guard card.durationText != "--" else { continue }
+            let title = card.durationText.replacingOccurrences(of: " ", with: "") as NSString
+            let parts = card.badgeText?.components(separatedBy: " · ") ?? []
+            let badge = parts.prefix(size.width < 600 ? 1 : 2).joined(separator: " · ") as NSString
+            let main = index == selected
+            let ink = main ? UIColor.white : niuDashColor(night ? "#8BB8FF" : "#2363CF")
+            let bg = niuDashColor(main ? "#3478F6" : (night ? "#2B323D" : "#FFFFFF"))
+            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 19*s), .foregroundColor: ink]
+            let small: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 14*s), .foregroundColor: ink]
+            let tw = title.size(withAttributes: attrs).width, bw = badge.size(withAttributes: small).width
+            let w = max(tw, bw) + (size.width < 600 ? 14 : 22) * s
+            let h: CGFloat = (badge.length == 0 ? 32 : 50) * s
+            let segments: [CGFloat] = zip(line, line.dropFirst()).map { a, b in hypot(b.x - a.x, b.y - a.y) }
+            let total = segments.reduce(CGFloat.zero, +)
+            place: for fraction in [CGFloat(0.5), 0.32, 0.68, 0.2, 0.8, 0.42, 0.58] {
+                var distance = total * fraction
+                for (j, length) in segments.enumerated() where length > 0 {
+                    if distance > length { distance -= length; continue }
+                    let a = line[j], b = line[j + 1]
+                    let x = a.x + (b.x - a.x) * distance / length
+                    let y = a.y + (b.y - a.y) * distance / length
+                    let tip = CGPoint(x: x, y: y)
+                    guard CGRect(origin: .zero, size: size).contains(tip) else { break }
+                    let dx: CGFloat = x < size.width / 2 ? -1 : 1
+                    let dy: CGFloat = y < size.height / 2 ? 1 : -1
+                    let candidates: [(CGFloat, CGFloat)] = [(dx, 0), (-dx, 0), (0, dy), (0, -dy), (dx, 1), (-dx, 1)]
+                    for (sx, sy) in candidates {
+                        let cx = sx == 0 ? x - dx*w*0.35 : x + sx * (w / 2 + (14 + sy*21)*s)
+                        let cy = sx != 0 ? y : y + sy * (h / 2 + 14*s)
+                        let box = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+                        guard safe.contains(box), !blocked.contains(where: { $0.intersects(box) }) else { continue }
+                        let padded = box.insetBy(dx: -6*s, dy: -6*s)
+                        guard !paths.values.contains(where: { route in
+                            zip(route, route.dropFirst()).contains { start, end in
+                                CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                                       width: abs(end.x - start.x) + 1, height: abs(end.y - start.y) + 1).intersects(padded)
+                            }
+                        }) else { continue }
+                        blocked.append(padded)
+                        let tail = UIBezierPath()
+                        tail.move(to: tip)
+                        tail.addLine(to: CGPoint(x: cx - 9*s, y: cy - 9*s))
+                        tail.addLine(to: CGPoint(x: cx + 9*s, y: cy + 9*s))
+                        tail.close()
+                        bg.setFill()
+                        tail.fill()
+                        UIBezierPath(roundedRect: box, cornerRadius: 12*s).fill()
+                        title.draw(at: CGPoint(x: cx - tw/2, y: box.minY + 4*s), withAttributes: attrs)
+                        badge.draw(at: CGPoint(x: cx - bw/2, y: box.minY + 28*s), withAttributes: small)
+                        break place
+                    }
+                    break
+                }
+            }
+        }
+    }
+
     private func renderMapImage(baseImage: UIImage?,
                                 drawBaseImage: ((CGContext, UIImage) -> Void)?,
                                 backgroundFill: UIColor?,
@@ -4890,50 +5042,38 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 cg.setFillColor(backgroundFill.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
             }
-            func routePath(_ points: [NiuGeoPoint]) -> UIBezierPath? {
-                guard !points.isEmpty else { return nil }
+            let night = self.mapInterfaceStyle == .dark
+            let style = NiuRouteLineStyle(night: night, viewportWidth: Double(size.width))
+            let selected = options.indices.contains(selectedIndex) ? selectedIndex : 0
+            var order = options.indices.filter { $0 != selected }
+            if !options.isEmpty { order.append(selected) }
+            var paths: [Int: [CGPoint]] = [:]
+            for index in order where !following || index == selected {
+                let geometry = options[index].geometry
+                let points = following ? geometry.remainingPolyline(at: current, maxDistance: self.offRouteDistanceLimit)
+                                       : geometry.points
+                let line = points.map(project)
+                guard line.count > 1, line.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
+                if !following { paths[index] = line }
                 let path = UIBezierPath()
-                for (index, point) in points.enumerated() {
-                    let mapPoint = project(point)
-                    if index == 0 { path.move(to: mapPoint) } else { path.addLine(to: mapPoint) }
-                }
+                path.move(to: line[0])
+                for point in line.dropFirst() { path.addLine(to: point) }
                 path.lineJoinStyle = .round
                 path.lineCapStyle = .round
-                return path
-            }
-            let selectedOption = options.indices.contains(selectedIndex) ? options[selectedIndex] : options.first
-            let routeLineWidth = max(3, size.width / 150)
-            if !following {
-                let style = NiuAlternativeRouteStyle(night: self.mapInterfaceStyle == .dark, viewportWidth: Double(size.width))
-                let edge = niuDashColor(style.edge)
-                let core = niuDashColor(style.core)
-                for (index, option) in options.enumerated() where index != selectedIndex {
-                    guard let path = routePath(option.geometry.points) else { continue }
-                    cg.saveGState()
-                    cg.setLineCap(.round)
-                    cg.setLineJoin(.round)
-                    // Reuse the same dashed path for the outline and core so gaps stay open on bends.
-                    let segments = path.cgPath.copy(dashingWithPhase: 0, lengths: [CGFloat(style.dash), CGFloat(style.gap)])
-                    cg.setLineWidth(CGFloat(style.outerWidth))
-                    cg.setStrokeColor(edge.cgColor)
-                    cg.addPath(segments)
-                    cg.strokePath()
-                    cg.setLineWidth(CGFloat(style.width))
-                    cg.setStrokeColor(core.cgColor)
-                    cg.addPath(segments)
-                    cg.strokePath()
-                    cg.restoreGState()
-                }
-            }
-            var routeEndPoint: NiuGeoPoint?
-            if let selectedOption, let path = routePath(selectedOption.geometry.points) {
-                routeEndPoint = selectedOption.geometry.points.last
-                UIColor.white.setStroke()
-                path.lineWidth = routeLineWidth + max(4, size.width / 90)
+                let main = index == selected
+                niuDashColor(main ? style.mainEdge : style.edge).setStroke()
+                path.lineWidth = CGFloat(main ? style.mainOuterWidth : style.outerWidth)
                 path.stroke()
-                UIColor.systemBlue.setStroke()
-                path.lineWidth = routeLineWidth
+                niuDashColor(main ? style.mainCore : style.core).setStroke()
+                path.lineWidth = CGFloat(main ? style.mainWidth : style.width)
                 path.stroke()
+                if main { self.drawRouteArrows(line, size: size, scale: CGFloat(style.scale)) }
+            }
+            let routeEndPoint = options.indices.contains(selected) ? options[selected].geometry.points.last : nil
+            if !following && !paths.isEmpty {
+                var avoid = [project(current)]
+                if let end = destination ?? routeEndPoint { avoid.append(project(end)) }
+                self.drawRouteLabels(paths, selected: selected, avoid: avoid, size: size, night: night)
             }
             if !following, let endPoint = destination ?? routeEndPoint {
                 let point = project(endPoint)
@@ -4946,21 +5086,29 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
             let currentPoint = project(current)
             if following {
-                // 导航跟随：始终朝上的蓝底白边导航箭头，位置在路线前方视野中的实际投影处。
-                let radius = max(9, size.width / 70)
+                let radius = max(10, size.width / 50)
+                let circle = CGRect(x: currentPoint.x - radius, y: currentPoint.y - radius,
+                                    width: radius * 2, height: radius * 2)
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.fillEllipse(in: circle)
+                cg.setFillColor(niuDashColor("#387DFA").cgColor)
+                cg.fillEllipse(in: circle.insetBy(dx: radius * 0.1, dy: radius * 0.1))
+                cg.move(to: currentPoint)
+                cg.addArc(center: currentPoint, radius: radius * 0.9, startAngle: .pi * 0.31,
+                          endAngle: .pi * 0.69, clockwise: false)
+                cg.setFillColor(niuDashColor("#D1E1FF", alpha: 0.4).cgColor)
+                cg.fillPath()
                 let arrow = UIBezierPath()
-                arrow.move(to: CGPoint(x: currentPoint.x, y: currentPoint.y - radius * 1.35))
-                arrow.addLine(to: CGPoint(x: currentPoint.x + radius * 0.95, y: currentPoint.y + radius * 0.95))
-                arrow.addLine(to: CGPoint(x: currentPoint.x, y: currentPoint.y + radius * 0.45))
-                arrow.addLine(to: CGPoint(x: currentPoint.x - radius * 0.95, y: currentPoint.y + radius * 0.95))
+                arrow.move(to: CGPoint(x: currentPoint.x, y: currentPoint.y - radius * 0.68))
+                arrow.addLine(to: CGPoint(x: currentPoint.x + radius * 0.54, y: currentPoint.y + radius * 0.52))
+                arrow.addLine(to: CGPoint(x: currentPoint.x, y: currentPoint.y + radius * 0.30))
+                arrow.addLine(to: CGPoint(x: currentPoint.x - radius * 0.54, y: currentPoint.y + radius * 0.52))
                 arrow.close()
                 arrow.lineJoinStyle = .round
-                arrow.lineCapStyle = .round
-                UIColor.white.setStroke()
-                arrow.lineWidth = max(4, radius * 0.55)
-                arrow.stroke()
-                UIColor.systemBlue.setFill()
+                arrow.lineWidth = radius * 0.1
+                UIColor.white.set()
                 arrow.fill()
+                arrow.stroke()
             } else {
                 let radius = max(6, size.width / 70)
                 cg.setFillColor(UIColor.systemBlue.cgColor)
@@ -4989,7 +5137,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             let routeInfo = drawOverviewRouteInfo(in: cg, size: logical)
             if let weather = mapWeatherSlot.report?.display,
                let temperature = niuWeatherTemperatureText(weather.temperature) {
-                _ = drawMapWeather(in: cg, size: logical, layout: .make(in: logical),
+                _ = drawMapWeather(in: cg, size: logical, layout: .make(in: logical), hudScale: scale,
                                    occupiedUntil: routeInfo?.maxX ?? 0,
                                    symbol: niuWeatherSymbolName(for: weather.condition), temperature: temperature)
             }
@@ -5059,11 +5207,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return cardRect
     }
 
-    private func drawMapWeather(in cg: CGContext, size: CGSize, layout: NiuNavigationHUDLayout,
+    private func drawMapWeather(in cg: CGContext, size: CGSize, layout: NiuNavigationHUDLayout, hudScale: CGFloat,
                                 occupiedUntil: CGFloat, symbol: String, temperature: String) -> CGRect? {
         guard !symbol.isEmpty, !temperature.isEmpty else { return nil }
         let compact = layout.compact
-        let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 23 : 25, weight: .semibold)
+        let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 23 : 26, weight: .bold)
         let tempSize = (temperature as NSString).size(withAttributes: [.font: font])
         let config = UIImage.SymbolConfiguration(pointSize: compact ? 18 : 20, weight: .semibold)
         let icon = UIImage(systemName: symbol, withConfiguration: config)?
@@ -5072,7 +5220,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let padding: CGFloat = compact ? 16 : 20
         let spacing: CGFloat = 8
         let rawWidth = ceil(tempSize.width + iconSize.width + spacing + padding * 2)
-        let frame = layout.weatherFrame(in: size, measuredWidth: rawWidth, occupiedUntil: occupiedUntil)
+        let frame = layout.weatherFrame(in: size, measuredWidth: rawWidth, occupiedUntil: occupiedUntil,
+                                        leftShift: CGFloat(weatherLeftPx) / hudScale, vertical: CGFloat(weatherDownPx) / hudScale)
         drawInfoBox(UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2), in: cg, colors: mapInfoBoxColors)
         cg.saveGState()
         defer { cg.restoreGState() }
@@ -5103,7 +5252,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let secondaryText = primaryText.withAlphaComponent(0.94)
         let accent = niuDashColor(colors.accent)
         let trackMuted: UIColor = UIColor(white: 1, alpha: 0.26)
-        let warningColor = niuDashColor(colors.warning)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -5150,10 +5298,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             // 左上转向/距离/指令短卡片。
             let cardRect = layout.navigationCardRect
             fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
+            let alert = niuDashColor(colors.warning)
             let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
             let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
                 ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
-            let iconColor = model.isWarning ? warningColor : accent
+            let iconColor = model.isWarning ? alert : accent
             if let symbol = symbol?.withTintColor(iconColor, renderingMode: .alwaysOriginal) {
                 let symbolSize = symbol.size
                 let availableIconWidth = max(4, layout.cardTextLeftInset - layout.cardIconLeftPadding - 2)
@@ -5167,7 +5316,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             let textWidth = max(0, cardRect.maxX - layout.cardTextRightInset - textX)
             if let distanceText = model.distanceText {
                 let distanceFont = UIFont.systemFont(ofSize: layout.distanceFontSize, weight: .bold)
-                let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .semibold)
+                let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .bold)
                 let rowSpacing: CGFloat = layout.compact ? 1 : 2
                 let contentHeight = distanceFont.lineHeight + rowSpacing + instructionFont.lineHeight
                 let top = cardRect.midY - contentHeight / 2
@@ -5178,16 +5327,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                            y: top + distanceFont.lineHeight + rowSpacing,
                                                            width: textWidth, height: instructionFont.lineHeight),
                          font: instructionFont,
-                         color: model.isWarning ? warningColor : secondaryText,
+                         color: model.isWarning ? alert : secondaryText,
                          alignment: .left, lineBreak: .byTruncatingTail)
             } else {
                 let warningFont = UIFont.systemFont(ofSize: layout.instructionFontSize + 2, weight: .bold)
                 drawLine(model.instructionText, in: CGRect(x: textX, y: cardRect.midY - warningFont.lineHeight / 2,
                                                            width: textWidth, height: warningFont.lineHeight),
-                         font: warningFont, color: warningColor, alignment: .left, lineBreak: .byTruncatingTail)
+                         font: warningFont, color: alert, alignment: .left, lineBreak: .byTruncatingTail)
             }
 
-            let weather = drawMapWeather(in: cg, size: size, layout: layout,
+            let weather = drawMapWeather(in: cg, size: size, layout: layout, hudScale: hudScale,
                                          occupiedUntil: cardRect.maxX, symbol: model.weatherSymbolName ?? "",
                                          temperature: model.weatherTemperature ?? "")
             let trackX = layout.progressTrackX
@@ -5198,7 +5347,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let positionY = trackBottom - fraction * (trackBottom - trackTop)
                 cg.saveGState()
                 cg.setLineCap(.round)
-                cg.setLineWidth(3)
+                cg.setLineWidth(6)
                 cg.setStrokeColor(trackMuted.cgColor)
                 cg.move(to: CGPoint(x: trackX, y: trackTop))
                 cg.addLine(to: CGPoint(x: trackX, y: trackBottom))
@@ -5210,35 +5359,26 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     cg.strokePath()
                 }
                 cg.restoreGState()
-                let dotRadius: CGFloat = 3
-                cg.setFillColor(accent.cgColor)
-                cg.fillEllipse(in: CGRect(x: trackX - dotRadius, y: trackTop - dotRadius,
-                                          width: dotRadius * 2, height: dotRadius * 2))
-                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.85).cgColor)
-                cg.setLineWidth(1)
-                cg.strokeEllipse(in: CGRect(x: trackX - dotRadius, y: trackTop - dotRadius,
-                                            width: dotRadius * 2, height: dotRadius * 2))
-                let halfWidth: CGFloat = layout.compact ? 4.5 : 5
-                let halfHeight: CGFloat = layout.compact ? 5.5 : 6
-                let triangle = UIBezierPath()
-                triangle.move(to: CGPoint(x: trackX, y: positionY - halfHeight))
-                triangle.addLine(to: CGPoint(x: trackX + halfWidth, y: positionY + halfHeight * 0.8))
-                triangle.addLine(to: CGPoint(x: trackX - halfWidth, y: positionY + halfHeight * 0.8))
-                triangle.close()
                 cg.saveGState()
-                cg.setFillColor(accent.cgColor)
-                triangle.fill()
+                cg.translateBy(x: trackX, y: positionY)
+                cg.setFillColor(UIColor.black.withAlphaComponent(0.33).cgColor)
+                cg.fillEllipse(in: CGRect(x: -10, y: -10, width: 20, height: 20))
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.fillEllipse(in: CGRect(x: -9, y: -9, width: 18, height: 18))
+                cg.setFillColor(UIColor(red: 0.08, green: 0.13, blue: 0.17, alpha: 1).cgColor)
+                cg.move(to: CGPoint(x: 0, y: -5.8))
+                cg.addLine(to: CGPoint(x: 5.5, y: 4.5))
+                cg.addLine(to: CGPoint(x: 0, y: 2))
+                cg.addLine(to: CGPoint(x: -5.5, y: 4.5))
+                cg.closePath()
+                cg.fillPath()
                 cg.restoreGState()
-                triangle.lineWidth = 1.5
-                triangle.lineJoinStyle = .round
-                UIColor.white.setStroke()
-                triangle.stroke()
             }
 
             if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
-                let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 12.5 : 13.5, weight: .bold)
-                let captionFont = UIFont.systemFont(ofSize: layout.compact ? 9 : 9.5, weight: .semibold)
+                let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 15 : 19, weight: .bold)
+                let captionFont = UIFont.systemFont(ofSize: layout.compact ? 10 : 12, weight: .bold)
                 let values = [arrival, minutes, distance]
                 let captions = ["预计到达", "分钟", "公里"]
                 let valueHeight = valueFont.lineHeight
@@ -6092,6 +6232,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let motorPlateConsent = UISwitch()
     private let motorPlateStorageStatus = UILabel()
     private let amapHowToButton = UIButton(type: .system)
+    private let mapZoomRow = UIStackView()
+    private let zoomButtons = (0..<3).map { _ in UIButton(type: .system) }
+    private let weatherOffsetRow = UIStackView()
+    private let weatherOffsetSlider = UISlider()
+    private let weatherOffsetValue = UILabel()
+    private let weatherVerticalRow = UIStackView()
+    private let weatherVerticalSlider = UISlider()
+    private let weatherVerticalValue = UILabel()
     private let mapWeatherSwitch = UISwitch()
     private let mapWeatherRow = UIStackView()
     private let mapWeatherStatusLabel = UILabel()
@@ -6229,6 +6377,25 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         previewView.layer.cornerRadius = 12
         previewView.clipsToBounds = true
         stack.addArrangedSubview(previewView)
+        let zoomTitle = UILabel()
+        zoomTitle.text = "地图缩放"
+        mapZoomRow.alignment = .center
+        mapZoomRow.addArrangedSubview(zoomTitle)
+        for (index, button) in zoomButtons.enumerated() {
+            button.accessibilityLabel = ["缩小地图", "恢复自动缩放", "放大地图"][index]
+            button.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let producer = self.coordinator.producer
+                producer.setMapZoom(index == 1 ? 0 : producer.mapZoomStep + index - 1)
+                self.refreshLiveMapSection()
+            }, for: .touchUpInside)
+            mapZoomRow.addArrangedSubview(button)
+        }
+        zoomButtons[0].setTitle("−", for: .normal)
+        zoomButtons[2].setTitle("＋", for: .normal)
+        stack.addArrangedSubview(mapZoomRow)
         statusLabel.font = .preferredFont(forTextStyle: .callout)
         statusLabel.textColor = .systemBlue
         statusLabel.numberOfLines = 0
@@ -7042,6 +7209,47 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapWeatherRow.addArrangedSubview(mapWeatherLabel)
         mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
         routingSettingsStack.addArrangedSubview(mapWeatherRow)
+        let offsetTitle = UILabel()
+        offsetTitle.text = "天气左移"
+        weatherOffsetRow.spacing = 12
+        weatherOffsetRow.alignment = .center
+        weatherOffsetSlider.accessibilityLabel = offsetTitle.text
+        weatherOffsetSlider.maximumValue = Float(NiuIndependentSourceProducer.maxWeatherLeftPx)
+        weatherOffsetSlider.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let px = Int(self.weatherOffsetSlider.value.rounded())
+            self.weatherOffsetValue.text = "\(px) px"
+            self.coordinator.producer.setWeatherLeftPx(px)
+        }, for: .valueChanged)
+        weatherOffsetValue.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        weatherOffsetValue.textAlignment = .right
+        weatherOffsetValue.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        weatherOffsetSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        weatherOffsetRow.addArrangedSubview(offsetTitle)
+        weatherOffsetRow.addArrangedSubview(weatherOffsetSlider)
+        weatherOffsetRow.addArrangedSubview(weatherOffsetValue)
+        routingSettingsStack.addArrangedSubview(weatherOffsetRow)
+        let verticalTitle = UILabel()
+        verticalTitle.text = "上下偏移"
+        weatherVerticalRow.spacing = 12
+        weatherVerticalRow.alignment = .center
+        weatherVerticalSlider.accessibilityLabel = verticalTitle.text
+        weatherVerticalSlider.minimumValue = -240
+        weatherVerticalSlider.maximumValue = Float(NiuIndependentSourceProducer.maxWeatherLeftPx)
+        weatherVerticalSlider.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let px = Int(self.weatherVerticalSlider.value.rounded())
+            self.weatherVerticalValue.text = "\(px) px"
+            self.coordinator.producer.setWeatherDownPx(px)
+        }, for: .valueChanged)
+        weatherVerticalValue.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        weatherVerticalValue.textAlignment = .right
+        weatherVerticalValue.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        weatherVerticalSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        weatherVerticalRow.addArrangedSubview(verticalTitle)
+        weatherVerticalRow.addArrangedSubview(weatherVerticalSlider)
+        weatherVerticalRow.addArrangedSubview(weatherVerticalValue)
+        routingSettingsStack.addArrangedSubview(weatherVerticalRow)
         mapWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
         mapWeatherStatusLabel.textColor = .secondaryLabel
         mapWeatherStatusLabel.numberOfLines = 0
@@ -7320,6 +7528,16 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         }
         if mapWeatherSwitch.isOn != producer.isMapWeatherEnabled {
             mapWeatherSwitch.setOn(producer.isMapWeatherEnabled, animated: false)
+        }
+        weatherOffsetRow.isHidden = !producer.isMapWeatherEnabled
+        if !weatherOffsetSlider.isTracking {
+            weatherOffsetSlider.value = Float(producer.weatherLeftPx)
+            weatherOffsetValue.text = "\(producer.weatherLeftPx) px"
+        }
+        weatherVerticalRow.isHidden = !producer.isMapWeatherEnabled
+        if !weatherVerticalSlider.isTracking {
+            weatherVerticalSlider.value = Float(producer.weatherDownPx)
+            weatherVerticalValue.text = "\(producer.weatherDownPx) px"
         }
         let transparencyPercent = producer.currentMapInfoBoxTransparencyPercent
         if abs(mapInfoBoxTransparencySlider.value - Float(transparencyPercent)) > 0.01 {
@@ -7600,6 +7818,11 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         liveMapStatusContainer.isHidden = !topControl
         dashboardControls.isHidden = !isDashboard
         if isDashboard { refreshDashboardControls() }
+        mapZoomRow.isHidden = !isLiveMap
+        let step = producer.mapZoomStep
+        zoomButtons[0].isEnabled = step > -2
+        zoomButtons[1].setTitle(["0.25×", "0.5×", "自动", "2×", "4×"][step + 2], for: .normal)
+        zoomButtons[2].isEnabled = step < 2
         mapControls.isHidden = !running
         routeSummaryContainer.isHidden = !(running && routeReady && summary != nil)
         routingSettingsCard.isHidden = !isLiveMap

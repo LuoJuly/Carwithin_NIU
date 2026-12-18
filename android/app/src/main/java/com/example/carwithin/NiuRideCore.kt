@@ -290,6 +290,14 @@ internal data class NiuRouteFollow(
     val segmentBearingDeg: Double? = null,
 )
 
+/** Trim only the visible polyline, keeping the matched point inside its current segment. */
+internal fun NiuRoute.remainingPolyline(follow: NiuRouteFollow?): List<NiuGeoPoint> {
+    if (follow == null || follow.offRoute || follow.progressMeters <= 0.0) return points
+    val next = cumulativeMeters.indexOfFirst { it > follow.progressMeters }
+    if (next < 0) return listOf(points.last())
+    return listOf(follow.matchedPoint) + points.subList(next, points.size)
+}
+
 internal fun niuFollowRoute(
     route: NiuRoute?,
     position: NiuGeoPoint?,

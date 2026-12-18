@@ -487,7 +487,9 @@ internal fun NiuIndependentPage(
         NiuNavigationStore.restoreVoicePreference(context)
         NiuNavigationStore.restoreAutoReplanOption(context)
         NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
-        NiuNavigationStore.restoreMapAppearance(context)
+    }
+    LaunchedEffect(state.model) {
+        NiuNavigationStore.restoreMapAppearance(context, state.model)
     }
     LaunchedEffect(selected, lifecycleVisible) {
         val navigationVisible = selected == NiuWifiSourceMode.NAVIGATION && lifecycleVisible
@@ -712,6 +714,17 @@ internal fun NiuIndependentPage(
                 }
             }
             NiuSourcePreview(service, state, selected, Modifier.fillMaxWidth())
+            if (isMap) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("地图缩放", Modifier.weight(1f))
+                    val zoom = nav.mapZoomStep
+                    TextButton(enabled = zoom > -2, onClick = { NiuNavigationStore.setMapZoom(context, zoom - 1) }) { Text("−") }
+                    TextButton(onClick = { NiuNavigationStore.setMapZoom(context, 0) }) {
+                        Text(listOf("0.25×", "0.5×", "自动", "2×", "4×")[zoom + 2])
+                    }
+                    TextButton(enabled = zoom < 2, onClick = { NiuNavigationStore.setMapZoom(context, zoom + 1) }) { Text("＋") }
+                }
+            }
         }
 
         if (isMap) {
@@ -765,6 +778,7 @@ internal fun NiuIndependentPage(
             }
             NiuRouteOptionsRow(nav, Modifier.fillMaxWidth())
             NiuNavigationSections(
+                model = state.model,
                 control = control,
                 nav = nav,
                 stats = stats,
@@ -1175,6 +1189,7 @@ private fun NiuDashSourceControl(
 
 @Composable
 private fun NiuNavigationSections(
+    model: InstrumentModel,
     control: NiuIndependentControl,
     nav: NiuNavigationState,
     stats: NiuRideStats,
@@ -1656,6 +1671,30 @@ private fun NiuNavigationSections(
                 )
             }
             if (nav.mapWeatherConsent) {
+                val shift = nav.weatherLeftPx[model] ?: 0
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("天气左移", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = shift.toFloat(),
+                        onValueChange = { NiuNavigationStore.setWeatherLeftPx(context, model, kotlin.math.round(it).toInt()) },
+                        valueRange = 0f..NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX.toFloat(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("$shift px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                }
+                val vertical = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("上下偏移", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = vertical.toFloat(),
+                        onValueChange = { NiuNavigationStore.setWeatherDownPx(context, model, kotlin.math.round(it).toInt()) },
+                        valueRange = -NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()..NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text((if (vertical < 0) "上 " else if (vertical > 0) "下 " else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                }
                 val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
                     else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
                 if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = colors.error)

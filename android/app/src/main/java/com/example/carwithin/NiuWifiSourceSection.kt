@@ -130,6 +130,9 @@ internal fun NiuSourcePreview(
             view.darkTheme = darkTheme
             view.mapDarkTheme = nav.mapAppearanceMode.isNight(darkTheme)
             view.mapInfoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent
+            view.mapZoomStep = nav.mapZoomStep
+            view.weatherDownPx = nav.weatherDownPx[state.model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(state.model)
+            view.weatherLeftPx = nav.weatherLeftPx[state.model] ?: 0
             view.dashOptions = dashOptions
             view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
             view.dashCloudRevision = cloudRevision
@@ -147,14 +150,7 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
     val routes = if (nav.alternatives.isNotEmpty()) nav.alternatives else listOfNotNull(nav.route)
     if (routes.isEmpty()) return
     val durationValues = routes.map { niuEffectiveDurationSeconds(it) }
-    val minDuration = durationValues.filterNotNull().minOrNull()
-    val fastestIndex = if (routes.size > 1 && minDuration != null &&
-        durationValues.count { it == minDuration } == 1
-    ) durationValues.indexOf(minDuration) else -1
-    val minDistance = routes.minOfOrNull { it.totalMeters }
-    val shortestIndex = if (routes.size > 1 && minDistance != null &&
-        routes.count { abs(it.totalMeters - minDistance) < 0.5 } == 1
-    ) routes.indexOfFirst { abs(it.totalMeters - minDistance) < 0.5 } else -1
+    val routeBadges = niuRouteBadges(routes, durationValues)
     val nowMs = System.currentTimeMillis()
     val colors = MaterialTheme.colorScheme
     Row(
@@ -178,10 +174,7 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
                     ?: option.steps.takeIf { it.isNotEmpty() }?.let { "共 ${it.size} 段" }
                     ?: option.label
             }
-            val badges = listOfNotNull(
-                "最快".takeIf { index == fastestIndex },
-                "最短".takeIf { index == shortestIndex },
-            ).joinToString(" · ")
+            val badges = routeBadges[index].joinToString(" · ")
             val shape = RoundedCornerShape(14.dp)
             Surface(
                 modifier = Modifier.width(190.dp).heightIn(min = 112.dp).clip(shape)
@@ -278,6 +271,9 @@ internal class NiuPreviewView(context: Context) : View(context) {
     var dashWeather: NiuWeather? = null
     var dashCloudRevision: Long = 0L
     var compensation = NiuAspectCompensation.NONE
+    var mapZoomStep = 0
+    var weatherDownPx = 0
+    var weatherLeftPx = 0
     var frameWidth = 800
     var frameHeight = 260
 
@@ -296,6 +292,8 @@ internal class NiuPreviewView(context: Context) : View(context) {
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
                 navigationEtaAnchor = navigationEtaAnchor,
                 infoBoxTransparencyPercent = mapInfoBoxTransparencyPercent,
+                weatherDownPx = weatherDownPx,
+                weatherLeftPx = weatherLeftPx, mapZoomStep = mapZoomStep,
             )
         } else {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)

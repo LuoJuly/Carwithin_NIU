@@ -278,6 +278,7 @@ internal object NiuProfileSnapshotCodec {
     fun keyPhoto(model: NiuPhotoModel): String = "photo_v${VERSION}_${model.name}"
 
     fun encodePhoto(options: NiuPhotoOptions): String? {
+        if (options.compensation.validationMessage() != null) return null
         if (NiuPhotoField.entries.any { field -> options.values[field]?.let { it !in field.range } == true }) return null
         val values = JSONObject()
         for (field in NiuPhotoField.entries) values.put(field.name, options[field])
@@ -291,6 +292,9 @@ internal object NiuProfileSnapshotCodec {
             put("adaptiveTransfer", options.adaptiveTransfer)
             put("autoReconnect", options.autoReconnect)
             put("stretchVideo", options.stretchVideo)
+            put("aspectEnabled", options.compensation.enabled)
+            put("aspectX", options.compensation.horizontalPercent)
+            put("aspectY", options.compensation.verticalPercent)
         }.toString()
     }
 
@@ -318,6 +322,11 @@ internal object NiuProfileSnapshotCodec {
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
             autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
             stretchVideo = optionalBool(json, "stretchVideo", true) ?: return null,
+            compensation = NiuAspectCompensation(
+                optionalBool(json, "aspectEnabled", true) ?: return null,
+                if (json.has("aspectX")) int(json, "aspectX") ?: return null else 100,
+                if (json.has("aspectY")) int(json, "aspectY") ?: return null else 100,
+            ).takeIf { it.validationMessage() == null } ?: return null,
         )
     }
 

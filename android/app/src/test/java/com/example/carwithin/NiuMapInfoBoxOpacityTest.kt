@@ -29,7 +29,7 @@ class NiuMapInfoBoxOpacityTest {
             assertEquals(255, solid.card ushr 24)
             assertEquals(solid.textPrimary, clear.textPrimary)
             assertEquals(solid.accentTeal, clear.accentTeal)
-            assertEquals(palette.routeBlue, solid.routeBlue)
+            assertEquals(palette.routeCore, solid.routeCore)
         }
     }
 
@@ -69,15 +69,15 @@ class NiuMapInfoBoxOpacityTest {
 
     @Test fun alternativeRouteStaysDistinctOnRoadsWaterParksAndDarkMaps() {
         for (width in listOf(480f, 568f, 800f, 1024f)) {
-            val style = NiuAlternativeRouteStyle(width)
+            val style = NiuRouteLineStyle(width)
             assertTrue(style.width >= 2.5f && style.outerWidth - style.width >= 2f)
-            assertTrue(style.gap - style.outerWidth >= 3f)
+            assertTrue(style.mainWidth > style.width && style.mainOuterWidth > style.outerWidth)
         }
         for (night in listOf(false, true)) {
             val colors = niuNavPalette(night)
             val core = colors.routeAlternative
             val edge = colors.routeAlternativeEdge
-            assertTrue(core != colors.routeBlue)
+            assertTrue(core != colors.routeCore)
             assertTrue(contrast(core, edge) >= 6.0)
             for (tile in listOf(0xFFFFFF, 0xF9DC86, 0xB5DFFB, 0xB2DBB1, 0x1B263A, 0x34465B, 0x000000)) {
                 assertTrue(maxOf(contrast(core, tile), contrast(edge, tile)) >= 3.0)

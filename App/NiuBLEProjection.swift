@@ -4538,6 +4538,7 @@ public enum NiuNavigationAssembler {
 
 public enum NiuBLEVideoFit: Equatable, Sendable {
     case stretch, blurEdges
+    case compensated(horizontal: Int, vertical: Int)
 }
 
 #if canImport(UIKit)
@@ -4566,13 +4567,18 @@ public enum NiuBLEProjectionImageRenderer {
             context.cgContext.setFillColor(UIColor.black.cgColor)
             context.cgContext.fill(CGRect(origin: .zero, size: target))
 
-            if let videoFit, size.width * target.height != size.height * target.width {
+            var adjusted = size
+            if case let .compensated(horizontal, vertical)? = videoFit, horizontal != vertical {
+                adjusted.width *= CGFloat(min(150, max(50, horizontal))) / 100
+                adjusted.height *= CGFloat(min(150, max(50, vertical))) / 100
+            }
+            if let videoFit, adjusted.width * target.height != adjusted.height * target.width {
                 let bounds = CGRect(origin: .zero, size: target)
                 switch videoFit {
                 case .stretch:
                     image.draw(in: bounds)
                     return
-                case .blurEdges:
+                case .blurEdges, .compensated:
                     // Only the backdrop is reduced to a soft wash of colour. The foreground
                     // uses the same aspect-fit geometry as an ordinary imported photo.
                     let tiny = CGSize(width: 8, height: 8)
@@ -4584,8 +4590,8 @@ public enum NiuBLEProjectionImageRenderer {
                     backdrop.draw(in: bounds)
                 }
             }
-            let scale = min(target.width / size.width, target.height / size.height)
-            let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let scale = min(target.width / adjusted.width, target.height / adjusted.height)
+            let drawSize = CGSize(width: adjusted.width * scale, height: adjusted.height * scale)
             let rect = CGRect(x: (target.width - drawSize.width) / 2,
                               y: (target.height - drawSize.height) / 2,
                               width: drawSize.width,
@@ -10603,7 +10609,20 @@ enum NiuPhotoField: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: prefix + "stretchVideo") as? Bool) ?? true }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "stretchVideo") }
     }
-    static var videoFit: NiuBLEVideoFit { stretchVideo ? .stretch : .blurEdges }
+    static var aspectEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: prefix + "aspectEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "aspectEnabled") }
+    }
+    static func aspectPercent(horizontal: Bool) -> Int {
+        let key = prefix + (horizontal ? "aspectX" : "aspectY")
+        return min(150, max(50, UserDefaults.standard.object(forKey: key) as? Int ?? 100))
+    }
+    static var videoFit: NiuBLEVideoFit {
+        if aspectEnabled {
+            return .compensated(horizontal: aspectPercent(horizontal: true), vertical: aspectPercent(horizontal: false))
+        }
+        return stretchVideo ? .stretch : .blurEdges
+    }
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
@@ -10638,6 +10657,7 @@ enum NiuPhotoField: String, CaseIterable {
         defaults.removeObject(forKey: prefix + "adaptive")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
         defaults.removeObject(forKey: prefix + "stretchVideo")
+        for key in ["aspectEnabled", "aspectX", "aspectY"] { defaults.removeObject(forKey: prefix + key) }
         defaults.removeObject(forKey: prefix + "autoReconnect")
         defaults.removeObject(forKey: prefix + "repeat")
     }

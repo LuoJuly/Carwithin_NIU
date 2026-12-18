@@ -63,10 +63,20 @@ class NiuLayoutCaptureTest {
             }
             jpeg.recycle()
 
-            val noStretch = NiuPhotoOptions(stretchVideo = false).applyTo(settings)
+            val noStretch = NiuPhotoOptions(stretchVideo = false, compensation = NiuAspectCompensation.NONE).applyTo(settings)
             val fit = niuBlePrepareNavigationImage(raw, noStretch, fitEntireFrame = true)
             check(fit is NiuBleImagePreparation.Ready)
             val fittedBytes = fit.image.jpeg
+            for (model in NiuPhotoModel.entries) {
+                val automatic = NiuPhotoOptions(model).applyTo(settings)
+                if (automatic.imageWidth != 345 || automatic.imageHeight != 255) continue
+                val corrected = niuBlePrepareNavigationImage(raw, automatic, fitEntireFrame = true)
+                check(corrected is NiuBleImagePreparation.Ready)
+                val reference = NiuPhotoOptions(model, stretchVideo = false,
+                    compensation = NiuAspectCompensation.NONE).applyTo(settings)
+                val expected = niuBlePrepareNavigationImage(raw, reference, fitEntireFrame = true)
+                check(expected is NiuBleImagePreparation.Ready && corrected.image.jpeg.contentEquals(expected.image.jpeg))
+            }
             if (width == 736) check(bytes.contentEquals(fittedBytes))
             File(dir, "ble-$width-fit.jpg").writeBytes(fittedBytes)
             val fitted = android.graphics.BitmapFactory.decodeByteArray(fittedBytes, 0, fittedBytes.size)
@@ -178,13 +188,39 @@ class NiuLayoutCaptureTest {
         val point = NiuGeoPoint(30.543, 114.342)
         val stats = NiuRideStats(25.4, 12460.0, 1873000L, 5f, true, 200L, point, 180)
         val route = NiuRoute(
-            listOf(NiuGeoPoint(30.541, 114.342), point, NiuGeoPoint(30.544, 114.342),
-                NiuGeoPoint(30.544, 114.346), NiuGeoPoint(30.59, 114.356), NiuGeoPoint(30.61, 114.36)),
+            listOf(NiuGeoPoint(30.541, 114.342), NiuGeoPoint(30.544, 114.342),
+                NiuGeoPoint(30.544, 114.346), NiuGeoPoint(30.546, 114.346), NiuGeoPoint(30.547, 114.347)),
             listOf(NiuRouteStep("沿东湖路直行", 0.0, 334.0), NiuRouteStep("右转进入沿湖大道", 334.0, 718.0)),
             "武汉站", "骑行路线", "离线测试", NiuRideVehicleMode.ELECTRIC_BICYCLE, 1200,
         )
         val weather = NiuWeather("武昌区", "小雨", "12", "16", "8")
         val edgeDir = File(context.filesDir, "margins").apply { mkdirs() }
+        val routes = listOf(route,
+            NiuRoute(listOf(route.points.first(), NiuGeoPoint(30.541, 114.351), NiuGeoPoint(30.546, 114.351),
+                route.points.last()), label = "B", mapLabel = "B", attribution = "", durationSeconds = 950),
+            NiuRoute(listOf(route.points.first(), NiuGeoPoint(30.542, 114.336), NiuGeoPoint(30.547, 114.336),
+                route.points.last()), label = "C", mapLabel = "C", attribution = "", durationSeconds = 1540))
+        for (night in listOf(true, false)) for (w in listOf(480, 800)) {
+            val h = if (w == 480) 192 else 400
+            val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            NiuNavRenderer.render(Canvas(image), w, h, route, stats, 0.0, "", darkTheme = night,
+                routeAlternatives = routes, weather = weather)
+            File(edgeDir, "routes-$w-$night.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+        }
+        val corners = mutableListOf<Int>()
+        for (zoom in -2..2) {
+            val image = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888)
+            // Use a bend 42 m ahead so it stays inside the viewport even at 4x.
+            val nearTurn = stats.copy(position = NiuGeoPoint(30.54362, 114.342))
+            NiuNavRenderer.render(Canvas(image), 800, 400, route, nearTurn, 0.0, "",
+                navigationActive = true, darkTheme = false, mapZoomStep = zoom)
+            val core = niuNavPalette(false).routeCore
+            corners.add((0 until 400).firstOrNull { (456..480).any { x -> image.getPixel(x, it) == core } } ?: -1)
+            File(edgeDir, "zoom-$zoom.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+        }
+        check(corners.last() > 0 && corners.zipWithNext().all { (a, b) -> a > b }) { "Zoom $corners" }
         // Feed a real navigation layout through the same JPEG path as a host video frame.
         for ((w, h) in listOf(736 to 544, 768 to 432)) {
             val nav = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -196,12 +232,28 @@ class NiuLayoutCaptureTest {
             }
             nav.recycle()
             for (stretch in listOf(true, false)) {
-                val settings = NiuPhotoOptions(stretchVideo = stretch).applyTo(NiuBleSettings())
+                val settings = NiuPhotoOptions(stretchVideo = stretch, compensation = NiuAspectCompensation.NONE).applyTo(NiuBleSettings())
                 val encoded = niuBlePrepareNavigationImage(raw, settings, fitEntireFrame = true)
                 check(encoded is NiuBleImagePreparation.Ready)
                 check(encoded.image.jpeg.size <= settings.photoMaxBytes)
                 File(edgeDir, "nav-ble-$w-$stretch.jpg").writeBytes(encoded.image.jpeg)
             }
+        }
+        for (h in listOf(400, 480)) {
+            val nx = Bitmap.createBitmap(800, h, Bitmap.Config.ARGB_8888)
+            val nxCanvas = Canvas(nx)
+            nxCanvas.drawColor(Color.BLACK)
+            val area = OutputDisplayArea(top = 32)
+            for (shift in listOf(0, NiuMapAppearancePrefs.defaultWeatherDownPx(InstrumentModel.NIU_OS_FIVE))) {
+                area.drawInside(nxCanvas, 800, h) { cw, ch ->
+                    NiuNavRenderer.render(nxCanvas, cw, ch, route, stats, 0.0, "定位正常",
+                        NiuRideVehicleMode.ELECTRIC_BICYCLE, true, false, weather = weather,
+                        weatherDownPx = shift, navigationEtaAnchor =
+                            niuPlannedNavigationEtaAnchor(route, System.currentTimeMillis()))
+                }
+                File(edgeDir, "nx-$h-$shift.png").outputStream().use { nx.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            nx.recycle()
         }
         val frame = Bitmap.createBitmap(800, 480, Bitmap.Config.ARGB_8888)
         val surface = Canvas(frame)

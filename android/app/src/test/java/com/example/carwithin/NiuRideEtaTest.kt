@@ -8,6 +8,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuRideEtaTest {
+    @Test fun navigationLineStartsAtMatchedPointWithoutChangingOriginalRoute() {
+        val points = listOf(0.0, 0.001, 0.002, 0.003).map { NiuGeoPoint(31.0, 121 + it) }
+        val route = NiuRoute(points, emptyList(), "终点", "路线", "测试", NiuRideVehicleMode.BICYCLE, 60)
+        val fix = NiuGeoPoint(31.0, 121.0015)
+        val remaining = route.remainingPolyline(niuFollowRoute(route, fix))
+        assertEquals(3, remaining.size)
+        assertEquals(fix.longitude, remaining.first().longitude, 1e-8)
+        assertEquals(points.takeLast(2), remaining.drop(1))
+        assertEquals(points.takeLast(1), route.remainingPolyline(niuFollowRoute(route, points.last())))
+        assertEquals(points, route.remainingPolyline(null))
+        assertEquals(points, route.remainingPolyline(niuFollowRoute(route, NiuGeoPoint(31.1, 121.002))))
+        assertEquals(4, route.points.size)
+    }
+
+    @Test fun routeBadgesKeepProviderRecommendationAndSkipTiedOrUnknownFastest() {
+        val route = NiuRoute(listOf(NiuGeoPoint(31.0, 121.0), NiuGeoPoint(31.1, 121.1)),
+            label = "A", mapLabel = "", attribution = "")
+        val routes = listOf(route, route)
+        assertEquals(listOf(listOf("建议"), listOf("最快")), niuRouteBadges(routes, listOf(600, 540)))
+        assertEquals(listOf("建议"), niuRouteBadges(routes, listOf(600, 600)).flatten())
+        assertEquals(listOf("建议"), niuRouteBadges(routes, listOf(600, null)).flatten())
+    }
+
+    @Test fun weatherMovesInOutputPixelsWithoutCoveringNextTurn() {
+        val shift = NiuMapAppearancePrefs.defaultWeatherDownPx(InstrumentModel.NIU_OS_FIVE)
+        assertEquals(96, shift)
+        assertEquals(0, NiuMapAppearancePrefs.defaultWeatherDownPx(InstrumentModel.NIU_NX_HYPER))
+        for (height in listOf(400f, 480f)) {
+            val hud = NiuMapHudLayout(800f, height - 32f)
+            assertEquals(144f, hud.weatherLeft(128f, 0) - hud.weatherLeft(128f, 144), 0.01f)
+            assertEquals(96f, hud.weatherTop(shift) - hud.weatherTop(0), 0.01f)
+            assertEquals(0f, hud.weatherTop(-240), 0.01f)
+            assertTrue(hud.weatherTop(240) + 116 * hud.scale < height - 32)
+        }
+        val compact = NiuMapHudLayout(480f, 192f)
+        assertTrue(compact.weatherLeft(128f, 240) >= compact.topCardRight + 8 * compact.scale)
+    }
+
     @Test fun hudAvoidsTheRouteAndCreditsAcrossDisplaySizes() {
         for ((w, h) in listOf(240 to 240, 345 to 255, 480 to 192, 480 to 272,
             800 to 260, 800 to 336, 800 to 480, 1024 to 600, 1280 to 520, 1920 to 240)) {

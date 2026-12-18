@@ -1460,7 +1460,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? (model == .play))
         return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
                               autoReconnect: autoReconnect, skipSame: skipSame,
-                              stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true)
+                              stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true,
+                              aspectEnabled: defaults.object(forKey: prefix + "aspectEnabled") as? Bool ?? true,
+                              aspectX: defaults.object(forKey: prefix + "aspectX") as? Int ?? 100,
+                              aspectY: defaults.object(forKey: prefix + "aspectY") as? Int ?? 100)
     }
 
     private func saveNiuBleMeasuredSnapshot(_ model: NiuPhotoModel) {
@@ -1520,6 +1523,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             defaults.set(snap.adaptiveTransfer, forKey: prefix + "adaptiveTransfer")
             defaults.set(snap.autoReconnect, forKey: prefix + "autoReconnect")
             defaults.set(snap.stretchVideo, forKey: prefix + "stretchVideo")
+            defaults.set(snap.aspectEnabled, forKey: prefix + "aspectEnabled")
+            defaults.set(snap.aspectX, forKey: prefix + "aspectX")
+            defaults.set(snap.aspectY, forKey: prefix + "aspectY")
             defaults.set(!snap.skipSame, forKey: prefix + "repeat")
             self.log("小牛投屏：已恢复当前车型与设备的蓝牙实测参数")
             self.reloadVisibleSettings()
@@ -11958,28 +11964,34 @@ extension ReceiverViewController {
         refreshNiuIdleStatus()
     }
 
-    fileprivate func niuAspectPercentPage(horizontal: Bool) -> SettingsPageController {
+    fileprivate func niuAspectPercentPage(horizontal: Bool, bluetooth: Bool = false) -> SettingsPageController {
         let title = horizontal ? CWL("水平比例") : CWL("垂直比例")
         return page(title) { [unowned self] in
             let rows = NiuAspectCompensation.percentages.map { value in
                 var row = SettingsRow.action("\(value)%") { [unowned self] in
                     guard !self.running else { return }
-                    self.saveNiuAspect { compensation in
-                        if horizontal {
-                            compensation.horizontalPercent = value
-                        } else {
-                            compensation.verticalPercent = value
+                    if bluetooth {
+                        let key = NiuPhotoField.prefix + (horizontal ? "aspectX" : "aspectY")
+                        UserDefaults.standard.set(value, forKey: key)
+                    } else {
+                        self.saveNiuAspect { compensation in
+                            if horizontal {
+                                compensation.horizontalPercent = value
+                            } else {
+                                compensation.verticalPercent = value
+                            }
                         }
                     }
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
                 row.checked = {
+                    if bluetooth { return NiuPhotoField.aspectPercent(horizontal: horizontal) == value }
                     let compensation = NiuVideoSettings.load().aspectCompensation
                     return (horizontal ? compensation.horizontalPercent : compensation.verticalPercent) == value
                 }
                 return row
             }
-            return [SettingsSection(footer: CWL("可选 50%–150%，5% 步进。关闭或两轴相等时画面不变，下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(footer: bluetooth ? CWL("在自动校正结果上微调，100% 表示不额外调整。") : CWL("可选 50%–150%，5% 步进。关闭或两轴相等时画面不变，下次启动 CarPlay 生效。"), rows)]
         }
     }
 
@@ -13527,11 +13539,13 @@ extension ReceiverViewController {
 
     private func independentTargetSize(for mode: HeadUnitOutput, sourceMode: NiuProjectionSourceMode) -> CGSize {
         if mode == .niuBLE {
-            // 蓝牙输出固定 345×255 / 自定义尺寸，永不做比例补偿。
+            independentCoordinator.producer.configureWeatherOffset(scope: "ble." + NiuPhotoModel.current.rawValue, initial: 0)
             return CGSize(width: max(64, NiuPhotoField.width.read()),
                           height: max(64, NiuPhotoField.height.read()))
         }
         let settings = NiuVideoSettings.load()
+        independentCoordinator.producer.configureWeatherOffset(scope: settings.model?.rawValue ?? "default",
+                                                                initial: settings.model == .nxWindPro2026 ? 96 : 0)
         let resolution = settings.resolution
         guard mode == .niu, sourceMode == .liveMap || sourceMode == .rideDashboard else {
             return CGSize(width: resolution.width, height: resolution.height)
@@ -14215,6 +14229,16 @@ extension ReceiverViewController {
                 guard let stretch else { return }
                 NiuPhotoField.stretchVideo = stretch.isOn
             }, for: .valueChanged)
+            let aspectRows: [SettingsRow] = NiuPhotoField.aspectEnabled ? [
+                .page(CWL("水平微调"), icon: ("arrow.left.and.right", .systemBlue),
+                      detail: { "\(NiuPhotoField.aspectPercent(horizontal: true))%" }) { [unowned self] in
+                    self.niuAspectPercentPage(horizontal: true, bluetooth: true)
+                },
+                .page(CWL("垂直微调"), icon: ("arrow.up.and.down", .systemBlue),
+                      detail: { "\(NiuPhotoField.aspectPercent(horizontal: false))%" }) { [unowned self] in
+                    self.niuAspectPercentPage(horizontal: false, bluetooth: true)
+                }
+            ] : [.control(CWL("拉伸铺满"), icon: ("arrow.up.left.and.arrow.down.right", .systemBlue), stretch)]
             let rows = fields.map { field in
                 SettingsRow.action(CWL(field.spec.title), icon: (field.spec.icon, .systemBlue), detail: {
                     field == .limit ? NiuPhotoField.sizeLabel(field.read()) : "\(field.read()) \(field.spec.unit)"
@@ -14222,11 +14246,13 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model == .play ? CWL("参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("仅在 CarPlay 比例与仪表不同时生效。关闭拉伸铺满后等比显示，边缘用模糊背景填充。"), [
+                    footer: (model == .play ? CWL("参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },
-                    .control(CWL("拉伸铺满"), icon: ("arrow.up.left.and.arrow.down.right", .systemBlue), stretch),
+                    niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),
+                                 value: NiuPhotoField.aspectEnabled) { NiuPhotoField.aspectEnabled = $0 }
+                ] + aspectRows + [
                     .action(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen), detail: {
                         NiuPhotoField.adaptive ? CWL("开") : CWL("关")
                     }) { [weak self] in

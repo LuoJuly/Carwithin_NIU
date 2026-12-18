@@ -9,19 +9,29 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private const val TOP_CARD_HEIGHT = 50f
+private const val TOP_CARD_HEIGHT = 58f
 
 internal data class NiuMapHudLayout(val w: Float, val h: Float) {
     // Reserve room for both bottom cards and a clear lane around the vehicle.
-    val scale = minOf(w / 390f, h / 230f, max(0.9f, min(w / 800f, h / 260f)))
+    // Scale cards independently of the map and position marker. Target ~35% width
+    // for the turn card, with a height cap on short displays.
+    val mapScale = minOf(w / 390f, h / 230f, max(0.9f, min(w / 800f, h / 260f)))
+    val scale = max(mapScale, min(w / 560f, h / 236f))
     val topCardRight = (12f + TOP_CARD_HEIGHT + 10f + 198f) * scale
     val bottomCardLimit = w * 0.5f - 30f * scale
     fun weatherBelow(width: Float) = w - 12f * scale - width < topCardRight + 8f * scale
+    fun weatherLeft(width: Float, shiftPx: Int): Float =
+        max(topCardRight + 8f * scale, w - 12f * scale - width - shiftPx.coerceAtLeast(0))
+    fun weatherTop(shiftPx: Int): Float {
+        val limit = h - (2 * TOP_CARD_HEIGHT + 20f) * scale
+        return (12f * scale + shiftPx).coerceIn(0f, max(0f, limit))
+    }
     fun bottomEdge(lowerWeather: Boolean) = h - (if (lowerWeather) 30f else 12f) * scale
-    fun trackEnd(lowerWeather: Boolean) = if (lowerWeather) bottomEdge(true) - 70f * scale else h - 30f * scale
+    fun trackEnd(lowerWeather: Boolean) = if (lowerWeather) bottomEdge(true) - 74f * scale else h - 30f * scale
 }
 
 internal object NiuDashboardRenderer {
@@ -33,12 +43,30 @@ internal object NiuDashboardRenderer {
     }
 }
 
-internal class NiuAlternativeRouteStyle(viewportWidth: Float) {
-    private val scale = (viewportWidth / 800f).coerceIn(0.6f, 2f)
-    val width = max(2.5f, 3.8f * scale)
-    val outerWidth = width + max(2f, 2.5f * scale)
-    val dash = max(8f, 12f * scale)
-    val gap = max(8f, 11f * scale)
+internal fun niuRouteBadges(routes: List<NiuRoute>, durationValues: List<Int?>): List<List<String>> {
+    val minDuration = durationValues.filterNotNull().minOrNull()
+    val fastestIndex = if (routes.size > 1 && minDuration != null && durationValues.none { it == null } &&
+        durationValues.count { it == minDuration } == 1
+    ) durationValues.indexOf(minDuration) else -1
+    val minDistance = routes.minOfOrNull { it.totalMeters }
+    val shortestIndex = if (routes.size > 1 && minDistance != null &&
+        routes.count { abs(it.totalMeters - minDistance) < 0.5 } == 1
+    ) routes.indexOfFirst { abs(it.totalMeters - minDistance) < 0.5 } else -1
+    return routes.indices.map { index ->
+        listOfNotNull(
+            "建议".takeIf { index == 0 && routes.size > 1 },
+            "最快".takeIf { index == fastestIndex },
+            "最短".takeIf { index == shortestIndex },
+        )
+    }
+}
+
+internal class NiuRouteLineStyle(viewportWidth: Float) {
+    val scale = (viewportWidth / 800f).coerceIn(0.6f, 2f)
+    val width = 7f * scale
+    val outerWidth = width + max(2f, 3f * scale)
+    val mainWidth = 10f * scale
+    val mainOuterWidth = 14f * scale
 }
 
 internal data class NiuNavPalette(
@@ -50,7 +78,7 @@ internal data class NiuNavPalette(
     val textSecondary: Int,
     val accentTeal: Int,
     val routeCasing: Int,
-    val routeBlue: Int,
+    val routeCore: Int,
     val riderFill: Int,
     val riderEdge: Int,
     val destination: Int,
@@ -87,9 +115,9 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         textPrimary = 0xFFF8FAFC.toInt(),
         textSecondary = 0xFFA8B3C2.toInt(),
         accentTeal = 0xFF2DD4BF.toInt(),
-        routeCasing = 0xFFF8FAFC.toInt(),
-        routeBlue = 0xFF2F80FF.toInt(),
-        riderFill = 0xFF1F6FFF.toInt(),
+        routeCasing = 0xFF679FFC.toInt(),
+        routeCore = 0xFF45AC78.toInt(),
+        riderFill = 0xFF387DFA.toInt(),
         riderEdge = 0xFFFFFFFF.toInt(),
         destination = 0xFFEF4444.toInt(),
         start = 0xFF94A3B8.toInt(),
@@ -97,8 +125,8 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         warningText = 0xFFFFD166.toInt(),
         dangerBackground = 0xFF451A1A.toInt(),
         dangerText = 0xFFFF8A8A.toInt(),
-        routeAlternative = 0xFF8EE5FF.toInt(),
-        routeAlternativeEdge = 0xFF113459.toInt(),
+        routeAlternative = 0xFF96B9F0.toInt(),
+        routeAlternativeEdge = 0xFF153056.toInt(),
     )
 } else {
     NiuNavPalette(
@@ -109,9 +137,9 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         textPrimary = 0xFF101012.toInt(),
         textSecondary = 0xFF5B6470.toInt(),
         accentTeal = 0xFF0D9488.toInt(),
-        routeCasing = 0xFF0B1F3A.toInt(),
-        routeBlue = 0xFF1769E0.toInt(),
-        riderFill = 0xFF1F6FFF.toInt(),
+        routeCasing = 0xFF2458CC.toInt(),
+        routeCore = 0xFF86D780.toInt(),
+        riderFill = 0xFF387DFA.toInt(),
         riderEdge = 0xFFFFFFFF.toInt(),
         destination = 0xFFDC2626.toInt(),
         start = 0xFF64748B.toInt(),
@@ -119,8 +147,8 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         warningText = 0xFF7A4B00.toInt(),
         dangerBackground = 0xFFFEE2E2.toInt(),
         dangerText = 0xFFB91C1C.toInt(),
-        routeAlternative = 0xFF66D6FF.toInt(),
-        routeAlternativeEdge = 0xFF103C69.toInt(),
+        routeAlternative = 0xFFBDD6FF.toInt(),
+        routeAlternativeEdge = 0xFF29477B.toInt(),
     )
 }
 
@@ -164,6 +192,9 @@ internal object NiuNavRenderer {
         etaAverageSpeedKmh: Double? = null,
         navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
         infoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
+        weatherLeftPx: Int = 0,
+        weatherDownPx: Int = 0,
+        mapZoomStep: Int = 0,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -186,13 +217,13 @@ internal object NiuNavRenderer {
 
         canvas.drawColor(palette.mapBackground)
         val basemapDrawn = drawMap(
-            canvas, w, h, s, route, stats, headingDeg, status, position, follow, navigationActive, palette,
-            alternatives, if (basemapUsable) basemap else null, night = darkTheme,
+            canvas, w, h, hud.mapScale, route, stats, headingDeg, status, position, follow, navigationActive, palette,
+            alternatives, if (basemapUsable) basemap else null, night = darkTheme, zoomStep = mapZoomStep.coerceIn(-2, 2),
         )
 
         drawSpeedCard(canvas, w, h, s, stats, infoPalette)
         drawNextCard(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette)
-        val weatherRect = drawWeather(canvas, hud, weather, infoPalette, darkTheme)
+        val weatherRect = drawWeather(canvas, hud, weather, infoPalette, darkTheme, weatherLeftPx, weatherDownPx)
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
             infoCardAlpha, if (lowerWeather) 0f else weatherRect?.bottom ?: 0f)
@@ -219,10 +250,12 @@ internal object NiuNavRenderer {
         alternatives: List<NiuRoute>,
         basemap: NiuBasemapTile?,
         night: Boolean,
+        zoomStep: Int,
     ): Boolean {
+        val magnification = Math.scalb(1f, zoomStep)
         if (route == null || route.points.size < 2) {
             if (route == null && basemap != null && position != null) {
-                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap, night)
+                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap, night, magnification)
                 return true
             }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -252,18 +285,18 @@ internal object NiuNavRenderer {
         }
         if (basemap != null && route.vehicleMode != null) {
             if (navigationActive && position != null) {
-                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap, night)
+                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap, night, magnification)
                 return true
             }
             if (!navigationActive) {
-                drawOverviewBasemap(canvas, w, h, s, route, position, palette, alternatives, basemap, night)
+                drawOverviewBasemap(canvas, w, h, s, route, position, palette, alternatives, basemap, night, zoomStep)
                 return true
             }
         }
         if (navigationActive && position != null) {
-            drawActiveMap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette)
+            drawActiveMap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, magnification)
         } else {
-            drawOverviewMap(canvas, w, h, s, route, position, palette, alternatives)
+            drawOverviewMap(canvas, w, h, s, route, position, palette, alternatives, magnification)
         }
         return false
     }
@@ -289,6 +322,7 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
         night: Boolean,
+        magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, null) ?: 0.0
         val posGcj = niuWgs84ToGcj02(position)
@@ -305,7 +339,7 @@ internal object NiuNavRenderer {
             tileWidthPx = tile.widthPx,
             tileHeightPx = tile.heightPx,
             metersPerPixel = mpp,
-            desiredSpanMeters = niuBasemapDesiredSpanMeters(stats.speedKmh),
+            desiredSpanMeters = niuBasemapDesiredSpanMeters(stats.speedKmh) / magnification,
             dxWorldPx = dxWorld,
             dyWorldPx = dyWorld,
         )
@@ -334,9 +368,10 @@ internal object NiuNavRenderer {
         alternatives: List<NiuRoute>,
         tile: NiuBasemapTile,
         night: Boolean,
+        zoomStep: Int,
     ) {
         val worldCenter = niuProjectMercator(tile.centerGcj, tile.zoom)
-        val scale = niuBasemapOverviewScale(w, h, tile.widthPx, tile.heightPx)
+        val scale = niuBasemapOverviewScale(w, h, tile.widthPx, tile.heightPx) * Math.scalb(1f, max(0, zoomStep))
         val baseLeft = (w - tile.widthPx * scale) / 2f
         val baseTop = (h - tile.heightPx * scale) / 2f
         val dest = RectF(baseLeft, baseTop, baseLeft + tile.widthPx * scale, baseTop + tile.heightPx * scale)
@@ -350,14 +385,10 @@ internal object NiuNavRenderer {
                 (baseTop + (wp.y - worldTop) * scale).toFloat(),
             )
         }
-        alternatives.forEach { alt ->
-            if (alt !== route) drawRouteGeometryDashed(canvas, w, alt.points.map { project(it) }, palette)
-        }
-        val selectedPoints = route.points.map { project(it) }
-        drawRouteGeometry(canvas, s, selectedPoints, palette)
-        val start = selectedPoints.first()
+        drawOverviewRoutes(canvas, w, h, route, alternatives, palette, position, ::project)
+        val start = project(route.points.first())
         drawDot(canvas, start.first, start.second, 5f * s, palette.start, palette.riderEdge, 1.5f * s)
-        val end = selectedPoints.last()
+        val end = project(route.points.last())
         drawDestination(canvas, end.first, end.second, s, palette)
         if (position != null) {
             val marker = project(position)
@@ -378,6 +409,7 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
         night: Boolean,
+        magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, follow) ?: 0.0
         val posGcj = niuWgs84ToGcj02(position)
@@ -394,7 +426,7 @@ internal object NiuNavRenderer {
             tileWidthPx = tile.widthPx,
             tileHeightPx = tile.heightPx,
             metersPerPixel = mpp,
-            desiredSpanMeters = niuBasemapDesiredSpanMeters(stats.speedKmh),
+            desiredSpanMeters = niuBasemapDesiredSpanMeters(stats.speedKmh) / magnification,
             dxWorldPx = dxWorld,
             dyWorldPx = dyWorld,
         )
@@ -415,8 +447,8 @@ internal object NiuNavRenderer {
                 ((wp.y - posW.y) * k).toFloat(),
             )
         }
-        val projected = route.points.map { project(it) }
-        drawRouteGeometry(canvas, s, projected, palette)
+        val projected = route.remainingPolyline(follow).map { project(it) }
+        drawRouteGeometry(canvas, w, projected, palette)
         val dest = projected.last()
         drawDestination(canvas, dest.first, dest.second, s, palette)
         canvas.restore()
@@ -432,6 +464,7 @@ internal object NiuNavRenderer {
         position: NiuGeoPoint?,
         palette: NiuNavPalette,
         alternatives: List<NiuRoute>,
+        magnification: Float,
     ) {
         val origin = route.points.first()
         val allPoints = ArrayList<NiuGeoPoint>()
@@ -449,7 +482,7 @@ internal object NiuNavRenderer {
         val rect = RectF(w * 0.08f, h * 0.29f, w * 0.92f, h * 0.72f)
         val spanE = max(maxE - minE, 20.0)
         val spanN = max(maxN - minN, 20.0)
-        val scale = min(rect.width() / spanE, rect.height() / spanN)
+        val scale = min(rect.width() / spanE, rect.height() / spanN) * magnification
         val offsetX = rect.left + ((rect.width() - (maxE - minE) * scale) / 2.0).toFloat()
         val offsetY = rect.top + ((rect.height() - (maxN - minN) * scale) / 2.0).toFloat()
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
@@ -459,11 +492,7 @@ internal object NiuNavRenderer {
                 (offsetY + ((maxN - local.north) * scale)).toFloat(),
             )
         }
-        // Fit the union of ALL alternatives; outlined sky-blue dashes first, selected blue on top.
-        alternatives.forEach { alt ->
-            if (alt !== route) drawRouteGeometryDashed(canvas, w, alt.points.map { project(it) }, palette)
-        }
-        drawRouteGeometry(canvas, s, route.points.map { project(it) }, palette)
+        drawOverviewRoutes(canvas, w, h, route, alternatives, palette, position, ::project)
         val start = project(route.points.first())
         drawDot(canvas, start.first, start.second, 5f * s, palette.start, palette.riderEdge, 1.5f * s)
         val dest = project(route.points.last())
@@ -472,32 +501,6 @@ internal object NiuNavRenderer {
             val marker = project(position)
             drawRider(canvas, marker.first, marker.second, s, palette)
         }
-    }
-
-    private fun drawRouteGeometryDashed(
-        canvas: Canvas,
-        viewportWidth: Float,
-        points: List<Pair<Float, Float>>,
-        palette: NiuNavPalette,
-    ) {
-        if (points.size < 2) return
-        val path = Path()
-        points.forEachIndexed { index, pair ->
-            if (index == 0) path.moveTo(pair.first, pair.second) else path.lineTo(pair.first, pair.second)
-        }
-        val dashStyle = NiuAlternativeRouteStyle(viewportWidth)
-        val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = palette.routeAlternativeEdge
-            strokeWidth = dashStyle.outerWidth
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(dashStyle.dash, dashStyle.gap), 0f)
-        }
-        canvas.drawPath(path, dash)
-        dash.color = palette.routeAlternative
-        dash.strokeWidth = dashStyle.width
-        canvas.drawPath(path, dash)
     }
 
     private fun drawActiveMap(
@@ -511,6 +514,7 @@ internal object NiuNavRenderer {
         position: NiuGeoPoint,
         follow: NiuRouteFollow?,
         palette: NiuNavPalette,
+        magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, follow) ?: 0.0
         val rad = Math.toRadians(heading)
@@ -518,7 +522,7 @@ internal object NiuNavRenderer {
         val cos = kotlin.math.cos(rad)
         val centerX = w / 2f
         val centerY = h * 0.68f
-        val pxPerMeter = h / NIU_NAV_VIEW_METERS
+        val pxPerMeter = h * magnification / NIU_NAV_VIEW_METERS
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
             val local = niuLocalOffsetMeters(position, p)
             val forward = local.east * sin + local.north * cos
@@ -528,57 +532,159 @@ internal object NiuNavRenderer {
                 (centerY - forward * pxPerMeter).toFloat(),
             )
         }
-        val projected = route.points.map { project(it) }
-        drawRouteGeometry(canvas, s, projected, palette)
+        val projected = route.remainingPolyline(follow).map { project(it) }
+        drawRouteGeometry(canvas, w, projected, palette)
         val dest = projected.last()
         drawDestination(canvas, dest.first, dest.second, s, palette)
         drawRider(canvas, centerX, centerY, s, palette)
     }
 
     private fun drawRouteGeometry(
-        canvas: Canvas,
-        s: Float,
-        points: List<Pair<Float, Float>>,
-        palette: NiuNavPalette,
-    ) {
-        if (points.size < 2) return
+        canvas: Canvas, w: Float, points: List<Pair<Float, Float>>, palette: NiuNavPalette,
+        primary: Boolean = true,
+    ): Path {
         val path = Path()
         points.forEachIndexed { index, pair ->
             if (index == 0) path.moveTo(pair.first, pair.second) else path.lineTo(pair.first, pair.second)
         }
-        val casing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val line = NiuRouteLineStyle(w)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            color = palette.routeCasing
-            strokeWidth = max(5f, 10f * s)
+            color = if (primary) palette.routeCasing else palette.routeAlternativeEdge
+            strokeWidth = if (primary) line.mainOuterWidth else line.outerWidth
         }
-        val core = Paint(casing).apply {
-            color = palette.routeBlue
-            strokeWidth = max(3f, 6f * s)
+        canvas.drawPath(path, paint)
+        paint.color = if (primary) palette.routeCore else palette.routeAlternative
+        paint.strokeWidth = if (primary) line.mainWidth else line.width
+        canvas.drawPath(path, paint)
+        if (primary) {
+            val s = line.scale
+            val arrow = Path().apply {
+                moveTo(-3*s, -4*s); lineTo(0f, -4*s); lineTo(4*s, 0f)
+                lineTo(0f, 4*s); lineTo(-3*s, 4*s); lineTo(s, 0f); close()
+            }
+            paint.color = Color.WHITE
+            paint.pathEffect = android.graphics.PathDashPathEffect(
+                arrow, 54*s, 27*s, android.graphics.PathDashPathEffect.Style.ROTATE)
+            canvas.drawPath(path, paint)
         }
-        canvas.drawPath(path, casing)
-        canvas.drawPath(path, core)
+        return path
+    }
+
+    private fun drawOverviewRoutes(
+        canvas: Canvas, w: Float, h: Float, selected: NiuRoute, alternatives: List<NiuRoute>,
+        palette: NiuNavPalette, position: NiuGeoPoint?, project: (NiuGeoPoint) -> Pair<Float, Float>,
+    ) {
+        val routes = alternatives.takeIf { selected in it } ?: listOf(selected)
+        val selectedIndex = routes.indexOf(selected)
+        val order = routes.indices.sortedBy { it == selectedIndex }
+        val paths = order.associateWith { index ->
+            drawRouteGeometry(canvas, w, routes[index].points.map(project), palette, index == selectedIndex)
+        }
+        val times = routes.map { niuEffectiveDurationSeconds(it) }
+        val badges = niuRouteBadges(routes, times)
+        val hud = NiuMapHudLayout(w, h)
+        val s = (w / 800f).coerceIn(0.62f, 2f)
+        val dark = Color.red(palette.mapBackground) < 100
+        val blocked = mutableListOf(
+            RectF(w - 215*hud.scale, h - 75*hud.scale, w, h),
+        )
+        // Reserve the visible strokes too, especially where two options share a long segment.
+        val lines = android.graphics.Region()
+        val clip = android.graphics.Region(0, 0, w.toInt(), h.toInt())
+        val outline = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 14*s }
+        for (path in paths.values) {
+            val stroke = Path()
+            outline.getFillPath(path, stroke)
+            val mask = android.graphics.Region()
+            mask.setPath(stroke, clip)
+            lines.op(mask, android.graphics.Region.Op.UNION)
+        }
+        for (point in listOfNotNull(selected.points.first(), selected.points.last(), position)) {
+            val (x, y) = project(point)
+            blocked.add(RectF(x - 19*s, y - 19*s, x + 19*s, y + 19*s))
+        }
+        // Place the selected label first. Anchor by path length, not by vertex count.
+        for (index in order.reversed()) {
+            val time = times[index]?.takeIf { it > 0 } ?: continue
+            val estimated = (routes[index].durationSeconds ?: 0) <= 0
+            val title = (if (estimated) "约" else "") + ((time.toLong() + 59) / 60) + "分钟"
+            val badge = badges[index].take(if (w < 600) 1 else 2).joinToString(" · ")
+            val main = index == selectedIndex
+            val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 19*s
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = Paint.Align.CENTER
+                color = if (main) Color.WHITE else if (dark) 0xFF8BB8FF.toInt() else 0xFF2363CF.toInt()
+            }
+            val detail = Paint(text).apply { textSize = 14*s }
+            val width = max(text.measureText(title), detail.measureText(badge)) + (if (w < 600) 14 else 22)*s
+            val height = (if (badge.isEmpty()) 32 else 50)*s
+            val path = android.graphics.PathMeasure(paths.getValue(index), false)
+            val xy = FloatArray(2)
+            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (main) 0xFF3478F6.toInt() else if (dark) 0xFF2B323D.toInt() else Color.WHITE
+                setShadowLayer(5*s, 0f, 2*s, 0x44000000)
+            }
+            place@ for (fraction in floatArrayOf(0.5f, 0.32f, 0.68f, 0.2f, 0.8f, 0.42f, 0.58f)) {
+                if (!path.getPosTan(path.length * fraction, xy, null)) continue
+                val x = xy[0]
+                val y = xy[1]
+                if (x !in 0f..w || y !in 0f..h) continue
+                val dir = if (x < w/2) -1 else 1
+                val vertical = if (y < h/2) 1 else -1
+                for ((sx, sy) in listOf(dir to 0, -dir to 0, 0 to vertical, 0 to -vertical, dir to 1, -dir to 1)) {
+                    val cx = if (sx == 0) x - dir*width*0.35f else x + sx*(width/2 + (14 + sy*21)*s)
+                    val cy = if (sx != 0) y else y + sy*(height/2 + 14*s)
+                    val box = RectF(cx-width/2, cy-height/2, cx+width/2, cy+height/2)
+                    if (box.left < 54*hud.scale || box.right > w-6*s ||
+                        box.top < 74*hud.scale || box.bottom > h-42*hud.scale ||
+                        blocked.any { RectF.intersects(it, box) }) continue
+                    val overlap = android.graphics.Region(box.left.toInt(), box.top.toInt(),
+                        box.right.toInt(), box.bottom.toInt())
+                    if (overlap.op(lines, android.graphics.Region.Op.INTERSECT)) continue
+                    val tail = Path().apply {
+                        moveTo(x, y)
+                        lineTo(cx-9*s, cy-9*s); lineTo(cx+9*s, cy+9*s); close()
+                    }
+                    canvas.drawPath(tail, bg)
+                    canvas.drawRoundRect(box, 12*s, 12*s, bg)
+                    canvas.drawText(title, cx, box.top + 23*s, text)
+                    if (badge.isNotEmpty()) canvas.drawText(badge, cx, box.top + 42*s, detail)
+                    box.inset(-6*s, -6*s)
+                    blocked.add(box)
+                    break@place
+                }
+            }
+        }
     }
 
     private fun drawRider(canvas: Canvas, x: Float, y: Float, s: Float, palette: NiuNavPalette) {
-        val r = 11f * s
-        val path = Path().apply {
-            moveTo(x, y - r * 1.35f)
-            lineTo(x + r * 0.92f, y + r * 0.9f)
-            lineTo(x, y + r * 0.45f)
-            lineTo(x - r * 0.92f, y + r * 0.9f)
+        val r = 16f * s
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = 0x33000000
+        canvas.drawCircle(x, y + s, r + 2f * s, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(x, y, r, paint)
+        paint.color = palette.riderFill
+        val inner = r - 1.6f * s
+        canvas.drawCircle(x, y, inner, paint)
+        paint.color = 0x66D1E1FF
+        canvas.drawArc(RectF(x - inner, y - inner, x + inner, y + inner), 56f, 68f, true, paint)
+        val arrow = Path().apply {
+            moveTo(x, y - r * 0.68f)
+            lineTo(x + r * 0.54f, y + r * 0.52f)
+            lineTo(x, y + r * 0.30f)
+            lineTo(x - r * 0.54f, y + r * 0.52f)
             close()
         }
-        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.riderEdge })
-        val inner = Path().apply {
-            moveTo(x, y - r * 1.05f)
-            lineTo(x + r * 0.68f, y + r * 0.72f)
-            lineTo(x, y + r * 0.34f)
-            lineTo(x - r * 0.68f, y + r * 0.72f)
-            close()
-        }
-        canvas.drawPath(inner, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.riderFill })
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.FILL_AND_STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = 1.6f * s
+        canvas.drawPath(arrow, paint)
     }
 
     private fun drawDestination(canvas: Canvas, x: Float, y: Float, s: Float, palette: NiuNavPalette) {
@@ -621,16 +727,17 @@ internal object NiuNavRenderer {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
-            textSize = 23f * s
+            textSize = 30f * s
         }
         while (speedPaint.measureText(speed) > (TOP_CARD_HEIGHT - 6f) * s && speedPaint.textSize > 11f * s) speedPaint.textSize -= 1f * s
         canvas.drawText(speed, cx, cy + 4f * s, speedPaint)
         val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textSecondary
+            color = palette.textPrimary
+            typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
-            textSize = 9f * s
+            textSize = 11f * s
         }
-        canvas.drawText("km/h", cx, cy + 16f * s, unitPaint)
+        canvas.drawText("km/h", cx, cy + 18f * s, unitPaint)
     }
 
     private fun drawNextCard(
@@ -648,6 +755,8 @@ internal object NiuNavRenderer {
         val top = 12f * s
         val rect = RectF(left, top, left + 198f * s, top + TOP_CARD_HEIGHT * s)
         drawCard(canvas, rect, 14f * s, s, palette)
+        val ink = palette.textPrimary
+        val arrowInk = palette.accentTeal
         val hasTurns = route?.hasTurnInstructions == true
         val staleActive = navigationActive && route != null && !stats.hasRecentFix
         val offRoute = follow?.offRoute == true
@@ -672,26 +781,31 @@ internal object NiuNavRenderer {
         val iconCx = left + 25f * s
         val iconCy = top + TOP_CARD_HEIGHT * s / 2
         if (route != null && hasTurns && maneuver != null && !staleActive) {
-            drawManeuverArrow(canvas, iconCx, iconCy, 0.84f * s, maneuver, palette.accentTeal)
+            drawManeuverArrow(canvas, iconCx, iconCy, s, maneuver, arrowInk)
         } else if (route != null && !staleActive && !offRoute) {
-            drawNeutralRouteIcon(canvas, iconCx, iconCy, s, palette.accentTeal)
+            drawNeutralRouteIcon(canvas, iconCx, iconCy, s, arrowInk)
         }
         val textLeft = left + 46f * s
         val textMax = 198f * s - 46f * s - 10f * s
         val distancePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textPrimary
+            color = ink
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 19f * s
+            textSize = 25f * s
         }
-        canvas.drawText(NiuDashboardRenderer.fitText(distance, distancePaint, textMax), textLeft, top + 23f * s, distancePaint)
+        val distanceWidth = distancePaint.measureText(distance)
+        if (distanceWidth > textMax) distancePaint.textSize *= textMax / distanceWidth
+        canvas.drawText(distance, textLeft, top + 27f * s, distancePaint)
         val instructionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textSecondary
-            textSize = 10.5f * s
+            color = ink
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f * s
         }
+        val instructionWidth = instructionPaint.measureText(instruction)
+        if (instructionWidth > textMax) instructionPaint.textSize = max(11f * s, instructionPaint.textSize * textMax / instructionWidth)
         canvas.drawText(
             NiuDashboardRenderer.fitText(instruction, instructionPaint, textMax),
             textLeft,
-            top + 41f * s,
+            top + 51f * s,
             instructionPaint,
         )
     }
@@ -796,8 +910,8 @@ internal object NiuNavRenderer {
         val shown = NiuDashboardRenderer.fitText(text, paint, maxTextWidth)
         val width = paint.measureText(shown) + 20f * s
         // The next-turn card already contains the warning on narrow displays.
-        if (weatherBottomY == 0f && w - width < 304f * s) return
-        val top = if (weatherBottomY > 0f) weatherBottomY + 4f * s else 12f * s
+        if (weatherBottomY == 0f && w - width < 312f * s) return
+        val top = if (weatherBottomY > 0f && weatherBottomY < 98f * s) weatherBottomY + 4f * s else 12f * s
         val rect = RectF(w - 12f * s - width, top, w - 12f * s, top + 26f * s)
         drawCard(canvas, rect, 13f * s, s, infoPalette)
         // Keep warning/danger colors while matching the configurable info-box transparency.
@@ -821,27 +935,30 @@ internal object NiuNavRenderer {
         val topY = (12f + TOP_CARD_HEIGHT + 22f) * s
         val progress = follow?.progressFraction?.coerceIn(0f, 1f) ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
-        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textSecondary
-            strokeWidth = max(2f, 4f * s)
+            strokeWidth = max(3f, 6f * s)
             strokeCap = Paint.Cap.ROUND
             alpha = 120
         }
-        canvas.drawLine(x, topY, x, bottomY, trackPaint)
-        canvas.drawCircle(x, topY, 3.5f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.textSecondary })
-        val donePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.accentTeal
-            strokeWidth = max(2f, 4f * s)
-            strokeCap = Paint.Cap.ROUND
-        }
-        if (currentY < bottomY) canvas.drawLine(x, bottomY, x, currentY, donePaint)
-        val triangle = Path().apply {
-            moveTo(x + 9f * s, currentY)
-            lineTo(x + 2f * s, currentY - 4.5f * s)
-            lineTo(x + 2f * s, currentY + 4.5f * s)
+        canvas.drawLine(x, topY, x, bottomY, paint)
+        paint.color = palette.accentTeal
+        if (currentY < bottomY) canvas.drawLine(x, bottomY, x, currentY, paint)
+
+        // Centre the chevron on the route progress, including at both endpoints.
+        paint.color = 0x55000000
+        canvas.drawCircle(x, currentY, 10f * s, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(x, currentY, 9f * s, paint)
+        val arrow = Path().apply {
+            moveTo(x, currentY - 5.8f * s)
+            lineTo(x + 5.5f * s, currentY + 4.5f * s)
+            lineTo(x, currentY + 2f * s)
+            lineTo(x - 5.5f * s, currentY + 4.5f * s)
             close()
         }
-        canvas.drawPath(triangle, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentTeal })
+        paint.color = 0xFF14212C.toInt()
+        canvas.drawPath(arrow, paint)
     }
 
     private fun drawEtaPill(
@@ -875,12 +992,13 @@ internal object NiuNavRenderer {
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 13.5f * s
+            textSize = 19f * s
             textAlign = Paint.Align.CENTER
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textSecondary
-            textSize = 8.5f * s
+            color = palette.textPrimary
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 12f * s
             textAlign = Paint.Align.CENTER
         }
         if (useColumns) {
@@ -906,13 +1024,13 @@ internal object NiuNavRenderer {
                 val meters = route.totalMeters
                 km = String.format(Locale.ROOT, "%.1f", meters.coerceAtLeast(0.0) / 1000.0)
             }
-            val colW = 46f * s
-            val width = colW * 3f + 24f * s
+            val width = min(188f * s, hud.bottomCardLimit)
+            val colW = (width - 16f * s) / 3
             val rect = RectF(w - 12f * s - width, bottom - cardHeight, w - 12f * s, bottom)
             drawOpaquePill(canvas, rect, 16f * s, s, palette)
-            val measured = maxOf(valuePaint.measureText(arrival), valuePaint.measureText(minutesText),
-                valuePaint.measureText(km))
-            if (measured > colW - 2f * s) valuePaint.textSize *= (colW - 2f * s) / measured
+            if (labelPaint.measureText("预计到达") > colW - 2f * s) {
+                labelPaint.textSize *= (colW - 2f * s) / labelPaint.measureText("预计到达")
+            }
             val valueMetrics = valuePaint.fontMetrics
             val labelMetrics = labelPaint.fontMetrics
             val valueHeight = valueMetrics.descent - valueMetrics.ascent
@@ -921,7 +1039,10 @@ internal object NiuNavRenderer {
             val contentTop = rect.centerY() - (valueHeight + gap + labelHeight) / 2f
             val cols = listOf(Triple(arrival, "预计到达", 0), Triple(minutesText, "分钟", 1), Triple(km, "公里", 2))
             cols.forEach { (value, label, index) ->
-                val cx = rect.left + 12f * s + colW * index + colW / 2f
+                val cx = rect.left + 8f * s + colW * index + colW / 2f
+                valuePaint.textSize = 19f * s
+                val measured = valuePaint.measureText(value)
+                if (measured > colW - 2f * s) valuePaint.textSize *= (colW - 2f * s) / measured
                 canvas.drawText(value, cx, contentTop - valueMetrics.ascent, valuePaint)
                 canvas.drawText(label, cx, contentTop + valueHeight + gap - labelMetrics.ascent, labelPaint)
             }
@@ -959,6 +1080,8 @@ internal object NiuNavRenderer {
         weather: NiuWeather?,
         palette: NiuNavPalette,
         night: Boolean,
+        weatherLeftPx: Int,
+        weatherDownPx: Int,
     ): RectF? {
         if (weather == null) return null
         val s = hud.scale
@@ -972,7 +1095,7 @@ internal object NiuNavRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 23f * s
+            textSize = 26f * s
         }
         val lower = hud.weatherBelow(72f * s + paint.measureText(label))
         val textLimit = if (lower) hud.bottomCardLimit - 72f * s else 160f * s
@@ -981,15 +1104,15 @@ internal object NiuNavRenderer {
         }
         val shown = NiuDashboardRenderer.fitText(label, paint, textLimit + 0.1f)
         val width = 72f * s + paint.measureText(shown)
-        val left = if (lower) 12f * s else hud.w - 12f * s - width
+        val left = if (lower) 12f * s else hud.weatherLeft(width, weatherLeftPx)
         val right = left + width
         val height = TOP_CARD_HEIGHT * s
-        val top = if (lower) hud.bottomEdge(true) - height else 12f * s
+        val top = if (lower) hud.bottomEdge(true) - height else hud.weatherTop(weatherDownPx)
         val rect = RectF(left, top, right, top + height)
         drawOpaquePill(canvas, rect, 28f * s, s, palette)
         val cx = rect.left + 28f * s
         val cy = rect.centerY()
-        val iconScale = 0.76f * s
+        val iconScale = 0.9f * s
         val checkpoint = canvas.save()
         canvas.translate(cx - 16f * iconScale, cy)
         canvas.scale(iconScale, iconScale)

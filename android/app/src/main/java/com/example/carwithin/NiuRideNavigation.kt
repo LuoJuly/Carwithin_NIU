@@ -43,6 +43,9 @@ internal data class NiuNavigationState(
     val mapInfoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
     /** Separate Open-Meteo weather switch for the independent map; defaults on once restored from prefs. */
     val mapWeatherConsent: Boolean = false,
+    val mapZoomStep: Int = 0,
+    val weatherDownPx: Map<InstrumentModel, Int> = emptyMap(),
+    val weatherLeftPx: Map<InstrumentModel, Int> = emptyMap(),
     /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
     val dashboardWeatherConsent: Boolean = false,
     val weather: NiuWeather? = null,
@@ -201,6 +204,29 @@ internal fun niuInfoBoxBackgroundAlpha(percent: Int): Int {
 
 /** Separate persisted independent-map display mode; day/night never changes other modes. */
 internal object NiuMapAppearancePrefs {
+    const val MAX_WEATHER_LEFT_PX = 240
+
+    fun weatherLeftPx(context: Context, model: InstrumentModel): Int =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("weather_left_" + model.name, 0).coerceIn(0, MAX_WEATHER_LEFT_PX)
+
+    fun saveWeatherLeftPx(context: Context, model: InstrumentModel, px: Int) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt("weather_left_" + model.name, px).apply()
+    }
+
+    const val MAX_WEATHER_DOWN_PX = 240
+    fun defaultWeatherDownPx(model: InstrumentModel) = if (model == InstrumentModel.NIU_OS_FIVE) 96 else 0
+
+    fun weatherDownPx(context: Context, model: InstrumentModel): Int =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("weather_down_" + model.name, defaultWeatherDownPx(model)).coerceIn(-MAX_WEATHER_DOWN_PX, MAX_WEATHER_DOWN_PX)
+
+    fun saveWeatherDownPx(context: Context, model: InstrumentModel, px: Int) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt("weather_down_" + model.name, px).apply()
+    }
+
     private const val PREFS = "niu_map_appearance"
     private const val KEY_MODE = "mode"
     private const val KEY_INFO_BOX_TRANSPARENCY = "info_box_transparency_percent"
@@ -1182,6 +1208,11 @@ internal object NiuNavigationStore {
         if (granted && context != null) refreshBasemap(context)
     }
 
+    fun setMapZoom(context: Context, step: Int) {
+        _state.update { it.copy(mapZoomStep = step.coerceIn(-2, 2)) }
+        refreshBasemap(context)
+    }
+
     fun refreshBasemap(context: Context) {
         requestBasemapIfNeeded(context.applicationContext, NiuRideTracker.stats.value, SystemClock.elapsedRealtime())
     }
@@ -1221,13 +1252,28 @@ internal object NiuNavigationStore {
         maybeRefreshDashboardWeather(app, force = true, nowMs = SystemClock.elapsedRealtime())
     }
 
-    fun restoreMapAppearance(context: Context) {
+    fun setWeatherLeftPx(context: Context, model: InstrumentModel, value: Int) {
+        val px = value.coerceIn(0, NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX)
+        NiuMapAppearancePrefs.saveWeatherLeftPx(context, model, px)
+        _state.update { it.copy(weatherLeftPx = it.weatherLeftPx + (model to px)) }
+    }
+
+    fun setWeatherDownPx(context: Context, model: InstrumentModel, value: Int) {
+        val px = value.coerceIn(-NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX, NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX)
+        NiuMapAppearancePrefs.saveWeatherDownPx(context, model, px)
+        _state.update { it.copy(weatherDownPx = it.weatherDownPx + (model to px)) }
+    }
+
+    fun restoreMapAppearance(context: Context, model: InstrumentModel) {
         val app = context.applicationContext
         val mode = NiuMapAppearancePrefs.mode(app)
         val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
+        val leftPx = NiuMapAppearancePrefs.weatherLeftPx(app, model)
+        val downPx = NiuMapAppearancePrefs.weatherDownPx(app, model)
         _state.update {
-            if (it.mapAppearanceMode == mode && it.mapInfoBoxTransparencyPercent == transparency) it
-            else it.copy(
+            it.copy(
+                weatherLeftPx = it.weatherLeftPx + (model to leftPx),
+                weatherDownPx = it.weatherDownPx + (model to downPx),
                 mapAppearanceMode = mode,
                 mapInfoBoxTransparencyPercent = transparency,
             )
@@ -1436,11 +1482,14 @@ internal object NiuNavigationStore {
             val activeRoute = route
             val active = snapshot.navigationActive
             val tile = snapshot.basemap
+            // Request wider map coverage for zoom-out. Zoom-in uses the cached imagery.
+            fun wider(camera: NiuBasemapCamera) = camera.copy(
+                zoom = (camera.zoom + minOf(0, snapshot.mapZoomStep)).coerceAtLeast(1))
             val camera: NiuBasemapCamera
             if (activeRoute == null) {
                 val followPosition = position ?: return
                 val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
-                camera = followCamera
+                camera = wider(followCamera)
                 if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
                     tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
                     niuBasemapCovers(tile, followPosition, 0.28)
@@ -1448,7 +1497,7 @@ internal object NiuNavigationStore {
             } else if (active) {
                 val followPosition = position ?: return
                 val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
-                camera = followCamera
+                camera = wider(followCamera)
                 if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
                     tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
                     niuBasemapCovers(tile, followPosition, 0.28)
@@ -1461,7 +1510,7 @@ internal object NiuNavigationStore {
                     overviewCameraCache = it
                     overviewCameraKey = cacheKey
                 } ?: return
-                camera = overview
+                camera = wider(overview)
                 if (tile != null && !tile.isFollowing && tile.zoom == camera.zoom &&
                     tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
                     niuBasemapTileMatchesOverview(tile, camera)

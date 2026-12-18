@@ -786,6 +786,20 @@ struct NiuRouteGeometry: Equatable, Sendable {
         NiuNavigationGeometry.progress(of: coordinate, in: self)
     }
 
+    func remainingPolyline(at coordinate: NiuGeoPoint, maxDistance: Double) -> [NiuGeoPoint] {
+        guard let p = progress(at: coordinate), !p.isDegenerate, p.traveledMeters > 0,
+              p.distanceFromRouteMeters <= maxDistance else { return points }
+        guard let next = cumulativeMeters.firstIndex(where: { $0 > p.traveledMeters }) else {
+            return Array(points.suffix(1))
+        }
+        let t = (p.traveledMeters - cumulativeMeters[next - 1]) /
+            (cumulativeMeters[next] - cumulativeMeters[next - 1])
+        let a = points[next - 1], b = points[next]
+        let match = NiuGeoPoint(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                                longitude: a.longitude + (b.longitude - a.longitude) * t)
+        return [match] + Array(points[next...])
+    }
+
     func upcomingManeuver(traveledMeters: Double) -> NiuUpcomingManeuver? {
         NiuNavigationGeometry.upcomingManeuver(in: self, traveledMeters: traveledMeters)
     }
@@ -985,15 +999,18 @@ struct NiuNavigationHUDLayout: Equatable {
     // outputs retain at least a 345 × 192 logical canvas.
     static func renderScale(for size: CGSize) -> CGFloat {
         let limit = min(size.width / 345, size.height / 192)
-        return min(limit, max(1, min(size.width / 800, size.height / 336)))
+        return min(limit, max(1, min(size.width / 560, size.height / 236)))
     }
 
-    func weatherFrame(in size: CGSize, measuredWidth: CGFloat, occupiedUntil: CGFloat) -> CGRect {
+    func weatherFrame(in size: CGSize, measuredWidth: CGFloat, occupiedUntil: CGFloat,
+                      leftShift: CGFloat = 0, vertical: CGFloat = 0) -> CGRect {
         let right = size.width - inset
         let gap: CGFloat = compact ? 8 : 10
         let height = navigationCardRect.height
         if right - measuredWidth >= occupiedUntil + gap {
-            return CGRect(x: right - measuredWidth, y: navigationCardRect.minY,
+            let left = max(inset, occupiedUntil + gap, right - measuredWidth - max(0, leftShift))
+            let top = min(max(0, size.height - 2 * height - inset - gap), max(0, navigationCardRect.minY + vertical))
+            return CGRect(x: left, y: top,
                           width: measuredWidth, height: height)
         }
         // Keep the centre clear for the vehicle and leave the map credits visible.
@@ -1012,15 +1029,15 @@ struct NiuNavigationHUDLayout: Equatable {
 
     func trackEnd(above weather: CGRect?) -> CGFloat {
         guard let weather, weather.minX == inset else { return progressTrackBottomY }
-        return min(progressTrackBottomY, weather.minY - 10)
+        return min(progressTrackBottomY, weather.minY - 14)
     }
 
     static func make(in size: CGSize) -> NiuNavigationHUDLayout {
         let width: CGFloat = max(120, size.width.isFinite ? size.width : 345)
         let height: CGFloat = max(100, size.height.isFinite ? size.height : 255)
-        let compact: Bool = width < 600
+        let compact: Bool = width < 550
         let inset: CGFloat = compact ? 10 : 12
-        let badgeSize: CGFloat = compact ? 48 : 50
+        let badgeSize: CGFloat = compact ? 48 : 58
         let gap: CGFloat = compact ? 8 : 10
         let cardHeight = badgeSize
         let availableCardWidth: CGFloat = width - inset * 2 - badgeSize - gap
@@ -1039,15 +1056,15 @@ struct NiuNavigationHUDLayout: Equatable {
             progressTrackX: badgeRect.midX,
             progressTrackTopY: trackTop,
             progressTrackBottomY: trackBottom,
-            speedFontSize: compact ? 23 : 25,
-            speedUnitFontSize: compact ? 9 : 10,
-            distanceFontSize: compact ? 17 : 20,
-            instructionFontSize: compact ? 11 : 12,
+            speedFontSize: compact ? 25 : 30,
+            speedUnitFontSize: compact ? 10 : 11,
+            distanceFontSize: compact ? 20 : 25,
+            instructionFontSize: compact ? 12 : 14,
             cardCornerRadius: compact ? 12 : 14,
             cardIconLeftPadding: compact ? 7 : 10,
             cardTextLeftInset: compact ? 34 : 42,
             cardTextRightInset: compact ? 7 : 9,
-            cardIconPointSize: compact ? 18 : 20,
+            cardIconPointSize: compact ? 20 : 24,
             arrivalFontSize: compact ? 10 : 11.5,
             arrivalPillPaddingHorizontal: compact ? 8 : 10,
             arrivalPillHeight: compact ? 22 : 24
@@ -1112,23 +1129,23 @@ enum NiuMapAppearanceSettings {
     }
 }
 
-/// Persisted transparency for independent map info boxes (navigation + preview, Apple/AMap).
-struct NiuAlternativeRouteStyle {
+struct NiuRouteLineStyle {
     let core: String
     let edge: String
-    let width: Double
-    let outerWidth: Double
-    let dash: Double
-    let gap: Double
+    let mainCore: String
+    let mainEdge: String
+    let scale: Double
+    var width: Double { 7 * scale }
+    var outerWidth: Double { width + max(2, 3 * scale) }
+    var mainWidth: Double { 10 * scale }
+    var mainOuterWidth: Double { 14 * scale }
 
     init(night: Bool, viewportWidth: Double) {
-        let scale = min(2, max(0.6, viewportWidth / 800))
-        core = night ? "#8EE5FF" : "#66D6FF"
-        edge = night ? "#113459" : "#103C69"
-        width = max(2.5, 3.8 * scale)
-        outerWidth = width + max(2, 2.5 * scale)
-        dash = max(8, 12 * scale)
-        gap = max(8, 11 * scale)
+        scale = min(2, max(0.6, viewportWidth / 800))
+        core = night ? "#96B9F0" : "#BDD6FF"
+        edge = night ? "#153056" : "#29477B"
+        mainCore = night ? "#45AC78" : "#86D780"
+        mainEdge = night ? "#679FFC" : "#2458CC"
     }
 }
 

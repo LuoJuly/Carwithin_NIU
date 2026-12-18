@@ -180,7 +180,10 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
         prefs.getBoolean(prefix + "adaptive", false),
         prefs.getBoolean(prefix + "adaptiveTransfer", false),
         prefs.getBoolean(prefix + "autoReconnect", false),
-        prefs.getBoolean(prefix + "stretchVideo", true))
+        prefs.getBoolean(prefix + "stretchVideo", true),
+        NiuAspectCompensation(prefs.getBoolean(prefix + "aspectEnabled", true),
+            prefs.getInt(prefix + "aspectX", 100).coerceIn(50, 150),
+            prefs.getInt(prefix + "aspectY", 100).coerceIn(50, 150)))
 }
 
 class MainActivity : ComponentActivity() {
@@ -2386,19 +2389,53 @@ class MainActivity : ComponentActivity() {
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
+            var axis by remember(model) { mutableStateOf<String?>(null) }
+            axis?.let { key ->
+                val horizontal = key == "aspectX"
+                AlertDialog(onDismissRequest = { axis = null },
+                    title = { Text(if (horizontal) "水平微调" else "垂直微调") },
+                    text = { Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                        for (value in 50..150 step 5) {
+                            TextButton(onClick = {
+                                val aspect = options.compensation
+                                options = options.copy(compensation = if (horizontal) aspect.copy(horizontalPercent = value)
+                                    else aspect.copy(verticalPercent = value))
+                                prefs.edit().putInt(prefix + key, value).apply()
+                                axis = null
+                            }) { Text(if (value == 100) "100%（自动）" else "$value%") }
+                        }
+                    } }, confirmButton = { TextButton(onClick = { axis = null }) { Text("取消") } })
+            }
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
                     subtitle = if (model == NiuPhotoModel.PLAY) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
-                Setting(SettingsSymbols.Photo, Blue, "拉伸铺满", chevron = false,
-                    subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。",
+                val aspect = options.compensation
+                Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,
+                    subtitle = "按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果，下次启动生效。",
                     trailing = {
-                        Switch(options.stretchVideo, onCheckedChange = { enabled ->
-                            options = options.copy(stretchVideo = enabled)
-                            prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
+                        Switch(aspect.enabled, onCheckedChange = { enabled ->
+                            options = options.copy(compensation = aspect.copy(enabled = enabled))
+                            prefs.edit().putBoolean(prefix + "aspectEnabled", enabled).apply()
                         })
                     })
+                if (aspect.enabled) {
+                    Rule()
+                    Setting(SettingsSymbols.Photo, Blue, "水平微调", aspect.horizontalPercent.toString() + "%") { axis = "aspectX" }
+                    Rule()
+                    Setting(SettingsSymbols.Photo, Blue, "垂直微调", aspect.verticalPercent.toString() + "%") { axis = "aspectY" }
+                } else {
+                    Rule()
+                    Setting(SettingsSymbols.Photo, Blue, "拉伸铺满", chevron = false,
+                        subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。",
+                        trailing = {
+                            Switch(options.stretchVideo, onCheckedChange = { enabled ->
+                                options = options.copy(stretchVideo = enabled)
+                                prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
+                            })
+                        })
+                }
                 Rule()
                 Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
                     subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
@@ -2447,6 +2484,7 @@ class MainActivity : ComponentActivity() {
                     val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
                         .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
                         .remove(prefix + "stretchVideo")
+                        .remove(prefix + "aspectEnabled").remove(prefix + "aspectX").remove(prefix + "aspectY")
                     if (model == NiuPhotoModel.WIND) edit.remove("fast")
                     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
                     edit.apply()
@@ -2507,6 +2545,9 @@ class MainActivity : ComponentActivity() {
                                             .putBoolean(prefix + "adaptiveTransfer", restored.adaptiveTransfer)
                                             .putBoolean(prefix + "autoReconnect", restored.autoReconnect)
                                             .putBoolean(prefix + "stretchVideo", restored.stretchVideo)
+                                            .putBoolean(prefix + "aspectEnabled", restored.compensation.enabled)
+                                            .putInt(prefix + "aspectX", restored.compensation.horizontalPercent)
+                                            .putInt(prefix + "aspectY", restored.compensation.verticalPercent)
                                             .apply()
                                         snapshotNotice = "已恢复当前车型的蓝牙实测参数，保留当前连接与设备"
                                     }

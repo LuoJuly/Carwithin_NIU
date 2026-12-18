@@ -87,7 +87,7 @@ internal class NiuIndependentSession(
                 NiuNavigationStore.setDashboardProjectionWeatherActive(true)
             } else if (mode == NiuWifiSourceMode.NAVIGATION) {
                 NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
-                NiuNavigationStore.restoreMapAppearance(context)
+                NiuNavigationStore.restoreMapAppearance(context, model)
                 NiuNavigationStore.setMapProjectionWeatherActive(true)
             }
             val width = settings.width.coerceAtLeast(16)
@@ -418,6 +418,9 @@ internal class NiuIndependentSession(
                                     etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
                                     navigationEtaAnchor = nav.navigationEtaAnchor,
                                     infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
+                                    mapZoomStep = nav.mapZoomStep,
+                                    weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
+                                    weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
                                 )
                             }
                             NiuWifiSourceMode.DASHBOARD -> {

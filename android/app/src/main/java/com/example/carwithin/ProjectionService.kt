@@ -4989,6 +4989,10 @@ class ProjectionService : Service() {
                             val w = options[NiuPhotoField.WIDTH]
                             val h = options[NiuPhotoField.HEIGHT]
                             val ratio = when {
+                                options.compensation.enabled -> String.format(java.util.Locale.ROOT,
+                                    "自动补偿（相对拉伸水平 %.1f%%），微调 %d%% / %d%%",
+                                    100.0 * width * h / (height * w), options.compensation.horizontalPercent,
+                                    options.compensation.verticalPercent)
                                 width * h == height * w -> "比例一致"
                                 options.stretchVideo -> "宿主比例不同，拉伸铺满"
                                 else -> "宿主比例不同，等比显示并模糊填边"

@@ -122,6 +122,7 @@ internal data class NiuPhotoOptions(
     val adaptiveTransfer: Boolean = false,
     val autoReconnect: Boolean = false,
     val stretchVideo: Boolean = true,
+    val compensation: NiuAspectCompensation = NiuAspectCompensation(enabled = true),
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)
