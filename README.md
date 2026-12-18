@@ -33,7 +33,7 @@ iPhone 需运行 iOS 16 或更高版本，Android 手机需运行 Android 8.0 �
 | 小牛 NXT Hyper 2024 5 寸 | 仪表 Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS 已验证 |
 | 小牛 NX Hyper 2024 5 寸 | 仪表 Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS 已验证 |
 | 小牛 NX 风速 Pro 2026 5 寸 | 安卓-WiFi Direct<br>iOS-仪表 Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS & 安卓已验证 |
-| 小牛 NX Pro 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 待验证 |
+| 小牛 NX Pro 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 安卓已验证 |
 | 小牛 FX Pro 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 待验证 |
 | 小牛 NXT Ultra 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 安卓已验证 |
 | 小牛 FXT Ultra 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 待验证 |

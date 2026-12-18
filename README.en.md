@@ -21,7 +21,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
-| 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
 | 小牛 NXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
