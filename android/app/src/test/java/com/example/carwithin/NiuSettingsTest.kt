@@ -23,17 +23,20 @@ class NiuSettingsTest {
         assertNull(peers.next(null, System.nanoTime() - 1) { false })
     }
 
-    @Test fun hotspotStockDefaultsArePassiveAndLogReplies() {
+    @Test fun hotspotStockDefaultsArePassiveAndKeepReplyLoggingOptIn() {
         for (model in niuNewSessionModels + setOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
             val stock = NiuSettings.defaultFor(model)
             assertFalse(stock.effectiveHeartbeatEnabled)
-            assertTrue(stock.effectiveReplyLogging)
+            assertFalse(stock.effectiveReplyLogging)
+            assertFalse(stock.toStreamOptions().replyLogging())
+            val enabled = NiuSettingsCodec.encode(stock.copy(replyLogging = true))
+            assertTrue(NiuSettingsCodec.decode(enabled, stock, model).toStreamOptions().replyLogging())
             val edited = stock.copy(heartbeatEnabled = true, replyLogging = model !in niuNewSessionModels)
             val saved = NiuSettingsCodec.encode(edited)
             val legacy = org.json.JSONObject(saved).apply { remove("phoneDefaultsV2") }.toString()
             val upgraded = NiuSettingsCodec.decode(legacy, stock, model)
             assertFalse(upgraded.effectiveHeartbeatEnabled)
-            assertTrue(upgraded.effectiveReplyLogging)
+            assertFalse(upgraded.effectiveReplyLogging)
             assertTrue(NiuSettingsCodec.decode(saved, stock, model).effectiveHeartbeatEnabled)
         }
     }
@@ -216,7 +219,7 @@ class NiuSettingsTest {
         assertFalse(settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(15, settings.heartbeatTimeoutSeconds)
-        assertTrue(settings.replyLogging)
+        assertFalse(settings.replyLogging)
         assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         assertEquals(60, settings.resolvedSourceFps())
         assertFalse(settings.keyframeMergeEnabled)
@@ -235,7 +238,7 @@ class NiuSettingsTest {
         val nxOptions = settings.toStreamOptions()
         assertTrue(nxOptions.strictNavigation() && nxOptions.separateParameterSets())
         assertTrue(nxOptions.sendParameterSetsOnChange())
-        assertTrue(!nxOptions.heartbeatEnabled() && nxOptions.replyLogging())
+        assertTrue(!nxOptions.heartbeatEnabled() && !nxOptions.replyLogging())
         assertTrue(fxOptions.keyframeMergeEnabled())
         assertEquals(fxDefaults.copy(fxPro2025 = false, nxPro2025 = true).toStreamOptions(), nxOptions)
         assertFalse(nxOptions.keyframeMergeEnabled())
@@ -257,7 +260,7 @@ class NiuSettingsTest {
         assertEquals(NiuSourceFrameRate.FPS60, reset.sourceFrameRate)
         assertFalse(reset.heartbeatEnabled)
         assertEquals(15, reset.heartbeatTimeoutSeconds)
-        assertTrue(reset.replyLogging)
+        assertFalse(reset.replyLogging)
         assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, reset.connectionMode)
         assertEquals("10.0.0.5", reset.configuredIpOverride)
         // Explicit saved custom sizes stay custom and are never globally reset.
@@ -379,7 +382,7 @@ class NiuSettingsTest {
         assertFalse(fxDefaults.heartbeatEnabled)
         assertEquals(3, fxDefaults.heartbeatIntervalSeconds)
         assertEquals(15, fxDefaults.heartbeatTimeoutSeconds)
-        assertTrue(fxDefaults.replyLogging)
+        assertFalse(fxDefaults.replyLogging)
         assertTrue(fxDefaults.toStreamOptions().sendParameterSetsOnChange())
         // Physical profiles used by capability panels remain 800×480.
         assertEquals(800, fx.profile!!.width())
@@ -523,7 +526,7 @@ class NiuSettingsTest {
         assertFalse(settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(10, settings.heartbeatTimeoutSeconds)
-        assertTrue(settings.replyLogging)
+        assertFalse(settings.replyLogging)
         assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         assertEquals(60, settings.resolvedSourceFps())
         assertEquals(60, settings.effectiveFps())

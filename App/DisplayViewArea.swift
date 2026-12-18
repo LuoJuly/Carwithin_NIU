@@ -527,7 +527,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志开 · 未实车验证")
+        case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -926,13 +926,13 @@ struct NiuModelTransportDefaults: Equatable, Sendable {
 extension NiuPreset {
     /// NX Pro 2025 and FX Pro 2025 share one transport/default profile while keeping
     /// distinct model identities. 新选/重选默认发送 60 FPS / 6 Mbps，源 60、严格确认、
-    /// 主动心跳默认关闭，保留对仪表 06/09 的监测并记录回包。
+    /// 主动心跳与回包日志默认关闭，保留对仪表 06/09 的监测。
     static let shared2025ModelTransportDefaults = NiuModelTransportDefaults(
         frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
         keyframeIntervalSeconds: 1, format: .timestampCountdown,
         strictStart: true, periodicHeartbeat: false,
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15,
-        responseLogging: true)
+        responseLogging: false)
 
     /// 新选兼容车型（NX 风速 Pro / NX Hyper / U3 Pro）的仪表 Wi-Fi 默认发送参数。
     /// 只作为默认值；已有用户显式保存的键保持，重选车型时由选择入口恢复。
@@ -950,7 +950,7 @@ extension NiuPreset {
         keyframeIntervalSeconds: 1, format: .timestampCountdown,
         strictStart: true, periodicHeartbeat: false,
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
-        responseLogging: true)
+        responseLogging: false)
 
     var modelTransportDefaults: NiuModelTransportDefaults? {
         switch self {

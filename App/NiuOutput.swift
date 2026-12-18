@@ -2997,7 +2997,7 @@ struct NiuVideoSettings: Equatable {
                 settings.responseLogging == (model == .nxPro2025 || model == .fxPro2025)
             if oldStock || defaults.object(forKey: NiuTransportSettings.responseLoggingKey) == nil {
                 if oldStock { settings.periodicHeartbeat = false }
-                settings.responseLogging = true
+                settings.responseLogging = profile.responseLogging
                 settings.transport.save(defaults: defaults)
             }
             defaults.set(true, forKey: "niuVideo.phoneDefaultsV2")
@@ -3101,7 +3101,7 @@ struct NiuVideoSettings: Equatable {
         settings.periodicHeartbeat = false
         settings.heartbeatInterval = .second3
         settings.heartbeatTimeout = .second15
-        settings.responseLogging = true
+        settings.responseLogging = NiuPreset.shared2025ModelTransportDefaults.responseLogging
         settings.idleHeartbeatCompat = false
         settings.aspectCompensation = .disabled
         var link = NiuWifiLinkSettings.load(defaults: defaults)

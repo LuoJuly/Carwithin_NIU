@@ -205,7 +205,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 | Periodic heartbeat | Optional for dashboard Wi-Fi. Phone hotspot only sends an optional idle heartbeat after more than 3 seconds without writes. |
 | Heartbeat interval | Dashboard Wi-Fi supports 1, 2, 3 or 5 seconds. |
 | Heartbeat timeout | Dashboard Wi-Fi supports off, 10, 15 or 30 seconds. Phone hotspot monitors incoming `06/09` replies with an 8-second timeout when enabled. |
-| Dashboard reply log | The four 2025 phone hotspot profiles log replies by default and leave outgoing heartbeats off. |
+| Dashboard reply log | The four 2025 phone hotspot profiles disable reply logging and outgoing heartbeats by default. |
 
 If the dashboard accepts navigation but stays blank, check the video dimensions first, then try another packet format. A Wi-Fi acknowledgment does not establish a Bluetooth vehicle session.
 

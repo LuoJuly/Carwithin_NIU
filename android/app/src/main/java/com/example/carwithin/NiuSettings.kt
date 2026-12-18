@@ -745,7 +745,7 @@ internal data class NiuSettings(
             heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (shared2025) 15 else if (u3Reference) 10 else 0,
-            replyLogging = shared2025 || u3Reference,
+            replyLogging = false,
                 sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
@@ -965,7 +965,7 @@ internal object NiuSettingsCodec {
             idleHeartbeatEnabled = json.optBoolean("idleBeat", false),
             // Legacy/other-model JSON never enables the FX Pro 2025 experimental strategy.
             keyframeMergeEnabled = json.optBoolean("keyframeMerge", false),
-            replyLogging = oldPhoneDefaults || json.optBoolean("replyLog", fallback.replyLogging),
+            replyLogging = !oldPhoneDefaults && json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
             aspectCompensation = NiuAspectCompensation.NONE,
             // Legacy saves without nxStartup default to the new compatible NX direct startup.

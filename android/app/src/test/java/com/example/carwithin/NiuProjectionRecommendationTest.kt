@@ -81,7 +81,7 @@ class NiuProjectionRecommendationTest {
         assertEquals(336, settings.height)
         val options = settings.toStreamOptions()
         assertTrue(options.strictNavigation() && options.separateParameterSets() && options.sendParameterSetsOnChange())
-        assertTrue(options.replyLogging())
+        assertFalse(options.replyLogging())
         val nxDefaults = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
         assertTrue(nxDefaults.toStreamOptions().sendParameterSetsOnChange())
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("NX Pro 2025", "800×480").preferredMode)

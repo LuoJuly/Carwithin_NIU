@@ -514,7 +514,7 @@ struct NiuDisplaySmoke {
         precondition(fx.resolution == .w336 && fx.modelTransportDefaults?.frameRate == 60 &&
                      fx.modelTransportDefaults?.bitrateMbps == 6)
         precondition(fx.modelTransportDefaults?.sourceFrameRate == 60 &&
-                     fx.modelTransportDefaults?.responseLogging == true)
+                     fx.modelTransportDefaults?.responseLogging == false)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
         let nx25 = NiuPreset.nxPro2025
         precondition(nx25.resolution == .w336 && !nx25.isAndroidOfficial)
@@ -531,7 +531,7 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
             frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6, keyframeIntervalSeconds: 1,
             format: .timestampCountdown, strictStart: true, periodicHeartbeat: false,
-            heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: true))
+            heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: false))
         precondition(fx.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(NiuPreset.shared2025ModelTransportDefaults.frameRate == 60 &&
                      NiuPreset.shared2025ModelTransportDefaults.sourceFrameRate == 60 &&
@@ -578,7 +578,7 @@ struct NiuDisplaySmoke {
                                                       keyframeIntervalSeconds: 1, format: .timestampCountdown,
                                                       strictStart: true, periodicHeartbeat: false,
                                                       heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
-                                                      responseLogging: true)
+                                                      responseLogging: false)
         precondition(NiuPreset.nxtMaster2025.modelTransportDefaults == ultraExpected)
         let fxt = NiuPreset.fxtUltra2025
         precondition(fxt.resolution == .w336 && fxt.modelTransportDefaults == ultraExpected)

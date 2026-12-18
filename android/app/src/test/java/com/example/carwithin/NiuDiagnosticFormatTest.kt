@@ -113,7 +113,7 @@ class NiuDiagnosticFormatTest {
         val phoneSummary = requireNotNull(niuDiagnosticSettingsSummary(phone, profile))
         assertTrue(phoneSummary.contains("心跳关闭"))
         assertTrue(phoneSummary.contains("06/09 超时 8 s"))
-        assertTrue(phoneSummary.contains("回包日志开"))
+        assertTrue(phoneSummary.contains("回包日志关"))
     }
 
     @Test fun nxP2pSummaryShowsStartupAndPeriodicHeartbeatForBothStrategies() {
