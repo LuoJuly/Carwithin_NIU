@@ -2343,18 +2343,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(niuCard)
 
         configureConnectionCard(niuBLECard, title: HeadUnitOutput.niuBLE.title, symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("停车后连接仪表，开启通知并授权。刷新发送一张当前画面。没有 Wi-Fi 时尝试个人热点地址或本机回环（实验）。"),
+            instructions: CWL("停车后在上方「蓝牙预设」选择仪表，启动投屏时会自动连接。开启通知并授权后，可刷新发送一张当前画面。没有 Wi-Fi 时尝试个人热点地址或本机回环（实验）。"),
             status: niuBLECardStatus)
-        let connectBLE = UIButton(type: .system)
-        connectBLE.configuration = .tinted()
-        connectBLE.configuration?.title = CWL("连接仪表")
-        connectBLE.addAction(UIAction { [weak self] _ in
-            if let controller = self?.projectionBluetooth {
-                controller.view.isHidden.toggle()
-            } else {
-                self?.openNiuBluetooth(.projectionExperiment)
-            }
-        }, for: .touchUpInside)
         bleRefreshButton.configuration = .tinted()
         bleRefreshButton.configuration?.title = CWL("刷新画面")
         bleRefreshButton.addAction(UIAction { [weak self] _ in
@@ -2364,13 +2354,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleSettings.configuration = .tinted()
         bleSettings.configuration?.title = CWL("连接设置")
         bleSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        let actions = UIStackView(arrangedSubviews: [bleSettings, connectBLE])
-        actions.distribution = .fillEqually
-        actions.spacing = 10
-        for button in [bleSettings, connectBLE, bleRefreshButton] {
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        }
-        niuBLECard.addArrangedSubview(actions)
+        niuBLECard.addArrangedSubview(bleSettings)
         niuBLECard.addArrangedSubview(bleRefreshButton)
         bleStatsLabel.font = .preferredFont(forTextStyle: .caption1)
         bleStatsLabel.textColor = .secondaryLabel
@@ -4296,7 +4280,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                    UIApplication.shared.applicationState == .active {
                     openNiuBluetooth(.projectionExperiment)
                 } else {
-                    log("蓝牙投屏：未自动连接，请在首页点按连接仪表")
+                    log(CWL("蓝牙投屏：未自动连接，请停止投屏，确认上方「蓝牙预设」后在前台重新启动。"))
                 }
             }
             watchStartupAddress(address)
@@ -10430,7 +10414,10 @@ extension ReceiverViewController {
                 return page
             })
             if needsNetworkDetails {
-                connection.append(.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue)) { [unowned self] in self.wifiForm(adding: true) })
+                connection.append(.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
+                    self.selectedSharedWiFiSSID(for: self.outputMode == .niu ? self.selectedNiuLinkMode : nil)
+                        ?? CWL("未选择")
+                }) { [unowned self] in self.wifiForm(adding: true) })
             }
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { [unowned self] in
                 self.outputMode == .niu ? NiuWifiLinkSettings.load().mode.shortTitle
@@ -12664,13 +12651,13 @@ extension ReceiverViewController {
             : CWL("•••••••• · WPA2")
     }
 
+    private func selectedSharedWiFiSSID(for mode: NiuWifiLinkMode?) -> String? {
+        guard let mode else { return WiFiPresetStore.selected()?.ssid }
+        return mode == .phoneHotspot ? currentNiuPhoneHotspotProfile()?.name : niuScopedJoinName(for: mode)
+    }
+
     private func sharedWiFiRows(mode: NiuWifiLinkMode?, editable: Bool) -> [SettingsRow] {
-        let selected: String?
-        if let mode {
-            selected = mode == .phoneHotspot ? currentNiuPhoneHotspotProfile()?.name : niuScopedJoinName(for: mode)
-        } else {
-            selected = WiFiPresetStore.selected()?.ssid
-        }
+        let selected = selectedSharedWiFiSSID(for: mode)
         return latestSharedWiFiProfiles().map { preset in
             let icon = preset.createdAsHotspot == true ? "niu.phone-hotspot" : "wifi"
             var row = SettingsRow.action(preset.ssid, icon: (icon, .systemBlue), detail: { [weak self] in
@@ -13071,7 +13058,9 @@ extension ReceiverViewController {
                     self.sharedWiFiRows(mode: nil, editable: editable)))
             }
             if editable && self.outputMode != .niu {
-                sections.append(SettingsSection([.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue)) { [unowned self] in self.wifiPage() }]))
+                sections.append(SettingsSection([.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue), detail: {
+                    WiFiPresetStore.selected()?.ssid ?? CWL("未选择")
+                }) { [unowned self] in self.wifiPage() }]))
             }
             sections.append(self.globalWiFiAutoMatchSection())
             return sections
@@ -13750,7 +13739,7 @@ extension ReceiverViewController {
                UIApplication.shared.applicationState == .active {
                 openNiuBluetooth(.projectionExperiment)
             } else {
-                log(CWL("蓝牙投屏：请在首页打开“连接仪表”，连接并授权后连续发送当前来源画面"))
+                log(CWL("蓝牙投屏：未自动连接，请停止投屏，确认上方「蓝牙预设」后在前台重新启动。"))
             }
         default:
             break

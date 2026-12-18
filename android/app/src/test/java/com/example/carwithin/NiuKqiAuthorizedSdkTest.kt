@@ -45,17 +45,18 @@ class NiuKqiAuthorizedSdkTest {
     private fun session(host: NiuKqiAuthHost) =
         NiuKqiAuthorizedSdkSession(context, credentials, host)
 
-    @Test fun proHotspotUsesV21OnlyForTheMatchedSession() {
+    @Test fun allNiuHotspotsUseV21OnlyForTheMatchedSession() {
         val saved = credentials.copy(projectionFeatures = mapOf(
             "wifi_navigation" to true, "sup_conf_network" to false))
         val live = context.copy(protocolVersion = 21)
-        for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
-            val enabled = niuProHotspotSetup(model, NiuConnectionMode.PHONE_HOTSPOT)
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
+            val enabled = niuPhoneHotspotCompatibility(model, NiuConnectionMode.PHONE_HOTSPOT)
             val negotiated = niuSetupHandshakeCredentials(saved, live, enabled)
             assertEquals(saved.copy(protocolVersion = 21), negotiated)
             assertEquals(20, saved.protocolVersion)
-            assertFalse(niuProHotspotSetup(model, NiuConnectionMode.DASHBOARD_WIFI))
-            assertFalse(niuProHotspotSetup(model, NiuConnectionMode.CONFIGURED_NETWORK))
+            for (mode in NiuConnectionMode.entries.filter { it != NiuConnectionMode.PHONE_HOTSPOT }) {
+                assertFalse(niuPhoneHotspotCompatibility(model, mode))
+            }
         }
         assertTrue(niuSetupHandshakeCredentials(saved, live, false) === saved)
         assertTrue(niuSetupHandshakeCredentials(saved, context, true) === saved)

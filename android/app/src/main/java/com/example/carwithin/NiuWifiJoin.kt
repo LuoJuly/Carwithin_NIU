@@ -1476,7 +1476,7 @@ internal interface NiuAuthorizedNetworkSetup {
     val setupDeviceDigest: String? get() = null
     /** Negotiated BLE protocol version for this setup capability, checked separately from mode. */
     val setupProtocolVersion: Int? get() = null
-    val proV21Upgrade: Boolean get() = false
+    val hotspotV21Upgrade: Boolean get() = false
     /** True only while the bound BLE link still has notifications listening and live context. */
     val notificationsAvailable: Boolean get() = true
     fun supportsSetup(mode: NiuConnectionMode): Boolean
@@ -1565,7 +1565,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     override val setupVehicleName = link.vehicleName
     override val setupDeviceDigest: String? = link.deviceDigest
     override val setupProtocolVersion: Int? = link.protocolVersion
-    override val proV21Upgrade: Boolean = (link as? NiuFxPhoneHotspot)?.proV21Upgrade == true
+    override val hotspotV21Upgrade: Boolean = (link as? NiuFxPhoneHotspot)?.hotspotV21Upgrade == true
     override val notificationsAvailable: Boolean
         get() = !stopped && runCatching { link.notificationsAvailable }.getOrDefault(false)
     override val networkWaitRoute = if (vehicleNetwork == false) NiuNetworkWaitRoute.TCP else NiuNetworkWaitRoute.HOTSPOT
@@ -1621,7 +1621,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         setupDeviceDigest == link.deviceDigest && notificationsAvailable
     override fun isTcpReady(rawStatus: Int) = rawStatus == 2
     override fun supportsSetup(mode: NiuConnectionMode) = isAuthorized() && link.navigationIdle() &&
-        (!proV21Upgrade || mode == NiuConnectionMode.PHONE_HOTSPOT) &&
+        (!hotspotV21Upgrade || mode == NiuConnectionMode.PHONE_HOTSPOT) &&
         (mode == NiuConnectionMode.PHONE_HOTSPOT ||
             (mode == NiuConnectionMode.DASHBOARD_WIFI && link.canPrepareDashboard) ||
             (mode == NiuConnectionMode.CONFIGURED_NETWORK && vehicleNetwork == true))
@@ -1639,7 +1639,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
                 !link.navigationIdle() ->
                     "车辆导航或投屏正忙，暂不能提交配网，未发送网络信息。"
                 mode == NiuConnectionMode.PHONE_HOTSPOT -> null
-                proV21Upgrade -> "本次 v21 兼容授权仅可用于手机热点。"
+                hotspotV21Upgrade -> "本次 v21 兼容授权仅可用于手机热点。"
                 mode == NiuConnectionMode.DASHBOARD_WIFI ->
                     if (link.canPrepareDashboard) null
                     else "当前车辆会话不支持请求仪表热点，未发送网络信息。"
@@ -2547,7 +2547,7 @@ internal fun NiuNetworkSetupDialog(
                     if (!stillBound()) return false
                     var ready = false
                     val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound,
-                        niuProHotspotSetup(model, mode)) { phase, _ ->
+                        niuPhoneHotspotCompatibility(model, mode)) { phase, _ ->
                         blePhase = phase
                         bleMessage = "重连 $recoveryCount/4 · " + phase.text
                     }
@@ -3287,7 +3287,7 @@ internal fun NiuNetworkSetupDialog(
         val link = NiuSetupBleLink(
             context = appContext,
             diagnostics = service.niuBleLog,
-            proHotspotSetup = niuProHotspotSetup(model, mode),
+            phoneHotspotSetup = niuPhoneHotspotCompatibility(model, mode),
             stillValid = {
                 pageActive && service.state.value.model == model &&
                     service.niuSettings(model).connectionMode == mode
@@ -3496,8 +3496,8 @@ internal fun NiuNetworkSetupDialog(
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (fxPhone) {
-                    Text(if (autoMode) "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：自动创建或复用临时热点，开始投屏时通过已授权蓝牙自动发送一次，无需再次确认。"
-                        else "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：优先使用下方「推荐：创建临时热点」；系统不支持或已有热点时，可在系统设置手动开启个人热点并填写名称和密码。也可在设置中手动切回仪表 Wi-Fi 或已配置网络。确认后仅通过当前已授权蓝牙发送一次，按 1 秒间隔最多 18 秒只读核实仪表入网与当前 IPv4，再按手机热点本机路由连接现有 TCP 11119；不扫描其他网段，不使用旧地址或默认网关。",
+                    Text(if (autoMode) "自动创建或复用临时热点，开始投屏时通过已授权蓝牙发送一次热点信息，无需再次确认。"
+                        else "建议使用下方的临时热点。如果系统不支持或已有热点，可在系统设置中开启个人热点并填写名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -3552,8 +3552,7 @@ internal fun NiuNetworkSetupDialog(
                     }
                 }
                 if (!sent && !dashboard && !autoMode) {
-                    Text(if (fxPhone) "NX Pro 2025 / FX Pro 2025：优先使用上方系统临时热点；也可在系统设置手动开启个人热点，核对车辆与热点名称后确认。"
-                        else if (mode == NiuConnectionMode.PHONE_HOTSPOT) "停车后可使用上方系统临时热点，或在系统设置手动开启手机热点并核对车辆与热点名称。"
+                    Text(if (mode == NiuConnectionMode.PHONE_HOTSPOT) "停车后可使用上方系统临时热点，或在系统设置手动开启手机热点并核对车辆与热点名称。"
                         else "请先让手机加入目标 Wi-Fi，并核对车辆与网络名称。")
                     Text("确认后仅提交一次，不保存密码。配网数据未做应用层加密，建议使用临时密码。")
                     if (attempt == null) {

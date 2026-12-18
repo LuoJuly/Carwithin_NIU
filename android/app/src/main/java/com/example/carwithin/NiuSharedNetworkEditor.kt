@@ -74,9 +74,8 @@ internal fun NiuSharedNetworkEditorDialog(
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
     val hotspotNames = remember(version, model) { runCatching { service.niuJoinStore.hotspotNames() }.getOrDefault(emptySet()) }
-    val selected = remember(version, model, mode) {
-        if (hotspotNeedsWpa2) service.niuPhoneHotspotProfile(model)?.name
-        else niuJoinKey(model, mode)?.let { runCatching { service.niuJoinStore.read(it)?.name }.getOrNull() }
+    val selected = remember(service, version, model, mode) {
+        service.niuSelectedNetworkSsid(model, mode)
     }
     val canUse = mode != NiuConnectionMode.WIFI_DIRECT_P2P
     DisposableEffect(service) {

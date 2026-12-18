@@ -6529,7 +6529,8 @@ struct NiuDisplaySmoke {
         // Verified phone-hotspot evidence permits missing flags for every NIU
         // preset (including presets without a bound model identity) only on the
         // current bound verified session and 20/21 protocol.
-        let allTicketModels: [NiuModelIdentity?] = [.fxPro2025, .nxPro2025, .nxWindPro2026, nil]
+        let allTicketModels: [NiuModelIdentity?] = [.fxPro2025, .nxPro2025, .nxWindPro2026,
+            .nxHyper2026, .nxtMaster2025, .fxtUltra2025, .u3Pro2026, nil]
         for model in allTicketModels {
             let missingFlags = NiuCurrentDeviceCapabilityPolicy.diagnose(
                 flags: [:], credentialProtocolVersion: 21, hasCredential: true,
@@ -7064,20 +7065,24 @@ struct NiuDisplaySmoke {
             mode: .wifiDirectP2P, flags: explicitTrue,
             sessionProtocolVersion: 20, credentialProtocolVersion: 20,
             verifiedFXProTicket: true, model: fx))
-        for pro in [fx, NiuModelIdentity.nxPro2025] {
+        for model in allTicketModels {
             precondition(NiuProvisioningCapabilityPolicy.modeSupported(
                 mode: .phoneHotspot, flags: missingNetworkFlag,
                 sessionProtocolVersion: 21, credentialProtocolVersion: 20,
-                verifiedFXProTicket: true, model: pro))
+                verifiedFXProTicket: true, model: model))
+            precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .phoneHotspot, flags: explicitWifiFalseWithNetwork,
+                sessionProtocolVersion: 21, credentialProtocolVersion: 20,
+                verifiedFXProTicket: true, model: model))
             precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                mode: .phoneHotspot, model: pro, session: 21, credential: 20, verifiedTicket: false))
+                mode: .phoneHotspot, model: model, session: 21, credential: 20, verifiedTicket: false))
             precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                mode: .instrumentWiFi, model: pro, session: 21, credential: 20, verifiedTicket: true))
-            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                mode: .phoneHotspot, model: pro, session: 20, credential: 21, verifiedTicket: true))
+                mode: .phoneHotspot, model: model, session: 20, credential: 21, verifiedTicket: true))
+            for mode in NiuWifiLinkMode.allCases where mode != .phoneHotspot {
+                precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+                    mode: mode, model: model, session: 21, credential: 20, verifiedTicket: true))
+            }
         }
-        precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-            mode: .phoneHotspot, model: nil, session: 21, credential: 20, verifiedTicket: true))
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: missingNetworkFlag,
             sessionProtocolVersion: 10, credentialProtocolVersion: 10,

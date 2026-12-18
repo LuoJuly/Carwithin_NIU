@@ -366,7 +366,7 @@ struct NiuFXProAllServiceResolution: Equatable, Sendable {
     let ticket: NiuFXProTicketCharacteristic
 }
 
-/// Prefer the credential's pair. The optional Pro upgrade only permits reading
+/// Prefer the credential's pair. The optional hotspot upgrade only permits reading
 /// a ticket on an unambiguous v21-only device. It does not grant authorization.
 enum NiuFXProAllServiceResolver {
     static let ticketUUID = "7ee484ea-fbc4-11ed-be56-0242ac120002"

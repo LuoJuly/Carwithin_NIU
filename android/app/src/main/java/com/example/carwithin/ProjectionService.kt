@@ -822,6 +822,12 @@ class ProjectionService : Service() {
     private var niuAutoProvisionSeq = 0L
 
     internal fun niuSharedNetworks(): List<NiuJoinProfile> = runCatching { niuJoinStore.sharedNetworks() }.getOrDefault(emptyList())
+    internal fun niuSelectedNetworkSsid(model: InstrumentModel, mode: NiuConnectionMode): String? {
+        if (mode == NiuConnectionMode.PHONE_HOTSPOT) return niuPhoneHotspotProfile(model)?.name
+        val key = niuJoinKey(model, mode) ?: return null
+        return runCatching { niuJoinStore.read(key)?.name }.getOrNull()
+    }
+
     internal fun saveNiuSharedNetwork(name: String, password: String, isOpen: Boolean, updating: String? = null,
                                       createdAsHotspot: Boolean = false):
         NiuJoinStore.SharedSaveResult = niuJoinStore.saveSharedNetwork(name, password, isOpen, updating, createdAsHotspot)

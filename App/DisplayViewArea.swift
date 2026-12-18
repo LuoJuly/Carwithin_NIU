@@ -4501,7 +4501,7 @@ enum NiuProvisioningCapabilityPolicy {
                                 session: Int, credential: Int, verifiedTicket: Bool) -> Bool {
         guard [20, 21].contains(session) else { return false }
         if session == credential { return true }
-        return mode == .phoneHotspot && (model == .nxPro2025 || model == .fxPro2025) &&
+        return NiuPhoneHotspotCompatibility.applies(model: model, mode: mode) &&
             session == 21 && credential == 20 && verifiedTicket
     }
 

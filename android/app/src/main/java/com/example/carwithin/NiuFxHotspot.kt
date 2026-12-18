@@ -1,7 +1,7 @@
 package com.example.carwithin
 
 /**
- * NX Pro 2025 / FX Pro 2025 phone-hotspot compatibility flow.
+ * Shared NIU phone-hotspot compatibility flow.
  *
  * The negotiated BLE session stays v20/v21 as-is; only this explicitly selected phone
  * setup uses the confirmed v21 5A A5 network frames. Frames and challenge payloads contain
@@ -420,7 +420,7 @@ internal class NiuFxPhoneHotspot(
     private val readFxStatus: (NiuHotspot20, Long) -> ByteArray?,
     private val sessionKey: () -> String?,
     private val negotiatedProtocolVersion: Int,
-    val proV21Upgrade: Boolean = false,
+    val hotspotV21Upgrade: Boolean = false,
     /** Live/authorized context check allowing this owner's own FX task, not other transactions. */
     private val operationAllowed: () -> Boolean = { legacy.authorized() && legacy.navigationIdle() },
     /** Releases any attempt-scoped late-challenge responder when polling ends. */

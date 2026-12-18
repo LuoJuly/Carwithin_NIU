@@ -8012,11 +8012,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         finishConnectionState(reason: 2)
     }
 
-    private var allowsProHotspotV21: Bool {
-        phoneHotspotDiscoveryStillCurrent() &&
-            (phoneHotspotDiscoveryModel == .fxPro2025 || phoneHotspotDiscoveryModel == .nxPro2025)
-    }
-
     private func finishFXAllServiceDiscovery(peripheral: CBPeripheral) {
         guard isPhoneHotspotCompatibilityProvisioning,
               connectedPeripheral === peripheral,
@@ -8051,7 +8046,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let resolution = NiuFXProAllServiceResolver.resolve(
             characteristics: descriptors,
             credentialProtocolVersion: credentials.protocolVersion,
-            allowTicketedV21: allowsProHotspotV21)
+            allowTicketedV21: isPhoneHotspotCompatibilityProvisioning)
         switch resolution {
         case .failure(let failure):
             let reason = fxProBlockReason(for: failure)
@@ -8369,7 +8364,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(negotiated),
               (negotiated == credentials.protocolVersion ||
-               (allowsProHotspotV21 && credentials.protocolVersion == 20 && negotiated == 21)),
+               (phoneHotspotDiscoveryStillCurrent() && credentials.protocolVersion == 20 && negotiated == 21)),
               notificationPhase == .listening,
               notificationEpoch == connectionEpoch,
               let context = fxProTicketContext(),
@@ -8449,7 +8444,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               [20, 21].contains(credentials.protocolVersion),
               niuMatch?.protocolVersion == business.protocolVersion,
               (credentials.protocolVersion == business.protocolVersion ||
-               (allowsProHotspotV21 && credentials.protocolVersion == 20 && business.protocolVersion == 21)),
+               (credentials.protocolVersion == 20 && business.protocolVersion == 21)),
               credentials.projectionFeatures?["wifi_navigation"] != false,
               let context = fxProTicketContext(),
               fxProTicketTracker.context == context,

@@ -1068,7 +1068,13 @@ class MainActivity : ComponentActivity() {
                                         Rule()
                                         NiuAccountSetting(service)
                                         Rule()
-                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 管理") {
+                                        val selectedSsid = if (service != null && state.model.usesNiu) {
+                                            val mode = service.niuSettings(state.model).connectionMode
+                                            remember(service, state.model, mode, state.niuPresetRevision, wifiManager) {
+                                                service.niuSelectedNetworkSsid(state.model, mode) ?: "未选择"
+                                            }
+                                        } else null
+                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 管理", selectedSsid) {
                                             if (service != null && state.model.usesNiu) wifiManager = true
                                             else open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }

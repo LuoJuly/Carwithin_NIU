@@ -126,7 +126,7 @@ internal fun niuSetupCapabilityLabel(
 
 internal fun NiuAuthorizedNetworkSetup.matchesSetupProtocol(
     credentials: NiuKqiCredentials, mode: NiuConnectionMode,
-): Boolean = if (proV21Upgrade) {
+): Boolean = if (hotspotV21Upgrade) {
     mode == NiuConnectionMode.PHONE_HOTSPOT && credentials.protocolVersion == 20 && setupProtocolVersion == 21
 } else setupProtocolVersion == credentials.protocolVersion
 
@@ -513,16 +513,12 @@ internal fun niuSetupReadyStillValid(
     projectionBound: Boolean,
 ): Boolean = guardValid && liveContextMatches && authorized && projectionBound
 
-internal fun niuProHotspotSetup(model: InstrumentModel, mode: NiuConnectionMode): Boolean =
-    mode == NiuConnectionMode.PHONE_HOTSPOT &&
-        (model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025)
-
 /** Real Android connector that reuses the existing controller, authorization host and Kqi adapter. */
 internal class NiuSetupBleLink(
     context: Context,
     diagnostics: NiuBleDiagnosticLog,
     stillValid: (() -> Boolean)?,
-    proHotspotSetup: Boolean,
+    phoneHotspotSetup: Boolean,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -541,7 +537,7 @@ internal class NiuSetupBleLink(
         },
         capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
         windEnabled = false,
-        proHotspotSetup = proHotspotSetup,
+        phoneHotspotSetup = phoneHotspotSetup,
     )
     var onReady: (() -> Unit)? = null
     private var uiValid: (() -> Boolean)? = stillValid
