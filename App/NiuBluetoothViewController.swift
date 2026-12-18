@@ -1511,6 +1511,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let model: NiuModelIdentity?
         let preset: NiuPreset
         let credentialMAC: String
+        let credentialProtocolVersion: Int
         let protocolVersion: Int
         let connectionEpoch: Int
         let notificationEpoch: Int
@@ -3059,7 +3060,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } else {
             verifiedDID = nil
         }
-        let session = NiuKqiAuthSession(credentials: credentials, verifiedDID: verifiedDID)
+        let session = NiuKqiAuthSession(credentials: credentials, verifiedDID: verifiedDID,
+                                        verifiedProtocol: verifiedDID == nil ? nil : niuMatch?.protocolVersion)
         kqiAuth = session
         kqiAuthCompletion = completion
         switch session.start() {
@@ -5990,7 +5992,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               settings.preset == binding.preset,
               let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
               credential.normalizedMac == binding.credentialMAC,
-              credential.protocolVersion == binding.protocolVersion,
+              credential.protocolVersion == binding.credentialProtocolVersion,
               provisioningCredentialLabel(for: binding.peer) == binding.accountVehicle,
               NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest,
               (NiuBLEPreset.selected.map({ $0.digest == binding.digest }) ??
@@ -6062,7 +6064,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               settings.model == NiuModelStore.load(),
               let protocolVersion = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(protocolVersion),
-              credential.protocolVersion == protocolVersion,
+              (credential.protocolVersion == protocolVersion ||
+               fxProTicketVerifiedForCurrentSession(peer: peer, credentials: credential)),
               provisioningEnvironmentIsCurrent() else { return false }
         if let pending = pendingNetwork, !pending.op.isQuery { return false }
         let now = ProcessInfo.processInfo.systemUptime
@@ -6075,6 +6078,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             gateID: gate.id, peer: peer, digest: digest,
             accountVehicle: gate.accountVehicle, model: settings.model,
             preset: settings.preset, credentialMAC: credential.normalizedMac,
+            credentialProtocolVersion: credential.protocolVersion,
             protocolVersion: protocolVersion,
             connectionEpoch: connectionEpoch, notificationEpoch: notificationEpoch,
             generation: coordinator.projectionConnectionGeneration,
@@ -6122,7 +6126,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               NiuKqiCredentialVault.shared.selectedVehicle() == binding.accountVehicle,
               let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
               credential.normalizedMac == binding.credentialMAC,
-              credential.protocolVersion == binding.protocolVersion,
+              credential.protocolVersion == binding.credentialProtocolVersion,
               provisioningCredentialLabel(for: binding.peer) == binding.accountVehicle,
               NiuKqiCredentialVault.shared.boundPeerDigest() == binding.digest,
               (NiuBLEPreset.selected.map({ $0.digest == binding.digest }) ??
@@ -6360,7 +6364,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               context.protocolVersion == binding.protocolVersion,
               let credential = NiuKqiCredentialVault.shared.current(for: binding.peer),
               credential.normalizedMac == binding.credentialMAC,
-              credential.protocolVersion == binding.protocolVersion,
+              credential.protocolVersion == binding.credentialProtocolVersion,
               let gate = provisioningGate, gate.isActive, gate.id == binding.gateID,
               gate.mode == .phoneHotspot,
               let adapter = liveHotspot, adapter.projectionSessionIsActive,
@@ -6401,6 +6405,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             gateID: binding.gateID, peer: binding.peer, digest: binding.digest,
             accountVehicle: binding.accountVehicle, model: binding.model,
             preset: binding.preset, credentialMAC: binding.credentialMAC,
+            credentialProtocolVersion: binding.credentialProtocolVersion,
             protocolVersion: binding.protocolVersion,
             connectionEpoch: connectionEpoch, notificationEpoch: notificationEpoch,
             generation: coordinator.projectionConnectionGeneration,
@@ -8007,6 +8012,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         finishConnectionState(reason: 2)
     }
 
+    private var allowsProHotspotV21: Bool {
+        phoneHotspotDiscoveryStillCurrent() &&
+            (phoneHotspotDiscoveryModel == .fxPro2025 || phoneHotspotDiscoveryModel == .nxPro2025)
+    }
+
     private func finishFXAllServiceDiscovery(peripheral: CBPeripheral) {
         guard isPhoneHotspotCompatibilityProvisioning,
               connectedPeripheral === peripheral,
@@ -8040,7 +8050,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let resolution = NiuFXProAllServiceResolver.resolve(
             characteristics: descriptors,
-            credentialProtocolVersion: credentials.protocolVersion)
+            credentialProtocolVersion: credentials.protocolVersion,
+            allowTicketedV21: allowsProHotspotV21)
         switch resolution {
         case .failure(let failure):
             let reason = fxProBlockReason(for: failure)
@@ -8059,6 +8070,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                detail: detailText,
                                peripheral: peripheral)
         case .success(let resolved):
+            if resolved.protocolVersion != credentials.protocolVersion {
+                appendDiagnosticLog(.photoStage(
+                    "手机热点兼容：凭据 v20，仪表仅发现 v21，先核验设备票据，仅本次连接使用 v21"))
+            }
             guard let notify = characteristicMap[resolved.notifyServiceUUID]?[resolved.roles.notifyUUID.lowercased()],
                   let transmit = characteristicMap[resolved.transmitServiceUUID]?[resolved.roles.transmitUUID.lowercased()] else {
                 failFXProvisioning(CWL("服务角色已解析但未找到对应特征对象，未继续授权或提交配网。"),
@@ -8353,7 +8368,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               peripheral.identifier == peer,
               let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(negotiated),
-              negotiated == credentials.protocolVersion,
+              (negotiated == credentials.protocolVersion ||
+               (allowsProHotspotV21 && credentials.protocolVersion == 20 && negotiated == 21)),
               notificationPhase == .listening,
               notificationEpoch == connectionEpoch,
               let context = fxProTicketContext(),
@@ -8431,7 +8447,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let peer = connectedPeripheral?.identifier,
               let credentials = NiuKqiCredentialVault.shared.current(for: peer),
               [20, 21].contains(credentials.protocolVersion),
-              credentials.protocolVersion == business.protocolVersion,
+              niuMatch?.protocolVersion == business.protocolVersion,
+              (credentials.protocolVersion == business.protocolVersion ||
+               (allowsProHotspotV21 && credentials.protocolVersion == 20 && business.protocolVersion == 21)),
               credentials.projectionFeatures?["wifi_navigation"] != false,
               let context = fxProTicketContext(),
               fxProTicketTracker.context == context,
@@ -11210,7 +11228,7 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
 
     private var photoKey: String?
     func phoneHotspot(_ binding: NiuLiveVehicleConnectionContext, host: NiuBluetoothViewController) -> NiuPhoneHotspot20? {
-        guard [20, 21].contains(binding.protocolVersion), credentials.protocolVersion == binding.protocolVersion,
+        guard [20, 21].contains(binding.protocolVersion),
               binding.peerIdentifier == peer,
               credentials.projectionFeatures?["wifi_navigation"] != false,
               let token = UInt32(exactly: generation), token > 0, generation == binding.connectionGeneration,
@@ -11223,6 +11241,9 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         let vehicleNetwork = credentials.projectionFeatures?["sup_conf_network"]
         let verifiedFXProTicket = host.fxProTicketVerifiedForCurrentSession(peer: peer,
                                                                             credentials: credentials)
+        guard credentials.protocolVersion == binding.protocolVersion ||
+              (verifiedFXProTicket && credentials.protocolVersion == 20 && binding.protocolVersion == 21)
+        else { return nil }
         guard credentials.projectionFeatures?["wifi_navigation"] == true || verifiedFXProTicket else {
             return nil
         }

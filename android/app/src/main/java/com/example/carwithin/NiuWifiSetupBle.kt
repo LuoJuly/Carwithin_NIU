@@ -124,6 +124,12 @@ internal fun niuSetupCapabilityLabel(
     return if (verified) "支持配网" else "配网待验证"
 }
 
+internal fun NiuAuthorizedNetworkSetup.matchesSetupProtocol(
+    credentials: NiuKqiCredentials, mode: NiuConnectionMode,
+): Boolean = if (proV21Upgrade) {
+    mode == NiuConnectionMode.PHONE_HOTSPOT && credentials.protocolVersion == 20 && setupProtocolVersion == 21
+} else setupProtocolVersion == credentials.protocolVersion
+
 /** Preset page label from the actual authorized network setup only; never starts a connection. */
 internal fun niuPresetSetupCapabilityLabel(
     credentials: NiuKqiCredentials?,
@@ -138,7 +144,7 @@ internal fun niuPresetSetupCapabilityLabel(
     val setupDigest = setup.setupDeviceDigest ?: return "配网待验证"
     if (setupDigest != currentDigest) return "配网待验证"
     val protocol = setup.setupProtocolVersion ?: return "配网待验证"
-    val protocolSupported = protocol == credentials.protocolVersion &&
+    val protocolSupported = setup.matchesSetupProtocol(credentials, mode) &&
         protocol in setOf(20, 21) &&
         credentials.projectionFeatures["wifi_navigation"] == true &&
         credentials.projectionFeatures["sup_conf_network"] != null
@@ -507,11 +513,16 @@ internal fun niuSetupReadyStillValid(
     projectionBound: Boolean,
 ): Boolean = guardValid && liveContextMatches && authorized && projectionBound
 
+internal fun niuProHotspotSetup(model: InstrumentModel, mode: NiuConnectionMode): Boolean =
+    mode == NiuConnectionMode.PHONE_HOTSPOT &&
+        (model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025)
+
 /** Real Android connector that reuses the existing controller, authorization host and Kqi adapter. */
 internal class NiuSetupBleLink(
     context: Context,
     diagnostics: NiuBleDiagnosticLog,
     stillValid: (() -> Boolean)?,
+    proHotspotSetup: Boolean,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -530,6 +541,7 @@ internal class NiuSetupBleLink(
         },
         capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
         windEnabled = false,
+        proHotspotSetup = proHotspotSetup,
     )
     var onReady: (() -> Unit)? = null
     private var uiValid: (() -> Boolean)? = stillValid

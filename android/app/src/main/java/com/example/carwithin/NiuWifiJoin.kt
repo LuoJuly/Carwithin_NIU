@@ -1476,6 +1476,7 @@ internal interface NiuAuthorizedNetworkSetup {
     val setupDeviceDigest: String? get() = null
     /** Negotiated BLE protocol version for this setup capability, checked separately from mode. */
     val setupProtocolVersion: Int? get() = null
+    val proV21Upgrade: Boolean get() = false
     /** True only while the bound BLE link still has notifications listening and live context. */
     val notificationsAvailable: Boolean get() = true
     fun supportsSetup(mode: NiuConnectionMode): Boolean
@@ -1564,6 +1565,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     override val setupVehicleName = link.vehicleName
     override val setupDeviceDigest: String? = link.deviceDigest
     override val setupProtocolVersion: Int? = link.protocolVersion
+    override val proV21Upgrade: Boolean = (link as? NiuFxPhoneHotspot)?.proV21Upgrade == true
     override val notificationsAvailable: Boolean
         get() = !stopped && runCatching { link.notificationsAvailable }.getOrDefault(false)
     override val networkWaitRoute = if (vehicleNetwork == false) NiuNetworkWaitRoute.TCP else NiuNetworkWaitRoute.HOTSPOT
@@ -1619,6 +1621,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         setupDeviceDigest == link.deviceDigest && notificationsAvailable
     override fun isTcpReady(rawStatus: Int) = rawStatus == 2
     override fun supportsSetup(mode: NiuConnectionMode) = isAuthorized() && link.navigationIdle() &&
+        (!proV21Upgrade || mode == NiuConnectionMode.PHONE_HOTSPOT) &&
         (mode == NiuConnectionMode.PHONE_HOTSPOT ||
             (mode == NiuConnectionMode.DASHBOARD_WIFI && link.canPrepareDashboard) ||
             (mode == NiuConnectionMode.CONFIGURED_NETWORK && vehicleNetwork == true))
@@ -1636,6 +1639,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
                 !link.navigationIdle() ->
                     "车辆导航或投屏正忙，暂不能提交配网，未发送网络信息。"
                 mode == NiuConnectionMode.PHONE_HOTSPOT -> null
+                proV21Upgrade -> "本次 v21 兼容授权仅可用于手机热点。"
                 mode == NiuConnectionMode.DASHBOARD_WIFI ->
                     if (link.canPrepareDashboard) null
                     else "当前车辆会话不支持请求仪表热点，未发送网络信息。"
@@ -2542,7 +2546,8 @@ internal fun NiuNetworkSetupDialog(
                     delay(800L)
                     if (!stillBound()) return false
                     var ready = false
-                    val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound) { phase, _ ->
+                    val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound,
+                        niuProHotspotSetup(model, mode)) { phase, _ ->
                         blePhase = phase
                         bleMessage = "重连 $recoveryCount/4 · " + phase.text
                     }
@@ -3282,6 +3287,7 @@ internal fun NiuNetworkSetupDialog(
         val link = NiuSetupBleLink(
             context = appContext,
             diagnostics = service.niuBleLog,
+            proHotspotSetup = niuProHotspotSetup(model, mode),
             stillValid = {
                 pageActive && service.state.value.model == model &&
                     service.niuSettings(model).connectionMode == mode
@@ -3453,7 +3459,7 @@ internal fun NiuNetworkSetupDialog(
     val protocolSupported = currentCredentials != null && liveSetupAttempt != null && run {
         val protocol = liveSetupAttempt.setup.setupProtocolVersion
         protocol != null &&
-            protocol == currentCredentials.protocolVersion &&
+            liveSetupAttempt.setup.matchesSetupProtocol(currentCredentials, mode) &&
             protocol in setOf(20, 21) &&
             currentCredentials.projectionFeatures["wifi_navigation"] == true &&
             currentCredentials.projectionFeatures["sup_conf_network"] != null

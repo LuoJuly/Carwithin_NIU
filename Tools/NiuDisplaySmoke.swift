@@ -6678,6 +6678,28 @@ struct NiuDisplaySmoke {
             return nil
         }
 
+        // FX Pro log regression: v20 account metadata, v21 GATT, one readable ticket.
+        let proV21Pair = [descriptor("pro", notify21, notifyProps), descriptor("pro", transmit21, txProps)]
+        let ticketedPro = proV21Pair + [descriptor("pro", ticketUUID, readProps)]
+        func proDiscovery(_ entries: [NiuFXProCharacteristicDescriptor], allow: Bool = true)
+            -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
+            NiuFXProAllServiceResolver.resolve(characteristics: entries, credentialProtocolVersion: 20,
+                                               allowTicketedV21: allow)
+        }
+        guard case .success(let upgraded) = proDiscovery(ticketedPro) else {
+            preconditionFailure("ticketed Pro must reach the ticket verification step")
+        }
+        precondition(upgraded.protocolVersion == 21 && upgraded.roles.notifyUUID == notify21)
+        precondition(discoveryFailure(proDiscovery(ticketedPro, allow: false)) == .protocolMismatch(otherProtocolVersion: 21))
+        precondition(discoveryFailure(proDiscovery(proV21Pair)) == .protocolMismatch(otherProtocolVersion: 21))
+        precondition(discoveryFailure(proDiscovery(ticketedPro + [descriptor("pro", notify20, notifyProps)])) != nil)
+        precondition(discoveryFailure(proDiscovery(ticketedPro + [descriptor("extra", notify21, notifyProps)])) != nil)
+        precondition(discoveryFailure(proDiscovery(proV21Pair + [descriptor("pro", ticketUUID, txProps)])) == .ticketReadUnsupported)
+        guard case .success(let preferredV20) = proDiscovery(ticketedPro + [
+            descriptor("pro", notify20, notifyProps), descriptor("pro", transmit20, txProps)
+        ]) else { preconditionFailure("complete v20 pair should remain preferred") }
+        precondition(preferredV20.protocolVersion == 20)
+
         // Alternate/separate services, with unrelated services first, still resolve.
         let alternate = NiuFXProAllServiceResolver.resolve(characteristics: [
             descriptor("svc-unrelated", unrelatedNotify, notifyProps),
@@ -7042,10 +7064,20 @@ struct NiuDisplaySmoke {
             mode: .wifiDirectP2P, flags: explicitTrue,
             sessionProtocolVersion: 20, credentialProtocolVersion: 20,
             verifiedFXProTicket: true, model: fx))
-        precondition(NiuProvisioningCapabilityPolicy.failureReason(
-            mode: .phoneHotspot, flags: missingNetworkFlag,
-            sessionProtocolVersion: 21, credentialProtocolVersion: 20,
-            verifiedFXProTicket: true, model: fx) == .protocolMismatch)
+        for pro in [fx, NiuModelIdentity.nxPro2025] {
+            precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+                mode: .phoneHotspot, flags: missingNetworkFlag,
+                sessionProtocolVersion: 21, credentialProtocolVersion: 20,
+                verifiedFXProTicket: true, model: pro))
+            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+                mode: .phoneHotspot, model: pro, session: 21, credential: 20, verifiedTicket: false))
+            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+                mode: .instrumentWiFi, model: pro, session: 21, credential: 20, verifiedTicket: true))
+            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+                mode: .phoneHotspot, model: pro, session: 20, credential: 21, verifiedTicket: true))
+        }
+        precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+            mode: .phoneHotspot, model: nil, session: 21, credential: 20, verifiedTicket: true))
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: missingNetworkFlag,
             sessionProtocolVersion: 10, credentialProtocolVersion: 10,
@@ -7116,6 +7148,12 @@ struct NiuDisplaySmoke {
             context: dispatchContext(flags: missingNetworkFlag,
                                      sessionProtocol: 21, credentialProtocol: 20,
                                      verifiedFXProTicket: true,
+                                     model: .fxPro2025)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(
+            snapshot,
+            context: dispatchContext(flags: explicitFalse,
+                                     sessionProtocol: 21, credentialProtocol: 20,
+                                     verifiedFXProTicket: false,
                                      model: .fxPro2025)) == .capabilityUnsupported)
 
         let reasonedGate = NiuProvisioningAssistGate(

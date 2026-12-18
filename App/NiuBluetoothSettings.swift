@@ -366,11 +366,8 @@ struct NiuFXProAllServiceResolution: Equatable, Sendable {
     let ticket: NiuFXProTicketCharacteristic
 }
 
-/// Scoped all-service resolver for FX Pro 2025 phone-hotspot provisioning.
-/// It scans every characteristic from every discovered service, chooses only a
-/// coherent notify+TX pair whose protocol matches the active account credential,
-/// rejects duplicates/ambiguity, and accepts a read-only ticket characteristic on
-/// a separate service. It never selects a different protocol or invents roles.
+/// Prefer the credential's pair. The optional Pro upgrade only permits reading
+/// a ticket on an unambiguous v21-only device. It does not grant authorization.
 enum NiuFXProAllServiceResolver {
     static let ticketUUID = "7ee484ea-fbc4-11ed-be56-0242ac120002"
     static let supportedProtocolVersions = [20, 21]
@@ -392,7 +389,8 @@ enum NiuFXProAllServiceResolver {
     }
 
     static func resolve(characteristics: [NiuFXProCharacteristicDescriptor],
-                        credentialProtocolVersion: Int) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
+                        credentialProtocolVersion: Int,
+                        allowTicketedV21: Bool = false) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
         guard supportedProtocolVersions.contains(credentialProtocolVersion),
               let expectedNotify = notifyUUID(for: credentialProtocolVersion),
               let expectedTransmit = transmitUUID(for: credentialProtocolVersion) else {
@@ -435,6 +433,10 @@ enum NiuFXProAllServiceResolver {
         let otherProtocol = supportedProtocolVersions.first { $0 != credentialProtocolVersion }
         if notifyMatches.isEmpty || transmitMatches.isEmpty {
             if let otherProtocol, hasCoherentOtherPair(otherProtocol) {
+                if allowTicketedV21, credentialProtocolVersion == 20, otherProtocol == 21,
+                   notifyMatches.isEmpty, transmitMatches.isEmpty, case .present = ticket {
+                    return resolve(characteristics: normalized, credentialProtocolVersion: 21)
+                }
                 return .failure(.protocolMismatch(otherProtocolVersion: otherProtocol))
             }
             return .failure(notifyMatches.isEmpty ? .missingNotify : .missingTransmit)

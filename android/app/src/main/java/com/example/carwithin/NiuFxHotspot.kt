@@ -420,6 +420,7 @@ internal class NiuFxPhoneHotspot(
     private val readFxStatus: (NiuHotspot20, Long) -> ByteArray?,
     private val sessionKey: () -> String?,
     private val negotiatedProtocolVersion: Int,
+    val proV21Upgrade: Boolean = false,
     /** Live/authorized context check allowing this owner's own FX task, not other transactions. */
     private val operationAllowed: () -> Boolean = { legacy.authorized() && legacy.navigationIdle() },
     /** Releases any attempt-scoped late-challenge responder when polling ends. */

@@ -183,12 +183,14 @@ internal class NiuKqiAuthorizedSdkFactory(
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
+    private val proHotspotSetup: Boolean = false,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
-        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled)
+        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled,
+            proHotspotSetup = proHotspotSetup)
     }
 }
 
@@ -209,12 +211,23 @@ internal fun niuPhoneHotspotCapable(
     credentials.projectionFeatures["wifi_navigation"] == true &&
     credentials.projectionFeatures["sup_conf_network"] != null
 
+// The Android GATT peer must match the full account MAC. Keep the original
+// vault object for identity checks and change only the session handshake.
+internal fun niuSetupHandshakeCredentials(
+    credentials: NiuKqiCredentials, context: NiuLiveConnectionContext, proHotspotSetup: Boolean,
+): NiuKqiCredentials = if (proHotspotSetup && context.generation > 0 &&
+    credentials.protocolVersion == 20 && context.protocolVersion == 21 &&
+    credentials.matchesPeer(context.peer) && credentials.projectionFeatures["wifi_navigation"] == true &&
+    credentials.projectionFeatures["sup_conf_network"] != null
+) credentials.copy(protocolVersion = 21) else credentials
+
 internal class NiuKqiAuthorizedSdkSession(
     override val context: NiuLiveConnectionContext,
     private val credentials: NiuKqiCredentials,
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
+    proHotspotSetup: Boolean = false,
 ) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
     private val lock = Any()
     @Volatile private var authorized = false
@@ -238,10 +251,12 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
+    private val handshakeCredentials = niuSetupHandshakeCredentials(credentials, context,
+        proHotspotSetup && !windEnabled)
     private val phoneSupported = niuPhoneHotspotCapable(
         windEnabled = windEnabled,
         contextProtocolVersion = context.protocolVersion,
-        credentials = credentials,
+        credentials = handshakeCredentials,
         hasNetworkController = host.networkController != null,
     )
     private var photoKey: String? = null
@@ -281,6 +296,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 },
                 sessionKey = ::key,
                 negotiatedProtocolVersion = context.protocolVersion,
+                proV21Upgrade = handshakeCredentials !== credentials,
                 operationAllowed = { controller.hotspotSetupLive(context) },
                 endAttempt = { controller.endFxHotspotAttempt(context) },
             )
@@ -326,7 +342,7 @@ internal class NiuKqiAuthorizedSdkSession(
             nextSubmissionToken
         }
         val accepted = runCatching {
-            host.authenticate(credentials, context.generation) { result ->
+            host.authenticate(handshakeCredentials, context.generation) { result ->
                 deliverResult(token, request, result, onResponse)
             }
         }.getOrDefault(false)

@@ -4497,6 +4497,14 @@ enum NiuPresetTargetPolicy {
 
 /// Declared vehicle capabilities stay separate from verified session capability.
 enum NiuProvisioningCapabilityPolicy {
+    static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
+                                session: Int, credential: Int, verifiedTicket: Bool) -> Bool {
+        guard [20, 21].contains(session) else { return false }
+        if session == credential { return true }
+        return mode == .phoneHotspot && (model == .nxPro2025 || model == .fxPro2025) &&
+            session == 21 && credential == 20 && verifiedTicket
+    }
+
     /// `verifiedFXProTicket` is true only for a verified ticket already matched
     /// against the active account credential on an authorized 20/21 NIU
     /// phone-hotspot session (including presets without a bound model identity).
@@ -4522,8 +4530,8 @@ enum NiuProvisioningCapabilityPolicy {
                               credentialProtocolVersion: Int,
                               verifiedFXProTicket: Bool = false,
                               model: NiuModelIdentity? = nil) -> NiuProvisioningBlockReason? {
-        guard [20, 21].contains(sessionProtocolVersion),
-              credentialProtocolVersion == sessionProtocolVersion else {
+        guard protocolMatches(mode: mode, model: model, session: sessionProtocolVersion,
+                              credential: credentialProtocolVersion, verifiedTicket: verifiedFXProTicket) else {
             return .protocolMismatch
         }
         let configured = flags["sup_conf_network"]

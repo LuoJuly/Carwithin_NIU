@@ -5860,6 +5860,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             var setup = initialSetup
             var previousRevision = initialSetup.networkStatusRevision
             var observedPhoneHotspotRecovery = false
+            @MainActor func protocolMatches(_ owner: ReceiverViewController, _ link: NiuAuthorizedNetworkSetup,
+                                            _ session: Int?, _ credential: Int?) -> Bool {
+                guard let session, let credential else { return false }
+                let verified = session != credential &&
+                    owner.networkBluetooth?.networkProvisioningVerifiedFXProTicket(matches: link) == true
+                return NiuProvisioningCapabilityPolicy.protocolMatches(
+                    mode: mode, model: modelIdentityAtSubmit, session: session,
+                    credential: credential, verifiedTicket: verified)
+            }
             @MainActor func live(_ owner: ReceiverViewController) -> Bool {
                 let current = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
                 let autoLive = autoContext == nil ||
@@ -5879,7 +5888,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     source.projectionConnectionGeneration == attempt.generation &&
                     current === setup && setup.setupVehicleName == vehicle &&
                     authenticated?.peerDigest == submitTarget?.digest &&
-                    authenticated?.protocolVersion == NiuKqiCredentialVault.shared.projectionSummary()?.protocolVersion &&
+                    protocolMatches(owner, setup, authenticated?.protocolVersion,
+                                    NiuKqiCredentialVault.shared.projectionSummary()?.protocolVersion) &&
                     NiuWiFiJoin.name(mode) == bindingSnapshot
             }
             guard live(self) else {
@@ -6010,7 +6020,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       coordinator.projectionConnectionGeneration > 0,
                       let evidence = self.networkBluetooth?.networkProvisioningEvidence(matches: recoveredSetup),
                       evidence.peerDigest == snapshot.targetDigest,
-                      evidence.protocolVersion == summary.protocolVersion else {
+                      protocolMatches(self, recoveredSetup, evidence.protocolVersion, summary.protocolVersion) else {
                     return false
                 }
                 let settings = NiuVideoSettings.load()
@@ -6738,7 +6748,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                         let sameAuthenticatedVehicleAndSession = live(owner) &&
                                             authenticated != nil &&
                                             authenticated?.peerDigest == snapshot.targetDigest &&
-                                            authenticated?.protocolVersion == summary.protocolVersion &&
+                                            protocolMatches(owner, setup, authenticated?.protocolVersion, summary.protocolVersion) &&
                                             source.projectionConnectionGeneration == attempt.generation
                                         let activeCompatibilityRequest = mode == .phoneHotspot &&
                                             hotspotCompatibility && attempt.mode == .phoneHotspot &&
