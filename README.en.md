@@ -16,16 +16,16 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and select the **dashboard installed on the vehicle**, especially after a retrofit. The tables use the Chinese model names and order shown in the app. Test results apply only to the combinations listed.
 
-| Dashboard profile | Video size | Default output | Vehicle testing |
-| --- | --- | --- | --- |
-| 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
-| NIU NX Hyper 2024 5-inch | 800×480 | 60 FPS · 6 Mbps | Dashboard Wi-Fi, 2 s GOP on both platforms. Pending vehicle testing. |
-| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android defaults to native P2P. Compatible startup sends a heartbeat every 2 s after the first frame and disconnects after 30 s without a valid reply. Both platforms default to a 32 px top margin. |
-| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Awaiting vehicle testing. |
-| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Trial profile awaiting vehicle testing. |
-| 小牛 FXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Trial profile awaiting vehicle testing. |
-| 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 60 FPS · 6 Mbps | Phone joins the dashboard hotspot (instrument Wi-Fi), 60 FPS source and 2 s GOP. Trial profile awaiting vehicle testing. |
+| Dashboard profile | Connection | Video size | Default output | Vehicle testing |
+| --- | --- | --- | --- | --- |
+| 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
+| 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 FX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 FXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -201,11 +201,11 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 | Connection setting | Behavior |
 | --- | --- |
-| Navigation start confirmation | Wait up to ten seconds for a successful reply before sending video. Leave it off for older dashboards that display video without a standard reply. |
-| Periodic heartbeat | Send a heartbeat even while the image stays still. |
-| Heartbeat interval | Choose 1, 2, 3 or 5 seconds. |
-| Heartbeat timeout | Off, 10, 15 or 30 seconds. Leave it off if the dashboard never replies to heartbeats. |
-| Dashboard reply log | Enable to inspect reply types, lengths and checksum status in the app log. Off by default. |
+| Navigation start confirmation | Dashboard Wi-Fi starts immediately by default. Phone hotspot waits up to 5 seconds for the dashboard to confirm each start attempt. |
+| Periodic heartbeat | Optional for dashboard Wi-Fi. Phone hotspot only sends an optional idle heartbeat after more than 3 seconds without writes. |
+| Heartbeat interval | Dashboard Wi-Fi supports 1, 2, 3 or 5 seconds. |
+| Heartbeat timeout | Dashboard Wi-Fi supports off, 10, 15 or 30 seconds. Phone hotspot monitors incoming `06/09` replies with an 8-second timeout when enabled. |
+| Dashboard reply log | The four 2025 phone hotspot profiles log replies by default and leave outgoing heartbeats off. |
 
 If the dashboard accepts navigation but stays blank, check the video dimensions first, then try another packet format. A Wi-Fi acknowledgment does not establish a Bluetooth vehicle session.
 
