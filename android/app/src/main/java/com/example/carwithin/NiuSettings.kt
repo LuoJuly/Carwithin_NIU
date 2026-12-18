@@ -181,7 +181,7 @@ internal fun niuIdleHeartbeatEffectiveLabel(heartbeatEnabled: Boolean, idleEnabl
 internal enum class NiuNxStartupStrategy(val title: String, val summary: String) {
     COMPATIBLE(
         "兼容启动",
-        "复用旧版非严格启动：先 05/09 握手，再 05/07 启动，不等待 06/07 即允许首帧；写空闲超过 2 秒补发心跳，10 秒无有效接收保护。",
+        "复用旧版非严格启动：先 05/09 握手，再 05/07 启动，不等待 06/07 即允许首帧；首帧后每 2 秒主动发送心跳，连续 30 秒无有效回包才断开。",
     ),
     STRICT(
         "严格确认",
@@ -389,7 +389,7 @@ internal data class NiuSettings(
     }
 
     /**
-     * Compatible NX direct enables the 2s/10s idle policy; strict NX direct keeps active
+     * Compatible NX direct enables the 2s periodic heartbeat and 30s reply timeout; strict NX direct keeps active
      * heartbeats off. NX Hyper / U3 dashboard-hotspot compat also disables active heartbeats.
      * Other models/routes keep their configured heartbeat switch.
      */
@@ -400,7 +400,7 @@ internal data class NiuSettings(
     }
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
-        p2pTransmitActive -> nxCompatibleStartupActive
+        p2pTransmitActive -> false
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
         dashboardHotspotCompatActive -> false
         else -> idleHeartbeatEnabled
@@ -408,13 +408,13 @@ internal data class NiuSettings(
 
     val effectiveHeartbeatIntervalSeconds: Int
         get() = when {
-            nxCompatibleStartupActive -> 2
+            nxCompatibleStartupActive -> NiuIdleHeartbeatPolicy.NX_HEARTBEAT_SECONDS
             connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
             else -> heartbeatIntervalSeconds
         }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
-        nxCompatibleStartupActive -> 10
+        nxCompatibleStartupActive -> NiuIdleHeartbeatPolicy.NX_REPLY_TIMEOUT_SECONDS
         dashboardHotspotCompatActive -> 0
         else -> heartbeatTimeoutSeconds
     }

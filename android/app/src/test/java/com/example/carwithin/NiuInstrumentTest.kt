@@ -114,10 +114,10 @@ class NiuInstrumentTest {
         assertTrue(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
-        assertTrue(options.idleHeartbeatEnabled())
+        assertFalse(options.idleHeartbeatEnabled())
         assertTrue(options.nxCompatibleStartup())
         assertEquals(2, options.heartbeatIntervalSeconds())
-        assertEquals(10, options.heartbeatTimeoutSeconds())
+        assertEquals(30, options.heartbeatTimeoutSeconds())
 
         val dashboard = p2p.copy(
             connectionMode = NiuConnectionMode.DASHBOARD_WIFI,

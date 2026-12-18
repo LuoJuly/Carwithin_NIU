@@ -20,7 +20,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | --- | --- | --- | --- |
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | NIU NX Hyper 2024 5-inch | 800×480 | 60 FPS · 6 Mbps | Dashboard Wi-Fi, 2 s GOP on both platforms. Pending vehicle testing. |
-| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android keeps its previous P2P default and behavior |
+| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android defaults to native P2P. Compatible startup sends a heartbeat every 2 s after the first frame and disconnects after 30 s without a valid reply. Both platforms default to a 32 px top margin. |
 | 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
 | 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
 | 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
@@ -186,7 +186,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 ### BMS overlay and display-area bounds
 
 - The existing real BMS overlay switch, position and size are reused in the actual NIU CarPlay/CarLife stream and all independent map/ride-dashboard/screen-share streams, composed into the encoded frames without duplicate overlays or fabricated readings. With no valid reading the existing waiting/hidden behavior applies; turning it off removes the card. BMS readings still depend on actual BMS access; background operation keeps existing authorization, keep-alive and system-permission flows and enables no new permission-gated options by default.
-- NX Wind Pro and NX Hyper default to a 48 px top margin only when the source canvas can still retain the original 320 px minimum area. U3 Pro defaults to full screen (its 480×192 source canvas upscales to 960×384 without deducting another 48 px). The global `DisplayViewArea.rect` rule stays unchanged, existing margins and legacy keys are respected, and model-scoped margins do not leak across models.
+- NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the source canvas can still retain the original 320 px minimum area. U3 Pro defaults to full screen (its 480×192 source canvas upscales to 960×384 without deducting another 48 px). The global `DisplayViewArea.rect` rule stays unchanged, existing margins and legacy keys are respected, and model-scoped margins do not leak across models.
 - These compatibility flows, BMS composition and new defaults still need vehicle verification. Android scope and platform differences are noted above.
 - The log page offers an optional default export folder (disabled by default; manual redacted export only to the user-selected folder, falling back to the system share sheet if stale/unwritable, never auto-uploaded). The usage guide entry stays in Settings and never auto-opens. Convenience Wi-Fi actions reuse existing pages without changing phone-hotspot or P2P defaults.
 
@@ -212,7 +212,7 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | --- | --- |
 | Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
-| Top margin | Adjust independently under Display Area. NX Wind Pro / NX Hyper default to a 48 px top margin only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
+| Top margin | Adjust independently under Display Area. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
 | Keyframe interval | 1, 2, 3 or 5 seconds (default still 1 s; compatibility models stay at 2 s), wired through settings, persistence, measured snapshots, real encoding and send layers. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |

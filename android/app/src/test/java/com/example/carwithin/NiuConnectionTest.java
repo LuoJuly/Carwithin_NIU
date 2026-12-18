@@ -741,6 +741,36 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void nxPeriodicHeartbeatsDoNotRefreshReadDeadlineAndReportSilence() throws Exception {
+        List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            readMergedAccessUnit(in, PICTURE);
+            assertFrame(in, NiuProtocol.heartbeat());
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxCompatible(false), port, 2_000, 500)) {
+                connection.setReplyLogger(logs::add);
+                assertTrue(connection.startWithFirstFrame(PICTURE));
+                assertFalse(connection.idleHeartbeatConfigured());
+                sleep(200);
+                connection.heartbeat();
+                sleep(380);
+                try {
+                    connection.checkHealth();
+                    fail("outgoing heartbeats must not refresh the inbound deadline");
+                } catch (IOException expected) {
+                    assertTrue(expected.getMessage().contains("心跳超时"));
+                }
+                assertTrue(logs.stream().anyMatch(line -> line.contains("NX 直连心跳 · 超时")
+                    && line.contains("主动发送 1") && line.contains("有效心跳 0") && line.contains("从未收到")));
+            }
+        });
+    }
+
     @Test public void compatibleRuntimeReadProtectionTimesOutAndReportsHeartbeatOnly() throws Exception {
         List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
         runPeer((socket, in, out) -> {

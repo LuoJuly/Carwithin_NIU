@@ -101,12 +101,12 @@ internal fun niuDiagnosticSettingsSummary(
         else -> "旧版启动"
     }
     val heartbeat = when {
-        settings.nxCompatibleStartupActive -> "空闲心跳 写空闲>2s 补发"
+        settings.nxCompatibleStartupActive -> "主动心跳 2s"
         settings.effectiveHeartbeatEnabled -> "心跳 ${settings.effectiveHeartbeatIntervalSeconds} s"
         else -> "心跳关闭"
     }
     val timeout = when {
-        settings.nxCompatibleStartupActive -> "读空闲>10s 保护"
+        settings.nxCompatibleStartupActive -> "无有效回包>30s 保护"
         settings.effectiveHeartbeatTimeoutSeconds > 0 -> "超时 ${settings.effectiveHeartbeatTimeoutSeconds} s"
         else -> "超时关闭"
     }

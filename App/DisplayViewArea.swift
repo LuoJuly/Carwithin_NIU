@@ -73,13 +73,16 @@ struct DisplayViewArea: Equatable {
         }
     }
 
-    /// 小牛 NX 风速 Pro / NX Hyper 默认上边距 48 px（源画布高度 ≥368 时可容纳
+    /// 小牛 NX 风速 Pro 默认上边距 32 px，NX Hyper 为 48 px（须保留
     /// 原版 320 最小可用区域；高度不足时由 `rect` 原规则自动限制为 0，不裁剪内容）。
     /// U3 Pro 默认全屏，不因源画布放大额外扣 48 px；
     /// 其它车型/尺寸继续沿用原有全屏默认，不互相污染。
     static func niuDefaultArea(model: NiuModelIdentity?) -> DisplayViewArea {
-        (model == .nxWindPro2026 || model == .nxHyper2026)
-            ? DisplayViewArea(top: niuDefaultTopMargin) : .full
+        switch model {
+        case .nxWindPro2026: return DisplayViewArea(top: 32)
+        case .nxHyper2026: return DisplayViewArea(top: niuDefaultTopMargin)
+        default: return .full
+        }
     }
 
     static func niuScopedKey(model: NiuModelIdentity, resolution: NiuResolution) -> String {
@@ -4525,7 +4528,7 @@ enum NiuProvisioningCapabilityPolicy {
     }
 
     /// `verifiedFXProTicket` is true only for a verified ticket already matched
-    /// against the active account credential on an authorized 20/21 NIU
+    /// against the active account credential on an authorized v21 NIU
     /// phone-hotspot session (including presets without a bound model identity).
     /// It permits the known fixed TLV mode-1 manual hotspot branch when
     /// `wifi_navigation` and/or `sup_conf_network` are missing, never guessing

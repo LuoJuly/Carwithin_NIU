@@ -226,9 +226,9 @@ class NiuFiveAdaptationTest {
         val options = defaults.toStreamOptions()
         assertTrue(options.checksum())
         assertTrue(options.nxCompatibleStartup())
-        assertTrue(options.idleHeartbeatEnabled())
+        assertFalse(options.idleHeartbeatEnabled())
         assertEquals(2, options.heartbeatIntervalSeconds())
-        assertEquals(10, options.heartbeatTimeoutSeconds())
+        assertEquals(30, options.heartbeatTimeoutSeconds())
         assertFalse(options.dashboardHotspotCompat())
         assertFalse(options.adaptiveFragmentPacing())
         assertFalse(options.autoReconnectOnStall())
@@ -258,8 +258,10 @@ class NiuFiveAdaptationTest {
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NX_HYPER, 640, 320))
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_U3_2026, 480, 192))
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_U3_2026, 640, 384))
-        // Existing Wind Pro and other outputs keep full-frame defaults.
-        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_OS_FIVE, 800, 480))
+        // Wind Pro reserves 32 px when it fits. Other models keep their own defaults.
+        assertEquals(OutputDisplayArea(top = 32), niuDefaultDisplayArea(InstrumentModel.NIU_OS_FIVE, 800, 480))
+        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_OS_FIVE, 640, 320))
+        assertEquals(800 to 480, niuModelDefaultVideoSize(InstrumentModel.NIU_OS_FIVE))
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NXT_HYPER, 800, 260))
 
         val hyper = NiuSettings.defaultFor(InstrumentModel.NIU_NX_HYPER)

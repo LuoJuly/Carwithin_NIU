@@ -475,7 +475,7 @@ internal class NiuIndependentSession(
                             firstSent, beatEnabled, idleBeatEnabled,
                         )
                     ) {
-                        // Same compatibility gate as MirrorSession: NX direct uses write idle >2s / read idle >10s.
+                        // NX direct compatibility uses the periodic branch above.
                         conn.current().heartbeatIfIdleDue()
                     }
                 }

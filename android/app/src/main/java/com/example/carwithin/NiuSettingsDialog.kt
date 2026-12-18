@@ -536,7 +536,7 @@ internal fun NiuNetworkSettingsPage(
                 if (preview.p2pTransmitActive) {
                     val strategyHint = when (preview.nxStartupStrategy) {
                         NiuNxStartupStrategy.COMPATIBLE ->
-                            "兼容启动（不等待 06/07；写空闲>2 秒补心跳，10 秒无接收保护）"
+                            "兼容启动（不等待 06/07；每 2 秒主动心跳，30 秒无有效回包断开）"
                         NiuNxStartupStrategy.STRICT ->
                             "严格确认（等待 06/07 状态 0；关闭主动心跳）"
                     }
@@ -1739,7 +1739,7 @@ internal fun NiuVideoSettingsPage(
                 }
                 Text(
                     if (draft.nxCompatibleStartupActive) {
-                        "当前生效：兼容启动（05/09→05/07，不等待 06/07；写空闲>2 秒补心跳，持续写入不补发；10 秒无有效接收保护；明确拒绝/占用仍停止）。"
+                        "当前生效：兼容启动（05/09→05/07，不等待 06/07；首帧后每 2 秒主动发送心跳，持续推流时也发送；30 秒无有效回包断开；明确拒绝/占用仍停止）。"
                     } else {
                         "当前生效：严格确认（仅 05/07，等待 06/07 seq0 状态 0；10 秒超时；关闭主动心跳）。"
                     },

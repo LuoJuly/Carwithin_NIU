@@ -127,7 +127,10 @@ public class NiuStreamOptionsTest {
             false, true, 2, 10, false, false, 30, false, true, true, false, true);
         assertTrue(nxCompatible.nxCompatibleStartup());
         assertFalse(nxCompatible.strictNavigation());
-        assertTrue(nxCompatible.idleHeartbeatEnabled());
+        assertFalse(nxCompatible.idleHeartbeatEnabled());
+        assertTrue(nxCompatible.heartbeatEnabled());
+        assertEquals(2, nxCompatible.heartbeatIntervalSeconds());
+        assertEquals(30, nxCompatible.heartbeatTimeoutSeconds());
     }
 
     @Test public void unsafeHeartbeatAndSourceValuesAreBounded() {

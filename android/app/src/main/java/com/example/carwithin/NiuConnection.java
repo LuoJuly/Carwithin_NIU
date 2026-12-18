@@ -168,7 +168,6 @@ final class NiuConnection implements AutoCloseable {
     private final boolean adaptiveFragmentPacing;
     private final boolean autoReconnectOnStall;
     private final int activeDelayMs;
-    private final long compatibleReadIdleNanos;
     private final long heartbeatTimeoutMillis;
     private final int port;
     private final long ackTimeoutMillis;
@@ -229,7 +228,7 @@ final class NiuConnection implements AutoCloseable {
     private long phoneStartDeadlineNanos;
     private volatile long ackDeadlineNanos;
     private volatile boolean firstOutboundHeartbeatLogged;
-    private volatile boolean idleHeartbeatActivityLogged;
+    private volatile int runtimeHeartbeatsSent;
     private volatile boolean timeoutLogged;
     private volatile String lastReplyLogKey = "";
     private volatile long lastReplyLogNanos;
@@ -306,9 +305,6 @@ final class NiuConnection implements AutoCloseable {
         this.heartbeatTimeoutMillis = hotspotCompatibility ? 0L : heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : phoneHotspot && settings.heartbeatTimeoutMillis() > 0
                 ? 8_000L : settings.heartbeatTimeoutMillis();
-        this.compatibleReadIdleNanos = heartbeatTimeoutOverrideMillis > 0
-            ? heartbeatTimeoutOverrideMillis * 1_000_000L
-            : NiuIdleHeartbeatPolicy.NX_COMPATIBLE_READ_IDLE_NANOS;
         this.port = port;
         this.ackTimeoutMillis = Math.max(1, phoneHotspot ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
     }
@@ -481,7 +477,7 @@ final class NiuConnection implements AutoCloseable {
             sequenceMismatches = 0;
             runtimeStarted = false;
             firstOutboundHeartbeatLogged = false;
-            idleHeartbeatActivityLogged = false;
+            runtimeHeartbeatsSent = 0;
             timeoutLogged = false;
             watchdog.reset(started, autoReconnectOnStall);
             watchdog.setWriteStallMarginNanos(activeDelayMs * 1_000_000L);
@@ -657,32 +653,21 @@ final class NiuConnection implements AutoCloseable {
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
+        if (nxCompatibleStartup && runtimeStarted) {
+            int sent = ++runtimeHeartbeatsSent;
+            if (sent == 1 || sent % 5 == 0) logNxHeartbeatStats("运行中");
+        }
         if (!firstOutboundHeartbeatLogged) {
             firstOutboundHeartbeatLogged = true;
             logStage("首次心跳 05/09 已发送");
         }
     }
 
-    /**
-     * Idle heartbeat: ordinary compatibility uses explicit >3s write idle; NX direct
-     * compatible launch uses runtime-only >2s write idle. Continuous video writes update
-     * lastSuccessfulWriteNanos and never add an extra heartbeat.
-     */
+    // Only ordinary idle compatibility uses this gate. NX direct uses periodic sending.
     boolean heartbeatIfIdleDue() throws IOException {
         if (hotspotCompatibility) return false;
         synchronized (idleHeartbeatLock) {
             if (closed || cancelled || awaitingAck) return false;
-            if (nxCompatibleStartup) {
-                if (!runtimeStarted || !startCompleted) return false;
-                if (!NiuIdleHeartbeatPolicy.nxCompatibleIdleHeartbeatDue(
-                    true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
-                heartbeat();
-                if (!idleHeartbeatActivityLogged) {
-                    idleHeartbeatActivityLogged = true;
-                    logStage("写空闲超过 2 秒，已补发心跳 05/09（NX 兼容启动）");
-                }
-                return true;
-            }
             if (!idleHeartbeatEnabled || !startCompleted) return false;
             if (!NiuIdleHeartbeatPolicy.writeIdleDue(true, lastSuccessfulWriteNanos, System.nanoTime())) return false;
             heartbeat();
@@ -837,8 +822,9 @@ final class NiuConnection implements AutoCloseable {
         if (heartbeatTimeoutExpired()) {
             // Silence is not EOF. Give the existing, bounded stop writer one
             // opportunity before closing a transport that may still work.
+            if (nxCompatibleStartup) logNxHeartbeatStats("超时");
             logTimeout(nxCompatibleStartup
-                ? "NX 兼容启动 10 秒无有效接收保护"
+                ? "NX 兼容启动 " + heartbeatTimeoutMillis + " ms 无有效接收保护"
                 : "小牛仪表心跳超时");
             failure = new IOException("小牛仪表连接中断：小牛仪表心跳超时");
             stopAndClose();
@@ -855,9 +841,9 @@ final class NiuConnection implements AutoCloseable {
             return last > 0 && now - last >= heartbeatTimeoutMillis * 1_000_000L;
         }
         if (nxCompatibleStartup) {
-            // Startup wait is not runtime: only a real video write starts the 10s read protection.
+            // Startup wait is not runtime: only a real video write starts the reply timeout.
             return runtimeStarted && NiuIdleHeartbeatPolicy.readIdleExpired(
-                true, lastValidActivityNanos, now, compatibleReadIdleNanos);
+                true, lastValidActivityNanos, now, heartbeatTimeoutMillis * 1_000_000L);
         }
         if (idleHeartbeatEnabled) {
             // Compatibility read idle uses only valid replies; own writes and invalid frames never refresh it.
@@ -1171,7 +1157,7 @@ final class NiuConnection implements AutoCloseable {
             return "仪表热点兼容（05/09→350ms→05/07，不等待 06/07；标准倒计数 00 00；关闭主动心跳；自适应分片与链路看门狗）";
         }
         if (nxCompatibleStartup) {
-            return "兼容启动（05/09→05/07，不等待 06/07；写空闲>2秒补心跳，10秒无有效接收保护）";
+            return "兼容启动（05/09→05/07，不等待 06/07；首帧后每2秒主动心跳，30秒无有效回包断开）";
         }
         if (strict) return "严格确认（仅05/07，等待06/07 seq0 状态0；主动心跳关闭）";
         if (idleHeartbeatEnabled) return "旧版非严格启动（空闲心跳兼容写空闲>3秒/读空闲>10秒）";
@@ -1182,6 +1168,17 @@ final class NiuConnection implements AutoCloseable {
         Consumer<String> logger = replyLogger;
         if (!replyLogging || logger == null) return;
         logger.accept("小牛关键阶段：" + line);
+    }
+
+    // Aggregate counters only. Keep individual frame details behind the reply log switch.
+    private void logNxHeartbeatStats(String phase) {
+        Consumer<String> logger = replyLogger;
+        if (logger == null) return;
+        long age = lastValidReplyAgeMillis();
+        logger.accept("NX 直连心跳 · " + phase + " · 首帧后主动发送 " + runtimeHeartbeatsSent
+            + " · 有效心跳 " + validHeartbeats + " · 有效回包 " + validReplies
+            + " · 无效帧 " + invalidReplies + " · 最近有效回包 "
+            + (age < 0 ? "从未收到" : age + " ms 前"));
     }
 
     private void logTimeout(String reason) {

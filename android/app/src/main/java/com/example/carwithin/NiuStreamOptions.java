@@ -31,7 +31,7 @@ public record NiuStreamOptions(
     boolean sendParameterSetsOnChange,
     boolean idleHeartbeatEnabled,
     boolean keyframeMergeEnabled,
-    /** NX direct compatible launch: 05/09 then 05/07 without waiting 06/07, 2s/10s idle policy. */
+    /** NX direct compatible launch: 05/09 then 05/07 without waiting 06/07, 2s periodic heartbeat, 30s reply timeout. */
     boolean nxCompatibleStartup,
     /** NX Hyper / U3 Pro dashboard-hotspot compatibility chain. */
     boolean dashboardHotspotCompat,
@@ -58,6 +58,13 @@ public record NiuStreamOptions(
     public static final int SPS_AUTO = 0;
 
     public NiuStreamOptions {
+        // Older callers can still supply the old idle-only settings for NX direct.
+        if (nxCompatibleStartup) {
+            heartbeatEnabled = true;
+            idleHeartbeatEnabled = false;
+            heartbeatIntervalSeconds = NiuIdleHeartbeatPolicy.NX_HEARTBEAT_SECONDS;
+            heartbeatTimeoutSeconds = NiuIdleHeartbeatPolicy.NX_REPLY_TIMEOUT_SECONDS;
+        }
         fragmentDelayMs = Math.max(0, Math.min(100, fragmentDelayMs));
         autoRefreshMs = Math.max(0, autoRefreshMs);
         // Supported keyframe intervals are 1/2/3/5 s; keep the legacy 1..2 fallback for

@@ -4281,13 +4281,13 @@ struct NiuDisplaySmoke {
         precondition(NiuProvisioningCapabilityPolicy.display(
             flags: declaredConfigured, mode: .phoneHotspot,
             verifiedAuthorized: true, sameDeviceBound: false, modeSupported: true).provisioning == CWL("配网待验证"))
-        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: declaredManual, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .joinedNetwork, flags: declaredManual, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: ["wifi_navigation": true],
-            sessionProtocolVersion: 20, credentialProtocolVersion: 20),
+            sessionProtocolVersion: 21, credentialProtocolVersion: 21),
             "unknown sup_conf_network stays pending, not false")
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: declaredConfigured, sessionProtocolVersion: 21, credentialProtocolVersion: 21))
@@ -4324,7 +4324,9 @@ struct NiuDisplaySmoke {
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(idle: false)) == .busy)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(supportsMode: false)) == .capabilityUnsupported)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: ["wifi_navigation": true])) == .capabilityUnsupported)
-        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionProtocol: 21)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionProtocol: 21, credentialProtocol: 20)) == nil)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot,
+            context: dispatchContext(sessionProtocol: 20, credentialProtocol: 20)) == .capabilityUnsupported)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: declaredConfigured)) == nil)
 
         let automaticSnapshot = NiuProvisioningDispatchSnapshot(
@@ -4473,7 +4475,7 @@ struct NiuDisplaySmoke {
         authorized: Bool = true, credential: Bool = true, setupName: String = "车A",
         supportsMode: Bool = true,
         flags: [String: Bool] = ["dashboard_ble": true, "wifi_navigation": true, "sup_conf_network": false],
-        sessionProtocol: Int = 20, credentialProtocol: Int = 20,
+        sessionProtocol: Int = 21, credentialProtocol: Int = 21,
         sessionGeneration: UInt32 = 7, expectedGeneration: UInt32 = 7,
         cancelled: Bool = false, confirmed: Bool = true, busy: Bool = false,
         idle: Bool = true, account: String = "车A",
@@ -6183,11 +6185,13 @@ struct NiuDisplaySmoke {
         precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
         precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
 
-        // NIU compatible NX models default to 48 px top bar only when the original 320 minimum fits;
+        // NX Wind Pro uses 32 px and NX Hyper 48 px, subject to the original 320 minimum.
         // U3 Pro (480×192 source 960×384) defaults to full screen; keys stay model-scoped.
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         precondition(DisplayViewArea.loadNIU(model: .nxWindPro2026, resolution: .w800, defaults: defaults) ==
-                     DisplayViewArea(top: 48))
+                     DisplayViewArea(top: 32))
+        precondition(DisplayViewArea.niuDefaultArea(model: .nxWindPro2026).rect(width: 800, height: 480) ==
+                     DisplayViewArea.Rect(x: 0, y: 32, width: 800, height: 448))
         precondition(DisplayViewArea.loadNIU(model: .nxHyper2026, resolution: .w800, defaults: defaults) ==
                      DisplayViewArea(top: 48))
         precondition(DisplayViewArea.loadNIU(model: .u3Pro2026, resolution: .w192, defaults: defaults) == .full)
@@ -6600,7 +6604,7 @@ struct NiuDisplaySmoke {
         let manualSupConfFalse = NiuCurrentDeviceCapabilityPolicy.diagnose(
             flags: ["wifi_navigation": true, "sup_conf_network": false],
             credentialProtocolVersion: 20, hasCredential: true,
-            mode: .phoneHotspot, sessionProtocolVersion: 20, sessionAuthorized: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 21, sessionAuthorized: true,
             sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
             projectionSessionActive: true, imageChannelReady: true)
         precondition(manualSupConfFalse.provisioning == CWL("配网：会话已验证支持此方式"))
