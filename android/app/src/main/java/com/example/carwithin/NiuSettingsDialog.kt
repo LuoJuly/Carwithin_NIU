@@ -1581,9 +1581,10 @@ internal fun NiuVideoSettingsPage(
                     Text("Wi-Fi 直连在首帧后每 2 秒主动发送心跳，连续 30 秒无有效回包断开。其他连接方式的心跳设置单独保留。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 } else {
+                    val phoneMode = draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
                     NiuSwitchRow(
-                        "周期心跳",
-                            "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
+                        if (phoneMode) "空闲心跳" else "周期心跳",
+                        if (phoneMode) "开启后仅在写空闲超过 3 秒时补发 05/09。" else "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
                         icon = SettingsSymbols.Heart,
                         accent = IconRed,
                         checked = draft.effectiveHeartbeatEnabled,
@@ -1593,7 +1594,7 @@ internal fun NiuVideoSettingsPage(
                                 else draft.copy(heartbeatEnabled = it)
                         touched()
                     }
-                    NiuDropdownRow(
+                    if (!phoneMode) NiuDropdownRow(
                         label = "心跳发送间隔",
                             value = niuHeartbeatIntervalLabel(if (dashboard) interop.interval else draft.heartbeatIntervalSeconds),
                         icon = SettingsSymbols.Clock,
@@ -1608,39 +1609,50 @@ internal fun NiuVideoSettingsPage(
                         heartbeatExpanded = false
                         touched()
                     }
-                    NiuDropdownRow(
-                        label = "心跳超时检测",
-                            value = niuHeartbeatTimeoutLabel(draft.effectiveHeartbeatTimeoutSeconds),
-                        icon = SettingsSymbols.Stopwatch,
-                        accent = IconOrange,
-                        options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
-                        enabled = !locked,
-                        expanded = timeoutExpanded,
-                        setExpanded = { timeoutExpanded = it },
-                    ) { index ->
-                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(timeout = niuHeartbeatTimeouts[index]))
-                                else draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
-                        timeoutExpanded = false
-                        touched()
+                    if (phoneMode) {
+                        NiuSwitchRow(
+                            "仪表心跳超时检测", "8 秒未收到有效 06/09 时断开，不主动发送心跳。",
+                            icon = SettingsSymbols.Stopwatch, accent = IconOrange,
+                            checked = draft.effectiveHeartbeatTimeoutSeconds > 0, enabled = !locked,
+                        ) {
+                            draft = draft.copy(heartbeatTimeoutSeconds = if (it) 10 else 0)
+                            touched()
+                        }
+                    } else {
+                        NiuDropdownRow(
+                            label = "心跳超时检测",
+                                value = niuHeartbeatTimeoutLabel(draft.effectiveHeartbeatTimeoutSeconds),
+                            icon = SettingsSymbols.Stopwatch,
+                            accent = IconOrange,
+                            options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
+                            enabled = !locked,
+                            expanded = timeoutExpanded,
+                            setExpanded = { timeoutExpanded = it },
+                        ) { index ->
+                                draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(timeout = niuHeartbeatTimeouts[index]))
+                                    else draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
+                            timeoutExpanded = false
+                            touched()
+                        }
+                        NiuSwitchRow(
+                            "空闲心跳（兼容）",
+                                "周期心跳开启时生效。写空闲超过 3 秒补发心跳，读空闲超过 10 秒判定超时。",
+                            icon = SettingsSymbols.Heart,
+                            accent = IconOrange,
+                                checked = if (dashboard) interop.idle else draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
+                                enabled = !locked && (dashboard || draft.effectiveHeartbeatEnabled),
+                        ) {
+                                draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(idle = it))
+                                    else draft.copy(idleHeartbeatEnabled = it)
+                            touched()
+                        }
+                        Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.effectiveIdleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    NiuSwitchRow(
-                        "空闲心跳（兼容）",
-                            "周期心跳开启时生效。写空闲超过 3 秒补发心跳，读空闲超过 10 秒判定超时。",
-                        icon = SettingsSymbols.Heart,
-                        accent = IconOrange,
-                            checked = if (dashboard) interop.idle else draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
-                            enabled = !locked && (dashboard || draft.effectiveHeartbeatEnabled),
-                    ) {
-                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(idle = it))
-                                else draft.copy(idleHeartbeatEnabled = it)
-                        touched()
-                    }
-                    Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.effectiveIdleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             NiuSwitchRow(

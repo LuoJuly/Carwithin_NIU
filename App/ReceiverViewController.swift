@@ -1051,7 +1051,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             start = settings.strictStart ? CWL("严格启动确认") : CWL("旧握手")
         }
         let heartbeat: String
-        if !settings.periodicHeartbeat {
+        if settings.transport.idleHeartbeatWriteIntervalOverride == 3 {
+            let tx = settings.periodicHeartbeat ? CWL("空闲补发开") : CWL("主动心跳关")
+            let rx = settings.heartbeatTimeout == .off ? CWL("超时关") : CWL("06/09 超时 8 秒")
+            heartbeat = tx + " · " + rx
+        } else if !settings.periodicHeartbeat {
             heartbeat = CWL("心跳 关（空闲兼容不生效；原读超时 {1}）", [settings.heartbeatTimeout.title])
         } else if settings.idleHeartbeatCompat {
             let seconds = Int(settings.transport.idleHeartbeatWriteInterval)
@@ -10764,7 +10768,7 @@ extension ReceiverViewController {
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let detail = link.mode == .instrumentWiFi
             ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
-            : CWL("严格启动时直接发送 05/07，收到有效 06/07 后才发送画面。手机热点固定使用严格启动。")
+            : CWL("手机热点发送 05/07 后等待 06/07 确认。空闲心跳开启时，仅在写空闲超过 3 秒时补发 05/09。仪表心跳超时检测独立生效。")
         var rows: [SettingsRow] = []
         if link.mode == .instrumentWiFi {
             rows.append(niuToggleRow(CWL("仪表热点兼容模式"), icon: ("wifi", .systemBlue),
@@ -10780,23 +10784,38 @@ extension ReceiverViewController {
                          value: settings.strictStart,
                          enabled: link.mode != .phoneHotspot) { [unowned self] value in
                 self.saveNiuTransport { $0.strictStart = value }
-            },
-            niuToggleRow(CWL("周期心跳"), icon: ("waveform.path.ecg", .systemTeal),
-                         value: settings.periodicHeartbeat) { [unowned self] value in
+            }
+        ]
+        if link.mode == .phoneHotspot {
+            rows.append(niuToggleRow(CWL("空闲心跳"), icon: ("waveform.path.ecg", .systemTeal),
+                                     value: settings.periodicHeartbeat) { [unowned self] value in
                 self.saveNiuTransport { $0.periodicHeartbeat = value }
-            },
-            niuToggleRow(CWL("空闲心跳兼容（写>3s/读>10s）"), icon: ("waveform.path.ecg.rectangle", .systemTeal),
-                         value: settings.idleHeartbeatCompat) { [unowned self] value in
-                self.saveNiuTransport { $0.idleHeartbeatCompat = value }
-            },
-            SettingsRow.page(CWL("心跳发送间隔"), icon: ("clock", .systemBlue),
-                             detail: { "\(settings.heartbeatInterval.rawValue) 秒" }) { [unowned self] in
-                self.niuHeartbeatIntervalPage()
-            },
-            SettingsRow.page(CWL("心跳超时检测"), icon: ("timer", .systemOrange),
-                             detail: { settings.heartbeatTimeout.title }) { [unowned self] in
-                self.niuHeartbeatTimeoutPage()
-            },
+            })
+            rows.append(niuToggleRow(CWL("仪表心跳超时检测（8 秒）"), icon: ("timer", .systemOrange),
+                                     value: settings.heartbeatTimeout != .off) { [unowned self] value in
+                self.saveNiuTransport { $0.heartbeatTimeout = value ? .second10 : .off }
+            })
+        } else {
+            rows += [
+                niuToggleRow(CWL("周期心跳"), icon: ("waveform.path.ecg", .systemTeal),
+                             value: settings.periodicHeartbeat) { [unowned self] value in
+                    self.saveNiuTransport { $0.periodicHeartbeat = value }
+                },
+                niuToggleRow(CWL("空闲心跳兼容（写>3s/读>10s）"), icon: ("waveform.path.ecg.rectangle", .systemTeal),
+                             value: settings.idleHeartbeatCompat) { [unowned self] value in
+                    self.saveNiuTransport { $0.idleHeartbeatCompat = value }
+                },
+                SettingsRow.page(CWL("心跳发送间隔"), icon: ("clock", .systemBlue),
+                                 detail: { "\(settings.heartbeatInterval.rawValue) 秒" }) { [unowned self] in
+                    self.niuHeartbeatIntervalPage()
+                },
+                SettingsRow.page(CWL("心跳超时检测"), icon: ("timer", .systemOrange),
+                                 detail: { settings.heartbeatTimeout.title }) { [unowned self] in
+                    self.niuHeartbeatTimeoutPage()
+                }
+            ]
+        }
+        rows += [
             niuToggleRow(CWL("仪表回包日志"), icon: ("doc.text", .systemGray),
                          value: settings.responseLogging) { [unowned self] value in
                 var saved = NiuVideoSettings.load()

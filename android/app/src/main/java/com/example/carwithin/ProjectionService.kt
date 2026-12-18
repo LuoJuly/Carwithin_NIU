@@ -2422,7 +2422,14 @@ class ProjectionService : Service() {
         if (!attempt.accepted || !attempt.live(setupSession(attempt))) return false
         val result = niuValidateVehicleProjection(info, attempt.mode, attempt.generation,
             attempt.generation, niuLocalInterfacesForMode(attempt.mode))
-        if (result !is NiuVehicleAddressResult.Valid || !attempt.live(setupSession(attempt))) return false
+        if (result !is NiuVehicleAddressResult.Valid) {
+            if (attempt.mode == NiuConnectionMode.PHONE_HOTSPOT && info?.serverAddress != null &&
+                niuSettings(attempt.model).effectiveReplyLogging && result is NiuVehicleAddressResult.Rejected) {
+                niuBleLog.record("手机热点地址未采用 · " + result.reason.replace(Regex("""(?:[0-9]{1,3}\.){3}[0-9]{1,3}"""), "已隐藏"))
+            }
+            return false
+        }
+        if (!attempt.live(setupSession(attempt))) return false
         if (attempt.mode == NiuConnectionMode.PHONE_HOTSPOT) {
             val tempIdentity = attempt.requestedTempHotspotId
             if (tempIdentity != null && !adoptNiuTempHotspot(tempIdentity)) return false

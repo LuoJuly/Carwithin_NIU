@@ -508,7 +508,7 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.niuModelCases.count == 8)
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
-        precondition(fx.modelTransportDefaults?.periodicHeartbeat == true &&
+        precondition(fx.modelTransportDefaults?.periodicHeartbeat == false &&
                      fx.modelTransportDefaults?.heartbeatIntervalSeconds == 3 &&
                      fx.modelTransportDefaults?.heartbeatTimeoutSeconds == 15)
         precondition(fx.resolution == .w336 && fx.modelTransportDefaults?.frameRate == 60 &&
@@ -530,7 +530,7 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
             frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6, keyframeIntervalSeconds: 1,
-            format: .timestampCountdown, strictStart: true, periodicHeartbeat: true,
+            format: .timestampCountdown, strictStart: true, periodicHeartbeat: false,
             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: true))
         precondition(fx.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(NiuPreset.shared2025ModelTransportDefaults.frameRate == 60 &&
@@ -576,9 +576,9 @@ struct NiuDisplaySmoke {
         // NXT Ultra and FXT Ultra share 800×336 / source 60 / strict / heartbeat shape but sends 60 FPS / 6 Mbps.
         let ultraExpected = NiuModelTransportDefaults(frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
                                                       keyframeIntervalSeconds: 1, format: .timestampCountdown,
-                                                      strictStart: true, periodicHeartbeat: true,
+                                                      strictStart: true, periodicHeartbeat: false,
                                                       heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
-                                                      responseLogging: false)
+                                                      responseLogging: true)
         precondition(NiuPreset.nxtMaster2025.modelTransportDefaults == ultraExpected)
         let fxt = NiuPreset.fxtUltra2025
         precondition(fxt.resolution == .w336 && fxt.modelTransportDefaults == ultraExpected)
@@ -816,6 +816,9 @@ struct NiuDisplaySmoke {
             responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [3]), phoneHotspot: true) == .refusal(status: 3))
         precondition(NiuKeyframeSendPolicy.plan(model: .fxPro2025, format: .timestampCountdown,
                                                mergeEnabled: false, phoneHotspot: true).mergesParameterSets)
+        let statusFrame = responseFrame(type: 6, subtype: 9, sequence: 3, payload: [1])
+        precondition(NiuResponseFrameDecoder.decode(statusFrame, phoneHotspot: true) == .heartbeat)
+        precondition(!NiuResponseFrameDecoder.decode(statusFrame).isHeartbeat)
         let metadata = NiuResponseFrameDecoder.metadata(ack)
         precondition(metadata?.type == 0x06 && metadata?.subtype == 0x07)
         precondition(metadata?.sequence == 0 && metadata?.payloadLength == 1)
@@ -2823,6 +2826,11 @@ struct NiuDisplaySmoke {
                      "preflight must finish full structural validation before deciding")
         precondition(NiuProjectionStatusDecoder.preflight(
             projectionStatusField(address: nil, tcp: 0, hotspot: 0, duplicateTCP: true)) == .reject)
+        let extendedPhoneField = Data([UInt8](arrayLiteral: 78, 87, 1, 1, 10, 0, 0, 2, 7, 1) + [UInt8](repeating: 0, count: 30))
+        precondition(NiuProjectionStatusDecoder.preflight(extendedPhoneField) == .reject)
+        let phoneCandidate = try? NiuProjectionStatusDecoder.decode(
+            extendedPhoneField, allowMissingPhoneTCP: true, onProgress: { _ in }).get()
+        precondition(phoneCandidate?.serverIPv4 == "10.0.0.2" && phoneCandidate?.tcpStatusRaw == nil)
         var idleCallbacks = 0
         _ = NiuProjectionStatusDecoder.decode(
             projectionStatusField(address: nil, tcp: 0, hotspot: 2),

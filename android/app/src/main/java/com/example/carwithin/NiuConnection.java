@@ -773,7 +773,6 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void markValidReply(long now, long referenceNanos) {
-        lastValidActivityNanos = now;
         lastValidReplyNanos = now;
         validReplies++;
         lastValidReplyLatencyMillis = referenceNanos > 0
@@ -1043,7 +1042,7 @@ final class NiuConnection implements AutoCloseable {
         if (closed || cancelled) return;
         long now = System.nanoTime();
         if (reply.type == 0x06 && (reply.subtype == 0x07 || reply.subtype == 0x09)
-            && reply.sequence != 0 && !(phoneHotspot && reply.subtype == 0x07)) {
+            && reply.sequence != 0 && !phoneHotspot) {
             sequenceMismatches++;
             invalidReplies++;
             logReply(reply, "序号不符（预期 seq=0），已忽略", 0);
@@ -1107,9 +1106,9 @@ final class NiuConnection implements AutoCloseable {
             logReply(reply, "有效确认（状态 0）", lastStartSentNanos);
             return;
         }
-        if (reply.isHeartbeat()) {
-            if (reply.totalLength == 14 && reply.tailValid &&
-                (reply.checksumValid || reply.isVendorHeartbeatException())) {
+        if (reply.isHeartbeat() || (phoneHotspot && reply.type == 0x06 && reply.subtype == 0x09)) {
+            if (reply.tailValid && ((reply.checksumValid && (phoneHotspot || reply.totalLength == 14))
+                    || reply.isVendorHeartbeatException())) {
                 validHeartbeats++;
                 lastValidActivityNanos = now;
                 markValidReply(now, lastHeartbeatSentNanos);
@@ -1122,7 +1121,7 @@ final class NiuConnection implements AutoCloseable {
         }
         if (reply.isHandshakeEcho()) {
             if (reply.tailValid && reply.checksumValid) {
-                lastValidActivityNanos = now;
+                if (!phoneHotspot) lastValidActivityNanos = now;
                 markValidReply(now, lastStartSentNanos);
                 logReply(reply, "握手回显（有效）", lastStartSentNanos);
             } else {

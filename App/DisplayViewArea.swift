@@ -527,7 +527,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
+        case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志开 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -926,11 +926,11 @@ struct NiuModelTransportDefaults: Equatable, Sendable {
 extension NiuPreset {
     /// NX Pro 2025 and FX Pro 2025 share one transport/default profile while keeping
     /// distinct model identities. 新选/重选默认发送 60 FPS / 6 Mbps，源 60、严格确认、
-    /// 心跳 3/15 秒与回包日志；用户自定义保持。
+    /// 主动心跳默认关闭，保留对仪表 06/09 的监测并记录回包。
     static let shared2025ModelTransportDefaults = NiuModelTransportDefaults(
         frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
         keyframeIntervalSeconds: 1, format: .timestampCountdown,
-        strictStart: true, periodicHeartbeat: true,
+        strictStart: true, periodicHeartbeat: false,
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15,
         responseLogging: true)
 
@@ -943,14 +943,14 @@ extension NiuPreset {
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
         responseLogging: false)
 
-    /// NXT Ultra 与 FXT Ultra 共用 800×336、源 60、时间戳＋倒计数、严格确认、心跳 3 秒 / 超时 10 秒，
+    /// NXT Ultra 与 FXT Ultra 共用 800×336、源 60、时间戳＋倒计数、严格确认和被动监测，
     /// 新选/重选默认发送 60 FPS / 6 Mbps；与 NX/FX Pro 2025 共享同一发送帧率/码率默认。
     static let nxtUltraTrialTransportDefaults = NiuModelTransportDefaults(
         frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
         keyframeIntervalSeconds: 1, format: .timestampCountdown,
-        strictStart: true, periodicHeartbeat: true,
+        strictStart: true, periodicHeartbeat: false,
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
-        responseLogging: false)
+        responseLogging: true)
 
     var modelTransportDefaults: NiuModelTransportDefaults? {
         switch self {
@@ -1605,7 +1605,7 @@ enum NiuResponseFrameDecoder {
         let bytes = [UInt8](frame)
         guard bytes.count >= (phoneHotspot ? 9 : 10), bytes[0] == 0x5a, bytes[1] == 0xa5 else { return .malformedShape }
         let declared = Int(bytes[2]) << 8 | Int(bytes[3])
-        guard declared == bytes.count - 4, declared >= 6 || (phoneHotspot && bytes[4] == 6 && bytes[5] == 7) else { return .malformedShape }
+        guard declared == bytes.count - 4, declared >= 6 || (phoneHotspot && bytes[4] == 6 && (bytes[5] == 7 || bytes[5] == 9)) else { return .malformedShape }
         guard bytes[bytes.count - 1] == 0x96 else { return .malformedShape }
         let type = bytes[4], subtype = bytes[5], sequence: UInt8 = declared == 5 ? 0 : bytes[6]
         let payloadEnd = bytes.count - 3
@@ -1629,7 +1629,7 @@ enum NiuResponseFrameDecoder {
             let status = bytes[7]
             return status == 0 ? .stopAcknowledged : .stopRefusal(status: status)
         case (0x06, 0x09):
-            // 14 字节、序号 0 的心跳已在上面处理；其他形状即使 CRC 有效也不算心跳。
+            if phoneHotspot { return .heartbeat }
             return .ignored(type: type, subtype: subtype)
         case (0x05, 0x09) where sequence == 0:
             let payload = bytes[7..<payloadEnd]
@@ -6046,10 +6046,10 @@ enum NiuProjectionStatusDecoder {
         let ignoredFieldCount: Int
     }
 
-    private static func parse(_ data: Data) -> Result<ParsedStatus, NiuProjectionStatusDecodeError> {
+    private static func parse(_ data: Data, phonePoll: Bool = false) -> Result<ParsedStatus, NiuProjectionStatusDecodeError> {
         let bytes = [UInt8](data)
         guard bytes.count == fieldLength else { return .failure(.invalidLength(bytes.count)) }
-        guard bytes[0] == 0x4E, bytes[1] == 0x57, bytes[2] == 0 else { return .failure(.invalidPrefix) }
+        guard bytes[0] == 0x4E, bytes[1] == 0x57, phonePoll || bytes[2] == 0 else { return .failure(.invalidPrefix) }
 
         var index = 3
         var address: [UInt8]?
@@ -6060,6 +6060,8 @@ enum NiuProjectionStatusDecoder {
 
         while index < fieldLength {
             let tag = Int(bytes[index])
+            // An authorized phone poll can use the known prefix before a vendor extension.
+            if phonePoll, address != nil, valueLength(forTag: tag) == nil { break }
             if tag == 0 {
                 guard bytes[index..<fieldLength].allSatisfy({ $0 == 0 }) else {
                     return .failure(.nonzeroPadding)
@@ -6122,7 +6124,7 @@ enum NiuProjectionStatusDecoder {
                        onProgress: (NiuHotspotState) -> Void)
         -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let parsed: ParsedStatus
-        switch parse(data) {
+        switch parse(data, phonePoll: allowMissingPhoneTCP) {
         case .failure(let error):
             return .failure(error)
         case .success(let value):

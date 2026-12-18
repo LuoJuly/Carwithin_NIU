@@ -346,7 +346,7 @@ final class NiuProtocol {
         int type = body[0] & 0xff;
         int subtype = body[1] & 0xff;
         // Only a complete, CRC-checked phone start reply may omit sequence/status.
-        if (length == 5 && (type != 6 || subtype != 7)) throw new InvalidLengthException(length);
+        if (length == 5 && (type != 6 || (subtype != 7 && subtype != 9))) throw new InvalidLengthException(length);
         int sequence = length == 5 ? 0 : body[2] & 0xff;
         byte[] payload = length == 5 ? new byte[0] : Arrays.copyOfRange(body, 3, length - 3);
         return new Reply(type, subtype, sequence, payload, checksumValid, true, 4 + length);

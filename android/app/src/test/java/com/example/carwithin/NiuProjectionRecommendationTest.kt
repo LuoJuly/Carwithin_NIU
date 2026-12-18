@@ -72,7 +72,7 @@ class NiuProjectionRecommendationTest {
         assertEquals(advice, suggest("小牛 FX Pro 2025", "800×480"))
         val settings = NiuSettings.defaultFor(requireNotNull(advice.model))
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
-        assertTrue(settings.heartbeatEnabled)
+        assertTrue(!settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(15, settings.heartbeatTimeoutSeconds)
         assertEquals(60, settings.fps)

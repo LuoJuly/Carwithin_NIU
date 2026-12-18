@@ -320,7 +320,7 @@ internal fun niuDecodeProjectionStatus(
     if (data[0] != 'N'.code.toByte() || data[1] != 'W'.code.toByte()) {
         return NiuProjectionStatusDecode.Invalid("投影状态标识无效")
     }
-    if (data[2] != 0.toByte()) return NiuProjectionStatusDecode.Invalid("保留字节必须为零")
+    if (!allowMissingPhoneTcp && data[2] != 0.toByte()) return NiuProjectionStatusDecode.Invalid("保留字节必须为零")
     var index = 3
     var address: NiuIpv4? = null
     var tcpStatus: Int? = null
@@ -328,6 +328,9 @@ internal fun niuDecodeProjectionStatus(
     val seen = mutableSetOf<Int>()
     while (index < data.size) {
         val tag = data[index].toInt() and 0xFF
+        // Some phone-hotspot firmware appends vendor fields after the IP.
+        // Keep only the complete prefix for a route-checked TCP attempt.
+        if (allowMissingPhoneTcp && address != null && tag !in 1..6) break
         if (tag == 0) {
             for (rest in index until data.size) {
                 if (data[rest] != 0.toByte()) {
@@ -358,7 +361,7 @@ internal fun niuDecodeProjectionStatus(
         }
         index = start + length
     }
-    if (index < data.size) {
+    if (index < data.size && !allowMissingPhoneTcp) {
         for (rest in index until data.size) {
             if (data[rest] != 0.toByte()) {
                 return NiuProjectionStatusDecode.Invalid("填充区含非零字节")

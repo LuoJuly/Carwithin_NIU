@@ -1214,7 +1214,8 @@ final class NiuOutput: @unchecked Sendable {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
                     link?.beginClosing()
                 }
-                if kind.isLiveResponse {
+                if kind.isLiveResponse && (linkMode != .phoneHotspot || kind.isHeartbeat ||
+                    (kind.isStartAcknowledged && heartbeat.lastValidResponseAt == nil)) {
                     heartbeat.recordValidResponse(at: now)
                     validResponseRecorded = true
                 }
@@ -2961,6 +2962,21 @@ struct NiuVideoSettings: Equatable {
         // Shared 2025 profile: NX Pro 2025 and FX Pro 2025 keep separate packet
         // preference keys for user customizations, with the same auto SPS default.
         settings.transport = NiuTransportSettings.load(defaults: defaults)
+        // Migrate only the former built-in defaults. Keep custom transport settings.
+        if !defaults.bool(forKey: "niuVideo.phoneDefaultsV2"),
+           let model = settings.model, model.usesPhoneHotspotCompatibility, settings.preset == model.preset,
+           let profile = effectiveModelDefaults {
+            let oldStock = settings.periodicHeartbeat && !settings.idleHeartbeatCompat &&
+                settings.heartbeatInterval == .second3 &&
+                settings.heartbeatTimeout.rawValue == profile.heartbeatTimeoutSeconds &&
+                settings.responseLogging == (model == .nxPro2025 || model == .fxPro2025)
+            if oldStock || defaults.object(forKey: NiuTransportSettings.responseLoggingKey) == nil {
+                if oldStock { settings.periodicHeartbeat = false }
+                settings.responseLogging = true
+                settings.transport.save(defaults: defaults)
+            }
+            defaults.set(true, forKey: "niuVideo.phoneDefaultsV2")
+        }
         if defaults.object(forKey: Self.nx2025TransportMigrationKey) == nil {
             let migrated = Self.migrateUnmodifiedNx2025OldStock(&settings, defaults: defaults)
             defaults.set(true, forKey: Self.nx2025TransportMigrationKey)
@@ -3057,7 +3073,7 @@ struct NiuVideoSettings: Equatable {
         settings.quality = .extreme
         settings.mergeKeyframeParameterSets = false
         settings.strictStart = true
-        settings.periodicHeartbeat = true
+        settings.periodicHeartbeat = false
         settings.heartbeatInterval = .second3
         settings.heartbeatTimeout = .second15
         settings.responseLogging = true
@@ -3100,6 +3116,7 @@ struct NiuVideoSettings: Equatable {
         NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,
                                         resolution: resolution, defaults: defaults)
         transport.save(defaults: defaults)
+        defaults.set(true, forKey: "niuVideo.phoneDefaultsV2")
         NiuP2PCompatibilityStore.save(p2pCompatibility, model: model, preset: preset, defaults: defaults)
         NiuAdvancedProjectionStore.save(advanced, model: model, preset: preset, defaults: defaults)
         defaults.set(true, forKey: Self.independentDefaultsKey)

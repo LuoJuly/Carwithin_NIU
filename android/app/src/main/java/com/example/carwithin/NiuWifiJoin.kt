@@ -3079,6 +3079,7 @@ internal fun NiuNetworkSetupDialog(
                         val route = setup.waitRoute
                         withTimeout(route.budgetMs) waitStatus@{
                             var first = true
+                            var lastPhoneStatus: String? = null
                             while (pageActive && lifecycleResumed) {
                                 if (!setup.live(service.setupSession(setup))) {
                                     if (replyClass !in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) ||
@@ -3095,7 +3096,15 @@ internal fun NiuNetworkSetupDialog(
                                 }
                                 if (!pageActive || !lifecycleResumed) break
                                 if (!setup.live(service.setupSession(setup))) continue
-                                val phase = (setup.session as? NiuProjectionSessionCoordinator)?.state
+                                val coordinator = setup.session as? NiuProjectionSessionCoordinator
+                                val phase = coordinator?.state
+                                if (mode == NiuConnectionMode.PHONE_HOTSPOT && service.niuSettings(setup.model).effectiveReplyLogging) {
+                                    val summary = coordinator?.phoneStatusSummary ?: "未取得可用状态，阶段=$phase"
+                                    if (summary != lastPhoneStatus) {
+                                        service.niuBleLog.record("手机热点状态 · $summary")
+                                        lastPhoneStatus = summary
+                                    }
+                                }
                                 if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
                                     info?.hotspotState == NiuVehicleHotspotState.FAILED) {
                                     service.niuBleLog.record("蓝牙配网：失败（车辆忙或网络失败）")

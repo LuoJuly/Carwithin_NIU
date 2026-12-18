@@ -742,10 +742,10 @@ internal data class NiuSettings(
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
                 strictNavigation = strict,
-                heartbeatEnabled = !nxProReference,
+            heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (shared2025) 15 else if (u3Reference) 10 else 0,
-                replyLogging = shared2025,
+            replyLogging = shared2025 || u3Reference,
                 sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
@@ -853,6 +853,7 @@ internal object NiuSettingsCodec {
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
+        put("phoneDefaultsV2", true)
         put("beat", settings.heartbeatEnabled)
         put("beatInt", settings.heartbeatIntervalSeconds)
         put("beatTimeout", settings.heartbeatTimeoutSeconds)
@@ -924,6 +925,13 @@ internal object NiuSettingsCodec {
         } else {
             fallback.sourceFrameRate
         }
+        // Only migrate the old built-in phone profile. A saved edit in this version always wins.
+        val oldPhoneDefaults = !json.has("phoneDefaultsV2") && preset == NiuPresetKind.STANDARD &&
+            fallback.connectionMode == NiuConnectionMode.PHONE_HOTSPOT &&
+            json.optString("mode") == NiuConnectionMode.PHONE_HOTSPOT.name &&
+            json.optBoolean("beat", false) && !json.optBoolean("idleBeat", false) &&
+            json.optInt("beatInt") == 3 && json.optInt("beatTimeout") == fallback.heartbeatTimeoutSeconds &&
+            json.optBoolean("replyLog") == (model !in niuNewSessionModels)
         val candidate = fallback.copy(
             preset = preset,
             width = storedWidth,
@@ -950,14 +958,14 @@ internal object NiuSettingsCodec {
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
-            heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),
+            heartbeatEnabled = !oldPhoneDefaults && json.optBoolean("beat", fallback.heartbeatEnabled),
             heartbeatIntervalSeconds = json.optInt("beatInt", fallback.heartbeatIntervalSeconds),
             heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),
             // Legacy JSON without idleBeat always stays off; old snapshots never gain heartbeats.
             idleHeartbeatEnabled = json.optBoolean("idleBeat", false),
             // Legacy/other-model JSON never enables the FX Pro 2025 experimental strategy.
             keyframeMergeEnabled = json.optBoolean("keyframeMerge", false),
-            replyLogging = json.optBoolean("replyLog", fallback.replyLogging),
+            replyLogging = oldPhoneDefaults || json.optBoolean("replyLog", fallback.replyLogging),
             sourceFrameRate = source,
             aspectCompensation = NiuAspectCompensation.NONE,
             // Legacy saves without nxStartup default to the new compatible NX direct startup.

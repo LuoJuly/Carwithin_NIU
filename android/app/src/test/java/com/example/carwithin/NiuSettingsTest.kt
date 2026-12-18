@@ -8,6 +8,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuSettingsTest {
+    @Test fun hotspotStockDefaultsArePassiveAndLogReplies() {
+        for (model in niuNewSessionModels + setOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
+            val stock = NiuSettings.defaultFor(model)
+            assertFalse(stock.effectiveHeartbeatEnabled)
+            assertTrue(stock.effectiveReplyLogging)
+            val edited = stock.copy(heartbeatEnabled = true, replyLogging = model !in niuNewSessionModels)
+            val saved = NiuSettingsCodec.encode(edited)
+            val legacy = org.json.JSONObject(saved).apply { remove("phoneDefaultsV2") }.toString()
+            val upgraded = NiuSettingsCodec.decode(legacy, stock, model)
+            assertFalse(upgraded.effectiveHeartbeatEnabled)
+            assertTrue(upgraded.effectiveReplyLogging)
+            assertTrue(NiuSettingsCodec.decode(saved, stock, model).effectiveHeartbeatEnabled)
+        }
+    }
+
+    @Test fun phonePollAllowsAnExtendedNwFieldButDoesNotFabricateReadiness() {
+        val field = byteArrayOf(78, 87, 1, 1, 10, 0, 0, 2, 7, 1).copyOf(40)
+        assertTrue(niuDecodeProjectionStatus(field) is NiuProjectionStatusDecode.Invalid)
+        val result = niuDecodeProjectionStatus(field, allowMissingPhoneTcp = true) as NiuProjectionStatusDecode.Decoded
+        assertEquals("10.0.0.2", result.snapshot.serverAddress.toString())
+        assertNull(result.snapshot.tcpRawStatus)
+    }
     @Test fun dashboardInteropRoundTripDoesNotChangePhoneOrP2p() {
         val model = InstrumentModel.NIU_FX_PRO_2025
         val phone = NiuSettings.defaultFor(model)
@@ -176,7 +198,7 @@ class NiuSettingsTest {
         assertEquals(0, settings.spsLevel)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
         assertTrue(settings.strictNavigation)
-        assertTrue(settings.heartbeatEnabled)
+        assertFalse(settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(15, settings.heartbeatTimeoutSeconds)
         assertTrue(settings.replyLogging)
@@ -198,7 +220,7 @@ class NiuSettingsTest {
         val nxOptions = settings.toStreamOptions()
         assertTrue(nxOptions.strictNavigation() && nxOptions.separateParameterSets())
         assertTrue(nxOptions.sendParameterSetsOnChange())
-        assertTrue(nxOptions.heartbeatEnabled() && nxOptions.replyLogging())
+        assertTrue(!nxOptions.heartbeatEnabled() && nxOptions.replyLogging())
         assertTrue(fxOptions.keyframeMergeEnabled())
         assertEquals(fxDefaults.copy(fxPro2025 = false, nxPro2025 = true).toStreamOptions(), nxOptions)
         assertFalse(nxOptions.keyframeMergeEnabled())
@@ -218,7 +240,7 @@ class NiuSettingsTest {
         assertEquals(0, reset.spsLevel)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, reset.packetFormat)
         assertEquals(NiuSourceFrameRate.FPS60, reset.sourceFrameRate)
-        assertTrue(reset.heartbeatEnabled)
+        assertFalse(reset.heartbeatEnabled)
         assertEquals(15, reset.heartbeatTimeoutSeconds)
         assertTrue(reset.replyLogging)
         assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, reset.connectionMode)
@@ -339,7 +361,7 @@ class NiuSettingsTest {
 
         // FX-specific strict/heartbeat/merge and other model defaults stay untouched.
         val fxDefaults = NiuSettings.defaultFor(fx)
-        assertTrue(fxDefaults.heartbeatEnabled)
+        assertFalse(fxDefaults.heartbeatEnabled)
         assertEquals(3, fxDefaults.heartbeatIntervalSeconds)
         assertEquals(15, fxDefaults.heartbeatTimeoutSeconds)
         assertTrue(fxDefaults.replyLogging)
@@ -472,7 +494,7 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun nxtUltraUses800x33660Fps6MbpsWithStrictSource60AndHeartbeat() {
+    fun nxtUltraUsesStrictStartPassiveMonitoringAndReplyLogging() {
         val candidate = InstrumentModel.NIU_NXT_MASTER_2025
         val settings = NiuSettings.defaultFor(candidate)
         assertEquals(800, settings.width)
@@ -483,10 +505,10 @@ class NiuSettingsTest {
         assertEquals(1, settings.gopSeconds)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.packetFormat)
         assertTrue(settings.strictNavigation)
-        assertTrue(settings.heartbeatEnabled)
+        assertFalse(settings.heartbeatEnabled)
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(10, settings.heartbeatTimeoutSeconds)
-        assertFalse(settings.replyLogging)
+        assertTrue(settings.replyLogging)
         assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         assertEquals(60, settings.resolvedSourceFps())
         assertEquals(60, settings.effectiveFps())
@@ -497,7 +519,7 @@ class NiuSettingsTest {
         assertEquals(6_000_000, profile.bitrate())
         val options = settings.toStreamOptions()
         assertTrue(options.strictNavigation())
-        assertTrue(options.heartbeatEnabled())
+        assertFalse(options.heartbeatEnabled())
         assertEquals(3, options.heartbeatIntervalSeconds())
         assertEquals(10, options.heartbeatTimeoutSeconds())
         assertFalse(options.dynamicFps())

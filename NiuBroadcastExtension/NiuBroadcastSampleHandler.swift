@@ -1209,7 +1209,7 @@ private final class NiuBroadcastWifiSender {
         let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
         let crcValid = checksum == NiuBroadcastWire.crc16(frame.prefix(checksumOffset))
         let type = bytes[4], subtype = bytes[5], sequence: UInt8 = declared == 5 ? 0 : bytes[6]
-        if declared == 5 && (type != 6 || subtype != 7) { return }
+        if declared == 5 && (type != 6 || (subtype != 7 && subtype != 9)) { return }
         let payloadEnd = bytes.count - 3
         let receivedAt = ProcessInfo.processInfo.systemUptime
         if configuration.responseLogging == true, receivedAt - lastReplyLogAt >= 1 {
@@ -1217,8 +1217,8 @@ private final class NiuBroadcastWifiSender {
             NSLog("小牛 ReplayKit 回包 %02x/%02x 长度 %ld CRC %d", Int(type), Int(subtype), bytes.count, crcValid ? 1 : 0)
         }
         // 06/09 可在 06/07 之前先到；只刷新有效回包时间，绝不作为启动成功。
-        if type == 0x06, subtype == 0x09, sequence == 0 {
-            if bytes.count == 14 || crcValid {
+        if type == 0x06, subtype == 0x09, sequence == 0 || phoneHotspotRuntime {
+            if (sequence == 0 && bytes.count == 14) || crcValid {
                 let now = ProcessInfo.processInfo.systemUptime
                 lastReplyAt = now
                 lastValidReplyAt = now
@@ -1231,6 +1231,7 @@ private final class NiuBroadcastWifiSender {
             let status: UInt8 = declared <= 6 ? 0 : bytes[7]
             let now = ProcessInfo.processInfo.systemUptime
             if status == 0 {
+                guard !startAcknowledged else { return }
                 phoneConnectDeadline = nil
                 phoneAckRetries = 0
                 startAcknowledged = true

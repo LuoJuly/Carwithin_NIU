@@ -24,6 +24,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class NiuConnectionTest {
+    @Test public void phoneStatusWithNonzeroSequenceRequiresAValidChecksum() throws Exception {
+        byte[] frame = reply(6, 9, 3, new byte[]{1}, true);
+        NiuProtocol.Reply status = NiuProtocol.readFrame(new java.io.ByteArrayInputStream(frame), true);
+        assertTrue(status.checksumValid);
+        assertEquals(3, status.sequence);
+        frame[frame.length - 2] ^= 1;
+        assertFalse(NiuProtocol.readFrame(new java.io.ByteArrayInputStream(frame), true).checksumValid);
+    }
+
     @Test public void shortStartAckIsScopedToPhoneHotspotAndRequiresValidCrc() throws Exception {
         byte[] ack = reply(6, 7, 0, new byte[0], true);
         NiuProtocol.Reply shortReply = NiuProtocol.readFrame(new java.io.ByteArrayInputStream(ack), true);

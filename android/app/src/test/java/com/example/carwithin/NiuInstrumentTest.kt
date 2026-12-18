@@ -88,7 +88,8 @@ class NiuInstrumentTest {
         assertEquals(NiuSourceFrameRate.FPS60, ultra.sourceFrameRate)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, ultra.effectivePacketFormat)
         assertTrue(ultra.strictNavigation)
-        assertTrue(ultra.heartbeatEnabled)
+        assertFalse(ultra.heartbeatEnabled)
+        assertTrue(ultra.replyLogging)
 
         val u3 = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
         assertEquals(480, u3.width)

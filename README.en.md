@@ -21,10 +21,10 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | NIU NX Hyper 2024 5-inch | 800×480 | 60 FPS · 6 Mbps | Dashboard Wi-Fi, 2 s GOP on both platforms. Pending vehicle testing. |
 | 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android defaults to native P2P. Compatible startup sends a heartbeat every 2 s after the first frame and disconnects after 30 s without a valid reply. Both platforms default to a 32 px top margin. |
-| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
-| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
-| 小牛 FXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
+| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Awaiting vehicle testing. |
+| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Awaiting vehicle testing. |
+| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Trial profile awaiting vehicle testing. |
+| 小牛 FXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, passive 8 s status monitoring, outgoing heartbeat off and reply logging on. Trial profile awaiting vehicle testing. |
 | 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 60 FPS · 6 Mbps | Phone joins the dashboard hotspot (instrument Wi-Fi), 60 FPS source and 2 s GOP. Trial profile awaiting vehicle testing. |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.

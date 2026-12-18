@@ -99,6 +99,9 @@ internal class NiuProjectionSessionCoordinator(
     var lastStatusCode: Int? = null
         private set
     @Volatile
+    var phoneStatusSummary: String? = null
+        private set
+    @Volatile
     private var stopped = false
 
     override fun isReady(): Boolean {
@@ -132,6 +135,7 @@ internal class NiuProjectionSessionCoordinator(
         allowMissingPhoneTcp: Boolean = false,
         readStatus: (Long) -> NiuAuthorizedProjectionStatusReply?,
     ): NiuVehicleProjectionInfo? {
+        phoneStatusSummary = null
         lastStatusCode = null
         val authorizedBefore = runCatching { provider.isAuthorized() }.getOrDefault(false)
         val generationBefore = runCatching { provider.activeGeneration() }.getOrDefault(-1L)
@@ -165,6 +169,15 @@ internal class NiuProjectionSessionCoordinator(
         var progress = NiuVehicleHotspotState.UNKNOWN
         val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data,
             allowMissingPhoneTcp = allowMissingPhoneTcp) { progress = it }
+        if (allowMissingPhoneTcp) {
+            phoneStatusSummary = when (result) {
+                is NiuProjectionStatusDecode.Invalid -> result.reason
+                is NiuProjectionStatusDecode.Decoded -> with(result.snapshot) {
+                    val ip = if (serverAddress.value == 0) "未分配" else "已返回"
+                    "热点=${hotspotState.title}，TCP=${tcpRawStatus ?: "未上报"}，IPv4=$ip"
+                }
+            }
+        }
         if (progress == NiuVehicleHotspotState.FAILED) {
             state = NiuProjectionSessionState.NETWORK_FAILED
             return null
