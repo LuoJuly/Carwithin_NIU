@@ -69,7 +69,7 @@ final class NiuConnection implements AutoCloseable {
                 return first.startWithFirstFrame(frame);
             } catch (IOException error) {
                 if (!dashboardWifi || first.hotspotCompatibility ||
-                    first.phoneHotspot || first.nxCompatibleStartup || first.runtimeStarted ||
+                    first.phoneHotspot || first.wifiDirect || first.runtimeStarted ||
                     first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
                 first.close();
                 if (first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
@@ -164,6 +164,7 @@ final class NiuConnection implements AutoCloseable {
     private final boolean replyLogging;
     private final boolean idleHeartbeatEnabled;
     private final boolean nxCompatibleStartup;
+    private final boolean wifiDirect;
     private final boolean hotspotCompatibility;
     private final boolean adaptiveFragmentPacing;
     private final boolean autoReconnectOnStall;
@@ -296,6 +297,7 @@ final class NiuConnection implements AutoCloseable {
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
         this.nxCompatibleStartup = settings.nxCompatibleStartup();
+        this.wifiDirect = settings.wifiDirect();
         this.adaptiveFragmentPacing = settings.adaptiveFragmentPacing();
         this.autoReconnectOnStall = settings.autoReconnectOnStall();
         this.activeDelayMs = Math.max(0, Math.min(2000, settings.activeDelayMs()));
@@ -653,9 +655,9 @@ final class NiuConnection implements AutoCloseable {
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
-        if (nxCompatibleStartup && runtimeStarted) {
+        if (wifiDirect && runtimeStarted) {
             int sent = ++runtimeHeartbeatsSent;
-            if (sent == 1 || sent % 5 == 0) logNxHeartbeatStats("运行中");
+            if (sent == 1 || sent % 5 == 0) logDirectHeartbeatStats("运行中");
         }
         if (!firstOutboundHeartbeatLogged) {
             firstOutboundHeartbeatLogged = true;
@@ -752,8 +754,8 @@ final class NiuConnection implements AutoCloseable {
             watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);
             if (!runtimeStarted) {
                 runtimeStarted = true;
-                // NX compatible startup wait is excluded: runtime read protection starts at the first frame.
-                if (nxCompatibleStartup) lastValidActivityNanos = lastSuccessfulWriteNanos;
+                // P2P startup wait is excluded: runtime read protection starts at the first frame.
+                if (wifiDirect) lastValidActivityNanos = lastSuccessfulWriteNanos;
                 watchdog.markRuntimeStarted(lastSuccessfulWriteNanos);
             }
             warn = largeFrameWarning.shouldLog(framed.length, lastSuccessfulWriteNanos);
@@ -822,9 +824,9 @@ final class NiuConnection implements AutoCloseable {
         if (heartbeatTimeoutExpired()) {
             // Silence is not EOF. Give the existing, bounded stop writer one
             // opportunity before closing a transport that may still work.
-            if (nxCompatibleStartup) logNxHeartbeatStats("超时");
-            logTimeout(nxCompatibleStartup
-                ? "NX 兼容启动 " + heartbeatTimeoutMillis + " ms 无有效接收保护"
+            if (wifiDirect) logDirectHeartbeatStats("超时");
+            logTimeout(wifiDirect
+                ? "P2P 直连 " + heartbeatTimeoutMillis + " ms 无有效接收保护"
                 : "小牛仪表心跳超时");
             failure = new IOException("小牛仪表连接中断：小牛仪表心跳超时");
             stopAndClose();
@@ -840,7 +842,7 @@ final class NiuConnection implements AutoCloseable {
             long last = lastValidActivityNanos;
             return last > 0 && now - last >= heartbeatTimeoutMillis * 1_000_000L;
         }
-        if (nxCompatibleStartup) {
+        if (wifiDirect) {
             // Startup wait is not runtime: only a real video write starts the reply timeout.
             return runtimeStarted && NiuIdleHeartbeatPolicy.readIdleExpired(
                 true, lastValidActivityNanos, now, heartbeatTimeoutMillis * 1_000_000L);
@@ -1159,7 +1161,9 @@ final class NiuConnection implements AutoCloseable {
         if (nxCompatibleStartup) {
             return "兼容启动（05/09→05/07，不等待 06/07；首帧后每2秒主动心跳，30秒无有效回包断开）";
         }
-        if (strict) return "严格确认（仅05/07，等待06/07 seq0 状态0；主动心跳关闭）";
+        if (wifiDirect) return (strict ? "严格确认（等待06/07）" : "兼容启动（05/09→05/07）")
+            + "，首帧后每2秒主动心跳，30秒无有效回包断开";
+        if (strict) return "严格确认（仅05/07，等待06/07 seq0 状态0）";
         if (idleHeartbeatEnabled) return "旧版非严格启动（空闲心跳兼容写空闲>3秒/读空闲>10秒）";
         return "旧版非严格启动（05/09→05/07，不等待06/07）";
     }
@@ -1171,11 +1175,11 @@ final class NiuConnection implements AutoCloseable {
     }
 
     // Aggregate counters only. Keep individual frame details behind the reply log switch.
-    private void logNxHeartbeatStats(String phase) {
+    private void logDirectHeartbeatStats(String phase) {
         Consumer<String> logger = replyLogger;
         if (logger == null) return;
         long age = lastValidReplyAgeMillis();
-        logger.accept("NX 直连心跳 · " + phase + " · 首帧后主动发送 " + runtimeHeartbeatsSent
+        logger.accept("P2P 直连心跳 · " + phase + " · 首帧后主动发送 " + runtimeHeartbeatsSent
             + " · 有效心跳 " + validHeartbeats + " · 有效回包 " + validReplies
             + " · 无效帧 " + invalidReplies + " · 最近有效回包 "
             + (age < 0 ? "从未收到" : age + " ms 前"));
@@ -1477,7 +1481,7 @@ final class NiuConnection implements AutoCloseable {
     private void evaluateWatchdog(long nowNanos) {
         if (!autoReconnectOnStall) return;
         if (closed || cancelled || startRejected || failure != null || !runtimeStarted) return;
-        NiuLinkWatchdog.Trigger trigger = watchdog.evaluate(nowNanos, cachedPendingOutputBytes(nowNanos));
+        NiuLinkWatchdog.Trigger trigger = watchdog.evaluate(nowNanos, cachedPendingOutputBytes(nowNanos), !wifiDirect);
         if (trigger != NiuLinkWatchdog.Trigger.NONE) triggerWatchdog(trigger);
     }
 

@@ -11500,6 +11500,19 @@ extension ReceiverViewController {
             })
             return SettingsSection(CWL("仪表互通（NX 直连启动策略）"), footer: footer, rows)
         }
+        if link.mode == .wifiDirectP2P {
+            let effective = settings.adapted(for: link.mode)
+            return SettingsSection(CWL("仪表互通"), footer: CWL("Wi-Fi 直连从首帧起每 2 秒发送心跳，连续 30 秒无有效回包断开。其他连接方式的设置保持不变。"), [
+                niuToggleRow(CWL("导航启动确认"), icon: ("checkmark.shield.fill", .systemGreen),
+                             value: effective.strictStart, enabled: !settings.usesP2PCompatibility(for: link.mode)) { [unowned self] value in
+                    self.saveNiuTransport { $0.strictStart = value }
+                },
+                .info(CWL("当前生效"), Self.niuTransportSummary(effective), icon: ("info.circle", .systemGray)),
+                niuToggleRow(CWL("仪表回包日志"), icon: ("doc.text", .systemGray), value: settings.responseLogging) { [unowned self] value in
+                    self.saveNiuTransport { $0.responseLogging = value }
+                }
+            ])
+        }
         let fxDashboard = settings.model == .fxPro2025 && link.mode == .instrumentWiFi
         let detail = fxDashboard
             ? CWL("FX Pro 仪表 Wi-Fi 默认使用旧握手。开启导航启动确认后等待仪表回包，10 秒超时。") + footer
@@ -14233,8 +14246,8 @@ extension ReceiverViewController {
             let niuSessionNote: String
             if let nxDirectPolicy {
                 niuSessionNote = nxDirectPolicy == .compatible
-                    ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、兼容启动、写空闲>2s 补心跳 / 10s 读保护；不改保存设置）")
-                    : CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格确认、关闭主动心跳；不改保存设置）")
+                    ? CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、兼容启动、首帧后主动心跳 2s / 30s 读保护；不改保存设置）")
+                    : CWL("（NX 直连临时覆盖：时间戳＋倒计数＋CRC16、严格确认、首帧后主动心跳 2s / 30s 读保护；不改保存设置）")
             } else {
                 niuSessionNote = ""
             }

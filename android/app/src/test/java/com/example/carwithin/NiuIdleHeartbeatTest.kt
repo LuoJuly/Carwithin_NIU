@@ -8,6 +8,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuIdleHeartbeatTest {
+    @Test fun directHeartbeatOverridesAllModelsOnlyWhileUsingP2p() {
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
+            val saved = NiuSettings.defaultFor(model).copy(heartbeatEnabled = false,
+                heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15, idleHeartbeatEnabled = true)
+            val original = saved.toStreamOptions()
+            for (strategy in NiuNxStartupStrategy.entries) {
+                val direct = saved.copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P, nxStartupStrategy = strategy)
+                val options = direct.toStreamOptions()
+                assertTrue(options.wifiDirect())
+                assertTrue(options.heartbeatEnabled())
+                assertFalse(options.idleHeartbeatEnabled())
+                assertEquals(2, options.heartbeatIntervalSeconds())
+                assertEquals(30, options.heartbeatTimeoutSeconds())
+                assertEquals(original, direct.copy(connectionMode = saved.connectionMode,
+                    nxStartupStrategy = saved.nxStartupStrategy).toStreamOptions())
+            }
+        }
+    }
+
     @Test fun nxDirectSendsPeriodicHeartbeatsEvenWhenVideoIsContinuous() {
         val options = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).toStreamOptions()
         val interval = options.heartbeatIntervalMillis()

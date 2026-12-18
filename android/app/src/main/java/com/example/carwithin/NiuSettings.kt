@@ -185,7 +185,7 @@ internal enum class NiuNxStartupStrategy(val title: String, val summary: String)
     ),
     STRICT(
         "严格确认",
-        "仅发 05/07，收到 06/07 seq0 状态 0 后才允许首帧；10 秒确认超时，关闭主动心跳。",
+        "仅发 05/07，收到 06/07 seq0 状态 0 后才允许首帧；10 秒确认超时，首帧后每 2 秒主动心跳，30 秒无有效回包断开。",
     ),
 }
 
@@ -325,6 +325,8 @@ internal data class NiuSettings(
     val p2pTransmitActive: Boolean
         get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
+    val wifiDirect: Boolean get() = connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
+
     val nxCompatibleStartupActive: Boolean
         get() = p2pTransmitActive && nxStartupStrategy == NiuNxStartupStrategy.COMPATIBLE
 
@@ -389,18 +391,18 @@ internal data class NiuSettings(
     }
 
     /**
-     * Compatible NX direct enables the 2s periodic heartbeat and 30s reply timeout; strict NX direct keeps active
-     * heartbeats off. NX Hyper / U3 dashboard-hotspot compat also disables active heartbeats.
+     * All Wi-Fi Direct streams use a 2s periodic heartbeat and 30s reply timeout after the first frame.
+     * NX Hyper / U3 dashboard-hotspot compat also disables active heartbeats.
      * Other models/routes keep their configured heartbeat switch.
      */
     val effectiveHeartbeatEnabled: Boolean get() = when {
-        p2pTransmitActive -> nxCompatibleStartupActive
+        wifiDirect -> true
         dashboardHotspotCompatActive -> false
         else -> heartbeatEnabled
     }
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
-        p2pTransmitActive -> false
+        wifiDirect -> false
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
         dashboardHotspotCompatActive -> false
         else -> idleHeartbeatEnabled
@@ -408,13 +410,13 @@ internal data class NiuSettings(
 
     val effectiveHeartbeatIntervalSeconds: Int
         get() = when {
-            nxCompatibleStartupActive -> NiuIdleHeartbeatPolicy.NX_HEARTBEAT_SECONDS
+            wifiDirect -> NiuIdleHeartbeatPolicy.P2P_HEARTBEAT_SECONDS
             connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
             else -> heartbeatIntervalSeconds
         }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
-        nxCompatibleStartupActive -> NiuIdleHeartbeatPolicy.NX_REPLY_TIMEOUT_SECONDS
+        wifiDirect -> NiuIdleHeartbeatPolicy.P2P_REPLY_TIMEOUT_SECONDS
         dashboardHotspotCompatActive -> 0
         else -> heartbeatTimeoutSeconds
     }
@@ -649,6 +651,7 @@ internal data class NiuSettings(
         effectiveEncodingStrategy,
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
         phoneHotspotLowBitrateActive,
+        wifiDirect,
     )
 
     companion object {

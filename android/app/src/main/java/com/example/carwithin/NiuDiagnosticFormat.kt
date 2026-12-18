@@ -101,19 +101,19 @@ internal fun niuDiagnosticSettingsSummary(
         else -> "旧版启动"
     }
     val heartbeat = when {
-        settings.nxCompatibleStartupActive -> "主动心跳 2s"
+        settings.wifiDirect -> "主动心跳 2s"
         settings.effectiveHeartbeatEnabled -> "心跳 ${settings.effectiveHeartbeatIntervalSeconds} s"
         else -> "心跳关闭"
     }
     val timeout = when {
-        settings.nxCompatibleStartupActive -> "无有效回包>30s 保护"
+        settings.wifiDirect -> "无有效回包>30s 保护"
         settings.effectiveHeartbeatTimeoutSeconds > 0 -> "超时 ${settings.effectiveHeartbeatTimeoutSeconds} s"
         else -> "超时关闭"
     }
     val idle = when {
         settings.nxCompatibleStartupActive -> " · 兼容启动不等待06/07"
-        settings.p2pTransmitActive -> " · 严格启动仅等待06/07，主动心跳关闭"
-        NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.idleHeartbeatEnabled) ->
+        settings.p2pTransmitActive -> " · 严格启动等待06/07，首帧后主动心跳"
+        NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.effectiveIdleHeartbeatEnabled) ->
             " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
         else -> ""
     }

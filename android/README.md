@@ -22,7 +22,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 主分支已同步 [CarWithin Android 1.1.5（构建 11）](https://github.com/xmz28/CarWithin/commit/ece8497) 的无极 SR250GT 二代 Pro 七寸、张雪 500RR 25／26 款实验档及断线恢复改动。上面的下载链接仍指向已发布的小牛版。
 
-NX 风速 Pro 2026 五寸默认 800×480，上边距 32 px。兼容启动在首帧后每 2 秒主动发心跳，持续 30 秒没有有效回包则断开。默认 Wi-Fi 直连、时间戳＋倒计数、CRC16 与原有兼容启动／严格确认策略均保留，不套用本次新的仪表热点兼容链。新兼容链仅用于 NX Hyper 2024 5 寸和 U3 Pro 2026。NX Hyper／U3 Pro 默认使用仪表 Wi-Fi（手机先连接 NIU Link+ 仪表热点，可复用已有预设，手填 IPv4 优先，留空使用网关，TCP 11119，不强制蓝牙、P2P 或手机热点），车型顺序为 NXT Hyper / NX 风速 Pro / NX Hyper / NX Pro 2025 / FX Pro 2025 / NXT Ultra / FXT Ultra / U3 Pro。
+NX 风速 Pro 2026 五寸默认 800×480，上边距 32 px。所有小牛车型选用 Wi-Fi Direct（P2P）后，首帧写入成功起每 2 秒主动发心跳，连续 30 秒没有有效回包则断开。严格启动仍须先确认。默认 Wi-Fi 直连、时间戳＋倒计数、CRC16 与原有兼容启动／严格确认策略均保留，不套用本次新的仪表热点兼容链。新兼容链仅用于 NX Hyper 2024 5 寸和 U3 Pro 2026。NX Hyper／U3 Pro 默认使用仪表 Wi-Fi（手机先连接 NIU Link+ 仪表热点，可复用已有预设，手填 IPv4 优先，留空使用网关，TCP 11119，不强制蓝牙、P2P 或手机热点），车型顺序为 NXT Hyper / NX 风速 Pro / NX Hyper / NX Pro 2025 / FX Pro 2025 / NXT Ultra / FXT Ultra / U3 Pro。
 
 ## 开始使用
 

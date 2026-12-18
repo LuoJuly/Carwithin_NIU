@@ -15,7 +15,7 @@ import kotlin.math.min
 internal data class NiuMapHudLayout(val w: Float, val h: Float) {
     // Reserve room for both bottom cards and a clear lane around the vehicle.
     val scale = minOf(w / 390f, h / 230f, max(0.9f, min(w / 800f, h / 260f)))
-    val topCardRight = 284f * scale
+    val topCardRight = 278f * scale
     val bottomCardLimit = w * 0.5f - 30f * scale
     fun weatherBelow(width: Float) = w - 12f * scale - width < topCardRight + 8f * scale
     fun bottomEdge(lowerWeather: Boolean) = h - (if (lowerWeather) 30f else 12f) * scale
@@ -601,10 +601,13 @@ internal object NiuNavRenderer {
         canvas.drawRoundRect(rect, radius, radius, stroke)
     }
 
+    private const val TOP_CARD_HEIGHT = 58f
+    private const val SPEED_CENTER = 12f + TOP_CARD_HEIGHT / 2
+
     private fun drawSpeedCard(canvas: Canvas, w: Float, h: Float, s: Float, stats: NiuRideStats, palette: NiuNavPalette) {
-        val cx = 44f * s
-        val cy = 44f * s
-        val r = 32f * s
+        val cx = SPEED_CENTER * s
+        val cy = SPEED_CENTER * s
+        val r = TOP_CARD_HEIGHT * s / 2
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.card })
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -620,13 +623,13 @@ internal object NiuNavRenderer {
             textSize = 23f * s
         }
         while (speedPaint.measureText(speed) > 50f * s && speedPaint.textSize > 11f * s) speedPaint.textSize -= 1f * s
-        canvas.drawText(speed, cx, cy + 7f * s, speedPaint)
+        canvas.drawText(speed, cx, cy + 4f * s, speedPaint)
         val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textSecondary
             textAlign = Paint.Align.CENTER
             textSize = 9f * s
         }
-        canvas.drawText("km/h", cx, cy + 20f * s, unitPaint)
+        canvas.drawText("km/h", cx, cy + 16f * s, unitPaint)
     }
 
     private fun drawNextCard(
@@ -640,9 +643,9 @@ internal object NiuNavRenderer {
         navigationActive: Boolean,
         palette: NiuNavPalette,
     ) {
-        val left = 86f * s
+        val left = (12f + TOP_CARD_HEIGHT + 10f) * s
         val top = 12f * s
-        val rect = RectF(left, top, left + 198f * s, top + 58f * s)
+        val rect = RectF(left, top, left + 198f * s, top + TOP_CARD_HEIGHT * s)
         drawCard(canvas, rect, 14f * s, s, palette)
         val hasTurns = route?.hasTurnInstructions == true
         val staleActive = navigationActive && route != null && !stats.hasRecentFix
@@ -813,7 +816,7 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
     ) {
         if (route == null) return
-        val x = 44f * s
+        val x = SPEED_CENTER * s
         val topY = 92f * s
         val progress = follow?.progressFraction?.coerceIn(0f, 1f) ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
@@ -867,7 +870,7 @@ internal object NiuNavRenderer {
             )
         } else null
         val useColumns = navigationActive || overviewDuration != null
-        val cardHeight = 58f * s
+        val cardHeight = TOP_CARD_HEIGHT * s
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
@@ -978,7 +981,7 @@ internal object NiuNavRenderer {
         val width = 72f * s + paint.measureText(shown)
         val left = if (lower) 12f * s else hud.w - 12f * s - width
         val right = left + width
-        val height = 58f * s
+        val height = TOP_CARD_HEIGHT * s
         val top = if (lower) hud.bottomEdge(true) - height else 12f * s
         val rect = RectF(left, top, right, top + height)
         drawOpaquePill(canvas, rect, 28f * s, s, palette)

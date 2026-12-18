@@ -1389,9 +1389,9 @@ enum NiuNXDirectStartupPolicy: String, CaseIterable, Equatable, Sendable {
     var summary: String {
         switch self {
         case .compatible:
-            return CWL("兼容启动：05/09 → 350 ms → 05/07，不等 06/07 即放行首帧；明确有效拒绝仍停发；写空闲严格超过 2 秒补心跳，10 秒无有效回包保护")
+            return CWL("兼容启动：05/09 → 350 ms → 05/07，不等 06/07 即放行首帧；明确有效拒绝仍停发；首帧后每 2 秒发送心跳，30 秒无有效回包断开")
         case .strict:
-            return CWL("严格确认：只发 05/07，收到有效 06/07 后才放行首帧；关闭主动心跳")
+            return CWL("严格确认：只发 05/07，收到有效 06/07 后才放行首帧；首帧后每 2 秒发送心跳，30 秒无有效回包断开")
         }
     }
 }
@@ -1478,7 +1478,7 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 纯值适配：返回会话临时副本，不修改调用者保存的原始设置。
     /// 手机热点保持严格确认。
     /// P2P 兼容连接（NX 风速 Pro / NX Hyper 新预设默认，其它车型可显式开启）
-    /// 关闭主动心跳并在 NiuOutput 中沿用旧 05/09→350ms→05/07 不等 ACK 的兼容链；
+    /// 所有直连会话首帧后每 2 秒发心跳。兼容连接沿用旧 05/09→350ms→05/07 不等 ACK 的兼容链；
     /// 关闭兼容后恢复原 P2P 策略（含 NX 直连时间戳＋倒计数＋CRC16）。
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?,
@@ -1498,31 +1498,18 @@ struct NiuTransportSettings: Equatable, Sendable {
             copy.idleHeartbeatWriteIntervalOverride = 3
             return copy
         }
-        if p2pCompatibility,
-           NiuP2PCompatibility.applies(model: model, linkMode: linkMode) {
-            var copy = self
-            copy.strictStart = false
-            copy.periodicHeartbeat = false
-            copy.idleHeartbeatCompat = false
-            copy.idleHeartbeatWriteIntervalOverride = nil
-            return copy
-        }
-        guard Self.usesNXDirectP2PProfile(for: linkMode, model: model) else { return self }
+        guard linkMode == .wifiDirectP2P else { return self }
         var copy = self
-        copy.idleHeartbeatWriteIntervalOverride = nil
-        switch nxDirectStartupPolicy {
-        case .compatible:
+        if p2pCompatibility {
             copy.strictStart = false
-            copy.periodicHeartbeat = true
-            copy.idleHeartbeatCompat = true
-            copy.heartbeatInterval = .second2
-            copy.heartbeatTimeout = .second10
-            copy.idleHeartbeatWriteIntervalOverride = 2
-        case .strict:
-            copy.strictStart = true
-            copy.periodicHeartbeat = false
-            copy.idleHeartbeatCompat = false
+        } else if Self.usesNXDirectP2PProfile(for: linkMode, model: model) {
+            copy.strictStart = nxDirectStartupPolicy == .strict
         }
+        copy.periodicHeartbeat = true
+        copy.idleHeartbeatCompat = false
+        copy.idleHeartbeatWriteIntervalOverride = nil
+        copy.heartbeatInterval = .second2
+        copy.heartbeatTimeout = .second30
         return copy
     }
 }
@@ -6956,7 +6943,7 @@ enum NiuPresetStore {
 
 /// 与分辨率分开保存的车型身份。800×480 既是官方尺寸，也可能是 NX 风速 Pro 车型；
 /// 只有显式选择车型时才写入这个键，单纯改尺寸不会激活车型特性。
-enum NiuModelIdentity: String, Equatable, Sendable {
+enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
     case nxWindPro2026 = "nx.wind-pro-2026.5"
 
     case nxHyper2026 = "nx.hyper-2026.5"
@@ -8057,14 +8044,15 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
 
     mutating func evaluate(at now: TimeInterval, sessionCurrent: Bool, refused: Bool,
                            pendingOutputBytes: Int?,
-                           timeoutAllowance: TimeInterval = 0) -> Trigger? {
+                           timeoutAllowance: TimeInterval = 0,
+                           checkResponseIdle: Bool = true) -> Trigger? {
         guard armed else { return nil }
         guard sessionCurrent, !refused else {
             backlogSince = nil
             return nil
         }
         let allowance = max(0, timeoutAllowance)
-        if let last = lastResponseAt, now >= last,
+        if checkResponseIdle, let last = lastResponseAt, now >= last,
            now - last >= Self.noResponseTimeout + allowance {
             return .noResponse
         }

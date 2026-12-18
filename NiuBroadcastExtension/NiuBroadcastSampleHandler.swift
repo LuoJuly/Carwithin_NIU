@@ -705,6 +705,8 @@ private final class NiuBroadcastWifiSender {
     private var lastReplyAt: TimeInterval = 0
     private var lastWriteAt: TimeInterval = 0
     private var lastValidReplyAt: TimeInterval = 0
+    private var nextDirectBeatAt: TimeInterval?
+    private var directRuntime: Bool { configuration.linkModeRaw == 3 && !phoneHotspotRuntime }
     private var lastEncodedAt: TimeInterval = -Double.infinity
     private var phoneConnectDeadline: TimeInterval?
     private var phoneConnectFailedAttempts = 0
@@ -851,6 +853,7 @@ private final class NiuBroadcastWifiSender {
                 }
             }
         }
+        if directRuntime, !checkDirectHeartbeat(at: now) { return }
         let baseFps = Int64(max(1, min(20, configuration.frameRate)))
         let targetFps = Int64(adaptivePolicy?.enabled == true
             ? adaptivePolicy?.effectiveFps(base: Int(baseFps)) ?? Int(baseFps)
@@ -882,6 +885,10 @@ private final class NiuBroadcastWifiSender {
                 }
             }
             let wroteAt = ProcessInfo.processInfo.systemUptime
+            if directRuntime, nextDirectBeatAt == nil {
+                lastValidReplyAt = wroteAt
+                nextDirectBeatAt = wroteAt + 2
+            }
             sentDashboardFrame = true
             lastWriteAt = wroteAt
             // ReplayKit 在独立进程发送。告警只写系统日志，不修改直播连接状态。
@@ -906,6 +913,32 @@ private final class NiuBroadcastWifiSender {
         }
     }
 
+    // Called on the sender queue between frames and on timer ticks when frames stop.
+    // Only the first complete video write arms the read timeout for this connection.
+    @discardableResult
+    private func checkDirectHeartbeat(at now: TimeInterval) -> Bool {
+        guard let due = nextDirectBeatAt else { return true }
+        if now - lastValidReplyAt >= 30 {
+            terminalFailure = true
+            onStatus?("error", "Wi-Fi 直连连续 30 秒未收到有效回包，已停止投屏。")
+            closeConnection(sendStop: false)
+            return false
+        }
+        if now >= due {
+            do {
+                try write(NiuBroadcastWire.handshake)
+                lastWriteAt = ProcessInfo.processInfo.systemUptime
+                nextDirectBeatAt = lastWriteAt + 2
+            } catch {
+                terminalFailure = true
+                onStatus?("error", "Wi-Fi 直连心跳写入失败，已停止投屏。")
+                closeConnection(sendStop: false)
+                return false
+            }
+        }
+        return true
+    }
+
     /// Periodic idle heartbeat/watchdog tick from the extension watchdog timer.
     func tick() {
         queue.async { [weak self] in
@@ -913,6 +946,10 @@ private final class NiuBroadcastWifiSender {
             let now = ProcessInfo.processInfo.systemUptime
             if self.descriptor < 0 {
                 if self.phoneHotspotRuntime { _ = self.ensureConnection(now: now) }
+                return
+            }
+            if self.directRuntime {
+                self.checkDirectHeartbeat(at: now)
                 return
             }
             guard self.phoneHotspotRuntime else { return }
@@ -1265,7 +1302,7 @@ private final class NiuBroadcastWifiSender {
             } else {
                 startRefused = status
                 waitingForStartAck = false
-                if configuration.linkModeRaw == 0 {
+                if configuration.linkModeRaw == 0 || directRuntime {
                     terminalFailure = true
                     closeConnection(sendStop: false)
                 }
@@ -1275,6 +1312,7 @@ private final class NiuBroadcastWifiSender {
     }
 
     private func closeConnection(sendStop: Bool) {
+        nextDirectBeatAt = nil
         readerGeneration += 1
         let rx = readDescriptor
         readDescriptor = -1

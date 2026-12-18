@@ -609,7 +609,7 @@ private final class NiuDashCanvas {
                           weight: UIFont.Weight = .semibold, color: UIColor,
                           anchor: TextAnchor = .start, italic: Bool = false,
                           maxWidth: CGFloat? = nil, maxHeight: CGFloat? = nil,
-                          kern: CGFloat = 0) -> CGSize {
+                          kern: CGFloat = 0, centerY: CGFloat? = nil) -> CGSize {
         let f = fittedFont(string, size: size, weight: weight, italic: italic,
                            maxWidth: maxWidth, maxHeight: maxHeight, kern: kern)
         let attributes: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .kern: kern]
@@ -620,7 +620,8 @@ private final class NiuDashCanvas {
         case .middle: originX = x - textSize.width / 2
         case .end: originX = x - textSize.width
         }
-        (string as NSString).draw(at: CGPoint(x: originX, y: baseline - f.ascender), withAttributes: attributes)
+        let rowBaseline = centerY.map { $0 + f.capHeight / 2 } ?? baseline
+        (string as NSString).draw(at: CGPoint(x: originX, y: rowBaseline - f.ascender), withAttributes: attributes)
         return textSize
     }
 
@@ -804,7 +805,8 @@ private final class NiuDashCanvas {
 
     private func drawHeader(W: CGFloat, px: CGFloat, top: CGFloat, small: Bool, needBMS: Bool) {
         let iconSide: CGFloat = small ? 23 : 32
-        let iconY = top - (small ? 17 : 24)
+        let centerY = top - (small ? 6 : 8)
+        let iconY = centerY - iconSide / 2
         let weatherRect = CGRect(x: px, y: iconY, width: iconSide, height: iconSide)
         if let weather {
             let symbol = niuDashboardWeatherSymbolName(for: weather.condition, night: night)
@@ -817,7 +819,7 @@ private final class NiuDashCanvas {
         let tempSize: CGFloat = small ? 16 : 22
         let tempX = px + iconSide + (small ? 7 : 10)
         let tempDrawn = drawText(tempText, x: tempX, baseline: top, size: tempSize, weight: .bold,
-                                 color: ink, maxWidth: small ? 46 : 78)
+                                 color: ink, maxWidth: small ? 46 : 78, centerY: centerY)
         let end = W - px
         let parts = clockText.split(separator: " ", maxSplits: 1).map(String.init)
         let weekText = parts.first ?? ""
@@ -834,20 +836,20 @@ private final class NiuDashCanvas {
         let dividerX = clockLeft - (small ? 7 : 10)
         ctx.setStrokeColor(dim.withAlphaComponent(0.32).cgColor)
         ctx.setLineWidth(1)
-        ctx.move(to: CGPoint(x: dividerX, y: top - (small ? 16 : 21)))
-        ctx.addLine(to: CGPoint(x: dividerX, y: top + (small ? 6 : 8)))
+        ctx.move(to: CGPoint(x: dividerX, y: centerY - timeSize * 0.65))
+        ctx.addLine(to: CGPoint(x: dividerX, y: centerY + timeSize * 0.65))
         ctx.strokePath()
         drawText(weekText, x: clockLeft, baseline: top, size: weekSize, weight: .medium,
-                 color: dim, anchor: .start)
+                 color: dim, anchor: .start, centerY: centerY)
         drawText(timeText, x: end, baseline: top, size: timeSize, weight: .bold,
-                 color: ink, anchor: .end)
+                 color: ink, anchor: .end, centerY: centerY)
         let bmsRight = dividerX - (small ? 7 : 10)
         let bmsSize: CGFloat = small ? 12 : 17
         let bmsWidth = needBMS ? measure("BMS", font: font(size: bmsSize, weight: .bold)).width : 0
         let bmsBlock = needBMS ? bmsWidth + (small ? 11 : 15) : 0
         let arrowSide: CGFloat = small ? 17 : 24
         let arrowRight = bmsRight - bmsBlock - (needBMS ? (small ? 4 : 6) : 0)
-        let arrowRect = CGRect(x: arrowRight - arrowSide, y: top - (small ? 14 : 19),
+        let arrowRect = CGRect(x: arrowRight - arrowSide, y: centerY - arrowSide / 2,
                                width: arrowSide, height: arrowSide)
         let validFix = NiuDashFormatting.hasValidFix(snapshot)
         drawSymbol("location.north.fill", in: arrowRect,
@@ -855,12 +857,12 @@ private final class NiuDashCanvas {
         if needBMS {
             let dotRadius: CGFloat = small ? 3.2 : 4.2
             let dotGap: CGFloat = small ? 5 : 7
-            let dotCenter = CGPoint(x: bmsRight - bmsWidth - dotGap - dotRadius, y: top - (small ? 4 : 6))
+            let dotCenter = CGPoint(x: bmsRight - bmsWidth - dotGap - dotRadius, y: centerY)
             ctx.setFillColor(green.cgColor)
             ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius,
                                        width: dotRadius * 2, height: dotRadius * 2))
             drawText("BMS", x: bmsRight, baseline: top, size: bmsSize, weight: .bold,
-                     color: ink, anchor: .end)
+                     color: ink, anchor: .end, centerY: centerY)
         }
         let condition = weather?.condition.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !condition.isEmpty {
@@ -869,7 +871,7 @@ private final class NiuDashCanvas {
             let maxWidth = rightLimit - condX
             if maxWidth > 12 {
                 drawText(condition, x: condX, baseline: top - 1, size: small ? 13 : 17,
-                         weight: .medium, color: dim, maxWidth: maxWidth)
+                         weight: .medium, color: dim, maxWidth: maxWidth, centerY: centerY)
             }
         }
     }
@@ -911,6 +913,7 @@ private final class NiuDashCanvas {
     private func drawFooterAtBottom(W: CGFloat, H: CGFloat, px: CGFloat, small: Bool, standard: Bool) {
         let y = H - (small ? 14 : (standard ? 24 : 15))
         let lineY = H - (small ? 39 : (standard ? 65 : 47))
+        let centerY = (lineY + H) / 2
         ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
         ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: px, y: lineY))
@@ -928,27 +931,27 @@ private final class NiuDashCanvas {
         let elapsedWidth = measure(elapsedText, font: elapsedFont).width
         let elapsedValueX = end - elapsedWidth
         let elapsedLabel = drawText("骑行用时", x: elapsedValueX - 6, baseline: y, size: labelSize,
-                                    weight: .medium, color: dim, anchor: .end)
+                                    weight: .medium, color: dim, anchor: .end, centerY: centerY)
         let elapsedLabelX = elapsedValueX - 6 - elapsedLabel.width
         let elapsedIconX = elapsedLabelX - 6 - iconSide
         drawText(elapsedText, x: end, baseline: y, size: valueSize, weight: .semibold, color: ink,
-                 anchor: .end, maxWidth: elapsedMax)
-        drawSymbol(iconName(7), in: CGRect(x: elapsedIconX, y: y - (small ? 13 : 17),
+                 anchor: .end, maxWidth: elapsedMax, centerY: centerY)
+        drawSymbol(iconName(7), in: CGRect(x: elapsedIconX, y: centerY - iconSide / 2,
                                            width: iconSide, height: iconSide), color: accent)
-        drawSymbol(iconName(6), in: CGRect(x: px, y: y - (small ? 13 : 17),
+        drawSymbol(iconName(6), in: CGRect(x: px, y: centerY - iconSide / 2,
                                            width: iconSide, height: iconSide), color: accent)
         let tripLabelX = px + iconSide + (small ? 6 : 9)
         let tripLabel = drawText("本次里程", x: tripLabelX, baseline: y, size: labelSize,
-                                 weight: .medium, color: dim)
+                                 weight: .medium, color: dim, centerY: centerY)
         let tripValueX = tripLabelX + tripLabel.width + 6
         let kmText = "km"
         let kmFont = font(size: unitSize, weight: .medium)
         let kmWidth = measure(kmText, font: kmFont).width
         let available = max(18, elapsedIconX - 10 - tripValueX - kmWidth - 4)
         let tripDrawn = drawText(trip, x: tripValueX, baseline: y, size: valueSize, weight: .semibold,
-                                 color: ink, maxWidth: available)
+                                 color: ink, maxWidth: available, centerY: centerY)
         drawText(kmText, x: tripValueX + tripDrawn.width + 4, baseline: y, size: unitSize,
-                 weight: .medium, color: dim)
+                 weight: .medium, color: dim, centerY: centerY)
     }
 
     private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {

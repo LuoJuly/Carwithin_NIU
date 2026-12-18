@@ -111,7 +111,7 @@ class NiuDiagnosticFormatTest {
         assertTrue(summary.contains("超时 10 s"))
     }
 
-    @Test fun nxP2pSummaryShowsEffectiveStartupAndIdleHeartbeatPolicy() {
+    @Test fun nxP2pSummaryShowsStartupAndPeriodicHeartbeatForBothStrategies() {
         val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(
             packetFormat = NiuPacketFormat.COUNTDOWN,
             checksum = false,
@@ -134,8 +134,8 @@ class NiuDiagnosticFormatTest {
         val strict = settings.copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
         val strictSummary = requireNotNull(niuDiagnosticSettingsSummary(strict, strict.toStreamProfile(InstrumentModel.NIU_OS_FIVE)))
         assertTrue(strictSummary.contains("NX 直连 · 严格确认"))
-        assertTrue(strictSummary.contains("心跳关闭"))
-        assertTrue(strictSummary.contains("超时 30 s"))
+        assertTrue(strictSummary.contains("主动心跳 2s"))
+        assertTrue(strictSummary.contains("无有效回包>30s 保护"))
     }
 
     @Test fun timestampFormatReportsNoChecksumField() {

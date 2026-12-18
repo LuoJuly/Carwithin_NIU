@@ -9,8 +9,8 @@ package com.example.carwithin;
 final class NiuIdleHeartbeatPolicy {
     static final long WRITE_IDLE_NANOS = 3_000_000_000L;
     static final long READ_IDLE_NANOS = 10_000_000_000L;
-    static final int NX_HEARTBEAT_SECONDS = 2;
-    static final int NX_REPLY_TIMEOUT_SECONDS = 30;
+    static final int P2P_HEARTBEAT_SECONDS = 2;
+    static final int P2P_REPLY_TIMEOUT_SECONDS = 30;
 
     private NiuIdleHeartbeatPolicy() {}
 

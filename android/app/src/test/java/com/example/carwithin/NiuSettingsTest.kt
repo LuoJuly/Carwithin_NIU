@@ -393,11 +393,11 @@ class NiuSettingsTest {
         val strict = defaults.copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
         assertTrue(strict.p2pTransmitActive)
         assertTrue(strict.effectiveStrictNavigation)
-        assertFalse(strict.effectiveHeartbeatEnabled)
+        assertTrue(strict.effectiveHeartbeatEnabled)
         assertFalse(strict.effectiveIdleHeartbeatEnabled)
         val options = strict.toStreamOptions()
         assertTrue(options.strictNavigation())
-        assertFalse(options.heartbeatEnabled())
+        assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
         assertFalse(options.nxCompatibleStartup())
         val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(strict), defaults, nx)
@@ -988,17 +988,17 @@ class NiuSettingsTest {
         assertTrue(summary.contains("CRC16（固定）"))
         assertTrue(summary.contains("启动策略 兼容启动"))
 
-        // Switching to strict strategy keeps old forced strict/closed-heartbeat behavior.
+        // Switching to strict strategy keeps strict ACK gate and starts periodic heartbeats only after video.
         val strict = stale.copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
         assertTrue(strict.effectiveStrictNavigation)
-        assertFalse(strict.effectiveHeartbeatEnabled)
+        assertTrue(strict.effectiveHeartbeatEnabled)
         assertFalse(strict.effectiveIdleHeartbeatEnabled)
         val strictOptions = strict.toStreamOptions()
         assertTrue(strictOptions.strictNavigation())
-        assertFalse(strictOptions.heartbeatEnabled())
+        assertTrue(strictOptions.heartbeatEnabled())
         assertFalse(strictOptions.idleHeartbeatEnabled())
         assertFalse(strictOptions.nxCompatibleStartup())
-        assertEquals(5, strictOptions.heartbeatIntervalSeconds())
+        assertEquals(2, strictOptions.heartbeatIntervalSeconds())
         assertEquals(30, strictOptions.heartbeatTimeoutSeconds())
         assertTrue(strict.detailSummary(model, strict.resolvedSourceFps()).contains("启动策略 严格确认"))
 
@@ -1090,7 +1090,7 @@ class NiuSettingsTest {
         assertEquals(NiuPacketFormat.COUNTDOWN, defaultP2p.effectivePacketFormat)
         assertFalse(defaultP2p.effectiveChecksum)
         assertFalse(defaultP2p.effectiveStrictNavigation)
-        assertFalse(defaultP2p.effectiveHeartbeatEnabled)
+        assertTrue(defaultP2p.effectiveHeartbeatEnabled)
 
         // Explicit saved controls survive when switching away from dashboard Wi-Fi.
         val saved = defaultP2p.copy(
@@ -1109,8 +1109,8 @@ class NiuSettingsTest {
         assertTrue(options.checksum())
         assertTrue(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
-        assertEquals(3, options.heartbeatIntervalSeconds())
-        assertEquals(10, options.heartbeatTimeoutSeconds())
+        assertEquals(2, options.heartbeatIntervalSeconds())
+        assertEquals(30, options.heartbeatTimeoutSeconds())
         assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP,
             saved.toStreamProfile(InstrumentModel.NIU_U3_2026).transport())
     }

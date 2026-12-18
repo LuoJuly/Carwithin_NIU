@@ -199,12 +199,13 @@ struct NiuSourceSmoke {
 
     // 3e. HUD 布局：800×260 精确尺寸；345×255 紧凑适配不越界/不重叠。
     let wideHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 800, height: 260))
-    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 64, height: 64),
-           "800×260 速度圆牌应为 64×64 @ (12,12)")
-    expect(wideHUD.navigationCardRect == CGRect(x: 86, y: 15, width: 198, height: 58),
+    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 58, height: 58),
+           "800×260 速度圆牌应为 58×58 @ (12,12)")
+    expect(wideHUD.navigationCardRect == CGRect(x: 80, y: 12, width: 198, height: 58),
            "800×260 导航卡片应为 198×58 且与圆牌垂直居中")
     let compactHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 345, height: 255))
-    expect(compactHUD.speedBadgeRect.minX == 10 &&
+    expect(compactHUD.speedBadgeRect.height == compactHUD.navigationCardRect.height &&
+           compactHUD.speedBadgeRect.minX == 10 &&
            compactHUD.speedBadgeRect.maxX < compactHUD.navigationCardRect.minX,
            "345 宽布局圆牌与卡片间距为 8")
     expect(compactHUD.navigationCardRect.maxX <= 345 - compactHUD.inset &&

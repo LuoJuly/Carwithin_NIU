@@ -765,7 +765,7 @@ public class NiuConnectionTest {
                 } catch (IOException expected) {
                     assertTrue(expected.getMessage().contains("心跳超时"));
                 }
-                assertTrue(logs.stream().anyMatch(line -> line.contains("NX 直连心跳 · 超时")
+                assertTrue(logs.stream().anyMatch(line -> line.contains("P2P 直连心跳 · 超时")
                     && line.contains("主动发送 1") && line.contains("有效心跳 0") && line.contains("从未收到")));
             }
         });

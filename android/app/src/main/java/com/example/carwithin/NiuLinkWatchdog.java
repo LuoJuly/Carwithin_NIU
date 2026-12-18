@@ -73,9 +73,13 @@ final class NiuLinkWatchdog {
         stopped = true;
     }
 
-    synchronized Trigger evaluate(long nowNanos, long pendingOutputBytes) {
+    Trigger evaluate(long nowNanos, long pendingOutputBytes) {
+        return evaluate(nowNanos, pendingOutputBytes, true);
+    }
+
+    synchronized Trigger evaluate(long nowNanos, long pendingOutputBytes, boolean checkReplyIdle) {
         if (!enabled || stopped || !runtimeStarted) return Trigger.NONE;
-        if (lastInboundDataNanos >= 0L && nowNanos - lastInboundDataNanos >= REPLY_IDLE_NANOS) {
+        if (checkReplyIdle && lastInboundDataNanos >= 0L && nowNanos - lastInboundDataNanos >= REPLY_IDLE_NANOS) {
             return Trigger.REPLY_IDLE;
         }
         if (lastSourceActivityNanos > 0L

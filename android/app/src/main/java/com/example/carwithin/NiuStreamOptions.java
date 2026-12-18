@@ -52,18 +52,20 @@ public record NiuStreamOptions(
     /** Active phone-hotspot runtime: bounded TCP wait, strict ACK and idle heartbeat. */
     boolean phoneHotspot,
     /** Optional phone-hotspot-only low-bitrate adaptive encoding/send cadence. */
-    boolean phoneHotspotLowBitrateAdaptive
+    boolean phoneHotspotLowBitrateAdaptive,
+    boolean wifiDirect
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
 
     public NiuStreamOptions {
         // Older callers can still supply the old idle-only settings for NX direct.
-        if (nxCompatibleStartup) {
+        wifiDirect |= nxCompatibleStartup;
+        if (wifiDirect) {
             heartbeatEnabled = true;
             idleHeartbeatEnabled = false;
-            heartbeatIntervalSeconds = NiuIdleHeartbeatPolicy.NX_HEARTBEAT_SECONDS;
-            heartbeatTimeoutSeconds = NiuIdleHeartbeatPolicy.NX_REPLY_TIMEOUT_SECONDS;
+            heartbeatIntervalSeconds = NiuIdleHeartbeatPolicy.P2P_HEARTBEAT_SECONDS;
+            heartbeatTimeoutSeconds = NiuIdleHeartbeatPolicy.P2P_REPLY_TIMEOUT_SECONDS;
         }
         fragmentDelayMs = Math.max(0, Math.min(100, fragmentDelayMs));
         autoRefreshMs = Math.max(0, autoRefreshMs);
@@ -88,6 +90,28 @@ public record NiuStreamOptions(
             && staticFlashSeconds != 15 && staticFlashSeconds != 20 && staticFlashSeconds != 25
             && staticFlashSeconds != 30) staticFlashSeconds = 0;
         staticFlashStyle = staticFlashStyle >= 0 && staticFlashStyle <= 3 ? staticFlashStyle : 0;
+    }
+
+    /** Older callers identify only the legacy NX direct path. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
+                            boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
+                            int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
+                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle,
+            staticFlashGlow, encodingStrategy, phoneHotspot, phoneHotspotLowBitrateAdaptive, nxCompatibleStartup);
     }
 
     /** Previous 27-argument canonical constructor retained; phone-hotspot options default off. */

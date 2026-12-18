@@ -1000,14 +1000,14 @@ struct NiuNavigationHUDLayout: Equatable {
         let height: CGFloat = max(100, size.height.isFinite ? size.height : 255)
         let compact: Bool = width < 600
         let inset: CGFloat = compact ? 10 : 12
-        let badgeSize: CGFloat = compact ? 52 : 64
+        let badgeSize: CGFloat = compact ? 48 : 58
         let gap: CGFloat = compact ? 8 : 10
-        let cardHeight: CGFloat = compact ? 48 : 58
+        let cardHeight = badgeSize
         let availableCardWidth: CGFloat = width - inset * 2 - badgeSize - gap
         let cardWidth: CGFloat = compact ? max(96, min(176, availableCardWidth)) : 198
         let badgeRect = CGRect(x: inset, y: inset, width: badgeSize, height: badgeSize)
         let cardRect = CGRect(x: inset + badgeSize + gap,
-                              y: inset + (badgeSize - cardHeight) / 2,
+                              y: inset,
                               width: cardWidth, height: cardHeight)
         let trackTop: CGFloat = badgeRect.maxY + (compact ? 10 : 12)
         let trackBottom: CGFloat = max(trackTop + 24, height - inset - (compact ? 34 : 38))

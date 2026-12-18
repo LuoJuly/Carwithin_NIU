@@ -538,7 +538,7 @@ internal fun NiuNetworkSettingsPage(
                         NiuNxStartupStrategy.COMPATIBLE ->
                             "兼容启动（不等待 06/07；每 2 秒主动心跳，30 秒无有效回包断开）"
                         NiuNxStartupStrategy.STRICT ->
-                            "严格确认（等待 06/07 状态 0；关闭主动心跳）"
+                            "严格确认（等待 06/07 状态 0；首帧后每 2 秒主动心跳，30 秒无有效回包断开）"
                     }
                     Text("NX 风速 Pro 2026 直连启动策略：$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
                         style = MaterialTheme.typography.bodySmall,
@@ -1741,7 +1741,7 @@ internal fun NiuVideoSettingsPage(
                     if (draft.nxCompatibleStartupActive) {
                         "当前生效：兼容启动（05/09→05/07，不等待 06/07；首帧后每 2 秒主动发送心跳，持续推流时也发送；30 秒无有效回包断开；明确拒绝/占用仍停止）。"
                     } else {
-                        "当前生效：严格确认（仅 05/07，等待 06/07 seq0 状态 0；10 秒超时；关闭主动心跳）。"
+                        "当前生效：严格确认（仅 05/07，等待 06/07 seq0 状态 0；10 秒超时；首帧后每 2 秒主动心跳，30 秒无有效回包断开）。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
@@ -1766,62 +1766,67 @@ internal fun NiuVideoSettingsPage(
                 Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                NiuSwitchRow(
-                    "周期心跳",
-                    "按间隔发送 05/09 心跳；旧档默认 2 秒，U3 参考默认 3 秒",
-                    icon = SettingsSymbols.Heart,
-                    accent = IconRed,
-                    checked = draft.effectiveHeartbeatEnabled,
-                    enabled = !locked,
-                ) {
-                    draft = draft.copy(heartbeatEnabled = it)
-                    touched()
+                if (draft.wifiDirect) {
+                    Text("Wi-Fi 直连在首帧后每 2 秒主动发送心跳，连续 30 秒无有效回包断开。其他连接方式的心跳设置单独保留。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    NiuSwitchRow(
+                        "周期心跳",
+                        "按间隔发送 05/09 心跳；旧档默认 2 秒，U3 参考默认 3 秒",
+                        icon = SettingsSymbols.Heart,
+                        accent = IconRed,
+                        checked = draft.effectiveHeartbeatEnabled,
+                        enabled = !locked,
+                    ) {
+                        draft = draft.copy(heartbeatEnabled = it)
+                        touched()
+                    }
+                    NiuDropdownRow(
+                        label = "心跳发送间隔",
+                        value = niuHeartbeatIntervalLabel(draft.heartbeatIntervalSeconds),
+                        icon = SettingsSymbols.Clock,
+                        accent = IconTeal,
+                        options = niuHeartbeatIntervals.map { niuHeartbeatIntervalLabel(it) },
+                        enabled = !locked && draft.effectiveHeartbeatEnabled,
+                        expanded = heartbeatExpanded,
+                        setExpanded = { heartbeatExpanded = it },
+                    ) { index ->
+                        draft = draft.copy(heartbeatIntervalSeconds = niuHeartbeatIntervals[index])
+                        heartbeatExpanded = false
+                        touched()
+                    }
+                    NiuDropdownRow(
+                        label = "心跳超时检测",
+                        value = niuHeartbeatTimeoutLabel(draft.heartbeatTimeoutSeconds),
+                        icon = SettingsSymbols.Stopwatch,
+                        accent = IconOrange,
+                        options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
+                        enabled = !locked,
+                        expanded = timeoutExpanded,
+                        setExpanded = { timeoutExpanded = it },
+                    ) { index ->
+                        draft = draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
+                        timeoutExpanded = false
+                        touched()
+                    }
+                    NiuSwitchRow(
+                        "空闲心跳（兼容）",
+                        "仅在主心跳开启时可选。主心跳关闭时不发送任何心跳，空闲策略不生效。开启后采用 Android NIO 空闲策略：写空闲超过 3 秒补发 05/09 心跳；读空闲超过 10 秒判超时（仅有效回包刷新，无效帧和本机写入不刷新；严格启动确认与退出超时不变），且不叠加周期发送。关闭策略回到上方原周期心跳间隔与超时配置。",
+                        icon = SettingsSymbols.Heart,
+                        accent = IconOrange,
+                        checked = draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
+                        enabled = !locked && draft.effectiveHeartbeatEnabled,
+                    ) {
+                        draft = draft.copy(idleHeartbeatEnabled = it)
+                        touched()
+                    }
+                    Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.idleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                NiuDropdownRow(
-                    label = "心跳发送间隔",
-                    value = niuHeartbeatIntervalLabel(draft.heartbeatIntervalSeconds),
-                    icon = SettingsSymbols.Clock,
-                    accent = IconTeal,
-                    options = niuHeartbeatIntervals.map { niuHeartbeatIntervalLabel(it) },
-                    enabled = !locked && draft.effectiveHeartbeatEnabled,
-                    expanded = heartbeatExpanded,
-                    setExpanded = { heartbeatExpanded = it },
-                ) { index ->
-                    draft = draft.copy(heartbeatIntervalSeconds = niuHeartbeatIntervals[index])
-                    heartbeatExpanded = false
-                    touched()
-                }
-                NiuDropdownRow(
-                    label = "心跳超时检测",
-                    value = niuHeartbeatTimeoutLabel(draft.heartbeatTimeoutSeconds),
-                    icon = SettingsSymbols.Stopwatch,
-                    accent = IconOrange,
-                    options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
-                    enabled = !locked,
-                    expanded = timeoutExpanded,
-                    setExpanded = { timeoutExpanded = it },
-                ) { index ->
-                    draft = draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
-                    timeoutExpanded = false
-                    touched()
-                }
-                NiuSwitchRow(
-                    "空闲心跳（兼容）",
-                    "仅在主心跳开启时可选。主心跳关闭时不发送任何心跳，空闲策略不生效。开启后采用 Android NIO 空闲策略：写空闲超过 3 秒补发 05/09 心跳；读空闲超过 10 秒判超时（仅有效回包刷新，无效帧和本机写入不刷新；严格启动确认与退出超时不变），且不叠加周期发送。关闭策略回到上方原周期心跳间隔与超时配置。",
-                    icon = SettingsSymbols.Heart,
-                    accent = IconOrange,
-                    checked = draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
-                    enabled = !locked && draft.effectiveHeartbeatEnabled,
-                ) {
-                    draft = draft.copy(idleHeartbeatEnabled = it)
-                    touched()
-                }
-                Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.idleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             NiuSwitchRow(
                 "仪表回包日志",

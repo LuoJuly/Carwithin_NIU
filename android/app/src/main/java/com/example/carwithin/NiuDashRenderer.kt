@@ -536,6 +536,8 @@ private class DashDraw(
         return if (paint.measureText(candidate) <= maxWidth) candidate else ""
     }
 
+    private val rowBounds = android.graphics.Rect()
+
     private fun text(
         text: String,
         x: Float,
@@ -548,9 +550,15 @@ private class DashDraw(
         minSize: Float = size * 0.55f,
         letterSpacingEm: Float = 0f,
         skewX: Float = 0f,
+        centerY: Float? = null,
     ): Float {
         if (text.isEmpty()) return 0f
         val p = prepareText(size, weight, color, align, letterSpacingEm, skewX)
+        fun baseline(shown: String): Float {
+            val center = centerY ?: return y
+            p.getTextBounds(shown, 0, shown.length, rowBounds)
+            return center - rowBounds.exactCenterY()
+        }
         if (maxWidth != null && maxWidth > 0f) {
             val measured = p.measureText(text)
             if (measured > maxWidth) {
@@ -559,12 +567,12 @@ private class DashDraw(
                 if (p.measureText(text) > maxWidth) {
                     val shown = ellipsize(text, p, maxWidth)
                     if (shown.isEmpty()) return 0f
-                    canvas.drawText(shown, x, y, p)
+                    canvas.drawText(shown, x, baseline(shown), p)
                     return p.measureText(shown)
                 }
             }
         }
-        canvas.drawText(text, x, y, p)
+        canvas.drawText(text, x, baseline(text), p)
         return p.measureText(text)
     }
 
@@ -628,15 +636,16 @@ private class DashDraw(
         maxUnitWidth: Float,
         gap: Float,
         unitDy: Float = 0f,
+        centerY: Float? = null,
     ): Float {
         val vw = text(
             value, x, y, valueSize, valueWeight, valueColor, Paint.Align.LEFT,
-            if (maxValueWidth > 0f) maxValueWidth else null, valueSize * 0.5f,
+            if (maxValueWidth > 0f) maxValueWidth else null, valueSize * 0.5f, centerY = centerY,
         )
         val unitX = x + vw + gap
         val uw = text(
             unit, unitX, y + unitDy, unitSize, unitWeight, unitColor, Paint.Align.LEFT,
-            if (maxUnitWidth > 0f) maxUnitWidth else null, unitSize * 0.6f,
+            if (maxUnitWidth > 0f) maxUnitWidth else null, unitSize * 0.6f, centerY = centerY,
         )
         return unitX + uw
     }
@@ -683,6 +692,15 @@ private class DashDraw(
     private fun drawWeatherIcon(dataAvailable: Boolean, condition: String, night: Boolean) {
         val alpha = if (dataAvailable) 1f else 0.45f
         val glyph = if (dataAvailable) niuDashWeatherGlyph(condition) else NiuDashWeatherGlyph.CLOUDY
+        // Center the visible vector, including the lower rain, snow and fog strokes.
+        val iconMidY = when (glyph) {
+            NiuDashWeatherGlyph.CLEAR -> 10f
+            NiuDashWeatherGlyph.PARTLY_CLOUDY -> 12.5f
+            NiuDashWeatherGlyph.CLOUDY -> 16.5f
+            NiuDashWeatherGlyph.THUNDER -> 20f
+            else -> 21f
+        }
+        canvas.translate(0f, -iconMidY)
         val cloudFill = if (dark) 0xFFA9C5DD.toInt() else 0xFFF5FBFF.toInt()
         fun drawMoon() {
             val p = shape(Paint.Style.FILL, withAlpha(0xFFEDC98C.toInt(), alpha))
@@ -905,12 +923,13 @@ private class DashDraw(
 
         val px = if (small) 14f else if (compact) 18f else 30f
         val top = if (small) 24f else 37f
+        val headerY = top - (if (small) 6f else 8f)
         val weatherValue = weather
         val weatherHasData = weatherValue != null &&
             (weatherValue.temperature.isNotBlank() || weatherValue.weather.isNotBlank())
         val weatherIconScale = if (small) 0.72f else 1f
         canvas.save()
-        canvas.translate(px, top - (if (small) 17f else 24f))
+        canvas.translate(px, headerY)
         canvas.scale(weatherIconScale, weatherIconScale)
         drawWeatherIcon(weatherHasData, weatherValue?.weather.orEmpty(), dark)
         canvas.restore()
@@ -929,9 +948,9 @@ private class DashDraw(
         val dividerX = clockLeft - if (small) 7f else 10f
         val divider = shape(Paint.Style.STROKE, withAlpha(dim, 0.32f))
         divider.strokeWidth = 1f
-        canvas.drawLine(dividerX, top - (if (small) 13f else 18f), dividerX, top + (if (small) 3f else 4f), divider)
-        text(clockWeek, clockLeft, top - 1f, weekSize, 500, dim, Paint.Align.LEFT)
-        text(clockTime, end, top, timeSize, 700, white, Paint.Align.RIGHT)
+        canvas.drawLine(dividerX, headerY - timeSize * 0.55f, dividerX, headerY + timeSize * 0.55f, divider)
+        text(clockWeek, clockLeft, top, weekSize, 500, dim, Paint.Align.LEFT, centerY = headerY)
+        text(clockTime, end, top, timeSize, 700, white, Paint.Align.RIGHT, centerY = headerY)
         val bmsRight = dividerX - (if (small) 7f else 10f)
         val bmsSize = if (small) 12f else 17f
         val bmsW = if (needBMS) measureTextFor(bmsSize, 650, "BMS") else 0f
@@ -946,15 +965,15 @@ private class DashDraw(
         val condMax = (headerRight - condX).coerceAtLeast(16f)
         text(
             niuDashWeatherTemperature(weatherValue), tempX, top, if (small) 16f else 22f, 650, ink,
-            Paint.Align.LEFT, maxWidth = tempMax, minSize = if (small) 9f else 11f,
+            Paint.Align.LEFT, centerY = headerY, maxWidth = tempMax, minSize = if (small) 9f else 11f,
         )
         text(
             niuDashWeatherCondition(weatherValue), condX, top - 1f, if (small) 13f else 17f, 500, dim,
-            Paint.Align.LEFT, maxWidth = condMax, minSize = if (small) 8f else 10f,
+            Paint.Align.LEFT, centerY = headerY, maxWidth = condMax, minSize = if (small) 8f else 10f,
         )
 
         canvas.save()
-        canvas.translate(arrowRight - arrowSize, top - (if (small) 14f else 19f))
+        canvas.translate(arrowRight - arrowSize, headerY - 12f * arrowScale)
         canvas.scale(arrowScale, arrowScale)
         val arrowValid = niuDashFixFresh(stats)
         val arrowFill = if (arrowValid) accent else withAlpha(dim, 0.45f)
@@ -971,12 +990,12 @@ private class DashDraw(
             val dotGap = if (small) 5f else 7f
             val dotR = if (small) 3.2f else 4.2f
             val dotX = bmsRight - bmsW - dotGap - dotR
-            val dotY = top - if (small) 4f else 6f
+            val dotY = headerY
             val dot = shape(Paint.Style.FILL, green)
             canvas.drawCircle(dotX, dotY, dotR, dot)
             text(
                 "BMS", bmsRight, top, bmsSize, 650, white, Paint.Align.RIGHT,
-                maxWidth = if (small) 36f else 48f, minSize = 8f,
+                centerY = headerY, maxWidth = if (small) 36f else 48f, minSize = 8f,
             )
         }
 
@@ -1275,7 +1294,8 @@ private class DashDraw(
             sep.strokeWidth = 1f
             canvas.drawLine(px, sepY, end, sepY, sep)
             val iconSize = if (small) 15f else 21f
-            val iconDy = if (small) 13f else 17f
+            val footerY = (H + sepY) / 2f
+            val iconY = footerY - iconSize / 2f
             val labelSize = if (small) 12f else 17f
             val valueSize = if (small) 16f else 22f
             val unitSize = if (small) 12f else 16f
@@ -1284,29 +1304,29 @@ private class DashDraw(
             val elapsedIconX = end - (if (small) 143f else 216f)
             val elapsedLabelX = end - (if (small) 122f else 186f)
 
-            icon(6, px, y - iconDy, iconSize, accent)
+            icon(6, px, iconY, iconSize, accent)
             text(
                 "本次里程", tripLabelX, y, labelSize, 500, dim, Paint.Align.LEFT,
-                maxWidth = (tripValueX - tripLabelX - 4f).coerceAtLeast(20f), minSize = if (small) 8f else 10f,
+                centerY = footerY, maxWidth = (tripValueX - tripLabelX - 4f).coerceAtLeast(20f), minSize = if (small) 8f else 10f,
             )
             val kmW = measureTextFor(unitSize, 500, "km")
             val tripMaxEnd = (elapsedLabelX - 8f).coerceAtLeast(tripValueX + 20f)
             val tripMax = (tripMaxEnd - tripValueX - kmW - 8f).coerceAtLeast(14f)
             valueThenUnit(
                 tripText, "km", tripValueX, y, valueSize, unitSize, 650, 500, white, dim,
-                tripMax, kmW + 4f, if (small) 3f else 5f,
+                tripMax, kmW + 4f, if (small) 3f else 5f, centerY = footerY,
             )
 
-            icon(7, elapsedIconX, y - iconDy, iconSize, accent)
+            icon(7, elapsedIconX, iconY, iconSize, accent)
             val elapsedLabelW = text(
                 "骑行用时", elapsedLabelX, y, labelSize, 500, dim, Paint.Align.LEFT,
-                maxWidth = (end - elapsedLabelX - 8f).coerceAtLeast(20f),
+                centerY = footerY, maxWidth = (end - elapsedLabelX - 8f).coerceAtLeast(20f),
                 minSize = if (small) 8f else 10f,
             )
             val elapsedMax = (end - (elapsedLabelX + elapsedLabelW + 4f)).coerceAtLeast(20f)
             text(
                 elapsedText, end, y, valueSize, 650, white, Paint.Align.RIGHT,
-                maxWidth = elapsedMax, minSize = valueSize * 0.55f,
+                centerY = footerY, maxWidth = elapsedMax, minSize = valueSize * 0.55f,
             )
         }
     }

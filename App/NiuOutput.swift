@@ -543,10 +543,8 @@ final class NiuOutput: @unchecked Sendable {
                 let heartbeatSummary: String
                 if p2pCompatibilityActive && linkMode == .instrumentWiFi {
                     heartbeatSummary = CWL("心跳：主动心跳关闭")
-                } else if p2pCompatibilityActive {
-                    heartbeatSummary = linkWatchdogActive
-                        ? CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗 20/4/3 秒）")
-                        : CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗关闭）")
+                } else if linkMode == .wifiDirectP2P {
+                    heartbeatSummary = CWL("心跳：直连首帧后每 2 秒发送，30 秒无有效回包断开")
                 } else if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
                         heartbeatSummary = CWL("手机热点心跳（写空闲>3s / 读空闲8s）")
@@ -680,7 +678,7 @@ final class NiuOutput: @unchecked Sendable {
                             try socket.write(NiuProtocol.handshake)
                             if settings.responseLogging {
                                 onLog(nxDirectCompatibility
-                                    ? "小牛启动阶段：已发送首次心跳 05/09（NX 兼容启动，写空闲严格超过 2 秒才补心跳；明确有效拒绝仍停发）"
+                                    ? "小牛启动阶段：已发送首次心跳 05/09（NX 兼容启动，首帧后每 2 秒主动心跳；明确有效拒绝仍停发）"
                                     : "小牛启动阶段：已发送首次心跳 05/09（旧握手，350 ms 后发送启动包）")
                             }
                             Thread.sleep(forTimeInterval: NiuP2PCompatibility.handshakeDelay)
@@ -927,7 +925,7 @@ final class NiuOutput: @unchecked Sendable {
                     refused: startGate.refusedStatus != nil, stopping: cancelled || refreshing)
                 let old = retry ? detachLinkLocked(graceful: false) : nil
                 if retry {
-                    wireSettings = settings.p2pCompatibleWireSettings()
+                    wireSettings = settings.p2pCompatibleWireSettings(dashboardRetry: true)
                     p2pCompatibilityActive = true
                 }
                 return (retry, old)
@@ -1039,7 +1037,7 @@ final class NiuOutput: @unchecked Sendable {
                                               idleWriteInterval: settings.transport.idleHeartbeatWriteInterval,
                                               idleReadTimeout: NiuHeartbeatState.idleReadTimeout,
                                               idleReadUsesConfiguredTimeout: settings.transport.phoneHotspotIdleHeartbeat)
-                heartbeat.restart(at: now)
+                if linkMode != .wifiDirectP2P { heartbeat.restart(at: now) }
                 telemetry.reset()
                 responseLog = NiuResponseLogTracker()
                 didLogRuntimeHeartbeat = false
@@ -1368,7 +1366,7 @@ final class NiuOutput: @unchecked Sendable {
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 if logFirstRuntimeBeat {
                     onLog(nxDirectCompatibility
-                        ? "小牛心跳阶段：首次空闲补发 05/09（写空闲严格超过 2 秒；持续视频写入期间不补发）"
+                        ? "小牛心跳阶段：首次周期发送 05/09（每 2 秒发送）"
                         : "小牛投屏：已发送周期心跳 05/09")
                 }
             }
@@ -1398,7 +1396,8 @@ final class NiuOutput: @unchecked Sendable {
                 if unavailable { watchdog.clearBacklog() }
                 return watchdog.evaluate(at: now, sessionCurrent: current, refused: refused,
                                          pendingOutputBytes: pendingBytes,
-                                         timeoutAllowance: timeoutAllowance)
+                                         timeoutAllowance: timeoutAllowance,
+                                         checkResponseIdle: linkMode != .wifiDirectP2P)
             }
             guard let trigger else { return }
             switch trigger {
@@ -1820,6 +1819,8 @@ final class NiuOutput: @unchecked Sendable {
             bytesSent += packets.reduce(0) { $0 + $1.count }
             if isFirstFrame {
                 lock.withLock {
+                    guard generation == socketGeneration, !cancelled else { return }
+                    if linkMode == .wifiDirectP2P { heartbeat.restart(at: wroteAt) }
                     firstFrameWritten = true
                     watchdog.arm(at: wroteAt)
                 }
@@ -2814,19 +2815,27 @@ struct NiuVideoSettings: Equatable {
     }
 
     /// 手动 P2P 兼容与仪表 Wi-Fi 启动失败后的兼容重试共用同一套临时参数。
-    func p2pCompatibleWireSettings() -> NiuVideoSettings {
+    func p2pCompatibleWireSettings(dashboardRetry: Bool = false) -> NiuVideoSettings {
         var copy = self
-        copy.transport = transport.adapted(for: .wifiDirectP2P, model: model, p2pCompatibility: true)
+        if dashboardRetry {
+            // An instrument Wi-Fi retry borrows only the handshake and framing.
+            copy.strictStart = false
+            copy.periodicHeartbeat = false
+            copy.idleHeartbeatCompat = false
+            copy.transport.idleHeartbeatWriteIntervalOverride = nil
+        } else {
+            copy.transport = transport.adapted(for: .wifiDirectP2P, model: model, p2pCompatibility: true)
+        }
         copy.format = NiuP2PCompatibility.effectiveFormat
         copy.checksum = NiuP2PCompatibility.effectiveChecksum
         return copy
     }
 
     /// P2P 兼容连接的会话临时策略：
-    /// - 关闭主动心跳，旧握手 05/09→350ms→05/07 不等待 ACK，明确有效拒绝仍立即停发；
+    /// - 直连首帧后每 2 秒主动心跳，旧握手 05/09→350ms→05/07 不等待 ACK，明确有效拒绝仍立即停发；
     /// - 强制标准倒计数 `03 05` + 6B 保留 + 3B 整帧大小 + 2B 倒计数 + 数据 + 00 00 96；
     /// - 自适应分片、链路看门狗、静止动效、主动延迟与编码策略按高级选项独立开关；
-    /// - 其它连接方式（含旧仪表 Wi-Fi、手机热点和关闭兼容的旧 P2P）保持各自原行为。
+    /// - 其它连接方式（含旧仪表 Wi-Fi、手机热点）保持各自原行为。
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
         if usesP2PCompatibility(for: linkMode) {
             return p2pCompatibleWireSettings()
@@ -2838,7 +2847,7 @@ struct NiuVideoSettings: Equatable {
             copy.checksum = .crc16
             return copy
         }
-        if linkMode == .phoneHotspot || (linkMode == .instrumentWiFi && model == .fxPro2025) {
+        if linkMode == .wifiDirectP2P || linkMode == .phoneHotspot || (linkMode == .instrumentWiFi && model == .fxPro2025) {
             var copy = self
             copy.transport = transport.adapted(for: linkMode, model: model, fxDashboardStrict: fxDashboardStrict)
             return copy

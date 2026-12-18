@@ -1140,25 +1140,21 @@ struct NiuDisplaySmoke {
         legacyOff.restart(at: 0)
         precondition(!legacyOff.isTimedOut(at: 1_000_000))
         precondition(!legacyOff.takeBeatIfDue(at: 3))
-        // NX direct P2P compatibility startup: 2 s write-idle heartbeat and 10 s read protection.
-        var nxCompat = NiuHeartbeatState(isEnabled: true, interval: 2, timeout: 10,
-                                         idleHeartbeatCompat: true, idleWriteInterval: 2,
-                                         idleReadTimeout: 10)
-        nxCompat.restart(at: 100)
-        precondition(!nxCompat.takeBeatIfDue(at: 102), "NX compat: exactly 2 s is not due")
-        precondition(nxCompat.takeBeatIfDue(at: 102.001), "NX compat: strictly >2 s write idle sends beat")
-        precondition(nxCompat.takeBeatIfDue(at: 102.5),
-                     "duplicate pump ticks before successful write must not count as success")
-        nxCompat.recordSuccessfulWrite(at: 102.2)
-        precondition(!nxCompat.takeBeatIfDue(at: 104.2))
-        precondition(nxCompat.takeBeatIfDue(at: 104.201))
-        precondition(!nxCompat.isTimedOut(at: 110), "NX compat: exactly 10 s read idle is not timed out")
-        precondition(nxCompat.isTimedOut(at: 110.001), "NX compat: >10 s without valid reply protects")
-        nxCompat.recordValidResponse(at: 115)
-        precondition(!nxCompat.isTimedOut(at: 125))
-        precondition(nxCompat.isTimedOut(at: 125.001))
-        nxCompat.recordSuccessfulWrite(at: 120)
-        precondition(nxCompat.isTimedOut(at: 125.001), "own writes never refresh read protection")
+        // All P2P modes send periodic heartbeats independently of successful video writes.
+        var directBeat = NiuHeartbeatState(isEnabled: true, interval: 2, timeout: 30)
+        precondition(!directBeat.takeBeatIfDue(at: 99))
+        directBeat.restart(at: 100)
+        directBeat.recordSuccessfulWrite(at: 101.99)
+        precondition(!directBeat.takeBeatIfDue(at: 101.99))
+        precondition(directBeat.takeBeatIfDue(at: 102))
+        precondition(!directBeat.takeBeatIfDue(at: 102.1))
+        precondition(directBeat.takeBeatIfDue(at: 104))
+        directBeat.recordSuccessfulWrite(at: 129.9)
+        precondition(!directBeat.isTimedOut(at: 129.9))
+        precondition(directBeat.isTimedOut(at: 130))
+        directBeat.recordValidResponse(at: 131)
+        precondition(!directBeat.isTimedOut(at: 160.99))
+        precondition(directBeat.isTimedOut(at: 161))
         // Normal idle compatibility keeps the original 3 s threshold.
         var normalIdle = NiuHeartbeatState(isEnabled: true, interval: 3, timeout: 10,
                                            idleHeartbeatCompat: true)
@@ -1174,68 +1170,24 @@ struct NiuDisplaySmoke {
         direct.heartbeatTimeout = .second30
         direct.responseLogging = true
         direct.idleHeartbeatCompat = true
-        let adaptedCompatible = direct.adapted(for: .wifiDirectP2P, model: .nxWindPro2026)
-        precondition(!adaptedCompatible.strictStart && adaptedCompatible.periodicHeartbeat &&
-                     adaptedCompatible.idleHeartbeatCompat &&
-                     adaptedCompatible.heartbeatInterval == .second2 &&
-                     adaptedCompatible.heartbeatTimeout == .second10 &&
-                     adaptedCompatible.idleHeartbeatWriteInterval == 2,
-                     "NX direct default compatible startup uses old 05/09->05/07 handshake, 2 s idle heartbeat and 10 s read protection")
-        precondition(adaptedCompatible.responseLogging,
-                     "direct override keeps independent logging setting")
-        precondition(direct.strictStart == false && direct.periodicHeartbeat &&
-                     direct.idleHeartbeatCompat && direct.nxDirectStartupPolicy == .compatible &&
-                     direct.idleHeartbeatWriteIntervalOverride == nil,
-                     "session adaptation must not mutate the saved original values")
-        direct.nxDirectStartupPolicy = .strict
-        let adaptedStrict = direct.adapted(for: .wifiDirectP2P, model: .nxWindPro2026)
-        precondition(adaptedStrict.strictStart && !adaptedStrict.periodicHeartbeat &&
-                     !adaptedStrict.idleHeartbeatCompat,
-                     "NX direct strict policy keeps the original strict confirmation path")
-        precondition(adaptedStrict.heartbeatInterval == .second5 &&
-                     adaptedStrict.heartbeatTimeout == .second30 &&
-                     adaptedStrict.responseLogging,
-                     "direct strict override keeps independent timeout and logging settings")
-        precondition(direct.strictStart == false && direct.periodicHeartbeat &&
-                     direct.idleHeartbeatCompat && direct.nxDirectStartupPolicy == .strict,
-                     "adaptation must not rewrite saved strict policy or generic settings")
-        let nonDirectModel = direct.adapted(for: .wifiDirectP2P, model: .nxPro2025)
-        precondition(nonDirectModel == direct,
-                     "NX Pro 2025 is not a direct-required model and keeps user settings")
-        for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026,
-                      .nxPro2025, .fxPro2025, nil] {
-            let compatible = direct.adapted(for: .wifiDirectP2P, model: model,
-                                            p2pCompatibility: true)
-            precondition(!compatible.strictStart && !compatible.periodicHeartbeat &&
-                         !compatible.idleHeartbeatCompat,
-                         "\(String(describing: model)) P2P compatibility disables strict start and active heartbeats")
-            precondition(compatible.heartbeatInterval == .second5 &&
-                         compatible.heartbeatTimeout == .second30 &&
-                         compatible.responseLogging &&
-                         compatible.nxDirectStartupPolicy == .strict,
-                         "compatibility adaptation must preserve independent saved settings")
-            let instrument = direct.adapted(for: .instrumentWiFi, model: model,
-                                            p2pCompatibility: true)
-            precondition(instrument == direct,
-                         "instrument Wi-Fi no longer applies P2P compatibility")
+        for policy in [NiuNXDirectStartupPolicy.compatible, .strict] {
+            direct.nxDirectStartupPolicy = policy
+            let original = direct
+            let models: [NiuModelIdentity?] = NiuModelIdentity.allCases.map { Optional($0) } + [nil]
+            for model in models {
+                for compatibility in [false, true] {
+                    let adapted = direct.adapted(for: .wifiDirectP2P, model: model,
+                                                 p2pCompatibility: compatibility)
+                    let expectedStrict = !compatibility && model?.requiresDirectP2P == true && policy == .strict
+                    precondition(adapted.strictStart == expectedStrict)
+                    precondition(adapted.periodicHeartbeat && !adapted.idleHeartbeatCompat)
+                    precondition(adapted.heartbeatInterval == .second2 && adapted.heartbeatTimeout == .second30)
+                    precondition(adapted.responseLogging && adapted.nxDirectStartupPolicy == policy)
+                    precondition(direct == original)
+                }
+                precondition(direct.adapted(for: .instrumentWiFi, model: model, p2pCompatibility: true) == original)
+            }
         }
-        let disabledHyper = direct.adapted(for: .wifiDirectP2P, model: .nxHyper2026,
-                                           p2pCompatibility: false)
-        precondition(disabledHyper == direct, "disabling compatibility restores saved behavior")
-        let disabledPro = direct.adapted(for: .wifiDirectP2P, model: .nxPro2025,
-                                         p2pCompatibility: false)
-        precondition(disabledPro == direct, "legacy non-NX P2P keeps saved settings")
-        let disabledWind = direct.adapted(for: .wifiDirectP2P, model: .nxWindPro2026,
-                                          p2pCompatibility: false)
-        precondition(disabledWind.strictStart && !disabledWind.periodicHeartbeat &&
-                     !disabledWind.idleHeartbeatCompat,
-                     "disabling compatibility restores the legacy NX P2P strict policy")
-        precondition(disabledWind.heartbeatInterval == .second5 &&
-                     disabledWind.heartbeatTimeout == .second30 &&
-                     disabledWind.responseLogging,
-                     "disabled compatibility keeps independent saved timeout/logging")
-        let nilModel = direct.adapted(for: .wifiDirectP2P, model: nil, p2pCompatibility: false)
-        precondition(nilModel == direct, "compatibility off keeps generic P2P settings")
     }
 
     /// Redacted response log classification + rate-limited aggregation.
@@ -1334,17 +1286,17 @@ struct NiuDisplaySmoke {
         precondition(strictFX.adapted(for: .instrumentWiFi, model: .fxPro2025, fxDashboardStrict: true) == strictFX)
         precondition(strictFX.adapted(for: .instrumentWiFi, model: .nxPro2025) == strictFX)
         precondition(source.adapted(for: .joinedNetwork, model: .fxPro2025) == source)
-        precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025) == source)
+        precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025).heartbeatInterval == .second2)
         for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
             let adapted = source.adapted(for: .wifiDirectP2P, model: model,
                                          p2pCompatibility: true)
-            precondition(!adapted.strictStart && !adapted.periodicHeartbeat &&
+            precondition(!adapted.strictStart && adapted.periodicHeartbeat &&
                          !adapted.idleHeartbeatCompat,
-                         "\(model) P2P compatibility mode disables active heartbeat/strict start")
-            precondition(adapted.heartbeatInterval == .second5 &&
+                         "\(model) P2P compatibility preserves periodic heartbeat and skips strict start")
+            precondition(adapted.heartbeatInterval == .second2 &&
                          adapted.heartbeatTimeout == .second30 &&
                          adapted.responseLogging,
-                         "P2P compatibility keeps independent user settings")
+                         "P2P uses 2/30 and preserves response logging")
             precondition(adapted.idleHeartbeatWriteInterval == 3,
                          "P2P compatibility mode must not retain legacy NX 2 s override")
             precondition(source.adapted(for: .instrumentWiFi, model: model,
@@ -1575,6 +1527,9 @@ struct NiuDisplaySmoke {
         watchdog.arm(at: 200)
         precondition(watchdog.evaluate(at: 219.999, sessionCurrent: true, refused: false,
                                        pendingOutputBytes: nil) == nil)
+        precondition(watchdog.evaluate(at: 220.001, sessionCurrent: true, refused: false,
+                                       pendingOutputBytes: nil, checkResponseIdle: false) == nil,
+                     "P2P uses the 30 s heartbeat deadline instead of the 20 s watchdog")
         precondition(watchdog.evaluate(at: 220.001, sessionCurrent: true, refused: false,
                                        pendingOutputBytes: nil) == .noResponse,
                      "no dashboard reply for 20 s triggers reconnect")
