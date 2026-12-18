@@ -444,6 +444,23 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 @main
 struct NiuBLEProjectionSmoke {
     static func main() {
+        var autoPhotos = NiuBLEPhotoAutoStart()
+        autoPhotos.arm(epoch: 1, projection: false, busy: false)
+        precondition(!autoPhotos.claim(epoch: 1, authorized: true, busy: false, ready: true))
+        autoPhotos.arm(epoch: 2, projection: true, busy: false)
+        precondition(!autoPhotos.claim(epoch: 2, authorized: true, busy: false, ready: false))
+        precondition(autoPhotos.claim(epoch: 2, authorized: true, busy: false, ready: true))
+        precondition(!autoPhotos.claim(epoch: 2, authorized: true, busy: false, ready: true))
+        autoPhotos.arm(epoch: 3, projection: true, busy: false)
+        autoPhotos.cancel()
+        precondition(!autoPhotos.claim(epoch: 3, authorized: true, busy: false, ready: true))
+        autoPhotos.arm(epoch: 4, projection: true, busy: false)
+        precondition(!autoPhotos.claim(epoch: 5, authorized: true, busy: false, ready: true))
+        autoPhotos.arm(epoch: 6, projection: true, busy: false)
+        precondition(!autoPhotos.claim(epoch: 6, authorized: false, busy: false, ready: true))
+        autoPhotos.arm(epoch: 7, projection: true, busy: true)
+        precondition(!autoPhotos.claim(epoch: 7, authorized: true, busy: false, ready: true))
+
         let reportedFeatures: [[String: Any]] = [
             ["featureName": "wifi_navigation", "isSupport": true],
             ["feature_name": "bluetooth_pic_navigation", "is_support": 0],

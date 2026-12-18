@@ -45,7 +45,9 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
 | 小牛 MT Sport 2026 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 
-NX Wind skips duplicate frames by default. NXT Play and MT Sport allow repeated frames by default. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
+While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
+
+NX Wind skips duplicate frames by default. NXT Play and MT Sport allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
 
 **MT Sport 2026** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 

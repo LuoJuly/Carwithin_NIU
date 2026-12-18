@@ -9,6 +9,28 @@ import Security
 import UIKit
 #endif
 
+/// Armed only on a fresh vehicle grant. A manual stop, a competing transfer or
+/// a connection change consumes the grant even if the first frame is still pending.
+struct NiuBLEPhotoAutoStart {
+    private(set) var pendingEpoch: Int?
+
+    mutating func arm(epoch: Int, projection: Bool, busy: Bool) {
+        pendingEpoch = projection && !busy ? epoch : nil
+    }
+
+    mutating func cancel() { pendingEpoch = nil }
+
+    mutating func claim(epoch: Int, authorized: Bool, busy: Bool, ready: Bool) -> Bool {
+        guard pendingEpoch == epoch, authorized, !busy else {
+            cancel()
+            return false
+        }
+        guard ready else { return false }
+        cancel()
+        return true
+    }
+}
+
 // NIU BLE navigation image preparation and transfer reference module.
 //
 // This file is transport-neutral on purpose. It does not open radios, discover

@@ -16,6 +16,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 
+/** Consume once per authorization. Stopping or losing the first frame must not rearm it. */
+internal class NiuPhotoAutoStart {
+    private var consumed: NiuLiveConnectionContext? = null
+
+    fun claim(binding: NiuLiveConnectionContext?, pictureReady: Boolean, busy: Boolean): Boolean {
+        if (binding == null || consumed?.sameAs(binding) == true) return false
+        if (!pictureReady && !busy) return false
+        consumed = binding
+        return !busy
+    }
+}
+
 /** Serial sampling deliberately leaves no pending images behind a slow receiver. */
 @Composable
 internal fun NiuLivePhotos(
@@ -30,12 +42,14 @@ internal fun NiuLivePhotos(
     carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
     reconnect: NiuBleLiveReconnectController? = null,
+    autoBinding: NiuLiveConnectionContext? = null,
+    autoSession: ((NiuLiveConnectionContext) -> NiuBleFileSession?)? = null,
 ) {
     val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    var status by remember { mutableStateOf("请先确认单图出图。共享屏幕会发送可见内容，建议只共享地图应用。") }
+    var status by remember { mutableStateOf("共享屏幕会发送可见内容，建议只共享地图应用。") }
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
     var transferringSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
@@ -386,6 +400,23 @@ internal fun NiuLivePhotos(
         }
         sending = job
         job.start()
+    }
+
+    val autoStart = remember { NiuPhotoAutoStart() }
+    LaunchedEffect(autoBinding, pictureReady, ready) {
+        val binding = autoBinding ?: return@LaunchedEffect
+        if (!ready || currentFrame == null || carLifeStream == null) return@LaunchedEffect
+        // Existing streams own their reconnects. Never request screen capture automatically.
+        val busy = sending != null || pending != null || capture.value != null || carLifeStream.value
+        if (!autoStart.claim(binding, pictureReady, busy)) return@LaunchedEffect
+        val session = autoSession?.invoke(binding)
+        if (session == null) {
+            status = "车辆、预设或图片通道已变化，请重新连接仪表。"
+            onLog("蓝牙投屏：未自动发送 · $status")
+            return@LaunchedEffect
+        }
+        onLog("蓝牙投屏：已授权且画面就绪，自动连续发送 CarLife 画面")
+        start(session, null)
     }
 
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->

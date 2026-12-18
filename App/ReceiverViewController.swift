@@ -2364,7 +2364,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(niuCard)
 
         configureConnectionCard(niuBLECard, title: HeadUnitOutput.niuBLE.title, symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("停车后在上方「蓝牙预设」选择仪表，启动投屏时会自动连接。开启通知并授权后，可刷新发送一张当前画面。没有 Wi-Fi 时尝试个人热点地址或本机回环（实验）。"),
+            instructions: CWL("停车后在「蓝牙预设」选择仪表。启动投屏时自动连接，授权成功且画面就绪后自动连续发送。可在首页刷新画面或停止发送。"),
             status: niuBLECardStatus)
         bleRefreshButton.configuration = .tinted()
         bleRefreshButton.configuration?.title = CWL("刷新画面")

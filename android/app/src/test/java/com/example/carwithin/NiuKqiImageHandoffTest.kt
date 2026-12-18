@@ -12,6 +12,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuKqiImageHandoffTest {
+    @Test fun autoStartWaitsForFrameAndDoesNotRestartAfterStopOrReconnect() {
+        val binding = NiuLiveConnectionContext("AA:BB:CC:DD:EE:FF", 1L, 20)
+        val gate = NiuPhotoAutoStart()
+        assertFalse(gate.claim(null, pictureReady = true, busy = false))
+        assertFalse(gate.claim(binding, pictureReady = false, busy = false))
+        assertTrue(gate.claim(binding, pictureReady = true, busy = false))
+        assertFalse(gate.claim(binding.copy(), pictureReady = true, busy = false))
+        val recovering = binding.copy(generation = 2L)
+        assertFalse(gate.claim(recovering, pictureReady = true, busy = true))
+        assertFalse(gate.claim(recovering, pictureReady = true, busy = false))
+        assertTrue(gate.claim(binding.copy(generation = 3L, protocolVersion = 21), true, false))
+    }
+
     private class FakeProvider(
         override val connectionId: Long,
         override val mtu: Int,
@@ -472,6 +485,8 @@ class NiuKqiImageHandoffTest {
             val oldSession = oldTransport.session()!!
             val oldNavigation = oldSession as NiuBleAuthorizedNavigationSession
             assertSame(oldNavigation, fixture.fakeHost.attached)
+            assertSame(oldSession, fixture.handoff.currentPhotoSession(firstContext))
+            assertNull(fixture.handoff.currentPhotoSession(secondContext))
 
             fixture.liveHost.stop()
             assertEquals(NiuLiveAuthorizationStatus.CANCELLED, fixture.liveHost.state.status)
@@ -491,6 +506,8 @@ class NiuKqiImageHandoffTest {
             val newSession = newTransport.session()!!
             val newNavigation = newSession as NiuBleAuthorizedNavigationSession
             assertTrue(newSession !== oldSession)
+            assertNull(fixture.handoff.currentPhotoSession(firstContext))
+            assertSame(newSession, fixture.handoff.currentPhotoSession(secondContext))
             assertSame(newNavigation, fixture.fakeHost.attached)
             assertTrue(NiuAuthorizedIntegration.imageAvailability().available)
             assertEquals(0, secondProvider.begins)

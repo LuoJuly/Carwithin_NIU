@@ -1807,7 +1807,7 @@ class MainActivity : ComponentActivity() {
                         else -> "CarLife 画面已就绪 · ${state.width}×${state.height}"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text("停车后从上方蓝牙预设选择仪表或手动连接。连续发送 CarLife 时切页或切后台会继续投屏，返回首页可停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
+                    Text("停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(

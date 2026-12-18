@@ -1035,6 +1035,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     func refreshOutput() {
         guard canRefreshOutput else { return }
+        photoAutoStart.cancel()
         if livePhotoID != nil {
             forceNextFrame = true
             onProjectionChange?()
@@ -1097,6 +1098,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
     var projectionStatus: String {
         if isDisposed { return CWL("蓝牙未连接") }
+        if livePhotoID != nil && !singleFrame && !liveReconnectActive { return CWL("正在连续发送") }
+        if photoAutoStart.pendingEpoch != nil { return CWL("已授权，等待图片通道和首帧") }
         if liveSessionController.state.isAuthorized { return CWL("车辆已授权") }
         if liveReconnectActive { return CWL("正在自动重连") }
         if connectedPeripheral != nil { return CWL("蓝牙已连接") }
@@ -1468,6 +1471,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// 来源为独立投屏（手机整屏/地图/仪表）时，连续发送读取独立帧而不是 CarPlay 本地画面。
     var usesIndependentProjectionSource = false
     private let livePhotoButton = UIButton(type: .system)
+    private var photoAutoStart = NiuBLEPhotoAutoStart()
     private var livePhotoID: UUID?
     private weak var photoSource: NiuBLEAuthorizedNavigationProvider?
     private var lastPhoto: Data?
@@ -2673,7 +2677,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         if presentationMode == .projectionExperiment {
-            noticeLabel.text = NiuPhotoModel.current.title + CWL(" · 停车后选择仪表，开启通知并启动车辆授权。收起设置后可在首页查看输出。")
+            noticeLabel.text = NiuPhotoModel.current.title + CWL(" · 停车后连接仪表，授权成功且画面就绪后自动连续发送。")
             stack.addArrangedSubview(makeSection(title: CWL("仪表连接"), views: [statusLabel, scanButton, disconnectButton, devicesStack]))
             stack.addArrangedSubview(makeSection(title: CWL("接收通知"), views: [niuSummaryLabel, notificationStatusLabel, notificationButton]))
             stack.addArrangedSubview(liveSessionSection)
@@ -3527,7 +3531,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             lastAppliedLiveSessionState = state
             if state.isAuthorized && !previous.isAuthorized {
                 installLiveSessionCapabilities()
+                photoAutoStart.arm(epoch: connectionEpoch,
+                                   projection: presentationMode == .projectionExperiment && windPhotoEnabled,
+                                   busy: photoSenderBusy)
             } else if previous.isAuthorized && !state.isAuthorized {
+                photoAutoStart.cancel()
                 cancelDirectStartupProbe(CWL("车辆蓝牙会话已结束，本次预检已中止；请重新点击启动。"))
                 pendingOutputJPEG = nil
                 onConfirmedJPEG?(nil)
@@ -3544,6 +3552,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             clearLiveValidatedAddress()
         }
         logLiveSessionTrace()
+        startAuthorizedPhotosIfReady()
         updateLiveSessionUI()
         reportProvisioningSessionState()
     }
@@ -5745,7 +5754,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageSendButton.isEnabled = idle && hasImage && formatCompatible && readiness.usableBytes != nil
             && !authorizedIntegration.isTransferActive && !isLocalLoopbackRunning && singleTestConnectionValid
         imageLoopbackButton.isEnabled = idle && hasImage && !isLocalLoopbackRunning
-        imageStopButton.isEnabled = !idle
+        imageStopButton.isEnabled = !idle || photoAutoStart.pendingEpoch != nil
         onProjectionChange?()
         guard !preserveStatus else { return }
         var text: String
@@ -5870,6 +5879,52 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         present(alert, animated: true)
     }
 
+    private var photoSenderBusy: Bool {
+        liveReconnectActive || livePhotoID != nil || imagePreparationID != nil ||
+            authorizedIntegration.isTransferActive || isLocalLoopbackRunning
+    }
+
+    /// Called at grant and on the existing live-session tick. Authorization and
+    /// the first rendered frame can arrive in either order.
+    private func startAuthorizedPhotosIfReady() {
+        guard photoAutoStart.pendingEpoch != nil else { return }
+        let valid = !isDisposed && presentationMode == .projectionExperiment && windPhotoEnabled &&
+            liveSessionController.state.isAuthorized && liveSessionBindingMatches()
+        let busy = photoSenderBusy
+        let provider = navigationProvider
+        let frame: CVPixelBuffer? = {
+            guard valid, !busy, viewIfLoaded?.window != nil, let peer = connectedPeripheral?.identifier,
+                  NiuKqiCredentialVault.shared.current(for: peer) != nil,
+                  let provider, (provider as AnyObject) === liveAttachedNavigationSource,
+                  isNavigationProviderLive(provider),
+                  authorizedIntegration.imageReadiness(imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy).usableBytes != nil
+            else { return nil }
+            return currentProjectionFrameProvider?()
+        }()
+        guard photoAutoStart.claim(epoch: connectionEpoch, authorized: valid, busy: busy, ready: frame != nil),
+              let provider, let frame else {
+            if photoAutoStart.pendingEpoch != nil { imageStopButton.isEnabled = true }
+            return
+        }
+        recordConnection("蓝牙投屏：已授权且画面就绪，自动连续发送")
+        beginLivePhotos(provider, firstFrame: frame)
+    }
+
+    private func beginLivePhotos(_ provider: NiuBLEAuthorizedNavigationProvider, firstFrame: CVPixelBuffer? = nil) {
+        guard !photoSenderBusy, isNavigationProviderLive(provider) else { return }
+        photoAutoStart.cancel()
+        let id = UUID()
+        livePhotoID = id
+        photoSource = provider
+        lastPhoto = nil
+        singleFrame = false
+        forceNextFrame = false
+        prepareLiveAdaptiveForNewSession()
+        armLiveReconnectForLivePhotos()
+        updateImageTransferControls()
+        capturePhoto(id, firstFrame: firstFrame)
+    }
+
     private func confirmLivePhotos() {
         guard livePhotoID == nil, !authorizedIntegration.isTransferActive else { return }
         let sourceName = usesIndependentProjectionSource ? CWL("独立来源画面") : CWL("CarPlay 画面")
@@ -5881,16 +5936,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let self, self.connectionEpoch == epoch, !self.authorizedIntegration.isTransferActive,
                   self.currentProjectionFrameProvider != nil,
                   let provider = self.navigationProvider, self.isNavigationProviderLive(provider) else { return }
-            let id = UUID()
-            self.livePhotoID = id
-            self.photoSource = provider
-            self.lastPhoto = nil
-            self.singleFrame = false
-            self.forceNextFrame = false
-            self.prepareLiveAdaptiveForNewSession()
-            self.armLiveReconnectForLivePhotos()
-            self.updateImageTransferControls()
-            self.capturePhoto(id)
+            self.beginLivePhotos(provider)
         })
         present(alert, animated: true)
     }
@@ -6794,11 +6840,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
     }
 
-    private func capturePhoto(_ id: UUID) {
+    private func capturePhoto(_ id: UUID, firstFrame: CVPixelBuffer? = nil) {
         guard livePhotoID == id, !liveReconnectActive else { return }
         guard !isDisposed, viewIfLoaded?.window != nil, !authorizedIntegration.isTransferActive,
               let provider = navigationProvider, provider === photoSource, isNavigationProviderLive(provider),
-              let frame = currentProjectionFrameProvider?() else {
+              let frame = firstFrame ?? currentProjectionFrameProvider?() else {
             let fallback = usesIndependentProjectionSource
                 ? CWL("独立来源未运行或暂无新帧，已停止。")
                 : CWL("当前 CarPlay 画面或授权通道不可用，已停止。")
@@ -7082,6 +7128,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func stopImageTransfer() {
+        photoAutoStart.cancel()
         imageTransferGeneration += 1
         imageTransferTimer?.cancel()
         imageTransferTimer = nil

@@ -197,9 +197,11 @@ internal fun NiuBleSection(
     var open by remember { mutableStateOf(homeDismiss != null) }
     var target by remember { mutableStateOf(if (homeDismiss != null && !selectingPreset) NiuBlePresets.selected(context) else null) }
     var currentVehicle by remember(context) { mutableStateOf(NiuKqiCredentialVault.current()) }
+    var credentialsLoaded by remember(context) { mutableStateOf(false) }
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { NiuKqiCredentialVault.install(context.applicationContext) }
         currentVehicle = NiuKqiCredentialVault.current()
+        credentialsLoaded = true
     }
     val currentVehicleDigest = niuCurrentVehicleDigest(currentVehicle)
     val scanPreference = niuPresetScanPreference(
@@ -545,13 +547,13 @@ internal fun NiuBleSection(
             testIssue = null
             requestConnect(address)
         }
-        LaunchedEffect(controller) {
+        LaunchedEffect(controller, credentialsLoaded) {
+            if (!credentialsLoaded) return@LaunchedEffect
             if (singleTest) {
                 if (selected == null) {
                     testIssue = "请先在「蓝牙预设」中选择自动连接的仪表。"
                     return@LaunchedEffect
                 }
-                withContext(Dispatchers.IO) { NiuKqiCredentialVault.install(context.applicationContext) }
                 if (NiuKqiCredentialVault.current() == null) {
                     testIssue = "请先登录小牛账户并选择车辆。"
                     return@LaunchedEffect
@@ -572,10 +574,13 @@ internal fun NiuBleSection(
                 }
                 if (!state.notify.listening || authRequested || liveHost.state.active || matchedPreset == null) return@LaunchedEffect
                 val vehicle = NiuKqiCredentialVault.current()
-                if (!singleTest && (currentVehicle == null || currentVehicle !== vehicle)) return@LaunchedEffect
+                // A foreground ticket refresh can replace the credentials for the same vehicle.
+                // Validate the current peer and selected preset instead of object identity.
+                currentVehicle = vehicle
                 if (!niuPresetImageAuthorizationAllowed(matchedPreset, NiuBlePresets.selected(context)?.digest,
                         connectedDigest, vehicle?.matchesPeer(address) == true)) {
                     testIssue = "预设仪表与账户车辆不匹配，请检查后重试。"
+                    logLive("蓝牙图片：当前车辆、预设与已连接仪表不匹配，未请求授权")
                     return@LaunchedEffect
                 }
                 val binding = controller.liveConnectionContext()
@@ -613,8 +618,8 @@ internal fun NiuBleSection(
         }
         var expanded by remember { mutableStateOf(true) }
         val ready = liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND
-        LaunchedEffect(ready, matchedPreset) {
-            if (ready && homeStream != null && matchedPreset != null && authRequested) expanded = false
+        LaunchedEffect(ready, liveAuthState.context) {
+            if (ready && homeStream != null) expanded = false
         }
         if (!selectingPreset && !singleTest) {
             if (!ready && testIssue != null) Text(testIssue.orEmpty(), color = MaterialTheme.colorScheme.error)
@@ -640,6 +645,14 @@ internal fun NiuBleSection(
             }
             NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
                 pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it },
+                autoBinding = liveAuthState.context?.takeIf { ready && homeStream != null },
+                autoSession = { binding ->
+                    val vehicle = NiuKqiCredentialVault.current()
+                    val preset = matchedPreset
+                    if (vehicle?.matchesPeer(binding.peer) != true ||
+                        (preset != null && preset != NiuBlePresets.selected(context)?.digest)) null
+                    else imageHandoff.currentPhotoSession(binding)
+                },
                 reconnect = liveReconnect, preview = {
                     val jpeg = confirmed
                     val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
@@ -844,7 +857,7 @@ internal fun NiuBleSection(
                             Text("单张图片测试")
                         }
                     }
-                    Text("返回首页后可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
+                    Text("授权成功且 CarLife 画面就绪后自动连续发送，可在首页停止。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
