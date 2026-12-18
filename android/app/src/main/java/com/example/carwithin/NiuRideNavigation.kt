@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
@@ -531,8 +532,13 @@ internal class NiuNavigationGeneration {
     @Synchronized fun cancel(): Long { generation++; return generation }
 }
 
+// Device-local opt-in, separate from encrypted keys, weather and license plate consent.
+internal fun niuAmapConsentPrefs(context: Context): SharedPreferences =
+    context.applicationContext.getSharedPreferences("niu_amap_consent", Context.MODE_PRIVATE)
+
 /** In-memory route store shared by the navigation controls and the independent sender. */
 internal object NiuNavigationStore {
+    private const val ONLINE_CONSENT = "online_consent_v1"
     private const val LEGACY_PREFS = "niu_navigation"
     private const val LEGACY_KEY = "amap_key"
     private val requests = NiuNavigationGeneration()
@@ -751,7 +757,6 @@ internal object NiuNavigationStore {
                     navigationActive = if (motorRoute) false else state.navigationActive,
                     alternatives = if (motorRoute) emptyList() else state.alternatives,
                     routeDestination = if (motorRoute) null else state.routeDestination,
-                    onlineConsent = false,
                     error = null,
                     message = if (wasOnline || motorRoute) "已清除 Key 与待处理请求；请重新规划路线" else state.message,
                     motorcyclePlate = "",
@@ -812,11 +817,10 @@ internal object NiuNavigationStore {
         val wasOnline = cancelOnlineForPrivacyChange()
         _state.update { state ->
             when {
+                state.planningGpx -> state.copy(pois = emptyList())
                 wasOnline || state.onlineConsent -> state.copy(
                     planning = false,
-                    planningGpx = false,
                     pois = emptyList(),
-                    onlineConsent = false,
                     message = null,
                     error = null,
                 )
@@ -906,8 +910,9 @@ internal object NiuNavigationStore {
         }
     }
 
-    suspend fun search(context: Context, key: String, keywords: String, city: String?, consent: Boolean) {
+    suspend fun search(context: Context, key: String, keywords: String, city: String?) {
         val app = context.applicationContext
+        val consent = _state.value.onlineConsent
         if (!consent) {
             _state.update { it.copy(error = "请先勾选同意向高德发送搜索词与位置") }
             return
@@ -958,8 +963,9 @@ internal object NiuNavigationStore {
         }
     }
 
-    suspend fun planTo(context: Context, key: String, poi: NiuPoi, consent: Boolean) {
+    suspend fun planTo(context: Context, key: String, poi: NiuPoi) {
         val app = context.applicationContext
+        val consent = _state.value.onlineConsent
         if (!consent) {
             _state.update { it.copy(error = "请先勾选同意向高德发送当前位置与目的地") }
             return
@@ -996,7 +1002,6 @@ internal object NiuNavigationStore {
                 planning = true,
                 planningGpx = false,
                 navigationActive = false,
-                onlineConsent = true,
                 error = null,
                 message = "正在规划${mode.title}路线…",
                 navigationAverageSpeedKmh = null,
@@ -1027,7 +1032,6 @@ internal object NiuNavigationStore {
                     planning = false,
                     planningGpx = false,
                     navigationActive = false,
-                    onlineConsent = true,
                     recentDestinations = updatedRecents,
                     pois = emptyList(),
                     error = null,
@@ -1070,7 +1074,7 @@ internal object NiuNavigationStore {
         _state.update {
             it.copy(
                 route = null, alternatives = emptyList(), selectedRouteIndex = 0, routeDestination = null,
-                planning = true, planningGpx = true, navigationActive = false, onlineConsent = false, error = null,
+                planning = true, planningGpx = true, navigationActive = false, error = null,
                 message = "正在读取 GPX 路线…",
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,
@@ -1093,7 +1097,6 @@ internal object NiuNavigationStore {
                     planning = false,
                     planningGpx = false,
                     navigationActive = false,
-                    onlineConsent = false,
                     weather = null,
                     pois = emptyList(),
                     error = null,
@@ -1136,7 +1139,6 @@ internal object NiuNavigationStore {
                 planning = false,
                 planningGpx = false,
                 navigationActive = false,
-                onlineConsent = false,
                 error = null,
                 autoReplanNotice = null,
                 message = "已清除路线",
@@ -1210,13 +1212,15 @@ internal object NiuNavigationStore {
         _state.update { it.copy(autoReplanMeters = meters) }
     }
 
-    fun setOnlineConsent(granted: Boolean, context: Context? = null) {
-        if (!granted) {
-            cancelAutoReplan()
-            cancelBasemap(clear = true)
-        }
+    fun restoreOnlineConsent(prefs: SharedPreferences) {
+        val granted = prefs.getBoolean(ONLINE_CONSENT, false)
         _state.update { it.copy(onlineConsent = granted) }
-        if (granted && context != null) refreshBasemap(context)
+    }
+
+    fun setOnlineConsent(granted: Boolean, prefs: SharedPreferences) {
+        _state.update { it.copy(onlineConsent = granted) }
+        if (!granted) cancelOnlineRequestsForInputChange()
+        prefs.edit().putBoolean(ONLINE_CONSENT, granted).apply()
     }
 
     fun setShowMapSpeed(context: Context, enabled: Boolean) {

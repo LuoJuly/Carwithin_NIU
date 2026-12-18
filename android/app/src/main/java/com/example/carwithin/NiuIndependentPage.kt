@@ -398,6 +398,7 @@ internal fun rememberNiuIndependentControl(
     }
     LaunchedEffect(control, loadSavedKey) {
         if (!loadSavedKey) return@LaunchedEffect
+        NiuNavigationStore.restoreOnlineConsent(niuAmapConsentPrefs(context))
         val restored = withContext(Dispatchers.IO) {
             NiuNavigationStore.restoreSavedSessionKey(context.applicationContext)
         }
@@ -1253,7 +1254,7 @@ private fun NiuNavigationSections(
         scope.launch {
             val previousRoute = NiuNavigationStore.state.value.route
             val previousDestination = NiuNavigationStore.state.value.routeDestination
-            NiuNavigationStore.planTo(context, control.key, poi, nav.onlineConsent)
+            NiuNavigationStore.planTo(context, control.key, poi)
             val state = NiuNavigationStore.state.value
             val plannedNewRoute = state.route != null && !state.planning && state.error == null &&
                 state.routeDestination != null &&
@@ -1360,7 +1361,6 @@ private fun NiuNavigationSections(
                                 control.key,
                                 keywords,
                                 city.trim().ifBlank { null },
-                                nav.onlineConsent,
                             )
                         }
                     },
@@ -1821,7 +1821,7 @@ private fun NiuNavigationSections(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "Key 仅加密保存在本机，不写入日志或备份；勾选在线同意后才会用于高德服务。",
+                "Key 仅加密保存在本机，不写入日志或备份。下方的同意选项会保存在本机，可随时关闭。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -1897,10 +1897,8 @@ private fun NiuNavigationSections(
                 Switch(
                     checked = nav.onlineConsent,
                     onCheckedChange = { checked ->
-                        if (checked != nav.onlineConsent) {
-                            NiuNavigationStore.cancelOnlineRequestsForInputChange()
-                            NiuNavigationStore.setOnlineConsent(checked, context)
-                        }
+                        NiuNavigationStore.setOnlineConsent(checked, niuAmapConsentPrefs(context))
+                        if (checked) NiuNavigationStore.refreshBasemap(context)
                     },
                 )
             }

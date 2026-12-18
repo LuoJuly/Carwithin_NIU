@@ -10,6 +10,48 @@ import java.net.URLDecoder
 import java.util.Locale
 
 class NiuRideModesTest {
+    @Test fun amapConsentPersistsOnlyExplicitChoices() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val fresh = NiuAspectCompensationTest.MemoryPrefs()
+        val store = NiuNavigationStore
+        try {
+            store.restoreOnlineConsent(prefs)
+            assertFalse(store.state.value.onlineConsent)
+            store.setOnlineConsent(true, prefs)
+            store.restoreOnlineConsent(fresh)
+            assertFalse(store.state.value.onlineConsent)
+            store.restoreOnlineConsent(prefs)
+            assertTrue(store.state.value.onlineConsent)
+            assertFalse(store.state.value.motorcyclePlateConsent)
+
+            store.setOnlineConsent(false, prefs)
+            assertFalse(store.state.value.onlineConsent)
+            store.setOnlineConsent(true, fresh)
+            store.restoreOnlineConsent(prefs)
+            assertFalse(store.state.value.onlineConsent)
+        } finally {
+            store.setOnlineConsent(false, prefs)
+        }
+    }
+
+    @Test fun amapConsentSurvivesKeyChangesAndNavigationCleanup() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val store = NiuNavigationStore
+        try {
+            store.setOnlineConsent(true, prefs)
+            store.cancelOnlineRequestsForInputChange()
+            assertTrue(store.state.value.onlineConsent)
+            store.stopNavigation()
+            store.clearRoute()
+            assertTrue(store.state.value.onlineConsent)
+            store.forgetSessionKey()
+            assertTrue(store.state.value.onlineConsent)
+            assertTrue(store.sessionKey().isBlank())
+        } finally {
+            store.setOnlineConsent(false, prefs)
+        }
+    }
+
     @Test fun sameNamePlacesRemainDistinctAndIncludeDistrict() {
         val places = NiuAmap.parsePoiSearch("""{"status":"1","pois":[
             {"name":"中心","cityname":"甲市","adname":"北区","address":"一街","location":"116.3,39.9"},
