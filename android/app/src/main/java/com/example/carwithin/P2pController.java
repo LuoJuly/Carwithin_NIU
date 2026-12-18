@@ -67,7 +67,9 @@ public final class P2pController {
         return true;
     }
     public void scan() {
-        if(connecting || route!=null || !ready())return;
+        if(connecting || !ready())return;
+        // The service may have released its TCP route while Android kept the group.
+        if(route!=null) { recheckAfterProjection(); return; }
         scanning=true;
         int gen=++generation;
         if(route==null)listener.connectionStatus("正在扫描 P2P 设备…",false);
@@ -82,7 +84,7 @@ public final class P2pController {
         });
     }
 
-    /** Reuse only a verified system group after the independent TCP sender has stopped.
+    /** Reuse only a verified system group after a TCP sender has stopped.
      * Preserve requestedConnection so disconnect() still knows who created the group. */
     void recheckAfterProjection() {
         if (closed || connecting) return;
@@ -137,10 +139,12 @@ public final class P2pController {
 
     public void connect(Target wanted, boolean automatic, boolean existingOnly) {
         if(!ready() || connecting)return;
-        if(route!=null && route.target().equals(wanted))return;
+        // A cached route does not imply that the sender still has it. Ask Android
+        // for the group again, validating the owner before publishing a fresh route.
+        boolean owned = requestedConnection && route != null && route.target().equals(wanted);
         int gen=++generation;
         scanning=false;
-        requestedConnection=false;
+        requestedConnection=owned;
         target=wanted;
         invalidate();
         connecting=true;
@@ -149,6 +153,7 @@ public final class P2pController {
         manager.requestGroupInfo(channel,group->{
             if(!current(gen))return;
             if(group==null) {
+                requestedConnection=false;
                 if(existingOnly)fail("原来的 P2P 连接已断开，请重新检查");
                 else findTarget(gen, SystemClock.elapsedRealtime()+10000, true);
             } else if(matchesGroup(group)) {

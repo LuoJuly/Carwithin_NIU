@@ -11946,9 +11946,8 @@ extension ReceiverViewController {
                 log(result == .memoryOnly
                     ? CWL("已选用保存的网络到手机热点；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
                     : CWL("已选用保存的网络到手机热点；仅保存选择，未发送配网信息。"))
-            case .wifiDirectP2P: return
-            case .instrumentWiFi, .joinedNetwork:
-                bindExplicitWiFi(preset, mode: mode)
+            case .instrumentWiFi, .joinedNetwork, .wifiDirectP2P:
+                bindExplicitWiFi(preset, mode: .instrumentWiFi)
                 log(CWL("已选用保存的网络，未发送配网信息。"))
             }
             clearNiuTransientAddress(cancelAutoJoin: true)

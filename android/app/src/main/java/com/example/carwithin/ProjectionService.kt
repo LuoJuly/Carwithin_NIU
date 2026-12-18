@@ -229,6 +229,17 @@ internal fun ProjectionState.withIndependentTransport(
     output = status,
 )
 
+// A pending TCP handshake can have a verified group already. Only cancel discovery
+// when there is no group to recheck. Explicit disconnect() still removes our group.
+internal enum class NiuP2pStopAction { RECHECK, CANCEL_PENDING, NONE }
+
+internal fun ProjectionState.niuP2pStopAction(direct: Boolean, hasGroupRoute: Boolean): NiuP2pStopAction =
+    when {
+        direct && hasGroupRoute && !testPattern -> NiuP2pStopAction.RECHECK
+        connecting -> NiuP2pStopAction.CANCEL_PENDING
+        else -> NiuP2pStopAction.NONE
+    }
+
 internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
@@ -4015,11 +4026,15 @@ class ProjectionService : Service() {
             }
             val niu = niuSettings(state.value.model)
             if (niu.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P) {
+                if (state.value.connecting) {
+                    mutableState.update { it.copy(output = "正在核对小牛 P2P 仪表，连接后继续投屏…") }
+                    return
+                }
                 val key = state.value.model.name
                 val name = settings.getString("niu_p2p_target_name_$key", null)
                 val mac = settings.getString("niu_p2p_target_mac_$key", null)
                 val target = if (name != null && mac != null) runCatching { Target(name, mac) }.getOrNull() else null
-                if (canReconnect && target != null && !state.value.connecting) {
+                if (canReconnect && target != null) {
                     mutableState.update { it.copy(output = "正在通过 P2P 重连上次的小牛仪表…") }
                     p2p.connect(target, true)
                 } else {
@@ -4103,9 +4118,11 @@ class ProjectionService : Service() {
         autoOutput = false
         inspection++
         endVehicleNavigation()
-        if (state.value.connecting) disconnect()
+        val p2pAction = state.value.niuP2pStopAction(niuP2pMode(), !apRoute && route?.target() != null)
+        if (p2pAction == NiuP2pStopAction.CANCEL_PENDING) disconnect()
         if (!state.value.testPattern) {
             stopOutput()
+            if (p2pAction == NiuP2pStopAction.RECHECK) p2p.recheckAfterProjection()
             if (easyConnBleLink != null || state.value.model == InstrumentModel.ZONGSHEN_RC401 && apRoute) disconnect()
             mutableState.update { it.copy(output = "投屏已停止", outputFailure = null) }
         }
@@ -4453,7 +4470,9 @@ class ProjectionService : Service() {
 
     internal fun stopTest() {
         if (!state.value.testPattern) return
+        val recheck = !autoOutput && independentP2pHost() != null
         stopOutput("测试已停止")
+        if (recheck) p2p.recheckAfterProjection()
         if (easyConnBleLink != null) disconnect()
         mutableState.update { it.copy(testFinished = true) }
     }
@@ -4468,7 +4487,9 @@ class ProjectionService : Service() {
             return
         }
         endVehicleNavigation()
+        val recheck = output != null && independentP2pHost() != null
         stopOutput()
+        if (recheck) p2p.recheckAfterProjection()
         if (easyConnBleLink != null) disconnect()
     }
 
