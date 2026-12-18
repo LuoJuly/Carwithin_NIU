@@ -3354,7 +3354,7 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
         case .bluetoothAuthorizationUnavailable:
             return CWL("已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。")
         case .missingAuthorizedBluetooth:
-            return CWL("未检测到已授权的仪表蓝牙连接；请打开「小牛蓝牙连接」连接并授权仪表，或手动填写手机热点中的仪表 IPv4 后重试。")
+            return CWL("未检测到已授权的仪表蓝牙连接。手机热点需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
         case .missingVehicleAddressOrPairing:
             return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「车辆 Wi-Fi 配网」完成配网或读取仪表地址，也可手动填写手机热点中的仪表 IPv4 后重试。")
         case .vehicleNetworkFailed:
@@ -4561,7 +4561,7 @@ enum NiuProvisioningCapabilityPolicy {
             let wifi = flags["wifi_navigation"]
             guard wifi != false else { return .capabilityFlagMissing }
             if wifi == true, configured != nil { return nil }
-            // A verified ticket on the authorized 20/21 phone hotspot session
+            // A verified ticket on the authorized v21 phone hotspot session
             // may use the known fixed mode-1 manual branch for any NIU preset
             // with missing wifi_navigation and/or sup_conf_network. Only explicit
             // wifi_navigation=false blocks; explicit sup_conf_network=false stays
@@ -5934,7 +5934,7 @@ enum NiuProjectionStatusDecoder {
     }
 
     /// Progress is emitted only after the entire field has passed structural
-    /// checks. An incomplete report can revoke an address, never supply one.
+    /// checks. Preflight never supplies an address from a partial report.
     enum HotspotPreflight: Equatable { case submit, observe, reuse, reject }
 
     /// Decide only after the complete field structure, tags, padding and any

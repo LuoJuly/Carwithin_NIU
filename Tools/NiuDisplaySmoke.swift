@@ -2925,10 +2925,10 @@ struct NiuDisplaySmoke {
         }
         precondition(snapshot.serverIPv4 == "192.168.1.50")
         precondition(snapshot.tcpStatusRaw == 9 && !snapshot.reportsTCPReady)
-        var missingTCP = Data([78, 87, 0, 1, 10, 0, 0, 5, 3, 3])
-        missingTCP.append(Data(repeating: 0, count: 30))
-        precondition(NiuProjectionStatusDecoder.decode(missingTCP) == .failure(.missingRequiredField))
-        let candidate = try! NiuProjectionStatusDecoder.decode(missingTCP, allowMissingPhoneTCP: true,
+        var connectedWithoutTCP = Data([78, 87, 0, 1, 10, 0, 0, 5, 3, 3])
+        connectedWithoutTCP.append(Data(repeating: 0, count: 30))
+        precondition(NiuProjectionStatusDecoder.decode(connectedWithoutTCP) == .failure(.missingRequiredField))
+        let candidate = try! NiuProjectionStatusDecoder.decode(connectedWithoutTCP, allowMissingPhoneTCP: true,
                                                                onProgress: { _ in }).get()
         precondition(candidate.tcpStatusRaw == nil && !candidate.reportsTCPReady)
         for value: UInt8 in [0, 1, 2, 3, 9, 255] {

@@ -8356,7 +8356,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     /// Ticket verification is tied to the current FX phone-hotspot connection,
-    /// notification epoch, negotiated 20/21 protocol and exact active account
+    /// notification epoch, negotiated v21 protocol and exact active account
     /// credential MAC; it never supplies or overrides credentials or peer binding.
     fileprivate func fxProTicketVerifiedDIDForCurrentSession(peer: UUID,
                                                              credentials: NiuKqiCredentials) -> String? {
@@ -8399,7 +8399,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               peripheral.identifier == peer,
               let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(negotiated),
-              phoneHotspotDiscoveryModel != .fxPro2025 || negotiated == 21,
+              negotiated == 21,
               NiuProvisioningCapabilityPolicy.protocolMatches(mode: .phoneHotspot, model: phoneHotspotDiscoveryModel,
                                                             session: negotiated, credential: credentials.protocolVersion),
               notificationPhase == .listening,
