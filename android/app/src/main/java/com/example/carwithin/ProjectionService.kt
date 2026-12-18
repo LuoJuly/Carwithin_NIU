@@ -1170,7 +1170,7 @@ class ProjectionService : Service() {
         super.onCreate()
         NiuDiagnosticArchive.install(java.io.File(noBackupFilesDir, "Diagnostics"),
             getSharedPreferences("niu_diagnostic_export", MODE_PRIVATE).getBoolean("debug", false))
-        NiuDiagnosticArchive.record("投屏服务启动 · " + BuildConfig.VERSION_NAME)
+        NiuDiagnosticArchive.record("投屏服务启动 · ${BuildConfig.VERSION_NAME} · Git ${BuildConfig.GIT_COMMIT}")
         NiuNavigationStore.purgeLegacyStoredKey(this)
         niuIndependentStateFlow.value = NiuIndependentState(
             mode = NiuWifiSourcePrefs.selected(this),
@@ -4207,6 +4207,10 @@ class ProjectionService : Service() {
         } else null
         keepRunning()
         lateinit var session: InstrumentOutput
+        // A valid navigation ACK may arrive before the first video write.
+        // These flags belong to this output session and are accessed on main.
+        var niuFrameSent = false
+        var niuReplyReceived = false
         val profile = when {
             model == InstrumentModel.NINEBOT_FIVE ->
                 StreamProfile(preset.width(), preset.height(), settings.fps.coerceAtMost(30),
@@ -4340,10 +4344,11 @@ class ProjectionService : Service() {
                         if (model.usesNiu) main.postDelayed({
                             if (output === session) niuReconnectAttempts = 0
                         }, 15_000L)
+                        niuFrameSent = true
+                        val stage = niuHomeLinkStatus(niuFrameSent, niuReplyReceived)
                         mutableState.update {
                             it.copy(connected = true, connecting = false,
-                                connection = "小牛仪表 TCP 已连通，首帧成功写入；画面显示未知",
-                                niuLinkStage = "TCP 已连通 · 首帧写入成功 · 画面显示未知")
+                                connection = "小牛仪表 · $stage", niuLinkStage = stage)
                         }
                         if (model.usesNiu) {
                             niuBleLog.record("小牛投屏 · TCP 已连通且实际首帧已写入成功，画面显示待实车核实")
@@ -4354,9 +4359,12 @@ class ProjectionService : Service() {
             onNiuTcpConnected = {
                 main.post {
                     if (output === session) {
+                        niuFrameSent = false
+                        niuReplyReceived = false
                         mutableState.update {
-                            it.copy(connection = "小牛仪表 TCP 已连通，等待首帧写入；画面未确认",
-                                niuLinkStage = "TCP 已连通 · 等待首帧写入")
+                            it.copy(connected = false, connecting = true, niuLastReply = "",
+                                connection = "小牛仪表 TCP 已连通，等待首帧写入；画面未确认",
+                                niuLinkStage = niuHomeLinkStatus(false, false))
                         }
                     }
                 }
@@ -4364,12 +4372,14 @@ class ProjectionService : Service() {
             onNiuValidReply = { latencyMillis ->
                 main.post {
                     if (output === session) {
+                        niuReplyReceived = true
+                        val stage = niuHomeLinkStatus(niuFrameSent, niuReplyReceived)
                         val detail = if (latencyMillis >= 0) "耗时 $latencyMillis ms" else "耗时未知"
                         mutableState.update {
                             it.copy(
                                 niuLastReply = "最近有效回复：$detail（仅有效回包刷新；画面显示未知）",
-                                connection = "小牛仪表 TCP 已连通，首帧已写入，已收到有效回包（$detail）；画面显示未知",
-                                niuLinkStage = "TCP 已连通 · 首帧写入成功 · 有效回包 · 画面显示未知",
+                                connection = "小牛仪表 · $stage（$detail）",
+                                niuLinkStage = stage,
                             )
                         }
                     }

@@ -15,6 +15,9 @@ android {
         targetSdk = 36
         versionCode = 11
         versionName = "1.1.5"
+        val commit = providers.environmentVariable("GITHUB_SHA").orNull
+            ?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,64}")) }?.take(7) ?: "local"
+        buildConfigField("String", "GIT_COMMIT", "\"$commit\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1011,8 +1011,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ]
     }
 
-    /// 运行诊断状态更新：结构字段变化立即刷新；仅时间/有效回包秒数变化时节流到 1 秒，
-    /// 避免高频回包反复重建设置页。
+    private func updateCarPlayHomeStatus() {
+        guard running, displayedVideo else { return }
+        guard outputMode == .niu else {
+            statusLabel.text = CWL("正在显示 CarPlay")
+            return
+        }
+        let link = niuRuntimeStatus?.homeLinkStatus ?? CWL("等待仪表连接")
+        statusLabel.text = CWL("本机 CarPlay 已显示 · {1}", [link])
+    }
+
+    /// 结构字段变化立即刷新，仅时间变化时节流到 1 秒。
     private func applyNiuRuntimeStatus(_ status: NiuOutputRuntimeStatus) {
         let previous = niuRuntimeStatus
         let structuralChange = previous?.tcpConnected != status.tcpConnected ||
@@ -1023,6 +1032,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             previous?.heartbeatSummary != status.heartbeatSummary
         let changed = previous != status
         niuRuntimeStatus = status
+        if independentWifiSessionID == nil, previous?.homeLinkStatus != status.homeLinkStatus {
+            updateCarPlayHomeStatus()
+        }
         guard changed,
               let page = settingsNavigation?.topViewController as? SettingsPageController,
               page.viewIfLoaded?.window != nil else { return }
@@ -2517,7 +2529,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
-                    self.displayedVideo = true; self.statusLabel.text = CWL("正在显示 CarPlay")
+                    self.displayedVideo = true
+                    self.updateCarPlayHomeStatus()
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
@@ -2726,6 +2739,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("模拟器无法验证蓝牙和 CoreAccessories 真机能力"))
         #else
         log(CWL("正在 iPhone/iPad 真机上运行"))
+        log("Git " + (Bundle.main.object(forInfoDictionaryKey: "CarWithinGitCommit") as? String ?? "local"))
         #endif
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         refreshBoundVehicle()
@@ -5844,14 +5858,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             var setup = initialSetup
             var previousRevision = initialSetup.networkStatusRevision
             var observedPhoneHotspotRecovery = false
-            @MainActor func protocolMatches(_ owner: ReceiverViewController, _ link: NiuAuthorizedNetworkSetup,
-                                            _ session: Int?, _ credential: Int?) -> Bool {
+            @MainActor func protocolMatches(_ session: Int?, _ credential: Int?) -> Bool {
                 guard let session, let credential else { return false }
-                let verified = session != credential &&
-                    owner.networkBluetooth?.networkProvisioningVerifiedFXProTicket(matches: link) == true
                 return NiuProvisioningCapabilityPolicy.protocolMatches(
-                    mode: mode, model: modelIdentityAtSubmit, session: session,
-                    credential: credential, verifiedTicket: verified)
+                    mode: mode, model: modelIdentityAtSubmit, session: session, credential: credential)
             }
             @MainActor func live(_ owner: ReceiverViewController) -> Bool {
                 let current = (source as? NiuProjectionSessionCoordinator)?.networkSetup ?? (source as? NiuAuthorizedNetworkSetup)
@@ -5872,7 +5882,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     source.projectionConnectionGeneration == attempt.generation &&
                     current === setup && setup.setupVehicleName == vehicle &&
                     authenticated?.peerDigest == submitTarget?.digest &&
-                    protocolMatches(owner, setup, authenticated?.protocolVersion,
+                    protocolMatches(authenticated?.protocolVersion,
                                     NiuKqiCredentialVault.shared.projectionSummary()?.protocolVersion) &&
                     NiuWiFiJoin.name(mode) == bindingSnapshot
             }
@@ -6004,7 +6014,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       coordinator.projectionConnectionGeneration > 0,
                       let evidence = self.networkBluetooth?.networkProvisioningEvidence(matches: recoveredSetup),
                       evidence.peerDigest == snapshot.targetDigest,
-                      protocolMatches(self, recoveredSetup, evidence.protocolVersion, summary.protocolVersion) else {
+                      protocolMatches(evidence.protocolVersion, summary.protocolVersion) else {
                     return false
                 }
                 let settings = NiuVideoSettings.load()
@@ -6732,7 +6742,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                         let sameAuthenticatedVehicleAndSession = live(owner) &&
                                             authenticated != nil &&
                                             authenticated?.peerDigest == snapshot.targetDigest &&
-                                            protocolMatches(owner, setup, authenticated?.protocolVersion, summary.protocolVersion) &&
+                                            protocolMatches(authenticated?.protocolVersion, summary.protocolVersion) &&
                                             source.projectionConnectionGeneration == attempt.generation
                                         let activeCompatibilityRequest = mode == .phoneHotspot &&
                                             hotspotCompatibility && attempt.mode == .phoneHotspot &&
@@ -11472,10 +11482,19 @@ extension ReceiverViewController {
             })
             return SettingsSection(CWL("仪表互通（NX 直连启动策略）"), footer: footer, rows)
         }
-        return SettingsSection(CWL("仪表互通"), footer: footer, [
+        let fxDashboard = settings.model == .fxPro2025 && link.mode == .instrumentWiFi
+        let detail = fxDashboard
+            ? CWL("FX Pro 仪表 Wi-Fi 默认使用旧握手。开启导航启动确认后等待仪表回包，10 秒超时。") + footer
+            : footer
+        return SettingsSection(CWL("仪表互通"), footer: detail, [
             niuToggleRow(CWL("导航启动确认"), icon: ("checkmark.shield.fill", .systemGreen),
-                         value: settings.strictStart) { [unowned self] value in
-                self.saveNiuTransport { $0.strictStart = value }
+                         value: settings.adapted(for: link.mode).strictStart,
+                         enabled: link.mode != .phoneHotspot && !settings.usesP2PCompatibility(for: link.mode)) { [unowned self] value in
+                if fxDashboard {
+                    UserDefaults.standard.set(value, forKey: NiuVideoSettings.fxDashboardStrictKey)
+                } else {
+                    self.saveNiuTransport { $0.strictStart = value }
+                }
             },
             niuToggleRow(CWL("周期心跳"), icon: ("waveform.path.ecg", .systemTeal),
                          value: settings.periodicHeartbeat) { [unowned self] value in

@@ -1644,6 +1644,15 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
                         Text(
                             when {
+                                state.carLifeRunning && state.pictureReady && state.model.usesNiu &&
+                                    state.model != InstrumentModel.NIU_BLE -> {
+                                    val stage = when {
+                                        state.outputRunning && state.niuLinkStage.isNotBlank() -> state.niuLinkStage
+                                        state.connecting -> "仪表连接中"
+                                        else -> "仪表未投屏"
+                                    }
+                                    "本机 CarLife 已显示 · $stage"
+                                }
                                 state.carLifeRunning -> state.source
                                 selectedHost != null -> selectedHost?.title.orEmpty()
                                 LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"

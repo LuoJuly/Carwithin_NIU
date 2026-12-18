@@ -2671,6 +2671,9 @@ struct NiuVideoSettings: Equatable {
     var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
+    // A local route preference. Do not rewrite the shared NX/FX preset or imported profiles.
+    static let fxDashboardStrictKey = "niuVideo.fxPro2025.dashboardStrict"
+    var fxDashboardStrict = false
     /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选支持默认兼容的车型后生效。
     var p2pCompatibility = false
     /// 各小牛 Wi-Fi 模式共用的按车型高级投屏选项。
@@ -2812,9 +2815,9 @@ struct NiuVideoSettings: Equatable {
             copy.checksum = .crc16
             return copy
         }
-        if linkMode == .phoneHotspot {
+        if linkMode == .phoneHotspot || (linkMode == .instrumentWiFi && model == .fxPro2025) {
             var copy = self
-            copy.transport = transport.adapted(for: linkMode, model: model, p2pCompatibility: false)
+            copy.transport = transport.adapted(for: linkMode, model: model, fxDashboardStrict: fxDashboardStrict)
             return copy
         }
         return self
@@ -2891,6 +2894,7 @@ struct NiuVideoSettings: Equatable {
         if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
             settings.applyCustomPreset(record)
         }
+        settings.fxDashboardStrict = defaults.bool(forKey: fxDashboardStrictKey)
         return settings
     }
 

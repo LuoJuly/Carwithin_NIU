@@ -3047,9 +3047,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 verifiedDID = did
             } else if phoneHotspotLegacyNoTicketAuthorized(peer: peripheral.identifier,
                                                            credentials: credentials) {
-                // Non-FX standard path: keep declared MAC credentials without
-                // inventing a ticket or switching protocol; standard Kqi
-                // authorization still verifies the account credential.
+                // Standard Kqi authorization uses the bound account identity.
                 verifiedDID = nil
             } else {
                 appendDiagnosticLog(.photoStage(
@@ -3061,7 +3059,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             verifiedDID = nil
         }
         let session = NiuKqiAuthSession(credentials: credentials, verifiedDID: verifiedDID,
-                                        verifiedProtocol: verifiedDID == nil ? nil : niuMatch?.protocolVersion)
+                                        hotspotProtocol: isPhoneHotspotCompatibilityProvisioning ? niuMatch?.protocolVersion : nil)
         kqiAuth = session
         kqiAuthCompletion = completion
         switch session.start() {
@@ -6065,7 +6063,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let protocolVersion = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(protocolVersion),
               (credential.protocolVersion == protocolVersion ||
-               fxProTicketVerifiedForCurrentSession(peer: peer, credentials: credential)),
+               fxProTicketVerifiedForCurrentSession(peer: peer, credentials: credential) ||
+               phoneHotspotLegacyNoTicketAuthorized(peer: peer, credentials: credential)),
               provisioningEnvironmentIsCurrent() else { return false }
         if let pending = pendingNetwork, !pending.op.isQuery { return false }
         let now = ProcessInfo.processInfo.systemUptime
@@ -7299,6 +7298,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let elapsed = Int(diagnosticLog.elapsed(at: Date()))
         var lines: [String] = [
             CWL("CarWithin 蓝牙诊断日志（本机内存，手动导出）"),
+            "Git " + (Bundle.main.object(forInfoDictionaryKey: "CarWithinGitCommit") as? String ?? "local"),
             CWL("共 \(diagnosticLog.entryCount) 条 · 丢弃 \(diagnosticLog.droppedCount) 条 · 已记录 \(elapsed) 秒"),
             CWL("累计 RX \(diagnosticLog.rxPackets) 包 / \(diagnosticLog.rxBytes) 字节 · TX \(diagnosticLog.txWrites) 次 / \(diagnosticLog.txBytes) 字节（失败 \(diagnosticLog.txFailures)）· 已确认业务 ACK \(diagnosticLog.acknowledgedGroups) 组"),
             CWL("帧级记录仅含截断 hex（≤32 字节），不含凭据、设备标识、名称或地址；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
@@ -8043,10 +8043,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                peripheral: peripheral)
             return
         }
+        appendDiagnosticLog(.photoStage(NiuFXProAllServiceResolver.diagnostic(
+            descriptors, credential: credentials.protocolVersion)))
         let resolution = NiuFXProAllServiceResolver.resolve(
             characteristics: descriptors,
             credentialProtocolVersion: credentials.protocolVersion,
-            allowTicketedV21: isPhoneHotspotCompatibilityProvisioning)
+            allowHotspotV21: isPhoneHotspotCompatibilityProvisioning)
         switch resolution {
         case .failure(let failure):
             let reason = fxProBlockReason(for: failure)
@@ -8067,7 +8069,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .success(let resolved):
             if resolved.protocolVersion != credentials.protocolVersion {
                 appendDiagnosticLog(.photoStage(
-                    "手机热点兼容：凭据 v20，仪表仅发现 v21，先核验设备票据，仅本次连接使用 v21"))
+                    "手机热点兼容：v20 通道不可用，本次使用 v21 进行车辆授权，保留原凭据"))
             }
             guard let notify = characteristicMap[resolved.notifyServiceUUID]?[resolved.roles.notifyUUID.lowercased()],
                   let transmit = characteristicMap[resolved.transmitServiceUUID]?[resolved.roles.transmitUUID.lowercased()] else {
@@ -8121,10 +8123,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let ticketNote: String
             if ticketCharacteristic != nil {
                 ticketNote = "已发现（授权前只读一次）"
-            } else if phoneHotspotDiscoveryModel == .fxPro2025 {
+            } else if phoneHotspotDiscoveryModel == .fxPro2025 && resolved.protocolVersion != 21 {
                 ticketNote = "未发现（FX Pro 2025 无法验证车辆，配网将停止）"
             } else {
-                ticketNote = "未发现（非 FX Pro 2025 保留已授权标准流程）"
+                ticketNote = "未发现（使用已绑定车辆的标准授权流程）"
             }
             appendDiagnosticLog(.photoStage(
                 "手机热点兼容：全服务发现完成 · 协议 v\(resolved.protocolVersion) · 通知/TX 配对就绪 · 票据特征\(ticketNote)"))
@@ -8148,7 +8150,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     /// Returns true when the caller must not start authorization yet (ticket
     /// read started, missing required ticket blocked or duplicate step). For
-    /// eligible non-FX attempts without a ticket characteristic this returns
+    /// eligible attempts without a ticket characteristic this returns
     /// false so the existing standard authorized flow continues unchanged.
     private func beginFXProTicketStep(peripheral: CBPeripheral) -> Bool {
         guard isPhoneHotspotCompatibilityProvisioning, let context = fxProTicketContext() else {
@@ -8159,7 +8161,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return true
         }
         guard hasTicket else {
-            if phoneHotspotDiscoveryModel == .fxPro2025 {
+            if phoneHotspotDiscoveryModel == .fxPro2025 && niuMatch?.protocolVersion != 21 {
                 fxProTicketTracker.reset()
                 appendDiagnosticLog(.photoStage(
                     "手机热点兼容：设备未提供票据特征，FX Pro 2025 未开始车辆授权或发送密码（TicketMissing）"))
@@ -8169,11 +8171,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                         peripheral: peripheral)
                 return true
             }
-            // Preserve the previously supported standard authorized flow for
-            // non-FX non-ticket devices; no ticket is invented and no protocol
-            // or credential is switched.
             appendDiagnosticLog(.photoStage(
-                "手机热点兼容：未发现设备票据特征，保留既有标准授权流程（仅限已绑定当前凭据的非 FX Pro 2025）"))
+                "手机热点兼容：未发现设备票据特征，使用已绑定车辆的标准授权流程"))
             setStatus(CWL("未发现设备票据特征，继续既有标准车辆授权…"))
             return false
         }
@@ -8383,21 +8382,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         fxProTicketVerifiedDIDForCurrentSession(peer: peer, credentials: credentials) != nil
     }
 
-    /// Non-ticket legacy authorization is preserved only for eligible non-FX
-    /// phone-hotspot attempts that completed the standard single/all-service
-    /// discovery for the current bound credential and protocol, never as a
-    /// fallback for ticket-present failures or FX Pro 2025.
-    private func phoneHotspotLegacyNoTicketAuthorized(peer: UUID,
-                                                      credentials: NiuKqiCredentials) -> Bool {
+    /// Absent tickets only. A failed ticket read or identity mismatch cannot take this path.
+    fileprivate func phoneHotspotLegacyNoTicketAuthorized(peer: UUID,
+                                                          credentials: NiuKqiCredentials) -> Bool {
         guard isPhoneHotspotCompatibilityProvisioning,
-              phoneHotspotDiscoveryModel != .fxPro2025,
+              fxProTicketCharacteristic == nil,
+              let gate = provisioningGate, gate.isActive,
+              gate.presetDigest == NiuLocalDashboardProfile.hashIdentifier(peer.uuidString),
               phoneHotspotDiscoveryStillCurrent(),
               [20, 21].contains(credentials.protocolVersion),
               let peripheral = connectedPeripheral,
               peripheral.identifier == peer,
               let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(negotiated),
-              negotiated == credentials.protocolVersion,
+              phoneHotspotDiscoveryModel != .fxPro2025 || negotiated == 21,
+              NiuProvisioningCapabilityPolicy.protocolMatches(mode: .phoneHotspot, model: phoneHotspotDiscoveryModel,
+                                                            session: negotiated, credential: credentials.protocolVersion),
               notificationPhase == .listening,
               notificationEpoch == connectionEpoch,
               let context = fxProTicketContext(),
@@ -11237,7 +11237,8 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         let verifiedFXProTicket = host.fxProTicketVerifiedForCurrentSession(peer: peer,
                                                                             credentials: credentials)
         guard credentials.protocolVersion == binding.protocolVersion ||
-              (verifiedFXProTicket && credentials.protocolVersion == 20 && binding.protocolVersion == 21)
+              (credentials.protocolVersion == 20 && binding.protocolVersion == 21 &&
+               (verifiedFXProTicket || host.phoneHotspotLegacyNoTicketAuthorized(peer: peer, credentials: credentials)))
         else { return nil }
         guard credentials.projectionFeatures?["wifi_navigation"] == true || verifiedFXProTicket else {
             return nil

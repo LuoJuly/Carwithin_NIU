@@ -9151,13 +9151,13 @@ final class NiuKqiAuthSession {
 
     init(credentials: NiuKqiCredentials,
          verifiedDID: String? = nil,
-         verifiedProtocol: Int? = nil,
+         hotspotProtocol: Int? = nil,
          now: Int = Int(Date().timeIntervalSince1970),
          randomSource: @escaping (Int) -> String = NiuKqiCrypto.randomHex) {
         handshake = NiuKqiHandshake(password: credentials.blePassword,
                                     mac: credentials.bleMac,
-                                    protocolVersion: verifiedDID != nil && credentials.protocolVersion == 20 &&
-                                        verifiedProtocol == 21 ? 21 : credentials.protocolVersion,
+                                    protocolVersion: credentials.protocolVersion == 20 &&
+                                        hotspotProtocol == 21 ? 21 : credentials.protocolVersion,
                                     verifiedDID: verifiedDID,
                                     now: now,
                                     randomSource: randomSource)

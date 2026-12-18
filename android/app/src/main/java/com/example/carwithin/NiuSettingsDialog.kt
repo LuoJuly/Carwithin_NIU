@@ -1750,15 +1750,17 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
+                val fxDashboard = draft.fxPro2025 && draft.connectionMode == NiuConnectionMode.DASHBOARD_WIFI
                 NiuSwitchRow(
                     "导航启动确认（严格）",
-                    "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
+                    if (fxDashboard) "FX Pro 仪表 Wi-Fi 默认使用旧握手。开启后等待仪表确认，10 秒超时。"
+                    else "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
                     icon = SettingsSymbols.ShieldCheck,
                     accent = IconBlue,
                     checked = draft.effectiveStrictNavigation,
-                    enabled = !locked,
+                    enabled = !locked && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT,
                 ) {
-                    draft = draft.copy(strictNavigation = it)
+                    draft = if (fxDashboard) draft.copy(fxDashboardStrict = it) else draft.copy(strictNavigation = it)
                     touched()
                 }
                 Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",

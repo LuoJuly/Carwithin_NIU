@@ -8,6 +8,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuSettingsTest {
+    @Test fun dashboardReplyDoesNotImplyFirstFrameOrDisplay() {
+        assertTrue(niuHomeLinkStatus(false, true).contains("等待首帧"))
+        assertFalse(niuHomeLinkStatus(false, true).contains("首帧已发送"))
+        assertTrue(niuHomeLinkStatus(true, true).contains("显示待确认"))
+        assertFalse(niuHomeLinkStatus(true, false).contains("有回包"))
+    }
+
+    @Test fun fxDashboardUsesLegacyHandshakeUnlessExplicitlyEnabled() {
+        val fx = InstrumentModel.NIU_FX_PRO_2025
+        val stock = NiuSettings.defaultFor(fx)
+        val wifi = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        assertFalse(wifi.toStreamOptions().strictNavigation())
+        assertTrue(stock.copy(strictNavigation = false).effectiveStrictNavigation)
+        val saved = NiuSettingsCodec.encode(wifi.copy(fxDashboardStrict = true))
+        assertTrue(NiuSettingsCodec.decode(saved, stock, fx).effectiveStrictNavigation)
+        assertTrue(NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+            .copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).effectiveStrictNavigation)
+    }
+
     private val model = InstrumentModel.NIU_OS_FIVE
     private val models = listOf(
         InstrumentModel.NIU_NXT_HYPER,

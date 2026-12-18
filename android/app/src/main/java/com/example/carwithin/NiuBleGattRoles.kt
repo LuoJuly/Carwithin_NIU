@@ -76,6 +76,26 @@ internal fun niuBleTxSupportText(roles: NiuBleGattRoles): String = when {
 private fun niuBleRoleUuid(serviceUuid: String, node: String): String =
     node + serviceUuid.lowercase(Locale.US).substring(8)
 
+/** Only the phone-hotspot connector may negotiate a complete v21 service over a partial v20 one. */
+internal fun niuHotspotGattRoles(services: List<NiuBleService>, credential: Int?): NiuBleGattRoleResult {
+    val primary = niuBleResolveGattRoles(services)
+    if (credential != 20 || primary.ready || niuBleDetectServices(services).firstOrNull()?.protocolVersion != 20 ||
+        primary.failure !in setOf(NiuBleGattRoleFailure.NOTIFY_MISSING, NiuBleGattRoleFailure.TX_MISSING,
+            NiuBleGattRoleFailure.NOTIFY_PROPERTY_MISSING, NiuBleGattRoleFailure.TX_PROPERTY_MISSING)) return primary
+    val v21 = niuBleProtocolServices.single { it.protocolVersion == 21 }
+    val candidates = services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) }
+    return if (candidates.isEmpty()) primary else niuBleResolveGattRoles(candidates)
+}
+
+internal fun niuHotspotGattSummary(services: List<NiuBleService>, credential: Int?): String {
+    val details = niuBleProtocolServices.filter { it.protocolVersion in 20..21 }.joinToString(" · ") { protocol ->
+        val matching = services.filter { it.uuid.trim().equals(protocol.serviceUuid, ignoreCase = true) }
+        val result = niuBleResolveGattRoles(matching)
+        "v${protocol.protocolVersion} ${result.failure?.text ?: "通知/写入可用"}"
+    }
+    return "热点 GATT 凭据 v${credential ?: "未知"} · $details"
+}
+
 internal fun niuBleResolveGattRoles(services: List<NiuBleService>): NiuBleGattRoleResult {
     for (definition in niuBleProtocolServices) {
         val matches = services.filter {

@@ -155,6 +155,7 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           mkdir -p "$out"
           short_sha="${GITHUB_SHA:0:7}"
+          /usr/libexec/PlistBuddy -c "Add :CarWithinGitCommit string $short_sha" "$stage/Payload/TDSCarKit.app/Info.plist"
           ipa_name="CarWithin-NIU-${short_sha}-unsigned.ipa"
           ( cd "$stage" && zip -qry -X "$out/$ipa_name" Payload )
           unzip -tq "$out/$ipa_name"

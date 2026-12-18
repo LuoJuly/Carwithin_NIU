@@ -274,6 +274,7 @@ internal data class NiuSettings(
     val wheelZoomEnabled: Boolean = false,
     val wheelInvert: Boolean = false,
     val strictNavigation: Boolean = false,
+    val fxDashboardStrict: Boolean = false,
     val heartbeatEnabled: Boolean = true,
     val heartbeatIntervalSeconds: Int = 2,
     val heartbeatTimeoutSeconds: Int = 0,
@@ -382,6 +383,7 @@ internal data class NiuSettings(
     val effectiveStrictNavigation: Boolean get() = when {
         p2pTransmitActive -> nxStartupStrategy == NiuNxStartupStrategy.STRICT
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
+        fxPro2025 && connectionMode == NiuConnectionMode.DASHBOARD_WIFI -> fxDashboardStrict
         dashboardHotspotCompatActive -> false
         else -> strictNavigation
     }
@@ -809,6 +811,7 @@ internal object NiuSettingsCodec {
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
         put("strict", settings.strictNavigation)
+        put("fxDashboardStrict", settings.fxDashboardStrict)
         put("beat", settings.heartbeatEnabled)
         put("beatInt", settings.heartbeatIntervalSeconds)
         put("beatTimeout", settings.heartbeatTimeoutSeconds)
@@ -904,6 +907,7 @@ internal object NiuSettingsCodec {
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
+            fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
             heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),
             heartbeatIntervalSeconds = json.optInt("beatInt", fallback.heartbeatIntervalSeconds),
             heartbeatTimeoutSeconds = json.optInt("beatTimeout", fallback.heartbeatTimeoutSeconds),

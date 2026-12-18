@@ -523,7 +523,7 @@ internal class NiuSetupBleLink(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val appContext = context.applicationContext
-    private val controller = NiuBleController(appContext, diagnostics)
+    private val controller = NiuBleController(appContext, diagnostics, phoneHotspotSetup = phoneHotspotSetup)
     private val liveHost = NiuLiveAuthorizationHost(dispatch = { block -> main.post(block) })
     // No image handoff is wired here: setup must not start Bluetooth image business.
     private val factory = NiuKqiAuthorizedSdkFactory(

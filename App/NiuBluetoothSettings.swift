@@ -366,8 +366,7 @@ struct NiuFXProAllServiceResolution: Equatable, Sendable {
     let ticket: NiuFXProTicketCharacteristic
 }
 
-/// Prefer the credential's pair. The optional hotspot upgrade only permits reading
-/// a ticket on an unambiguous v21-only device. It does not grant authorization.
+/// Select transport roles only. Present tickets are still verified before authorization.
 enum NiuFXProAllServiceResolver {
     static let ticketUUID = "7ee484ea-fbc4-11ed-be56-0242ac120002"
     static let supportedProtocolVersions = [20, 21]
@@ -388,9 +387,24 @@ enum NiuFXProAllServiceResolver {
         }
     }
 
+    static func diagnostic(_ entries: [NiuFXProCharacteristicDescriptor], credential: Int) -> String {
+        // Only counts, never identifiers or ticket data.
+        func counts(_ uuid: String?, usable: (NiuFXProCharacteristicDescriptor) -> Bool) -> String {
+            let matches = entries.filter { $0.uuid == uuid }
+            return "\(matches.filter(usable).count)/\(matches.count)"
+        }
+        let roles = supportedProtocolVersions.map { version in
+            let rx = counts(notifyUUID(for: version)) { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
+            let tx = counts(transmitUUID(for: version)) { $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse) }
+            return "v\(version) 通知 \(rx) 写入 \(tx)"
+        }
+        let ticket = counts(ticketUUID) { $0.properties.contains(.read) }
+        return "GATT 凭据 v\(credential)（可用/总数）· " + roles.joined(separator: " · ") + " · 票据 \(ticket)"
+    }
+
     static func resolve(characteristics: [NiuFXProCharacteristicDescriptor],
                         credentialProtocolVersion: Int,
-                        allowTicketedV21: Bool = false) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
+                        allowHotspotV21: Bool = false) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
         guard supportedProtocolVersions.contains(credentialProtocolVersion),
               let expectedNotify = notifyUUID(for: credentialProtocolVersion),
               let expectedTransmit = transmitUUID(for: credentialProtocolVersion) else {
@@ -416,6 +430,16 @@ enum NiuFXProAllServiceResolver {
         let transmitMatches = normalized.filter { $0.uuid == expectedTransmit }
         guard notifyMatches.count <= 1 else { return .failure(.ambiguousNotify(notifyMatches.count)) }
         guard transmitMatches.count <= 1 else { return .failure(.ambiguousTransmit(transmitMatches.count)) }
+        if allowHotspotV21, credentialProtocolVersion == 20 {
+            let rx = notifyMatches.contains { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
+            let tx = transmitMatches.contains { $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse) }
+            if (!rx || !tx), normalized.contains(where: {
+                $0.uuid == notifyUUID(for: 21) || $0.uuid == transmitUUID(for: 21)
+            }) {
+                // Resolve the actual v21 pair, including precise missing/duplicate/property errors.
+                return resolve(characteristics: normalized, credentialProtocolVersion: 21)
+            }
+        }
 
         func hasCoherentOtherPair(_ version: Int) -> Bool {
             guard version != credentialProtocolVersion,
@@ -433,10 +457,6 @@ enum NiuFXProAllServiceResolver {
         let otherProtocol = supportedProtocolVersions.first { $0 != credentialProtocolVersion }
         if notifyMatches.isEmpty || transmitMatches.isEmpty {
             if let otherProtocol, hasCoherentOtherPair(otherProtocol) {
-                if allowTicketedV21, credentialProtocolVersion == 20, otherProtocol == 21,
-                   notifyMatches.isEmpty, transmitMatches.isEmpty, case .present = ticket {
-                    return resolve(characteristics: normalized, credentialProtocolVersion: 21)
-                }
                 return .failure(.protocolMismatch(otherProtocolVersion: otherProtocol))
             }
             return .failure(notifyMatches.isEmpty ? .missingNotify : .missingTransmit)

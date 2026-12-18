@@ -1479,7 +1479,12 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 关闭兼容后恢复原 P2P 策略（含 NX 直连时间戳＋倒计数＋CRC16）。
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?,
-                 p2pCompatibility: Bool = false) -> NiuTransportSettings {
+                 p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false) -> NiuTransportSettings {
+        if linkMode == .instrumentWiFi && model == .fxPro2025 {
+            var copy = self
+            copy.strictStart = fxDashboardStrict
+            return copy
+        }
         if linkMode == .phoneHotspot {
             // 手机热点必须先收到有效 06/07 再发视频；只覆盖本会话副本，
             // 不改保存的 strictStart，也不改动用户的心跳超时/日志设置。
@@ -1934,6 +1939,14 @@ struct NiuOutputRuntimeStatus: Equatable, Sendable {
 
     /// No instrument display acknowledgement exists; never report screen success.
     var displayConfirmed: Bool { false }
+
+    var homeLinkStatus: String {
+        guard tcpConnected else { return CWL("仪表未连接") }
+        guard firstFrameWritten else { return CWL("仪表已连接，等待首帧") }
+        return lastValidResponseAt == nil
+            ? CWL("首帧已发送，仪表显示待确认")
+            : CWL("首帧已发送，仪表有回包，显示待确认")
+    }
 
     func lastValidResponseAge(at now: TimeInterval) -> TimeInterval? {
         guard let last = lastValidResponseAt else { return nil }
@@ -4498,11 +4511,11 @@ enum NiuPresetTargetPolicy {
 /// Declared vehicle capabilities stay separate from verified session capability.
 enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
-                                session: Int, credential: Int, verifiedTicket: Bool) -> Bool {
+                                session: Int, credential: Int) -> Bool {
         guard [20, 21].contains(session) else { return false }
         if session == credential { return true }
         return NiuPhoneHotspotCompatibility.applies(model: model, mode: mode) &&
-            session == 21 && credential == 20 && verifiedTicket
+            session == 21 && credential == 20
     }
 
     /// `verifiedFXProTicket` is true only for a verified ticket already matched
@@ -4531,7 +4544,7 @@ enum NiuProvisioningCapabilityPolicy {
                               verifiedFXProTicket: Bool = false,
                               model: NiuModelIdentity? = nil) -> NiuProvisioningBlockReason? {
         guard protocolMatches(mode: mode, model: model, session: sessionProtocolVersion,
-                              credential: credentialProtocolVersion, verifiedTicket: verifiedFXProTicket) else {
+                              credential: credentialProtocolVersion) else {
             return .protocolMismatch
         }
         let configured = flags["sup_conf_network"]

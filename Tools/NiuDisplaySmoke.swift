@@ -1321,6 +1321,11 @@ struct NiuDisplaySmoke {
         }
         precondition(!source.strictStart, "session adaptation must not rewrite saved strictStart")
         precondition(source.adapted(for: .instrumentWiFi, model: .nxPro2025) == source)
+        var strictFX = source
+        strictFX.strictStart = true
+        precondition(strictFX.adapted(for: .instrumentWiFi, model: .fxPro2025) == source)
+        precondition(strictFX.adapted(for: .instrumentWiFi, model: .fxPro2025, fxDashboardStrict: true) == strictFX)
+        precondition(strictFX.adapted(for: .instrumentWiFi, model: .nxPro2025) == strictFX)
         precondition(source.adapted(for: .joinedNetwork, model: .fxPro2025) == source)
         precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025) == source)
         for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
@@ -4274,7 +4279,7 @@ struct NiuDisplaySmoke {
             mode: .phoneHotspot, flags: declaredConfigured, sessionProtocolVersion: 21, credentialProtocolVersion: 21))
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .instrumentWiFi, flags: declaredConfigured, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
-        precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: declaredManual, sessionProtocolVersion: 21, credentialProtocolVersion: 20))
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .wifiDirectP2P, flags: declaredConfigured, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
@@ -4305,7 +4310,7 @@ struct NiuDisplaySmoke {
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(idle: false)) == .busy)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(supportsMode: false)) == .capabilityUnsupported)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: ["wifi_navigation": true])) == .capabilityUnsupported)
-        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionProtocol: 21)) == .capabilityUnsupported)
+        precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(sessionProtocol: 21)) == nil)
         precondition(NiuProvisioningDispatchPolicy.apply(snapshot, context: dispatchContext(flags: declaredConfigured)) == nil)
 
         let automaticSnapshot = NiuProvisioningDispatchSnapshot(
@@ -6254,6 +6259,7 @@ struct NiuDisplaySmoke {
                                              recoveryMessage: "可用：补关键帧", recoveryLastFailure: "通道占用",
                                              heartbeatSummary: "心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
         precondition(!runtime.displayConfirmed)
+        precondition(runtime.homeLinkStatus.contains("首帧已发送") && runtime.homeLinkStatus.contains("待确认"))
         precondition(runtime.lastValidResponseAge(at: 16) == 2)
         let runtimeSummary = runtime.summary(at: 16)
         precondition(runtimeSummary.contains("TCP") && runtimeSummary.contains("首帧") &&
@@ -6267,6 +6273,7 @@ struct NiuDisplaySmoke {
         precondition(noResponse.lastValidResponseAge(at: 20) == nil)
         precondition(noResponse.summary(at: 20).contains("尚未收到有效回复"))
         precondition(!noResponse.displayConfirmed && !noResponse.summary(at: 20).contains("屏幕已确认"))
+        precondition(noResponse.homeLinkStatus.contains("等待首帧"))
 
         // Measured Wi-Fi snapshot: isolated by model + link mode, rejects corrupt/version/bounds.
         let wifi = NiuWifiSnapshot(width: 800, height: 260, frameRate: 15, quality: 2, bitrateLimit: 1,
@@ -6685,16 +6692,27 @@ struct NiuDisplaySmoke {
         func proDiscovery(_ entries: [NiuFXProCharacteristicDescriptor], allow: Bool = true)
             -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
             NiuFXProAllServiceResolver.resolve(characteristics: entries, credentialProtocolVersion: 20,
-                                               allowTicketedV21: allow)
+                                               allowHotspotV21: allow)
         }
         guard case .success(let upgraded) = proDiscovery(ticketedPro) else {
             preconditionFailure("ticketed Pro must reach the ticket verification step")
         }
         precondition(upgraded.protocolVersion == 21 && upgraded.roles.notifyUUID == notify21)
         precondition(discoveryFailure(proDiscovery(ticketedPro, allow: false)) == .protocolMismatch(otherProtocolVersion: 21))
-        precondition(discoveryFailure(proDiscovery(proV21Pair)) == .protocolMismatch(otherProtocolVersion: 21))
-        precondition(discoveryFailure(proDiscovery(ticketedPro + [descriptor("pro", notify20, notifyProps)])) != nil)
-        precondition(discoveryFailure(proDiscovery(ticketedPro + [descriptor("extra", notify21, notifyProps)])) != nil)
+        for entries in [proV21Pair, ticketedPro + [descriptor("pro", notify20, notifyProps)],
+                        proV21Pair + [descriptor("pro", transmit20, txProps)]] {
+            guard case .success(let match) = proDiscovery(entries) else {
+                preconditionFailure("complete v21 pair should use normal vehicle authorization")
+            }
+            precondition(match.protocolVersion == 21)
+        }
+        let summary = NiuFXProAllServiceResolver.diagnostic(proV21Pair, credential: 20)
+        precondition(summary.contains("v21 通知 1/1 写入 1/1") && summary.contains("票据 0/0"))
+        precondition(!summary.contains(notify21))
+        precondition(discoveryFailure(proDiscovery(ticketedPro + [descriptor("extra", notify21, notifyProps)])) == .ambiguousNotify(2))
+        precondition(discoveryFailure(proDiscovery([descriptor("pro", notify21, notifyProps)])) == .missingTransmit)
+        precondition(discoveryFailure(proDiscovery([descriptor("pro", notify21, readProps),
+                                                     descriptor("pro", transmit21, txProps)])) == .notifyPropertyMissing)
         precondition(discoveryFailure(proDiscovery(proV21Pair + [descriptor("pro", ticketUUID, txProps)])) == .ticketReadUnsupported)
         guard case .success(let preferredV20) = proDiscovery(ticketedPro + [
             descriptor("pro", notify20, notifyProps), descriptor("pro", transmit20, txProps)
@@ -7074,13 +7092,13 @@ struct NiuDisplaySmoke {
                 mode: .phoneHotspot, flags: explicitWifiFalseWithNetwork,
                 sessionProtocolVersion: 21, credentialProtocolVersion: 20,
                 verifiedFXProTicket: true, model: model))
+            precondition(NiuProvisioningCapabilityPolicy.protocolMatches(
+                mode: .phoneHotspot, model: model, session: 21, credential: 20))
             precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                mode: .phoneHotspot, model: model, session: 21, credential: 20, verifiedTicket: false))
-            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                mode: .phoneHotspot, model: model, session: 20, credential: 21, verifiedTicket: true))
+                mode: .phoneHotspot, model: model, session: 20, credential: 21))
             for mode in NiuWifiLinkMode.allCases where mode != .phoneHotspot {
                 precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
-                    mode: mode, model: model, session: 21, credential: 20, verifiedTicket: true))
+                    mode: mode, model: model, session: 21, credential: 20))
             }
         }
         precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
@@ -7159,7 +7177,7 @@ struct NiuDisplaySmoke {
             context: dispatchContext(flags: explicitFalse,
                                      sessionProtocol: 21, credentialProtocol: 20,
                                      verifiedFXProTicket: false,
-                                     model: .fxPro2025)) == .capabilityUnsupported)
+                                     model: .fxPro2025)) == nil)
 
         let reasonedGate = NiuProvisioningAssistGate(
             mode: .phoneHotspot, vehicleTitle: "model-A", importedVehicleID: nil,

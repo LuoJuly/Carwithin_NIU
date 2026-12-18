@@ -7,6 +7,12 @@ import java.util.TimeZone
 
 internal const val NiuDiagnosticLogLimit = 200
 
+internal fun niuHomeLinkStatus(frameSent: Boolean, replyReceived: Boolean): String {
+    val frame = if (frameSent) "首帧已发送" else "等待首帧"
+    val reply = if (replyReceived) " · 仪表有回包" else ""
+    return "TCP 已连通 · $frame$reply" + if (frameSent) " · 显示待确认" else ""
+}
+
 private const val REDACTED = "[已隐藏]"
 private const val IP = "[IP]"
 private const val MAC = "[MAC]"

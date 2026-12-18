@@ -62,6 +62,7 @@ internal data class NiuBleUiState(
 @SuppressLint("MissingPermission")
 internal class NiuBleController(
     context: Context, private val diagnostics: NiuBleDiagnosticLog, private val preferLink: Boolean = false,
+    private val phoneHotspotSetup: Boolean = false,
 ) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -1259,13 +1260,17 @@ internal class NiuBleController(
                         }).take(NiuBleMaxCharacteristics)
                         service.copy(characteristics = characteristics)
                     }
-                    val detectedVersion = niuBleDetectedProtocolVersion(matches)
+                    val roleResult = if (phoneHotspotSetup) {
+                        val credential = NiuKqiCredentialVault.current()?.protocolVersion
+                        diagnostics.record(niuHotspotGattSummary(mapped, credential))
+                        niuHotspotGattRoles(mapped, credential)
+                    } else niuBleResolveGattRoles(mapped)
+                    val detectedVersion = roleResult.roles?.protocolVersion ?: niuBleDetectedProtocolVersion(matches)
                     val phase = if (detectedVersion != null) {
                         NiuBleConnectionPhase.SERVICE_DETECTED
                     } else {
                         NiuBleConnectionPhase.CONNECTED
                     }
-                    val roleResult = niuBleResolveGattRoles(mapped)
                     bindRolesOnMain(roleResult)
                     val roles = roleResult.roles
                     diagnostics.record("服务 ${allServices.size} 个 · 协议 ${detectedVersion ?: "未知"} · " +
