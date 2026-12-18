@@ -2494,9 +2494,18 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var lowBitrateAdaptive: Bool? = nil
     /// 仅手机热点运行期的严格确认/空闲心跳/有界 TCP 策略；缺省 false 保持旧存档行为。
     var phoneHotspotRuntime: Bool? = nil
-    /// 手机热点扩展运行期：心跳开关与读端有效回包超时（秒）；缺省关闭。
+    /// 两种 Wi-Fi 输出均按当前会话配置运行。旧扩展配置不主动开启心跳。
     var heartbeatEnabled: Bool? = nil
     var heartbeatTimeoutSeconds: Int? = nil
+    var heartbeatIntervalSeconds: Int? = nil
+    var idleHeartbeat: Bool? = nil
+    var responseLogging: Bool? = nil
+
+    func heartbeatDue(phone: Bool, elapsedSinceWrite: TimeInterval, elapsedSinceBeat: TimeInterval) -> Bool {
+        guard heartbeatEnabled == true else { return false }
+        if phone || idleHeartbeat == true { return elapsedSinceWrite > 3 }
+        return elapsedSinceBeat >= TimeInterval(max(1, heartbeatIntervalSeconds ?? 3))
+    }
 }
 
 struct NiuBroadcastStatus: Codable, Equatable, Sendable {

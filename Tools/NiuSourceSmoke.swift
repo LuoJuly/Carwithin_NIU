@@ -1093,6 +1093,18 @@ struct NiuSourceSmoke {
                                                fragmentDelayMilliseconds: 1)
     NiuBroadcastSharedStore.save(configuration: config, defaults: storeDefaults)
     expect(NiuBroadcastSharedStore.loadConfiguration(defaults: storeDefaults) == config, "共享配置往返")
+    var dashboardConfig = config
+    dashboardConfig.linkModeRaw = 0
+    dashboardConfig.useChecksum = true
+    dashboardConfig.heartbeatIntervalSeconds = 2
+    dashboardConfig.heartbeatEnabled = true
+    dashboardConfig.responseLogging = true
+    expect(dashboardConfig.heartbeatDue(phone: false, elapsedSinceWrite: 0, elapsedSinceBeat: 2), "仪表周期心跳")
+    dashboardConfig.idleHeartbeat = true
+    expect(!dashboardConfig.heartbeatDue(phone: false, elapsedSinceWrite: 0, elapsedSinceBeat: 5), "持续写入时无需空闲心跳")
+    expect(dashboardConfig.heartbeatDue(phone: false, elapsedSinceWrite: 4, elapsedSinceBeat: 5), "仪表空闲心跳")
+    NiuBroadcastSharedStore.save(configuration: dashboardConfig, defaults: storeDefaults)
+    expect(NiuBroadcastSharedStore.loadConfiguration(defaults: storeDefaults) == dashboardConfig, "仪表互通共享配置往返")
     NiuBroadcastSharedStore.save(port: 45678, defaults: storeDefaults)
     expect(NiuBroadcastSharedStore.loadPort(defaults: storeDefaults) == 45678, "端口往返")
     let rawSession = "11111111-2222-3333-4444-555555555555"

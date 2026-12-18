@@ -708,6 +708,8 @@ private final class NiuBroadcastWifiSender {
     private var lastReplyAt: TimeInterval = 0
     private var lastWriteAt: TimeInterval = 0
     private var lastValidReplyAt: TimeInterval = 0
+    private var lastHeartbeatAt: TimeInterval = 0
+    private var lastReplyLogAt: TimeInterval = 0
     private var lastEncodedAt: TimeInterval = -Double.infinity
     private var phoneConnectDeadline: TimeInterval?
     private var phoneConnectFailedAttempts = 0
@@ -818,26 +820,7 @@ private final class NiuBroadcastWifiSender {
             }
             return // 严格模式下未收到 06/07 成功确认前绝不发视频
         }
-        if phoneHotspotRuntime {
-            let timeout = TimeInterval(configuration.heartbeatTimeoutSeconds ?? 0)
-            if timeout > 0, lastValidReplyAt > 0, now - lastValidReplyAt >= timeout {
-                terminalFailure = true
-                onStatus?("error", "启动确认失败或读端有效回包超时（\(Int(timeout)) 秒），已停止扩展 Wi-Fi 发送，未报告出画。")
-                closeConnection(sendStop: false)
-                return
-            }
-            if configuration.heartbeatEnabled == true, frameIndex > 0, now - lastWriteAt > 3.0 {
-                do {
-                    try write(NiuBroadcastWire.handshake)
-                    lastWriteAt = now
-                } catch {
-                    terminalFailure = true
-                    onStatus?("error", "扩展 Wi-Fi 心跳写入失败，已停止本次连接。")
-                    closeConnection(sendStop: false)
-                    return
-                }
-            }
-        }
+        guard maintainConnection(at: now) else { return }
         let baseFps = Int64(max(1, min(20, configuration.frameRate)))
         let targetFps = Int64(adaptivePolicy?.enabled == true
             ? adaptivePolicy?.effectiveFps(base: Int(baseFps)) ?? Int(baseFps)
@@ -857,7 +840,7 @@ private final class NiuBroadcastWifiSender {
         let timestampMs = UInt64(Date().timeIntervalSince1970 * 1000)
         let packets = NiuBroadcastWire.packets(
             for: annexB, timestampSeconds: timestampMs / 1000, timestampMilliseconds: timestampMs,
-            format: format, useChecksum: phoneHotspotRuntime && (configuration.useChecksum ?? true)
+            format: format, useChecksum: configuration.useChecksum ?? phoneHotspotRuntime
         )
         guard !packets.isEmpty else { return }
         do {
@@ -900,26 +883,34 @@ private final class NiuBroadcastWifiSender {
                 if self.phoneHotspotRuntime { _ = self.ensureConnection(now: now) }
                 return
             }
-            guard self.phoneHotspotRuntime else { return }
-            let timeout = TimeInterval(self.configuration.heartbeatTimeoutSeconds ?? 0)
-            if timeout > 0, self.lastValidReplyAt > 0, now - self.lastValidReplyAt >= timeout {
-                self.terminalFailure = true
-                self.onStatus?("error", "启动确认失败或读端有效回包超时（\(Int(timeout)) 秒），已停止扩展 Wi-Fi 发送，未报告出画。")
-                self.closeConnection(sendStop: false)
-                return
-            }
-            if self.configuration.heartbeatEnabled == true, self.frameIndex > 0,
-               !self.waitingForStartAck || self.startAcknowledged,
-               now - self.lastWriteAt > 3.0 {
-                do {
-                    try self.write(NiuBroadcastWire.handshake)
-                    self.lastWriteAt = now
-                } catch {
-                    self.terminalFailure = true
-                    self.onStatus?("error", "扩展 Wi-Fi 心跳写入失败，已停止本次连接。")
-                    self.closeConnection(sendStop: false)
-                }
-            }
+            _ = self.maintainConnection(at: now)
+        }
+    }
+
+    /// Called on the sender queue both between frames and while the screen is idle.
+    private func maintainConnection(at now: TimeInterval) -> Bool {
+        guard !waitingForStartAck else { return true }
+        let idle = !phoneHotspotRuntime && configuration.heartbeatEnabled == true && configuration.idleHeartbeat == true
+        let timeout = idle ? 10.0 : TimeInterval(configuration.heartbeatTimeoutSeconds ?? 0)
+        let elapsed = now - lastValidReplyAt
+        if timeout > 0, lastValidReplyAt > 0, (idle ? elapsed > timeout : elapsed >= timeout) {
+            terminalFailure = true
+            onStatus?("error", "读端有效回包超时（\(Int(timeout)) 秒），已停止扩展 Wi-Fi 发送。")
+            closeConnection(sendStop: false)
+            return false
+        }
+        guard frameIndex > 0, configuration.heartbeatDue(phone: phoneHotspotRuntime,
+            elapsedSinceWrite: now - lastWriteAt, elapsedSinceBeat: now - lastHeartbeatAt) else { return true }
+        do {
+            try write(NiuBroadcastWire.handshake)
+            lastHeartbeatAt = now
+            lastWriteAt = now
+            return true
+        } catch {
+            terminalFailure = true
+            onStatus?("error", "扩展 Wi-Fi 心跳写入失败，已停止本次连接。")
+            closeConnection(sendStop: false)
+            return false
         }
     }
 
@@ -1101,7 +1092,8 @@ private final class NiuBroadcastWifiSender {
         frameIndex = 0 // 重连后首帧强制关键帧
         lastEncodedAt = -Double.infinity
         lastWriteAt = now
-        lastValidReplyAt = now
+        lastValidReplyAt = ProcessInfo.processInfo.systemUptime
+        lastHeartbeatAt = lastValidReplyAt
         phoneConnectFailedAttempts = 0
         phoneConnectAttempt = 0
         nextConnectAt = 0
@@ -1114,12 +1106,12 @@ private final class NiuBroadcastWifiSender {
                 self?.readReplies(fd: rx, generation: generation)
             }
         }
-        let strictStart = phone
+        let strictStart = phone || configuration.strictStart
         do {
             if strictStart {
                 try write(NiuBroadcastWire.start)
                 waitingForStartAck = true
-                ackStartedAt = now
+                ackStartedAt = ProcessInfo.processInfo.systemUptime
                 lastWriteAt = now
                 connectAttempts = 0
                 onStatus?("waiting", phone
@@ -1219,6 +1211,11 @@ private final class NiuBroadcastWifiSender {
         let type = bytes[4], subtype = bytes[5], sequence: UInt8 = declared == 5 ? 0 : bytes[6]
         if declared == 5 && (type != 6 || subtype != 7) { return }
         let payloadEnd = bytes.count - 3
+        let receivedAt = ProcessInfo.processInfo.systemUptime
+        if configuration.responseLogging == true, receivedAt - lastReplyLogAt >= 1 {
+            lastReplyLogAt = receivedAt
+            NSLog("小牛 ReplayKit 回包 %02x/%02x 长度 %ld CRC %d", Int(type), Int(subtype), bytes.count, crcValid ? 1 : 0)
+        }
         // 06/09 可在 06/07 之前先到；只刷新有效回包时间，绝不作为启动成功。
         if type == 0x06, subtype == 0x09, sequence == 0 {
             if bytes.count == 14 || crcValid {
@@ -1229,7 +1226,7 @@ private final class NiuBroadcastWifiSender {
             return
         }
         guard crcValid else { return }
-        if type == 0x06, subtype == 0x07, sequence == 0,
+        if type == 0x06, subtype == 0x07, sequence == 0 || phoneHotspotRuntime,
            payloadEnd - 7 == 1 || (phoneHotspotRuntime && declared <= 6) {
             let status: UInt8 = declared <= 6 ? 0 : bytes[7]
             let now = ProcessInfo.processInfo.systemUptime

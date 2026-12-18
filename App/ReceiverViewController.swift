@@ -12704,7 +12704,10 @@ extension ReceiverViewController {
                     lowBitrateAdaptive: settings.phoneHotspotLowBitrateAdaptive && link.mode == .phoneHotspot,
                     phoneHotspotRuntime: link.mode == .phoneHotspot,
                     heartbeatEnabled: adapted.periodicHeartbeat,
-                    heartbeatTimeoutSeconds: link.mode == .phoneHotspot && adapted.heartbeatTimeout.seconds > 0 ? 8 : Int(adapted.heartbeatTimeout.seconds)
+                    heartbeatTimeoutSeconds: link.mode == .phoneHotspot && adapted.heartbeatTimeout.seconds > 0 ? 8 : Int(adapted.heartbeatTimeout.seconds),
+                    heartbeatIntervalSeconds: adapted.heartbeatInterval.rawValue,
+                    idleHeartbeat: adapted.idleHeartbeatCompat,
+                    responseLogging: adapted.responseLogging
                 )
             }
             let token = UUID()
