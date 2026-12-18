@@ -14,6 +14,57 @@ import org.junit.Test
 
 /** Device-only visual inspection. No live vehicle, GPS, or external map requests. */
 class NiuLayoutCaptureTest {
+    @Test
+    fun bluetoothJpegKeepsAllEdgesAndOnlyStretchesOnHostAspectOverride() {
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "margins").apply { mkdirs() }
+        val settings = NiuBleSettings(imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION)
+        for ((width, height) in listOf(736 to 544, 768 to 432, 432 to 768)) {
+            val source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            Canvas(source).apply {
+                drawColor(Color.rgb(215, 230, 247))
+                paint.color = Color.BLUE
+                drawCircle(width / 2f, height / 2f, 96f, paint)
+                for (x in listOf(0f, width - 64f)) {
+                    for (y in listOf(0f, height - 64f)) {
+                        paint.color = Color.RED
+                        drawRect(x, y, x + 64, y + 64, paint)
+                    }
+                }
+            }
+            val raw = java.io.ByteArrayOutputStream().use {
+                check(source.compress(Bitmap.CompressFormat.PNG, 100, it))
+                it.toByteArray()
+            }
+            source.recycle()
+            val result = niuBlePrepareNavigationImage(raw, settings, fitEntireFrame = true)
+            check(result is NiuBleImagePreparation.Ready) { result.toString() }
+            val bytes = result.image.jpeg
+            check(bytes.size <= settings.photoMaxBytes)
+            File(dir, "ble-$width.jpg").writeBytes(bytes)
+            val jpeg = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            check(jpeg.width == 345 && jpeg.height == 255)
+            val cx = jpeg.width / 2
+            val cy = jpeg.height / 2
+            for ((x, y) in listOf(cx to 0, cx to 254, 0 to cy, 344 to cy)) {
+                check(Color.blue(jpeg.getPixel(x, y)) > 120) { "Black padding at $x,$y" }
+            }
+            fun blue(x: Int, y: Int) = Color.red(jpeg.getPixel(x, y)) < 90
+            val dx = (0 until jpeg.width).count { blue(it, cy) }
+            val dy = (0 until jpeg.height).count { blue(cx, it) }
+            val scaleX = 345f / width
+            val scaleY = 255f / height
+            check(kotlin.math.abs(dx - 192 * scaleX) <= 2 && kotlin.math.abs(dy - 192 * scaleY) <= 2)
+            if (width == 736) check(kotlin.math.abs(dx - dy) <= 2) { "Distorted circle $dx x $dy" }
+            for (sx in listOf(-1, 1)) for (sy in listOf(-1, 1)) {
+                val pixel = jpeg.getPixel(cx + sx * ((width / 2 - 32) * scaleX).toInt(),
+                                          cy + sy * ((height / 2 - 32) * scaleY).toInt())
+                check(Color.red(pixel) > 180 && Color.green(pixel) < 80)
+            }
+            jpeg.recycle()
+        }
+    }
+
     /** Use the production GL upload and a real AVC round-trip, including top/bottom orientation. */
     private fun verifyEncodedMargin(frame: Bitmap, output: File) {
         val w = frame.width
@@ -73,6 +124,31 @@ class NiuLayoutCaptureTest {
         }
         output.outputStream().use { check(decoded.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         decoded.recycle()
+    }
+
+    @Test fun phonePreviewFillsContentWithoutSenderMargins() {
+        val runner = InstrumentationRegistry.getInstrumentation()
+        runner.runOnMainSync {
+            val context = runner.targetContext
+            val view = NiuPreviewView(context).apply {
+                mode = NiuWifiSourceMode.NAVIGATION
+                frameWidth = 800
+                frameHeight = 440
+                mapDarkTheme = false
+                layout(0, 0, 800, 440)
+            }
+            val preview = Bitmap.createBitmap(800, 440, Bitmap.Config.ARGB_8888)
+            for (mode in listOf(NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD)) {
+                view.mode = mode
+                view.darkTheme = false
+                preview.eraseColor(Color.BLACK)
+                view.draw(Canvas(preview))
+                for (y in listOf(0, 439)) {
+                    for (x in listOf(0, 400, 799)) check(Color.green(preview.getPixel(x, y)) > 30)
+                }
+            }
+            preview.recycle()
+        }
     }
 
     @Test fun captureNavigationAndDashboard() {

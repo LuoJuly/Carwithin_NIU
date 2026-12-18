@@ -4548,8 +4548,8 @@ public enum NiuBLEProjectionImageRenderer {
         render(image, width: canvasWidth, height: canvasHeight)
     }
 
-    /// Aspect-fit onto a width×height black matte with renderer scale 1.
-    public static func render(_ image: UIImage, width: Int, height: Int) -> UIImage? {
+    /// Imported images keep the matte. CarPlay requests the dashboard aspect first.
+    public static func render(_ image: UIImage, width: Int, height: Int, fillVideoFrame: Bool = false) -> UIImage? {
         let target = CGSize(width: width, height: height)
         let size = image.size
         guard width > 0, height > 0, size.width > 0, size.height > 0 else { return nil }
@@ -4562,6 +4562,11 @@ public enum NiuBLEProjectionImageRenderer {
             context.cgContext.setFillColor(UIColor.black.cgColor)
             context.cgContext.fill(CGRect(origin: .zero, size: target))
 
+            if fillVideoFrame && size.width * target.height != size.height * target.width {
+                // A host override must not crop any turn prompts or introduce black bars.
+                image.draw(in: CGRect(origin: .zero, size: target))
+                return
+            }
             let scale = min(target.width / size.width, target.height / size.height)
             let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
             let rect = CGRect(x: (target.width - drawSize.width) / 2,
@@ -4653,17 +4658,19 @@ public enum NiuAdaptiveNavigationImagePreparer {
 
     public static func prepare(image: UIImage,
                                profile: NiuAdaptiveNavigationImageProfile,
-                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
+                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
+                               fillVideoFrame: Bool = false) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         let rendered: UIImage?
-        if profile.centerCrop {
+        if profile.centerCrop && !fillVideoFrame {
             rendered = NiuBLEProjectionImageRenderer.renderCenterCropped(image,
                                                                          width: profile.width,
                                                                          height: profile.height)
         } else {
             rendered = NiuBLEProjectionImageRenderer.render(image,
                                                            width: profile.width,
-                                                           height: profile.height)
+                                                           height: profile.height,
+                                                           fillVideoFrame: fillVideoFrame)
         }
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed

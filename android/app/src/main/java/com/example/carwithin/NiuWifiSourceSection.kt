@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -102,11 +101,13 @@ internal fun NiuSourcePreview(
     val revision by service.displayAreaRevision.collectAsState()
     val settings = remember(state.model, revision) { service.niuSettings(state.model) }
     val area = remember(state.model, revision) { service.displayArea(state.model) }
+    // Preview the usable content only. The encoder adds the instrument's black margins.
+    val contentWidth = settings.width - area.left - area.right
+    val contentHeight = settings.height - area.top - area.bottom
     val ratio = if (mode == NiuWifiSourceMode.DASHBOARD) {
-        niuDashPreviewAspectRatio(settings.width, settings.height, settings.aspectCompensation)
-            .coerceIn(0.5f, 4f)
+        niuDashPreviewAspectRatio(contentWidth, contentHeight, settings.aspectCompensation)
     } else {
-        settings.width.toFloat() / settings.height.coerceAtLeast(1)
+        contentWidth.toFloat() / contentHeight
     }
     AndroidView(
         modifier = modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp)),
@@ -133,9 +134,8 @@ internal fun NiuSourcePreview(
             view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
             view.dashCloudRevision = cloudRevision
             view.compensation = settings.aspectCompensation
-            view.frameWidth = settings.width
-            view.frameHeight = settings.height
-            view.area = area
+            view.frameWidth = contentWidth
+            view.frameHeight = contentHeight
             view.invalidate()
         },
     )
@@ -258,7 +258,7 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
     }
 }
 
-private class NiuPreviewView(context: Context) : View(context) {
+internal class NiuPreviewView(context: Context) : View(context) {
     var mode: NiuWifiSourceMode = NiuWifiSourceMode.DASHBOARD
     var stats: NiuRideStats = NiuRideStats()
     var heading: Double? = null
@@ -280,13 +280,11 @@ private class NiuPreviewView(context: Context) : View(context) {
     var compensation = NiuAspectCompensation.NONE
     var frameWidth = 800
     var frameHeight = 260
-    var area = OutputDisplayArea()
 
     override fun onDraw(target: Canvas) {
-        target.drawColor(Color.BLACK)
         val saved = target.save()
         target.scale(width.toFloat() / frameWidth, height.toFloat() / frameHeight)
-        area.drawInside(target, frameWidth, frameHeight) { w, h -> drawContent(target, w, h) }
+        drawContent(target, frameWidth, frameHeight)
         target.restoreToCount(saved)
     }
 

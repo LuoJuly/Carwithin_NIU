@@ -35,6 +35,8 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → 车型预设. You can also switch Bluetooth models in 蓝牙输出设置. The standard NX Wind uses Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
+Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. Only a different source aspect ratio requires stretching the full frame to preserve all four edges. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
+
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality |
 | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
@@ -213,7 +215,7 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
 | Restart projection | After independent projection stops, Android verifies the P2P group again. If the dashboard stays connected, start projection directly. If the link is lost, scan and select it again. Disconnect the dashboard first to change devices. |
-| Top margin | Adjust independently under Display Area. Maps and ride dashboards adapt to the visible area without changing the encoded resolution. Android applies margins immediately, including screen mirroring. On iOS, restart the independent map or ride dashboard to apply changes. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
+| Top margin | Adjust independently under Display Area. Maps and ride dashboards adapt to the visible area without changing the encoded resolution. Android applies margins immediately, including screen mirroring. Phone previews of maps and dashboards show only the usable content. The inline CarPlay and screen broadcast previews on iOS also omit app-added padding. On iOS, restart the independent map or ride dashboard to apply changes. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
 | Keyframe interval | 1, 2, 3 or 5 seconds (default still 1 s; compatibility models stay at 2 s), wired through settings, persistence, measured snapshots, real encoding and send layers. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |

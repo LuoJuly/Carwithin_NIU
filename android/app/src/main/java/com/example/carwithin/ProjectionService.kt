@@ -177,6 +177,12 @@ internal fun niuCompensatedCarLifeCanvas(width: Int, height: Int): Pair<Int, Int
     return align8(scaledWidth, maxWidth.toInt()) to align8(scaledHeight, maxHeight.toInt())
 }
 
+// Preserve the standard recovery canvas if a host cannot start with a custom size.
+internal fun preferFixedCarLifeCanvas(
+    host: LocalCarLifeHost?, model: InstrumentModel, requested: Pair<Int, Int>,
+): Boolean = requested != (848 to 480) &&
+    (model == InstrumentModel.NIU_BLE || host == LocalCarLifeHost.BAIDU_CARLIFE)
+
 /** BLE photo aspect at the largest aligned exact multiple within host-friendly bounds. */
 internal fun niuBleCarLifeCanvas(width: Int, height: Int): Pair<Int, Int> {
     val rawWidth = width.coerceAtLeast(1)
@@ -3953,7 +3959,7 @@ class ProjectionService : Service() {
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)
         val model = state.value.model
         val usesPortraitDefault = model == InstrumentModel.CFMOTO_800MTX
-        val (preferredWidth, preferredHeight) = if (model == InstrumentModel.NIU_BLE && !fullAmap) {
+        val (preferredWidth, preferredHeight) = if (model == InstrumentModel.NIU_BLE) {
             resolvedCanvasFor(CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL)
         } else if (fullAmap || usesPortraitDefault || model.usesNiu) {
             resolvedCanvasFor(state.value.resolutionMode)
@@ -3971,7 +3977,7 @@ class ProjectionService : Service() {
             previous?.browserAudio ?: BrowserAudioFeed() else null
         val recoverySize = fallback ?: if (target == null &&
             (host == LocalCarLifeHost.BAIDU_CARLIFE || state.value.model == InstrumentModel.NIU_BLE) &&
-            size != (848 to 480) && !fullAmap && !usesPortraitDefault) 848 to 480 else null
+            size != (848 to 480) && (!fullAmap || model == InstrumentModel.NIU_BLE) && !usesPortraitDefault) 848 to 480 else null
         val sourceFps = niu?.resolvedSourceFps() ?: effectiveFps
         if (niu != null) {
             record("小牛源帧率：${niu.sourceFrameRateLabel}；发送 ${niu.fpsLabel}（启动实际 ${niu.effectiveFps()} FPS）")
@@ -4913,7 +4919,7 @@ class ProjectionService : Service() {
         val link = CarLifeLink(this, requestedWidth, requestedHeight, fps).apply {
             // Xiaomi CarWith announces 4.1 and keeps the media channels closed until the version
             // handshake; OPPO Car+ keeps the verified 4.0 / open-everything-first behaviour.
-            if (host == LocalCarLifeHost.BAIDU_CARLIFE && requested != (848 to 480)) preferExactCanvas()
+            if (preferFixedCarLifeCanvas(host, this@ProjectionService.state.value.model, requested)) preferExactCanvas()
             host?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
         }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
@@ -4975,6 +4981,11 @@ class ProjectionService : Service() {
                         android.widget.Toast.makeText(this@ProjectionService, "手机已有画面，$tip", android.widget.Toast.LENGTH_LONG).show()
                     }
                         if (requested != (width to height)) record("宿主调整画布，实际使用 ${width}×${height}")
+                        if (current.model == InstrumentModel.NIU_BLE) {
+                            val (w, h) = niuBlePhotoSize()
+                            val ratio = if (width * h == height * w) "比例一致" else "宿主比例不同，整帧铺满"
+                            record("蓝牙图片：源 $width×$height → 仪表 $w×$h，$ratio")
+                        }
                         wantedCanvas?.let { scheduleCanvas(it, firstFrame = true) }
                     }
                 }

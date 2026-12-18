@@ -173,7 +173,7 @@ class NiuAspectCompensationTest {
     }
 
     @Test
-    fun carLifeFitEntireFrameLetterboxesCompleteWideFrameInConfiguredCanvas() {
+    fun aspectFitRectCentersWideFrameInConfiguredCanvas() {
         val rect = niuAspectFitRect(960, 540, 345, 255, NiuAspectCompensation.NONE)
         assertArrayEquals(
             floatArrayOf(0f, 30.46875f, 345f, 224.53125f),
@@ -188,7 +188,7 @@ class NiuAspectCompensationTest {
     }
 
     @Test
-    fun carLifeFitEntireFrameExactRatioPortraitAndIsolationCases() {
+    fun aspectFitRectExactRatioPortraitAndIsolationCases() {
         // Matching source and output ratios fill the canvas without padding.
         assertArrayEquals(
             floatArrayOf(0f, 0f, 640f, 360f),

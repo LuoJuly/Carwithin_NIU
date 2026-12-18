@@ -1087,6 +1087,18 @@ struct NiuSourceSmoke {
            "显式停止向扩展发送会话停止标记")
 
     // 7. 预览比例：按实际画面尺寸计算高度，拒绝无效尺寸。
+    let previewBounds = CGRect(x: 0, y: 0, width: 400, height: 220)
+    let unitCrop = CGRect(x: 0, y: 40.0 / 480.0, width: 1, height: 440.0 / 480.0)
+    let expandedFrame = NiuPreviewGeometry.sourceFrame(in: previewBounds, unitCrop: unitCrop)
+    expect(abs(expandedFrame.minY + 20) < 0.001 && abs(expandedFrame.height - 240) < 0.001,
+           "CarPlay 预览隐藏顶部留白并保留原始触控坐标")
+    expect(NiuPreviewGeometry.sourceFrame(in: previewBounds, unitCrop: nil) == previewBounds,
+           "全屏和无边距预览保持原有坐标")
+    let panel = CGSize(width: 800, height: 480)
+    expect(NiuPreviewGeometry.screenContent(source: CGSize(width: 1080, height: 2400), output: panel)
+           == CGRect(x: 292, y: 0, width: 216, height: 480), "竖屏预览去除左右填充")
+    expect(NiuPreviewGeometry.screenContent(source: CGSize(width: 2400, height: 1080), output: panel)
+           == CGRect(x: 0, y: 60, width: 800, height: 360), "横屏预览去除上下填充")
     let wide = NiuPreviewGeometry.aspectRatio(width: 800, height: 260)!
     expect(abs(wide - 800.0 / 260.0) < 0.0001, "800×260 宽高比正确")
     expect(abs(NiuPreviewGeometry.height(forWidth: 400, aspectRatio: wide)! - 130) < 0.01,

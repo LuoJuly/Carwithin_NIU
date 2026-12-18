@@ -149,8 +149,11 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
             return
         }
         // 本机回环：压缩 JPEG（有界体积），供主 App 读取并喂给仪表/蓝牙路径。
-        if let cgImage = ciContext.createCGImage(CIImage(cvPixelBuffer: output),
-                                                 from: CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)) {
+        // Crop only the Wi-Fi preview JPEG. The sender below retains its full fitted pixel buffer.
+        let outputSize = CGSize(width: outputWidth, height: outputHeight)
+        let previewRect = configuration == nil ? CGRect(origin: .zero, size: outputSize)
+            : NiuPreviewGeometry.screenContent(source: source.extent.size, output: outputSize)
+        if let cgImage = ciContext.createCGImage(CIImage(cvPixelBuffer: output), from: previewRect) {
             let jpegData = NSMutableData()
             if let destination = CGImageDestinationCreateWithData(jpegData as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
                 let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.52]
@@ -160,7 +163,7 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
                     lastSequence &+= 1
                     let sequence = lastSequence
                     stateLock.unlock()
-                    server?.update(jpegData: jpegData as Data, width: outputWidth, height: outputHeight,
+                    server?.update(jpegData: jpegData as Data, width: cgImage.width, height: cgImage.height,
                                    timestampMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000))
                 }
             }

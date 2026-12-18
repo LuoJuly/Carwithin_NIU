@@ -145,7 +145,7 @@ internal fun niuBleSampleRouteJpeg(
 /**
  * Navigation image: bounded decode, exact target size and JPEG quality for the saved profile.
  * Ordinary imported images center-crop to fill; CarLife frames with fitEntireFrame keep the
- * complete image centered at uniform aspect fit with opaque black padding.
+ * whole source. Only a host aspect override will require different horizontal/vertical scales.
  * Android-only; no network, GPS or vehicle access.
  */
 internal data class NiuBlePreparedImage(
@@ -268,28 +268,14 @@ internal fun niuBlePrepareNavigationImage(
             val y = targetHeight / 2f - scale * .59f
             canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
-        } else if (fitEntireFrame) {
-            // CarLife frames are complete screen content: keep the whole image centered with
-            // uniform aspect fit and opaque black padding in the exact configured JPEG canvas.
-            val canvas = Canvas(output)
-            canvas.drawColor(Color.BLACK)
-            val fitBounds = niuAspectFitRect(
-                decoded.width,
-                decoded.height,
-                targetWidth,
-                targetHeight,
-                NiuAspectCompensation.NONE,
-            )
-            canvas.drawBitmap(
-                decoded,
-                null,
-                android.graphics.RectF(fitBounds[0], fitBounds[1], fitBounds[2], fitBounds[3]),
-                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
-            )
         } else {
             val sourceRatio = decoded.width.toFloat() / decoded.height
             val targetRatio = targetWidth.toFloat() / targetHeight
-            val src = if (sourceRatio > targetRatio) {
+            // CarLife normally supplies the exact dashboard aspect (736×544 → 345×255).
+            // If a host forces another aspect, keep every edge and fill the JPEG anyway.
+            val src = if (fitEntireFrame) {
+                null
+            } else if (sourceRatio > targetRatio) {
                 val width = (decoded.height * targetRatio).toInt().coerceIn(1, decoded.width)
                 val left = (decoded.width - width) / 2
                 Rect(left, 0, left + width, decoded.height)

@@ -124,6 +124,26 @@ private extension String {
 // MARK: - 独立投屏预览比例（纯几何）
 
 enum NiuPreviewGeometry {
+    /// ReplayKit fits the oriented screen into the encoder. Round inward to omit padding only.
+    static func screenContent(source: CGSize, output: CGSize) -> CGRect {
+        let full = CGRect(origin: .zero, size: output)
+        guard aspectRatio(for: source) != nil, aspectRatio(for: output) != nil else { return full }
+        let fit = min(output.width / source.width, output.height / source.height)
+        let x = max(0, ceil((output.width - source.width * fit) / 2 - 0.0001))
+        let y = max(0, ceil((output.height - source.height * fit) / 2 - 0.0001))
+        let visible = full.insetBy(dx: x, dy: y)
+        return visible.isEmpty ? full : visible
+    }
+
+    /// The inline viewport shows just the unit crop. Touch coordinates use this same full frame.
+    static func sourceFrame(in bounds: CGRect, unitCrop: CGRect?) -> CGRect {
+        guard let crop = unitCrop, !bounds.isEmpty, crop.width > 0, crop.height > 0 else { return bounds }
+        let width = bounds.width / crop.width
+        let height = bounds.height / crop.height
+        return CGRect(x: bounds.minX - crop.minX * width, y: bounds.minY - crop.minY * height,
+                      width: width, height: height)
+    }
+
     static func aspectRatio(width: CGFloat, height: CGFloat) -> CGFloat? {
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
         let ratio = width / height

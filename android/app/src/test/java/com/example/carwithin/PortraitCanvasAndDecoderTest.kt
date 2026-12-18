@@ -78,6 +78,15 @@ class PortraitCanvasAndDecoderTest {
     }
 
     @Test
+    fun niuBleRequestsFixedCanvasOnOppoWithoutChangingOtherOutputsOrRecovery() {
+        val size = niuBleCarLifeCanvas(345, 255)
+        assertTrue(preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NIU_BLE, size))
+        assertTrue(!preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NIU_BLE, 848 to 480))
+        assertTrue(!preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NINEBOT_FIVE, size))
+        assertTrue(preferFixedCarLifeCanvas(LocalCarLifeHost.BAIDU_CARLIFE, InstrumentModel.NINEBOT_FIVE, size))
+    }
+
+    @Test
     fun niuBleCustomPortraitAndFallbackCanvasesStayAlignedAndBounded() {
         assertEquals(
             896 to 504,

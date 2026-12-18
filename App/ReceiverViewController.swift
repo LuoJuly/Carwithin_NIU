@@ -880,6 +880,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
+    private var inlineVideoCrop: CGRect?
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
@@ -2965,10 +2966,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         guard videoHeight != nil else { return }
         let plan = running ? (liveDisplay ?? planDisplay(for: targetScreen)) : planDisplay(for: targetScreen)
-        let width = plan.width, height = plan.height
+        let width = CGFloat(plan.width) * (inlineVideoCrop?.width ?? 1)
+        let height = CGFloat(plan.height) * (inlineVideoCrop?.height ?? 1)
         videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
-                                                           multiplier: CGFloat(height) / CGFloat(width))
+                                                           multiplier: height / width)
         videoHeight.priority = .defaultLow
         videoHeight.isActive = true
     }
@@ -3374,6 +3376,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func showFullscreen() {
         guard displayedVideo, fullscreenContainer == nil else { return }
         view.endEditing(true)
+        videoSurface.previewCrop = nil
         NSLayoutConstraint.deactivate(inlineVideoConstraints)
         videoSurface.removeFromSuperview()
         let container = UIView(); container.backgroundColor = .black; container.translatesAutoresizingMaskIntoConstraints = false
@@ -3476,6 +3479,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func restoreInlineVideoSurface() {
+        videoSurface.previewCrop = inlineVideoCrop
         inlineVideoContainer.addSubview(videoSurface)
         inlineVideoConstraints = [
             videoSurface.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
@@ -4235,6 +4239,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
                 revealSettings(); statusLabel.text = error.localizedDescription; return
             }
+            // Only the phone's inline preview crops the explicit NIU margins. No pixel scanning.
+            if outputMode == .niu, !config.viewArea.isFull {
+                let visible = config.viewArea.rect(width: config.width, height: config.height)
+                let w = CGFloat(config.width), h = CGFloat(config.height)
+                inlineVideoCrop = CGRect(x: CGFloat(visible.x) / w, y: CGFloat(visible.y) / h,
+                                         width: CGFloat(visible.width) / w, height: CGFloat(visible.height) / h)
+            } else {
+                inlineVideoCrop = nil
+            }
+            videoSurface.previewCrop = fullscreenContainer == nil ? inlineVideoCrop : nil
             liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
                                       codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
@@ -8504,6 +8518,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, !self.running else { return }
             if !preservingBackgroundAudio { self.keepAlive.stop() }
             self.hideFullscreen()
+            self.inlineVideoCrop = nil
+            self.videoSurface.previewCrop = nil
             self.videoSurface.reset()
             self.inlineVideoContainer.isHidden = true
         }
