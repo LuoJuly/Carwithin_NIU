@@ -887,7 +887,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func choosePhotoModel() {
         let alert = UIAlertController(title: CWL("蓝牙车型预设"), message: nil, preferredStyle: .alert)
         for model in NiuPhotoModel.allCases {
-            let name = model.title + (model == .play ? CWL(" · 待验证") : "")
+            let name = model.title + (model == .wind ? "" : CWL(" · 待验证"))
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
                 NiuPhotoModel.current = model
                 self?.reloadVisibleSettings()
@@ -1457,7 +1457,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let adaptive = (defaults.object(forKey: prefix + "adaptive") as? Bool) ?? false
         let adaptiveTransfer = (defaults.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false
         let autoReconnect = (defaults.object(forKey: prefix + "autoReconnect") as? Bool) ?? false
-        let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? (model == .play))
+        let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? model.repeatsByDefault)
         return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
                               autoReconnect: autoReconnect, skipSame: skipSame,
                               stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true,
@@ -11397,7 +11397,12 @@ extension ReceiverViewController {
             return row
         }
         let bluetoothRows: [SettingsRow] = NiuPhotoModel.allCases.map { model in
-            let icon = model == .wind ? "niu_nx_wind" : "niu_nxt_play"
+            let icon: String
+            switch model {
+            case .wind: icon = "niu_nx_wind"
+            case .play: icon = "niu_nxt_play"
+            case .mtSport2026: icon = "niu_mt_sport"
+            }
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
                 guard let self, !self.running, !self.waitingForNetwork else { return }
                 NiuPhotoModel.current = model
@@ -11409,7 +11414,7 @@ extension ReceiverViewController {
                 let height = NiuPhotoField.height.read(for: model)
                 let interval = NiuPhotoField.interval.read(for: model)
                 return CWL("蓝牙") + " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model == .play ? CWL(" · 待验证") : "")
+                    (model == .wind ? "" : CWL(" · 待验证"))
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model
@@ -14246,7 +14251,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model == .play ? CWL("参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
+                    footer: (model == .wind ? CWL("普通版，非 Pro 版。") : CWL("参数待实车验证。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },

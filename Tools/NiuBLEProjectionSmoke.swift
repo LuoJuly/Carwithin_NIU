@@ -1435,6 +1435,12 @@ struct NiuBLEProjectionSmoke {
                 check(tallCanvas.width == 320 && tallCanvas.height == 960,
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
+            let mtSport = NiuPhotoModel.mtSport2026
+            check(mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
+                  mtSport.initial(.first) == 50 && mtSport.initial(.next) == 70 &&
+                  mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
+                  mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
+                  "MT Sport 2026 BLE photo defaults")
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&
                   NiuPhotoModel.wind.initial(.next) == 30 &&

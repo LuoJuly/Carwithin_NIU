@@ -10562,17 +10562,24 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, play
+    case wind, play, mtSport2026
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
-    var title: String { self == .play ? "小牛 NXT Play 2024 5 寸" : "小牛 NX 风速 2025 4.3 寸" }
+    var title: String {
+        switch self {
+        case .wind: return "小牛 NX 风速 2025 4.3 寸"
+        case .play: return "小牛 NXT Play 2024 5 寸"
+        case .mtSport2026: return "小牛 MT Sport 2026"
+        }
+    }
+    var repeatsByDefault: Bool { self != .wind }
     func initial(_ field: NiuPhotoField) -> Int {
-        guard self == .play else { return field.spec.initial }
-        switch field {
-        case .limit: return 3500
-        case .first: return 50
+        switch (self, field) {
+        case (.play, .limit): return 3500
+        case (.play, .first), (.mtSport2026, .first): return 50
+        case (.mtSport2026, .next): return 70
         default: return field.spec.initial
         }
     }
@@ -10648,7 +10655,7 @@ enum NiuPhotoField: String, CaseIterable {
         return model.initial(self)
     }
     static var skipSame: Bool {
-        get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? (NiuPhotoModel.current == .play)) }
+        get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? NiuPhotoModel.current.repeatsByDefault) }
         set { UserDefaults.standard.set(!newValue, forKey: prefix + "repeat") }
     }
     static func reset(_ defaults: UserDefaults = .standard) {

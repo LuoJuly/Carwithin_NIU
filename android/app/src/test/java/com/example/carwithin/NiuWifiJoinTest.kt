@@ -89,6 +89,19 @@ class NiuWifiJoinTest {
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
+    @Test fun mtSportPhotoDefaults() {
+        val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
+        assertEquals("小牛 MT Sport 2026", options.model.title)
+        assertEquals(345, options[NiuPhotoField.WIDTH])
+        assertEquals(255, options[NiuPhotoField.HEIGHT])
+        assertEquals(50, options[NiuPhotoField.FIRST])
+        assertEquals(70, options[NiuPhotoField.NEXT])
+        assertEquals(300, options[NiuPhotoField.INTERVAL])
+        assertEquals(501, options[NiuPhotoField.PAYLOAD])
+        assertEquals(9216, options[NiuPhotoField.LIMIT])
+        assertEquals(false, options.skipSame)
+    }
+
     private class Vehicle : NiuAuthorizedVehicleProjectionSession, NiuAuthorizedNetworkSetup {
         var id = 42L
         var ready = true

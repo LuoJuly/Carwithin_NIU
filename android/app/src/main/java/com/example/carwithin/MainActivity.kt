@@ -176,7 +176,7 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
             prefs.getBoolean("fast", false)) 300 else model.initial(field)
         prefs.getInt(prefix + field.name, fallback)
     }
-    return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
+    return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model.skipSameByDefault),
         prefs.getBoolean(prefix + "adaptive", false),
         prefs.getBoolean(prefix + "adaptiveTransfer", false),
         prefs.getBoolean(prefix + "autoReconnect", false),
@@ -2249,10 +2249,14 @@ class MainActivity : ComponentActivity() {
                 if (index > 0) Rule()
                 val options = loadPhotoOptions(photoPrefs, photo)
                 NiuPresetRow(
-                    icon = if (photo == NiuPhotoModel.WIND) R.drawable.niu_nx_wind else R.drawable.niu_nxt_play,
+                    icon = when (photo) {
+                        NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
+                        NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
+                        NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
+                    },
                     label = photo.title,
                     subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
-                        "${options[NiuPhotoField.INTERVAL]} ms" + if (photo == NiuPhotoModel.PLAY) " · 待验证" else "",
+                        "${options[NiuPhotoField.INTERVAL]} ms" + if (photo != NiuPhotoModel.WIND) " · 待验证" else "",
                     selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
                     enabled = enabled,
                     onClick = {
@@ -2385,7 +2389,7 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = {
                             selectPhotoModel(prefs, item)
                             modelOpen = false
-                        }) { Text(item.title + if (item == NiuPhotoModel.PLAY) " · 待验证" else "") }
+                        }) { Text(item.title + if (item != NiuPhotoModel.WIND) " · 待验证" else "") }
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
@@ -2409,7 +2413,7 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
-                    subtitle = if (model == NiuPhotoModel.PLAY) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
+                    subtitle = if (model != NiuPhotoModel.WIND) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
                 val aspect = options.compensation
                 Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,

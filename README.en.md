@@ -43,8 +43,11 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% |
+| 小牛 MT Sport 2026 | 345×255 | 300 ms | 9216 bytes | 50% / 70% |
 
-An NX Wind rider has confirmed that images appeared on the dashboard. NXT Play and the new pacing and quality settings still need vehicle testing. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
+NX Wind has a confirmed vehicle report and skips duplicate frames by default. NXT Play and MT Sport allow repeated frames and still need vehicle testing with CarWithin. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
+
+**MT Sport 2026** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
 ### Other displays
 
