@@ -213,7 +213,7 @@ internal object NiuSourceFrameRateResolver {
 internal enum class NiuConnectionMode(val title: String, val summary: String) {
     DASHBOARD_WIFI(
         "仪表 Wi-Fi（原有）",
-        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空目标时使用当前网关。",
+        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时使用 192.168.1.1。",
     ),
     PHONE_HOTSPOT(
         "手机热点",
@@ -248,6 +248,20 @@ internal fun niuWifiPresetSelectionLabel(mode: NiuConnectionMode, boundSSID: Str
 
 internal fun niuWifiPresetShortcutText(mode: NiuConnectionMode, boundSSID: String?): String =
     "Wi-Fi 预设：" + niuWifiPresetSelectionLabel(mode, boundSSID) + "  ›"
+
+internal data class NiuDashboardInterop(
+    val strict: Boolean = false,
+    val heartbeat: Boolean = false,
+    val interval: Int = 3,
+    val timeout: Int = 0,
+    val idle: Boolean = false,
+    val logging: Boolean = false,
+    val crc16: Boolean = false,
+    val compatibility: Boolean = false,
+) {
+    val effective: NiuDashboardInterop
+        get() = if (compatibility) NiuDashboardInterop(logging = logging) else this
+}
 
 internal data class NiuSettings(
     val width: Int = 800,
@@ -299,6 +313,7 @@ internal data class NiuSettings(
     val encodingStrategyEnabled: Boolean = false,
     val activeDelayEnabled: Boolean = false,
     val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
+    val dashboardInterop: NiuDashboardInterop = NiuDashboardInterop(),
     /** Model identity from [defaultFor], never persisted; dimensions never imply this policy. */
     val nxPro2026: Boolean = false,
     val nxPro2025: Boolean = false,
@@ -317,7 +332,7 @@ internal data class NiuSettings(
     /** Never zero: dynamic mode asks the CarLife source for its resolved 30/60 rate. */
     fun effectiveFps(): Int = if (dynamicFps) resolvedSourceFps() else fps
 
-    /** NX uses the same video framing on both routes. Only P2P negotiates a group and monitors replies. */
+    /** NX shares video settings across routes, but its P2P receiver requires timestamps and CRC16. */
     val p2pTransmitActive: Boolean
         get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
@@ -365,37 +380,39 @@ internal data class NiuSettings(
 
     val effectivePacketFormat: NiuPacketFormat
         get() = when {
-            p2pTransmitActive || dashboardHotspotCompatActive -> NiuPacketFormat.COUNTDOWN
+            p2pTransmitActive -> NiuPacketFormat.TIMESTAMP_COUNTDOWN
+            dashboardHotspotCompatActive -> NiuPacketFormat.COUNTDOWN
             else -> packetFormat
         }
 
     val effectiveChecksum: Boolean get() = when {
-        p2pTransmitActive || dashboardHotspotCompatActive -> false
+        p2pTransmitActive -> true
+        dashboardHotspotCompatActive -> dashboardInterop.effective.crc16
         else -> checksum
     }
 
     val effectiveStrictNavigation: Boolean get() = when {
         p2pTransmitActive -> nxStartupStrategy == NiuNxStartupStrategy.STRICT
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
-        dashboardHotspotCompatActive -> false
+        dashboardHotspotCompatActive -> dashboardInterop.effective.strict
         else -> strictNavigation
     }
 
     /**
      * All Wi-Fi Direct streams use a 2s periodic heartbeat and 30s reply timeout after the first frame.
-     * All dashboard Wi-Fi sessions disable active heartbeats.
+     * Dashboard preferences are independent of all other modes.
      * Other models/routes keep their configured heartbeat switch.
      */
     val effectiveHeartbeatEnabled: Boolean get() = when {
         wifiDirect -> true
-        dashboardHotspotCompatActive -> false
+        dashboardHotspotCompatActive -> dashboardInterop.effective.heartbeat
         else -> heartbeatEnabled
     }
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
         wifiDirect -> false
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
-        dashboardHotspotCompatActive -> false
+        dashboardHotspotCompatActive -> dashboardInterop.effective.idle
         else -> idleHeartbeatEnabled
     }
 
@@ -403,14 +420,18 @@ internal data class NiuSettings(
         get() = when {
             wifiDirect -> NiuIdleHeartbeatPolicy.P2P_HEARTBEAT_SECONDS
             connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
+            dashboardHotspotCompatActive -> dashboardInterop.effective.interval
             else -> heartbeatIntervalSeconds
         }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
         wifiDirect -> NiuIdleHeartbeatPolicy.P2P_REPLY_TIMEOUT_SECONDS
-        dashboardHotspotCompatActive -> 0
+        dashboardHotspotCompatActive -> dashboardInterop.effective.timeout
         else -> heartbeatTimeoutSeconds
     }
+
+    val effectiveReplyLogging: Boolean
+        get() = if (dashboardHotspotCompatActive) dashboardInterop.logging else replyLogging
 
     val fpsLabel: String
         get() = when {
@@ -624,7 +645,7 @@ internal data class NiuSettings(
         effectiveHeartbeatEnabled,
         effectiveHeartbeatIntervalSeconds,
         effectiveHeartbeatTimeoutSeconds,
-        replyLogging,
+        effectiveReplyLogging,
         dynamicFps,
         resolvedSourceFps,
         nxPro2025 || fxPro2025,
@@ -716,6 +737,7 @@ internal data class NiuSettings(
                     NiuPacketFormat.COUNTDOWN
                 },
                 connectionMode = when {
+                    nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
                     shared2025 || u3Reference -> NiuConnectionMode.PHONE_HOTSPOT
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
@@ -779,6 +801,31 @@ internal data class NiuSettings(
 internal object NiuSettingsCodec {
     private const val VERSION = 2
 
+    fun encodeInterop(d: NiuDashboardInterop) = JSONObject().apply {
+        put("strict", d.strict)
+        put("heartbeat", d.heartbeat)
+        put("interval", d.interval)
+        put("timeout", d.timeout)
+        put("idle", d.idle)
+        put("logging", d.logging)
+        put("compatibility", d.compatibility)
+        put("crc16", d.crc16)
+    }
+
+    fun decodeInterop(d: JSONObject?): NiuDashboardInterop {
+        if (d == null) return NiuDashboardInterop()
+        return NiuDashboardInterop(
+            strict = d.optBoolean("strict", false),
+            heartbeat = d.optBoolean("heartbeat", false),
+            interval = d.optInt("interval", 3).takeIf { it in niuHeartbeatIntervals } ?: 3,
+            timeout = d.optInt("timeout", 0).takeIf { it in niuHeartbeatTimeouts } ?: 0,
+            idle = d.optBoolean("idle", false),
+            logging = d.optBoolean("logging", false),
+            crc16 = d.optBoolean("crc16", false),
+            compatibility = d.optBoolean("compatibility", false),
+        )
+    }
+
     fun encode(settings: NiuSettings): String = JSONObject().apply {
         put("v", VERSION)
         put("preset", settings.preset.name)
@@ -803,6 +850,7 @@ internal object NiuSettingsCodec {
         put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
+        put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
         put("beat", settings.heartbeatEnabled)
@@ -899,6 +947,7 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
+            dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
             heartbeatEnabled = json.optBoolean("beat", fallback.heartbeatEnabled),

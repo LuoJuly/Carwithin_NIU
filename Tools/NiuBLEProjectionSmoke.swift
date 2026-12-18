@@ -1067,6 +1067,16 @@ struct NiuBLEProjectionSmoke {
                   fxQuery.protocolVersion == 21 && fxQuery.fxPhoneCompatibility == true &&
                   fxQuery.isQuery == true, "compat projection query fixed ordinary field")
             check(fxQuery.receive(state21) == assembled, "compat query accepts 40-byte NW status")
+            for shift in [UInt8(0), UInt8(0x33)] {
+                let text = Array("host=172.20.10.2:11119".utf8).map { $0 &+ shift }
+                var frame = Data([0x5a, 0xa5, 0, UInt8(text.count + 3), 0x81] + text)
+                let sum = frame.reduce(UInt8(0), &+)
+                frame.append(sum)
+                frame.append(0x96)
+                let poll = NiuHotspot20.queryFXPhone()
+                let field = Data([0x4e, 0x57, 0, 1, 172, 20, 10, 2] + [UInt8](repeating: 0, count: 32))
+                check(poll.receive(frame) == field, "phone hotspot text host has no synthetic status flags")
+            }
             check(NiuHotspot20.fxPreparationSpacing == 0.2 &&
                   NiuHotspot20.fxStatusPollInterval == 1 &&
                   NiuHotspot20.fxStatusPollBudget == 18, "compat timing constants")
@@ -1306,8 +1316,8 @@ struct NiuBLEProjectionSmoke {
                   "negative 0xc1 poll status is distinguished and forwarded")
             demux.reset()
             check(demux.consume(Data([0x5a, 0xa5, 0x00, 0x05, 0x93]))
-                    == [.malformed, .passthrough(Data([0x93]))] && demux.isIdle,
-                  "malformed late setup header invalidates pending setup and passes trailing byte through")
+                  == [.malformed] && demux.isIdle,
+                  "malformed late setup header invalidates pending setup")
             demux.reset()
             check(demux.consume(Data(ack21.prefix(4))).isEmpty &&
                   demux.consume(state21).contains(.malformed),

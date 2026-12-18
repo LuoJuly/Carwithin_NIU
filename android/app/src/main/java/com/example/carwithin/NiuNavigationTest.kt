@@ -366,7 +366,7 @@ internal fun niuDecodeProjectionStatus(
         }
     }
     // Callbacks are emitted only after the complete structural check (including zero padding)
-    // above. Only an accepted phone setup may probe an IP when TCP status is absent. An
+    // above. Only an authorized phone setup may probe an IP when TCP status is absent. An
     // explicit idle is exactly TCP=0 with hotspot=0, never the FAILED hotspot state 2.
     val reportedHotspot = hotspot?.let(::niuVehicleHotspotState) ?: NiuVehicleHotspotState.UNKNOWN
     onRawStatus(hotspot, tcpStatus)
@@ -377,10 +377,10 @@ internal fun niuDecodeProjectionStatus(
     hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
         ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 服务 IPv4")
-    if (tcpStatus == null && !(allowMissingPhoneTcp && reportedHotspot == NiuVehicleHotspotState.CONNECTED))
+    if (tcpStatus == null && (!allowMissingPhoneTcp || reportedHotspot == NiuVehicleHotspotState.FAILED))
         return NiuProjectionStatusDecode.Invalid("缺少 TCP 状态")
-    val parsedHotspot = hotspot
-        ?: return NiuProjectionStatusDecode.Invalid("缺少热点状态")
+    val parsedHotspot = hotspot ?: if (allowMissingPhoneTcp) -1 else null
+    if (parsedHotspot == null) return NiuProjectionStatusDecode.Invalid("缺少热点状态")
     return NiuProjectionStatusDecode.Decoded(
         NiuProjectionStatusSnapshot(parsedAddress, tcpStatus, parsedHotspot),
     )
@@ -475,7 +475,9 @@ internal data class NiuVehicleProjectionInfo(
     val phoneTcpCandidate: Boolean = false,
 ) {
     fun canTryTcp(mode: NiuConnectionMode) =
-        tcpReady || (mode == NiuConnectionMode.PHONE_HOTSPOT && phoneTcpCandidate)
+        (hotspotState == NiuVehicleHotspotState.CONNECTED && tcpReady) ||
+            (mode == NiuConnectionMode.PHONE_HOTSPOT && phoneTcpCandidate &&
+                hotspotState != NiuVehicleHotspotState.FAILED)
 }
 
 internal sealed interface NiuVehicleAddressResult {
@@ -509,7 +511,7 @@ internal fun niuValidateVehicleProjection(
     if (info == null) {
         return NiuVehicleAddressResult.Rejected("车辆未返回投影信息。")
     }
-    if (info.hotspotState != NiuVehicleHotspotState.CONNECTED) {
+    if (info.hotspotState != NiuVehicleHotspotState.CONNECTED && !info.canTryTcp(mode)) {
         return NiuVehicleAddressResult.Rejected("车辆热点状态：${info.hotspotState.title}。")
     }
     if (!info.canTryTcp(mode)) {

@@ -181,12 +181,13 @@ internal class NiuProjectionSessionCoordinator(
                 return null
             }
         }
-        if (decoded.hotspotState != NiuVehicleHotspotState.CONNECTED) {
+        if (!allowMissingPhoneTcp && decoded.hotspotState != NiuVehicleHotspotState.CONNECTED) {
             state = NiuProjectionSessionState.WAITING_NETWORK
             return null
         }
-        val tcpReady = decoded.tcpRawStatus?.let { runCatching { provider.isTcpReady(it) }.getOrDefault(false) } == true
-        val candidate = allowMissingPhoneTcp && decoded.tcpRawStatus == null
+        val tcpReady = decoded.hotspotState == NiuVehicleHotspotState.CONNECTED &&
+            decoded.tcpRawStatus?.let { runCatching { provider.isTcpReady(it) }.getOrDefault(false) } == true
+        val candidate = allowMissingPhoneTcp && !tcpReady
         if (!tcpReady && !candidate) {
             state = NiuProjectionSessionState.WAITING_TCP
             return null
@@ -200,7 +201,7 @@ internal class NiuProjectionSessionCoordinator(
         state = NiuProjectionSessionState.USABLE
         return NiuVehicleProjectionInfo(
             serverAddress = decoded.serverAddress,
-            hotspotState = NiuVehicleHotspotState.CONNECTED,
+            hotspotState = decoded.hotspotState,
             tcpReady = tcpReady,
             phoneTcpCandidate = candidate,
         )

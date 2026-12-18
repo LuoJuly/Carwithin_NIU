@@ -1326,14 +1326,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         next.refreshAfterMotion = snap.refreshAfterMotion
         next.keyframeInterval = keyframe
         next.spsLevel = sps
-        next.format = format
-        next.checksum = checksum
-        next.strictStart = snap.strictStart
-        next.periodicHeartbeat = snap.periodicHeartbeat
-        next.heartbeatInterval = interval
-        next.heartbeatTimeout = timeout
-        next.responseLogging = snap.responseLogging
-        next.idleHeartbeatCompat = snap.idleHeartbeatCompat
+        let mode = NiuWifiLinkSettings.load().mode
+        if mode != .instrumentWiFi { next.format = format }
+        next.updateInterop(for: mode) {
+            $0.checksum = checksum
+            $0.strictStart = snap.strictStart
+            $0.periodicHeartbeat = snap.periodicHeartbeat
+            $0.heartbeatInterval = interval
+            $0.heartbeatTimeout = timeout
+            $0.responseLogging = snap.responseLogging
+            $0.idleHeartbeatCompat = snap.idleHeartbeatCompat
+        }
         if let p2pCompatibility = snap.p2pCompatibility {
             next.p2pCompatibility = p2pCompatibility
         }
@@ -1355,7 +1358,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                            action: CWL("确认保存")) { [weak self] in
             guard let self, !self.running,
                   let scope = self.niuWifiMeasuredDeviceScope(),
-                  let data = NiuSnapshotCodec.encodeWifi(self.niuWifiSnapshot(from: settings),
+                  let data = NiuSnapshotCodec.encodeWifi(self.niuWifiSnapshot(from: mode == .instrumentWiFi ? settings.adapted(for: mode) : settings),
                                                          model: modelKey, mode: String(mode.rawValue),
                                                          deviceScope: scope) else { return }
             NiuSnapshotCodec.saveWifi(data, model: modelKey, mode: String(mode.rawValue),
@@ -2328,7 +2331,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(tailingCard)
 
         configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("仪表 Wi-Fi 请先在系统设置连接仪表热点。仪表 IP 手填优先，留空使用当前网关，无可用网关时使用 192.168.1.1。TCP 11119。请在 iPhone 上操作。"),
+            instructions: CWL("仪表 Wi-Fi 请先在系统设置连接仪表热点。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。请在 iPhone 上操作。"),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
         niuSettings.configuration = .tinted()
@@ -6022,7 +6025,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     let decision = reply.decision(for: mode)
                     (setup as? NiuHotspotAdapter)?.allowMissingPhoneTCP =
-                        mode == .phoneHotspot && startAfterProvisioning && decision == .accepted
+                        mode == .phoneHotspot && startAfterProvisioning &&
+                        (decision == .accepted || decision == .observing)
                     if let reason = NiuProvisioningBlockReason.from(reply: reply, mode: mode) {
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：回执分类（\(reason.logLabel)）")
                     }
@@ -6644,7 +6648,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             if currentInfo?.tcpReady == true {
                                                 owner.recordNiuWLANConfirmed(ssid: profile?.ssid, mode: mode, submittedPassword: profile?.password)
                                             } else {
-                                                ReceiverViewController.logNiuNetworkSetup("仪表已入网，未上报 TCP 状态，待实连 11119")
+                                                ReceiverViewController.logNiuNetworkSetup("已获得仪表地址，待实连 TCP 11119")
                                             }
                                             let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
                                                 NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
@@ -7436,39 +7440,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if WiFiCredentials.isTemporary(for: ssid) { self.niuSetupNote(WiFiCredentials.temporaryNotice) }
         })
         (self.settingsNavigation?.topViewController ?? self).present(save, animated: true)
-    }
-
-    private func useCurrentNiuDashboard() {
-        let host = settingsNavigation?.topViewController ?? self
-        Task { @MainActor [weak self, weak host] in
-            let current = await NEHotspotNetwork.fetchCurrent()
-            guard let self, let host, host.viewIfLoaded?.window != nil, host.presentedViewController == nil,
-                  self.outputMode == .niu, self.selectedNiuLinkMode == .instrumentWiFi,
-                  !self.running, !self.waitingForNetwork else { return }
-            guard let ssid = current?.ssid, ssid.hasPrefix("NIU Link+ "),
-                  !ssid.dropFirst("NIU Link+ ".count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  ssid != NiuNetworkProfile.exampleSSID else {
-                self.niuSetupNote(CWL("未读取到当前 NIU Link+ 热点，请确认 Wi-Fi 和定位权限，或使用二维码。"))
-                return
-            }
-            if let saved = try? WiFiCredentials.password(for: ssid), !saved.isEmpty {
-                self.confirmNiuJoin(ssid: ssid, password: saved, mode: .instrumentWiFi)
-                return
-            }
-            let prompt = UIAlertController(title: ssid, message: CWL("请输入仪表热点密码，或取消后扫描仪表二维码。"),
-                                           preferredStyle: .alert)
-            prompt.addTextField { field in
-                field.isSecureTextEntry = true
-                field.placeholder = CWL("WPA2 密码")
-            }
-            prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-            prompt.addAction(UIAlertAction(title: CWL("下一步"), style: .default) { [weak self, weak prompt] _ in
-                guard let self, let password = prompt?.textFields?.first?.text else { return }
-                prompt?.textFields?.first?.text = ""
-                self.confirmNiuJoin(ssid: ssid, password: password, mode: .instrumentWiFi)
-            })
-            host.present(prompt, animated: true)
-        }
     }
 
     /// 正在编辑 Wi-Fi 名称/密码/信道或表单时，自动匹配必须保留原选择。
@@ -8744,7 +8715,7 @@ extension ReceiverViewController {
         let compatibility = NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)
         niuLinkGuidanceLabel.text = mode.guidance(for: model, p2pCompatibility: false)
         niuAddressField.placeholder = mode == .instrumentWiFi
-            ? CWL("留空使用网关")
+            ? CWL("留空使用 192.168.1.1")
             : (compatibility ? CWL("留空读取车辆上报地址") : CWL("留空自动发现"))
         niuAddressField.accessibilityLabel = CWL("仪表 IP 地址") + " · " + mode.title
     }
@@ -10207,6 +10178,7 @@ extension ReceiverViewController {
             updated.aspectVerticalPercent = settings.aspectCompensation.verticalPercent
             updated.responseLogging = settings.responseLogging
             updated.nxDirectStartupPolicyRaw = settings.transport.nxDirectStartupPolicy.rawValue
+            updated.dashboardInterop = settings.transport.dashboard
             NiuCustomPresetStore.upsert(updated)
             persistNiuCustomActiveIdentity(settings)
             return true
@@ -10583,6 +10555,7 @@ extension ReceiverViewController {
             settings.responseLogging = false
             settings.idleHeartbeatCompat = false
         }
+        if modelSelection { settings.transport.dashboard = NiuDashboardInterop() }
         let scopeChanged = settings.model != previousModel || settings.preset != previousPreset
         if scopeChanged {
             settings.advanced = NiuAdvancedProjectionStore.load(
@@ -10786,23 +10759,25 @@ extension ReceiverViewController {
     }
 
     /// 仪表互通开关：严格启动确认、周期心跳、心跳超时和回包日志互相独立。
-    /// NX 风速 Pro 2026 直连改用独立的双选启动策略，避免通用开关与实际生效不一致。
     private func niuTransportSection() -> SettingsSection {
-        let settings = NiuVideoSettings.load()
         let link = NiuWifiLinkSettings.load()
+        let settings = NiuVideoSettings.load().adapted(for: link.mode)
+        let detail = link.mode == .instrumentWiFi
+            ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
+            : CWL("严格启动时直接发送 05/07，收到有效 06/07 后才发送画面。手机热点固定使用严格启动。")
+        var rows: [SettingsRow] = []
         if link.mode == .instrumentWiFi {
-            let effective = settings.adapted(for: link.mode)
-            return SettingsSection(CWL("仪表互通"), footer: CWL("使用当前 Wi-Fi，直接连接仪表。启动不等待确认，不主动发送周期心跳。"), [
-                .info(CWL("当前生效"), Self.niuTransportSummary(effective), icon: ("info.circle", .systemGray)),
-                niuToggleRow(CWL("仪表回包日志"), icon: ("doc.text", .systemGray), value: settings.responseLogging) { [unowned self] value in
-                    self.saveNiuTransport { $0.responseLogging = value }
-                }
-            ])
+            rows.append(niuToggleRow(CWL("仪表热点兼容模式"), icon: ("wifi", .systemBlue),
+                                     value: settings.transport.dashboard.compatibility) { [unowned self] value in
+                guard !self.waitingForNetwork else { return }
+                var saved = NiuVideoSettings.load()
+                saved.transport.dashboard.compatibility = value
+                _ = self.commitNiuManualSettings(&saved)
+            })
         }
-        let detail = CWL("严格启动时直接发送 05/07，收到有效 06/07 后才发送画面。手机热点固定使用严格启动。")
-        return SettingsSection(CWL("仪表互通"), footer: detail, [
+        rows += [
             niuToggleRow(CWL("导航启动确认"), icon: ("checkmark.shield.fill", .systemGreen),
-                         value: settings.adapted(for: link.mode).strictStart,
+                         value: settings.strictStart,
                          enabled: link.mode != .phoneHotspot) { [unowned self] value in
                 self.saveNiuTransport { $0.strictStart = value }
             },
@@ -10815,18 +10790,22 @@ extension ReceiverViewController {
                 self.saveNiuTransport { $0.idleHeartbeatCompat = value }
             },
             SettingsRow.page(CWL("心跳发送间隔"), icon: ("clock", .systemBlue),
-                             detail: { "\(NiuVideoSettings.load().heartbeatInterval.rawValue) 秒" }) { [unowned self] in
+                             detail: { "\(settings.heartbeatInterval.rawValue) 秒" }) { [unowned self] in
                 self.niuHeartbeatIntervalPage()
             },
             SettingsRow.page(CWL("心跳超时检测"), icon: ("timer", .systemOrange),
-                             detail: { NiuVideoSettings.load().heartbeatTimeout.title }) { [unowned self] in
+                             detail: { settings.heartbeatTimeout.title }) { [unowned self] in
                 self.niuHeartbeatTimeoutPage()
             },
             niuToggleRow(CWL("仪表回包日志"), icon: ("doc.text", .systemGray),
                          value: settings.responseLogging) { [unowned self] value in
-                self.saveNiuTransport { $0.responseLogging = value }
+                var saved = NiuVideoSettings.load()
+                if link.mode == .instrumentWiFi { saved.transport.dashboard.responseLogging = value }
+                else { saved.responseLogging = value }
+                _ = self.commitNiuManualSettings(&saved)
             }
-        ])
+        ]
+        return SettingsSection(CWL("仪表互通"), footer: detail, rows)
     }
 
     private func niuNXDirectStartupPolicyPage() -> SettingsPageController {
@@ -10869,9 +10848,9 @@ extension ReceiverViewController {
     }
 
     private func saveNiuTransport(_ change: (inout NiuVideoSettings) -> Void) {
-        guard !running else { return }
+        guard !running, !waitingForNetwork else { return }
         var settings = NiuVideoSettings.load()
-        change(&settings)
+        settings.updateInterop(for: NiuWifiLinkSettings.load().mode, change)
         _ = commitNiuManualSettings(&settings)
         refreshNiuIdleStatus()
     }
@@ -11146,7 +11125,7 @@ extension ReceiverViewController {
                     self.saveNiuTransport { $0.heartbeatInterval = interval }
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
-                row.checked = { NiuVideoSettings.load().heartbeatInterval == interval }
+                row.checked = { NiuVideoSettings.load().adapted(for: NiuWifiLinkSettings.load().mode).heartbeatInterval == interval }
                 return row
             }
             return [SettingsSection(footer: CWL("仅在「周期心跳」开启时生效，默认 3 秒。心跳是现有的 05/09 帧，只在两帧之间或空闲/暂停时发送；关闭周期心跳不会改变旧握手。修改后下次启动 CarPlay 生效。"), rows)]
@@ -11161,7 +11140,7 @@ extension ReceiverViewController {
                     self.saveNiuTransport { $0.heartbeatTimeout = timeout }
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
-                row.checked = { NiuVideoSettings.load().heartbeatTimeout == timeout }
+                row.checked = { NiuVideoSettings.load().adapted(for: NiuWifiLinkSettings.load().mode).heartbeatTimeout == timeout }
                 return row
             }
             return [SettingsSection(footer: CWL("默认关闭。开启后从连接建立或最近一次有效心跳/启动 ACK 起计时；即使没有视频帧，超时也会走现有连接失败路径重连。只有有效心跳或成功 06/07 会刷新计时，未知回包不会。修改后下次启动 CarPlay 生效。"), rows)]
@@ -11418,6 +11397,11 @@ extension ReceiverViewController {
 
     fileprivate func niuFragmentFormatPage() -> SettingsPageController {
         page(CWL("分片格式")) { [unowned self] in
+            if NiuWifiLinkSettings.load().mode == .instrumentWiFi {
+                return [SettingsSection(footer: CWL("仪表 Wi-Fi 使用倒计数，可在分片校验中选择 CRC16 或 00 00。"), [
+                    .info(CWL("分片格式"), NiuFragmentFormat.countdown.title)
+                ])]
+            }
             let rows = NiuFragmentFormat.allCases.map { format in
                 var row = SettingsRow.action(format.title) { [unowned self] in
                     guard !self.running else { return }
@@ -11436,7 +11420,8 @@ extension ReceiverViewController {
 
     fileprivate func niuChecksumPage() -> SettingsPageController {
         page(CWL("分片校验")) { [unowned self] in
-            let format = NiuVideoSettings.load().format
+            let mode = NiuWifiLinkSettings.load().mode
+            let format = NiuVideoSettings.load().adapted(for: mode).format
             if format == .timestampOffset {
                 return [SettingsSection(footer: CWL("时间戳＋字节偏移分片格式没有校验字段，因此固定无校验；只有倒计数格式可以选择 CRC16 或 00 00，时间戳＋倒计数固定 CRC16。"), [
                     .info(CWL("分片校验"), CWL("不适用（时间戳格式无校验字段）"))
@@ -11448,18 +11433,23 @@ extension ReceiverViewController {
                 ])]
             }
             let rows = NiuFragmentChecksum.allCases.map { checksum in
-                var row = SettingsRow.action(checksum.title) { [unowned self] in
+                let title = mode == .instrumentWiFi
+                    ? (checksum == .zero ? CWL("00 00（默认）") : "CRC16") : checksum.title
+                var row = SettingsRow.action(title) { [unowned self] in
                     guard !self.running else { return }
                     var settings = NiuVideoSettings.load()
-                    settings.checksum = checksum
+                    settings.updateInterop(for: mode) { $0.checksum = checksum }
                     _ = self.commitNiuManualSettings(&settings)
                     self.refreshNiuIdleStatus()
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
-                row.checked = { NiuVideoSettings.load().checksum == checksum }
+                row.checked = { NiuVideoSettings.load().adapted(for: mode).checksum == checksum }
                 return row
             }
-            return [SettingsSection(footer: CWL("仅对倒计数格式生效：CRC16 为默认，00 00 用于兼容旧写法。时间戳＋字节偏移固定无校验，时间戳＋倒计数固定 CRC16；与帧率、关键帧、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"), rows)]
+            let footer = mode == .instrumentWiFi
+                ? CWL("仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。下次投屏生效。")
+                : CWL("倒计数分片可选 CRC16 或 00 00。时间戳＋字节偏移无校验，时间戳＋倒计数固定 CRC16。")
+            return [SettingsSection(footer: footer, rows)]
         }
     }
 
@@ -12176,23 +12166,6 @@ extension ReceiverViewController {
             let hint = suggestName ? CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。") + "\n" : ""
             sections.append(SettingsSection(footer: hint + footer, fields))
             if editable, passwordStatus.text?.isEmpty == false { sections.append(SettingsSection([.note(passwordStatus)])) }
-            if editable, let mode = contextMode, mode == .instrumentWiFi || mode == .joinedNetwork {
-                var actions: [SettingsRow] = []
-                if mode == .instrumentWiFi {
-                    actions.append(.action(CWL("读取当前 NIU Link+ 热点"), icon: ("wifi", .systemBlue)) { [weak self] in
-                        self?.useCurrentNiuDashboard()
-                    })
-                }
-                if NiuWiFiJoin.name(mode) != nil {
-                    actions.append(.action(CWL("取消自动加入，仅使用当前网络"), icon: ("wifi.slash", .systemGray)) { [weak self] in
-                        guard let self, !self.homePresetShortcutsLocked else { return }
-                        NiuWiFiJoin.bind(nil, to: mode)
-                        self.clearNiuTransientAddress(cancelAutoJoin: true)
-                        self.reloadVisibleSettings()
-                    })
-                }
-                sections.append(SettingsSection(footer: CWL("启动投屏时自动使用下方选中的网络。未选择时使用当前网络。"), actions))
-            }
             let saved = self.sharedWiFiRows(mode: contextMode, editable: editable)
             sections.append(SettingsSection(CWL("已保存"),
                 footer: editable ? CWL("轻点选中，长按编辑，左滑可编辑或删除。") : nil,
@@ -12664,10 +12637,8 @@ extension ReceiverViewController {
             }
             let resolvedTarget = niuProvisioningTarget(for: link.mode) ??
                 link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
-            // Match NativeReceiver's dashboard gateway handling for independent sources.
             let target = link.mode == .instrumentWiFi && resolvedTarget.isEmpty
-                ? (ReceiverConfiguration.wifiIPv4Address().flatMap { PxcConnection.gateway(for: $0) }
-                    ?? NiuWifiLinkSettings.defaultDashboardTarget)
+                ? NiuWifiLinkSettings.defaultDashboardTarget
                 : resolvedTarget
             if let problem = NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target) {
                 let message = CWL("无法启动小牛独立投屏：") + problem
@@ -13332,9 +13303,9 @@ extension ReceiverViewController {
             niuMotionRefreshSwitch.isOn = niuSettings.refreshAfterMotion
             let niuLink = NiuWifiLinkSettings.load()
             let niuEffective = niuSettings.adapted(for: niuLink.mode)
-            let niuSessionNote = niuLink.mode == .instrumentWiFi ? CWL("（仪表 Wi-Fi 固定使用倒计数、零校验）") : ""
+            let niuSessionNote = niuLink.mode == .instrumentWiFi ? CWL("（仪表 Wi-Fi 固定使用倒计数）") : ""
             var sections = [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时优先使用网关。手机热点由仪表加入手机网络。切换方式不覆盖其他方式的地址。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时使用 192.168.1.1。手机热点由仪表加入手机网络。切换方式不覆盖其他方式的地址。"), [
                     .page(CWL("Wi-Fi 预设"), icon: ("wifi.router", .systemGreen), detail: { [unowned self] in
                         let mode = self.selectedNiuLinkMode
                         if mode == .phoneHotspot {
@@ -13344,7 +13315,7 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.presetsPage() },
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
-                        ? CWL("留空使用网关")
+                        ? CWL("留空使用 192.168.1.1")
                         : CWL("留空自动发现"), icon: ("network", .systemBlue)),
                     .action(CWL("查找仪表 IP"), icon: ("magnifyingglass", .systemBlue), detail: { [unowned self] in
                         if self.dashboardSearch != nil { return CWL("正在查找…") }
@@ -13371,9 +13342,9 @@ extension ReceiverViewController {
                     .page(CWL("码率"), icon: ("chart.bar.fill", .systemOrange), detail: { NiuVideoSettings.load().bitrateLimit.title }) { [unowned self] in self.niuBitratePage() },
                     .page(CWL("关键帧间隔"), icon: ("timer", .systemBlue), detail: { NiuVideoSettings.load().keyframeInterval.title }) { [unowned self] in self.niuKeyframePage() },
                     .page(CWL("H.264 等级（SPS 声明）"), icon: ("checkmark.shield.fill", .systemIndigo), detail: { NiuVideoSettings.load().spsLevel.title }) { [unowned self] in self.niuSPSLevelPage() },
-                    .page(CWL("分片格式"), icon: ("film.fill", .systemPurple), detail: { NiuVideoSettings.load().format.title }) { [unowned self] in self.niuFragmentFormatPage() },
+                    .page(CWL("分片格式"), icon: ("film.fill", .systemPurple), detail: { NiuVideoSettings.load().adapted(for: niuLink.mode).format.title }) { [unowned self] in self.niuFragmentFormatPage() },
                     .page(CWL("分片校验"), icon: ("checkmark.seal.fill", .systemGreen), detail: {
-                        let settings = NiuVideoSettings.load()
+                        let settings = NiuVideoSettings.load().adapted(for: niuLink.mode)
                         return settings.format.checksumSummary(settings.checksum)
                     }) { [unowned self] in self.niuChecksumPage() },
                     .page(CWL("CarPlay 源帧率"), icon: ("car.fill", .systemBlue), detail: { NiuVideoSettings.load().sourceFrameRateSummary }) { [unowned self] in self.niuSourceFrameRatePage() },

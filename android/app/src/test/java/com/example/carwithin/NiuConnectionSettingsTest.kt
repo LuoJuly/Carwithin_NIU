@@ -26,12 +26,15 @@ class NiuConnectionSettingsTest {
     }
 
     @Test fun nxProSharesVideoSettingsButNotConnectionPolicy() {
-        val wifi = NiuSettings.defaultFor(model)
-        val p2p = wifi.copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
+        val p2p = NiuSettings.defaultFor(model)
+        val wifi = p2p.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
         assertTrue(p2p.wifiDirect)
         assertFalse(wifi.wifiDirect)
-        assertEquals(wifi.toStreamProfile(model).transport(), p2p.toStreamProfile(model).transport())
-        assertEquals(wifi.effectiveChecksum, p2p.effectiveChecksum)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, p2p.toStreamProfile(model).transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, wifi.toStreamProfile(model).transport())
+        assertTrue(p2p.toStreamOptions().checksum())
+        assertFalse(wifi.toStreamOptions().checksum())
+        assertEquals(wifi.gopSeconds, p2p.gopSeconds)
         assertEquals(wifi.effectiveSpsLevel, p2p.effectiveSpsLevel)
         assertEquals(wifi.effectiveFps(), p2p.effectiveFps())
         assertEquals(wifi.effectiveBitrate, p2p.effectiveBitrate)
@@ -39,9 +42,9 @@ class NiuConnectionSettingsTest {
         assertTrue(p2p.effectiveHeartbeatEnabled)
     }
 
-    @Test fun nxDefaultConnectionIsDashboardAndWheelOff() {
+    @Test fun nxDefaultConnectionIsDirectAndWheelOff() {
         val settings = NiuSettings.defaultFor(model)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals("", settings.targetOverride())
         assertEquals("", settings.hotspotIpOverride)
         assertEquals("", settings.configuredIpOverride)
@@ -99,7 +102,7 @@ class NiuConnectionSettingsTest {
             NiuSettings.defaultFor(model),
             model,
         )
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, decoded.connectionMode)
         assertEquals("192.168.1.1", decoded.ipOverride)
     }
 

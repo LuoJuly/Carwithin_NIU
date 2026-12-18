@@ -8276,6 +8276,8 @@ final class NiuHotspot20 {
     }
 
     private func receive21(_ data: Data) -> Data? {
+        let variableStatus = fxPhoneCompatibility && isQuery
+        let maxBytes = variableStatus ? 132 : 47
         let expected: UInt8 = isQuery ? 0x81 : 0x93
         if pending21.isEmpty {
             guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
@@ -8284,11 +8286,11 @@ final class NiuHotspot20 {
                 let code = data[data.startIndex + 4]
                 guard code == expected || code == (expected | 0x40) else { return nil }
             }
-            if data.count > 47 { return reject21() }
+            if data.count > maxBytes { return reject21() }
             pending21.append(data)
         } else {
             guard !data.isEmpty else { return nil }
-            if pending21.count + data.count > 47 { return reject21() }
+            if pending21.count + data.count > maxBytes { return reject21() }
             pending21.append(data)
         }
         let count = pending21.count
@@ -8298,12 +8300,14 @@ final class NiuHotspot20 {
         guard count < 3 || pending21[base + 2] == 0 else { return reject21() }
         if count >= 4 {
             let lengthByte = pending21[base + 3]
-            guard lengthByte == 4 || (isQuery && lengthByte == 43) else { return reject21() }
+            guard lengthByte == 4 || (isQuery && lengthByte == 43) ||
+                (variableStatus && (4...128).contains(lengthByte)) else { return reject21() }
         }
         guard count >= 5 else { return nil }
         let code = pending21[base + 4]
         guard code == expected || code == (expected | 0x40) else { return reject21() }
-        let size = isQuery && code == expected ? 40 : 1
+        let size = isQuery && code == expected
+            ? (variableStatus ? Int(pending21[base + 3]) - 3 : 40) : 1
         let total = size + 7
         guard pending21[base + 3] == UInt8(size + 3) else { return reject21() }
         guard count <= total else { return reject21() }
@@ -8332,6 +8336,27 @@ final class NiuHotspot20 {
                 return Data([1])
             }
             result = .statusCode(Int(value))
+            return Data()
+        }
+        if variableStatus {
+            // Carry only the reported address. Never infer join state or TCP readiness.
+            if let range = decoded.range(of: Data([0x4e, 0x57])),
+               decoded.endIndex - range.lowerBound >= 40 {
+                result = .success
+                return Data(decoded[range.lowerBound...].prefix(40))
+            }
+            for bytes in [decoded, Data(frame.dropFirst(5).prefix(size))] {
+                let text = String(decoding: bytes, as: UTF8.self)
+                for part in text.split(whereSeparator: { !$0.isASCII || (!$0.isNumber && $0 != ".") }) {
+                    let fields = part.split(separator: ".", omittingEmptySubsequences: false)
+                    guard fields.count == 4, fields.allSatisfy({ (1...3).contains($0.count) }) else { continue }
+                    let ip = fields.compactMap { UInt8($0) }
+                    guard ip.count == 4 else { continue }
+                    result = .success
+                    return Data([0x4e, 0x57, 0, 1] + ip + [UInt8](repeating: 0, count: 32))
+                }
+            }
+            result = .rejected
             return Data()
         }
         if decoded.starts(with: [0x4e, 0x57]) {
@@ -8705,7 +8730,7 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
                     }
                 } else if count == 4 {
                     let length = buffer[base + 3]
-                    guard length == 4 || length == 43 else {
+                    guard (4...128).contains(length) else {
                         events.append(.malformed)
                         resetBuffer()
                         continue
@@ -8714,9 +8739,9 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
                 } else if count == 5 {
                     let length = pendingLength ?? 0
                     let code = buffer[base + 4]
-                    if length == 43, code == 0x81 {
+                    if code == 0x81 {
                         kind = .status
-                        expectedLength = 47
+                        expectedLength = Int(length) + 4
                     } else if length == 4, code == 0x93 || code == 0xd3 {
                         kind = .setup
                         expectedLength = 8

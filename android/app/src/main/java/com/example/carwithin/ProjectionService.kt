@@ -2515,7 +2515,7 @@ class ProjectionService : Service() {
                     ?: return NiuSetupStartPlan(false, "尚未确认本次仪表 IP，未启动投屏。", noConflict = true)
                 val info = attempt.confirmedInfo
                     ?: return NiuSetupStartPlan(false, "尚未确认本次实际投影状态，未启动投屏。", noConflict = true)
-                if (info.serverAddress != address || info.hotspotState != NiuVehicleHotspotState.CONNECTED ||
+                if (info.serverAddress != address ||
                     !info.canTryTcp(attempt.mode)) {
                     return NiuSetupStartPlan(false, "本次投影状态已失效或未就绪，未使用手填 IP，未启动投屏。",
                         noConflict = true)
@@ -2746,8 +2746,7 @@ class ProjectionService : Service() {
     }
 
     /**
-     * Historical dashboard-AP route. A saved IPv4 override replaces the gateway only after
-     * strict literal validation. Traffic is bound to the resolved Wi-Fi Network.
+     * Dashboard AP uses a fixed destination unless manually configured. Bind to its Wi-Fi network.
      */
     private fun niuDashboardWifiRoute(niu: NiuSettings): NiuRouteAttempt {
         val setupRoute = niuSetupMode == NiuConnectionMode.DASHBOARD_WIFI
@@ -2755,9 +2754,9 @@ class ProjectionService : Service() {
             clearNiuSetupTarget()
             return NiuRouteAttempt(null, "本次配网会话已变化，未使用旧地址，未启动投屏；请重新配网或手动启动。")
         }
-        val configured = if (setupRoute) null else niu.ipOverride.takeIf { it.isNotBlank() }?.let { NiuIpv4.parse(it) }
-        if (!setupRoute && niu.ipOverride.isNotBlank() && configured == null) {
-            return NiuRouteAttempt(null, "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用网关。")
+        val configured = niu.ipOverride.takeIf { it.isNotBlank() }?.let { NiuIpv4.parse(it) }
+        if (niu.ipOverride.isNotBlank() && configured == null) {
+            return NiuRouteAttempt(null, "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用 192.168.1.1。")
         }
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val active = connectivity.activeNetwork
@@ -2774,16 +2773,7 @@ class ProjectionService : Service() {
             val local = properties.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address }
                 ?: return@mapNotNull null
             val prefix = properties.linkAddresses.firstOrNull { it.address == local }?.prefixLength ?: 24
-            val remote = if (configured != null) configured.toInet4Address() else {
-                properties.routes.firstNotNullOfOrNull { route ->
-                    (route.gateway as? Inet4Address)?.takeIf {
-                        route.isDefaultRoute && !it.isAnyLocalAddress && it != local
-                    }
-                } ?: if (setupRoute) {
-                    failure = "已加入的仪表热点未提供有效默认网关，未自动启动投屏；请检查热点连接后手动重试。"
-                    return@mapNotNull null
-                } else fallback.takeIf { it != local } ?: return@mapNotNull null
-            }
+            val remote = configured?.toInet4Address() ?: fallback
             val problem = niuAddressProblem(NiuIpv4.of(local), NiuIpv4.of(remote), prefix)
             if (problem != null) {
                 failure = problem

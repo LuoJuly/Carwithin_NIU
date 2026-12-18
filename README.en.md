@@ -27,7 +27,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 FXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
 | 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 60 FPS · 6 Mbps | Phone joins the dashboard hotspot (instrument Wi-Fi), 60 FPS source and 2 s GOP. Trial profile awaiting vehicle testing. |
 
-> Selecting NXT Hyper, NX Hyper or U3 Pro restores dashboard Wi-Fi. NX Wind Pro 2026 uses iOS P2P compatibility or Android native P2P with a 1 s GOP. Dashboard Wi-Fi on NX Hyper and U3 Pro uses CRC16 on iOS and zero checksum in Android compatibility mode.
+> NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
 Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
 
@@ -111,7 +111,7 @@ Select **小牛独立投屏来源** on the home screen. Open the controls to pre
 
 | Mode | Setup | Dashboard address |
 | --- | --- | --- |
-| Dashboard Wi-Fi | Bind a standard Wi-Fi QR code or enter the credentials in 启动时加入 Wi-Fi. After BLE authorization, 仅请求 asks the dashboard to enable its hotspot. 请求并加入 also requests that the phone join using the bound preset. | For manual projection use the gateway or enter the dashboard IPv4 address. |
+| Dashboard Wi-Fi | Join the dashboard network in system settings or select a saved Wi-Fi preset. | A manual IPv4 address takes precedence. The default is `192.168.1.1`, TCP port 11119. |
 | Phone hotspot | Select the vehicle and Bluetooth preset. Enable Personal Hotspot manually on iOS. Android requests a local-only hotspot automatically. Tap Start to provision over the authorized BLE connection when needed. | Use the reported instrument IP or enter it manually. |
 | Wi-Fi Direct (P2P) | Scan for the group owner on Android or join a compatible existing network on iOS. | Use the peer address. |
 | Configured network | Connect the phone to the target Wi-Fi. With vehicle network support, scan or enter its details and confirm the BLE submission. Skip setup if both devices already share the LAN. | Use a reachable address on the same LAN. Manual entries take priority. |
@@ -132,7 +132,7 @@ All NIU Wi-Fi models can use phone hotspot mode. Once the dashboard IP is known,
 4. Manual phone hotspot profiles use Keychain on iOS or encrypted local storage on Android. Android keeps system-generated hotspot credentials in memory. The provisioning payload has no additional application-layer encryption. Prefer a temporary password.
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
-When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS tap 读取当前 NIU Link+ 热点. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
+When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS, tap 读取当前 Wi-Fi 名称 at the top of Wi-Fi 管理. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
 
 Saved presets and network history belong to the phone. Check the vehicle status and address over an authorized connection. Disconnect the vehicle from its previous network before sending a different configuration.
 
@@ -228,9 +228,9 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-Selecting NX Wind Pro 2026 defaults to Wi-Fi Direct (P2P) compatibility. NX Hyper starts in dashboard Wi-Fi mode. In Settings → Wi-Fi presets → Wi-Fi Direct (P2P), tap the **SSID** row to enter the Wi-Fi edit form directly (empty still titled Edit Wi-Fi): create/rename/edit name, password, open-network and channel. Saving updates only the P2P independent preset binding and Keychain; it never changes the generic Wi-Fi selection, legacy instrument Wi-Fi/phone hotspot/joined-network bindings, does not rewrite credentials or invalidate history on unchanged open, keeps the old binding on cancel/failure, and preserves the old preset on rename for other references. The connection can join a dashboard network manually or via a bound preset; manual IP wins, a blank IP prefers the current Wi-Fi gateway and only falls back to `192.168.1.1` without one; IPv4/subnet and TCP 11119 are validated. Other models and old saves default to the legacy behavior; turning compatibility off restores the full legacy P2P path (NX Wind BLE read-only preflight, old startup policy and timestamp/CRC). iOS never creates a P2P group; Android is unchanged.
+Dashboard Wi-Fi uses countdown fragments and zero checksums by default. Select CRC16 in the fragment settings if required. Strict start, periodic and idle heartbeats, timeout detection, reply logging and compatibility mode are off by default. Compatibility mode temporarily restores the legacy handshake, zero checksums and disabled heartbeats. Editing a transport parameter exits compatibility mode.
 
-In Wi-Fi output settings, the default compatible mode sends a heartbeat and a start request, then allows the first frame without waiting for an acknowledgment. Select strict confirmation to use the previous startup sequence. An explicit refusal stops startup in either mode. Earlier Android builds were tested on a vehicle. The new startup policy still needs vehicle testing.
+The default dashboard handshake sends `05/09`, waits 350 ms and sends `05/07`. Strict start sends only `05/07` and waits for `06/07`. An explicit refusal stops startup in either mode.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 

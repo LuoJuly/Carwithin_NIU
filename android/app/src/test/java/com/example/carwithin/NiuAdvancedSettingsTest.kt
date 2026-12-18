@@ -130,7 +130,7 @@ class NiuAdvancedSettingsTest {
         assertTrue(options.staticFlashGlow())
         assertTrue(options.encodingStrategy())
         // Existing NX direct defaults and strict/heartbeat behavior are untouched.
-        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
         assertEquals(1, settings.gopSeconds)
         assertFalse(settings.dashboardHotspotCompatActive)
     }

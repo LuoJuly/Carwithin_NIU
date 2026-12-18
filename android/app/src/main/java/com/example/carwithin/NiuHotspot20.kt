@@ -16,6 +16,7 @@ internal class NiuHotspot20 private constructor(
     private val key: String?,
     val protocolVersion: Int = 20,
     val isQuery: Boolean = key != null,
+    private val phoneQuery: Boolean = false,
 ) {
     companion object {
         private fun checked(body: ByteArray) = body + body.sum().toByte()
@@ -59,8 +60,11 @@ internal class NiuHotspot20 private constructor(
             return NiuHotspot20(checked(byteArrayOf(1, 0x33, 0, 0, 0, 0, body.size.toByte()) + body), null)
         }
 
-        fun query(key: String, protocolVersion: Int = 20, canBus: Boolean = false): NiuHotspot20 {
+        fun query(key: String, protocolVersion: Int = 20, canBus: Boolean = false, phone: Boolean = false): NiuHotspot20 {
             require(protocolVersion == 20 || protocolVersion == 21)
+            if (phone && protocolVersion == 21 && !canBus) {
+                return NiuHotspot20(bigFrameBytes(1, byteArrayOf(0x10, 0, 0x56)), null, 21, true, true)
+            }
             if (protocolVersion == 21) return bigFrame(1,
                 if (canBus) byteArrayOf(5, 0, 0x2f) else byteArrayOf(0x10, 0, 0x56))
             val table = if (canBus) "05002f" else "100056"
@@ -90,7 +94,25 @@ internal class NiuHotspot20 private constructor(
         return byteArrayOf()
     }
 
+    // Only for the authenticated phone-hotspot query. A text address carries no
+    // join or TCP status. Preserve that distinction through the normal NW decoder.
+    private fun phoneStatusField(plain: ByteArray, raw: ByteArray): ByteArray? {
+        for (i in 0..plain.size - 40) {
+            if (plain[i] == 0x4e.toByte() && plain[i + 1] == 0x57.toByte())
+                return plain.copyOfRange(i, i + 40)
+        }
+        val pattern = Regex("""(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])""")
+        for (bytes in listOf(plain, raw)) {
+            for (match in pattern.findAll(bytes.toString(Charsets.US_ASCII))) {
+                val address = NiuIpv4.parse(match.value) ?: continue
+                return (byteArrayOf(0x4e, 0x57, 0, 1) + address.toInet4Address().address).copyOf(40)
+            }
+        }
+        return null
+    }
+
     private fun receive21(bytes: ByteArray): ByteArray? {
+        val maxBytes = if (phoneQuery) 132 else 47
         val expected = if (isQuery) 0x81 else 0x93
         if (pending21.isEmpty()) {
             if (bytes.isEmpty()) return null
@@ -100,11 +122,11 @@ internal class NiuHotspot20 private constructor(
                 val code = bytes[4].toInt() and 255
                 if (code != expected && code != (expected or 0x40)) return null
             }
-            if (bytes.size > 47) return reject21()
+            if (bytes.size > maxBytes) return reject21()
             pending21 = bytes.copyOf()
         } else {
             if (bytes.isEmpty()) return null
-            if (pending21.size + bytes.size > 47) return reject21()
+            if (pending21.size + bytes.size > maxBytes) return reject21()
             pending21 += bytes
         }
         val count = pending21.size
@@ -113,12 +135,17 @@ internal class NiuHotspot20 private constructor(
         if (count >= 3 && pending21[2].toInt() != 0) return reject21()
         if (count >= 4) {
             val lengthByte = pending21[3].toInt() and 255
-            if (lengthByte != 4 && !(isQuery && lengthByte == 43)) return reject21()
+            if (lengthByte != 4 && !(isQuery && lengthByte == 43) &&
+                !(phoneQuery && lengthByte in 4..128)) return reject21()
         }
         if (count < 5) return null
         val code = pending21[4].toInt() and 255
         if (code != expected && code != (expected or 0x40)) return reject21()
-        val size = if (isQuery && code == expected) 40 else 1
+        val size = when {
+            !isQuery || code != expected -> 1
+            phoneQuery -> (pending21[3].toInt() and 255) - 3
+            else -> 40
+        }
         val total = size + 7
         if ((pending21[3].toInt() and 255) != size + 3) return reject21()
         if (count > total) return reject21()
@@ -148,6 +175,11 @@ internal class NiuHotspot20 private constructor(
             }
             result = NiuHotspotResult.StatusCode(value)
             return byteArrayOf()
+        }
+        if (phoneQuery) {
+            val field = phoneStatusField(data, frame.copyOfRange(5, total - 2))
+            result = if (field == null) NiuHotspotResult.Rejected else NiuHotspotResult.Success
+            return field ?: byteArrayOf()
         }
         return if (value == 0x4e && (data[1].toInt() and 255) == 0x57) {
             result = NiuHotspotResult.Success

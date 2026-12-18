@@ -118,7 +118,7 @@ internal object NiuFxHotspotProtocol {
     }
 
     /** Fixed ordinary projection query, even when the account declares CAN. */
-    fun query(sessionKey: String): NiuHotspot20 = NiuHotspot20.query(sessionKey, 21, canBus = false)
+    fun query(sessionKey: String): NiuHotspot20 = NiuHotspot20.query(sessionKey, 21, canBus = false, phone = true)
 
     fun isChallengeFrame(frame: ByteArray): Boolean =
         frame.size >= 2 && frame[0] == 1.toByte() && (frame[1].toInt() and 0xFF) == CHALLENGE_TYPE

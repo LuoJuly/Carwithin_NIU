@@ -535,9 +535,7 @@ final class NiuOutput: @unchecked Sendable {
                 let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
                                                           isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
-                if linkMode == .instrumentWiFi {
-                    heartbeatSummary = CWL("心跳：主动心跳关闭")
-                } else if settings.periodicHeartbeat {
+                if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
                         heartbeatSummary = CWL("手机热点心跳（写空闲>3s / 读空闲8s）")
                     } else if settings.idleHeartbeatCompat {
@@ -1210,7 +1208,7 @@ final class NiuOutput: @unchecked Sendable {
                     telemetry.record(kind, at: now)
                 }
                 startGate.record(kind, at: now,
-                                 deadline: linkMode == .instrumentWiFi ? .infinity
+                                 deadline: linkMode == .instrumentWiFi && !settings.strictStart ? .infinity
                                      : startAckWindow)
                 if startGate.refusedStatus != nil {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
@@ -2715,7 +2713,8 @@ struct NiuVideoSettings: Equatable {
             aspectHorizontalPercent: aspectCompensation.horizontalPercent,
             aspectVerticalPercent: aspectCompensation.verticalPercent,
             responseLogging: responseLogging,
-            nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue)
+            nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue,
+            dashboardInterop: transport.dashboard)
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
@@ -2748,6 +2747,7 @@ struct NiuVideoSettings: Equatable {
         heartbeatTimeout = NiuHeartbeatTimeout(rawValue: payload.heartbeatTimeout) ?? .off
         idleHeartbeatCompat = payload.idleHeartbeat
         responseLogging = record.responseLogging
+        transport.dashboard = record.dashboardInterop ?? NiuDashboardInterop()
         transport.idleHeartbeatWriteIntervalOverride = nil
         transport.nxDirectStartupPolicy = NiuNXDirectStartupPolicy(rawValue: record.nxDirectStartupPolicyRaw) ?? .compatible
         advanced.adaptiveFragmentPacing = payload.adaptive
@@ -2765,12 +2765,23 @@ struct NiuVideoSettings: Equatable {
             verticalPercent: record.aspectVerticalPercent)
     }
 
+    mutating func updateInterop(for mode: NiuWifiLinkMode, _ change: (inout NiuVideoSettings) -> Void) {
+        guard mode == .instrumentWiFi else { change(&self); return }
+        var effective = adapted(for: mode)
+        change(&effective)
+        transport.dashboard = NiuDashboardInterop(
+            strictStart: effective.strictStart, periodicHeartbeat: effective.periodicHeartbeat,
+            heartbeatInterval: effective.heartbeatInterval, heartbeatTimeout: effective.heartbeatTimeout,
+            idleHeartbeatCompat: effective.idleHeartbeatCompat, responseLogging: effective.responseLogging,
+            crc16: effective.checksum == .crc16)
+    }
+
     func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
         var copy = self
         copy.transport = transport.adapted(for: linkMode, model: model)
         if linkMode == .instrumentWiFi {
             copy.format = .countdown
-            copy.checksum = .zero
+            copy.checksum = transport.dashboard.effective.crc16 ? .crc16 : .zero
         }
         return copy
     }

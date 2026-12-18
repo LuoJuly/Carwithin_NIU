@@ -242,17 +242,6 @@ internal fun NiuSharedNetworkEditorDialog(
 
                 if (editing == null) {
                     Text("已保存", style = MaterialTheme.typography.titleSmall)
-                    niuJoinKey(model, mode)?.let { id ->
-                        Text("启动投屏时自动使用选中的网络。未选择时使用当前网络。", style = MaterialTheme.typography.bodySmall)
-                        if (selected != null) TextButton(enabled = !lockedForEditor(service, model), onClick = {
-                            if (lockedForEditor(service, model)) return@TextButton
-                            service.cancelNiuCurrentWifiAutoMatch()
-                            if (runCatching { service.niuJoinStore.save(id, null) }.isSuccess) {
-                                service.notifyNiuPresetSelectionChanged()
-                                onUsed()
-                            } else fail("未能取消自动加入，请重试。")
-                        }) { Text("取消自动加入，仅使用当前网络") }
-                    }
                     if (shared.isEmpty()) Text("暂无已保存网络", style = MaterialTheme.typography.bodySmall)
                     else Text(if (canUse) "轻点选中，长按编辑，左滑可编辑或删除。"
                         else "直连请扫描仪表。长按编辑，左滑可编辑或删除。", style = MaterialTheme.typography.bodySmall)

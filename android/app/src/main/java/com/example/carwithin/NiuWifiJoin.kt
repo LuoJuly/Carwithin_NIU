@@ -1780,7 +1780,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
             tcpRaw = tcp
         })
         // Dashboard AP TCP-only snapshots without vehicle hotspot fields or IPv4 are valid
-        // (the AP route uses the gateway), but an explicit hotspot failure state 2 or a
+        // (the AP route has its own target), but an explicit hotspot failure state 2 or a
         // structurally invalid snapshot must never be reported as TCP ready.
         return structurallyValid && hotspotState != NiuVehicleHotspotState.FAILED && tcpRaw == 2
     }
@@ -2150,7 +2150,7 @@ internal class NiuNetworkSetupAttempt(
     fun confirmStatus(info: NiuVehicleProjectionInfo, address: NiuIpv4) {
         if (!accepted || (mode != NiuConnectionMode.PHONE_HOTSPOT &&
                 mode != NiuConnectionMode.CONFIGURED_NETWORK)) return
-        if (info.hotspotState == NiuVehicleHotspotState.CONNECTED && info.canTryTcp(mode) &&
+        if (info.canTryTcp(mode) &&
             info.serverAddress == address) {
             confirmedAddress = address
             confirmedInfo = info
@@ -2626,8 +2626,9 @@ internal fun NiuNetworkSetupDialog(
             suspend fun tryAutoStartAfterSetup(
                 replyClass: NiuReplyClass,
                 presetSame: Boolean,
-                freshReady: Boolean,
-            ) {
+                        freshReady: Boolean,
+                polledInfo: NiuVehicleProjectionInfo? = null,
+                ) {
                 if (!startRequested || autoStartedLocal) return
                 if (!niuSetupReplyAllowsStart(replyClass, mode, setup.fxPhoneCompatibility, freshReady)) {
                     status = when (replyClass) {
@@ -2651,13 +2652,14 @@ internal fun NiuNetworkSetupDialog(
                 }
                 var freshReadyNow = freshReady
                 if (!dashboard) {
-                    val liveInfo = runInterruptible(Dispatchers.IO) {
+                    // Use the same fresh reply. A second BLE read can consume an unrelated notification.
+                    val liveInfo = if (setup.fxPhoneCompatibility && polledInfo != null) polledInfo
+                    else runInterruptible(Dispatchers.IO) {
                         if (setup.live(service.setupSession(setup))) setup.queryProjectionStatus(1_500L,
                             allowProbe = replyClass == NiuReplyClass.ACCEPTED && setup.fxPhoneCompatibility)
                         else null
                     }
                     if (liveInfo == null || !setup.live(service.setupSession(setup)) ||
-                        liveInfo.hotspotState != NiuVehicleHotspotState.CONNECTED ||
                         !liveInfo.canTryTcp(mode) || liveInfo.serverAddress == null) {
                         service.clearNiuSetupProjection(setup)
                         diag.fail("最新投影状态未就绪或会话已变化，未启动投屏")
@@ -3088,7 +3090,8 @@ internal fun NiuNetworkSetupDialog(
                                 if (!setup.live(service.setupSession(setup))) continue
                                 val info = runInterruptible(Dispatchers.IO) {
                                     setup.queryProjectionStatus(1_500L, allowProbe = startRequested &&
-                                        replyClass == NiuReplyClass.ACCEPTED && setup.fxPhoneCompatibility)
+                                        replyClass in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) &&
+                                        setup.fxPhoneCompatibility)
                                 }
                                 if (!pageActive || !lifecycleResumed) break
                                 if (!setup.live(service.setupSession(setup))) continue
@@ -3144,25 +3147,26 @@ internal fun NiuNetworkSetupDialog(
                                         historyVersion++
                                     }
                                     service.niuBleLog.record(
-                                        if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
-                                            "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP，启动前将再次核验"
-                                        else if (info?.phoneTcpCandidate == true) "仪表已入网，未上报 TCP 状态，待实连 11119"
+                                        if (info?.phoneTcpCandidate == true) "已获得仪表地址，待实连 TCP 11119"
+                                        else if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
+                                            "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP"
                                         else "蓝牙配网：成功（TCP 已确认）",
                                     )
-                                    if (replyClass != NiuReplyClass.REUSED) {
+                                    if (replyClass != NiuReplyClass.REUSED &&
+                                        info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
                                         diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
                                     }
                                     diag.stage(NiuWifiDiagnosticStage.IP, "仪表 IPv4、本机网段与路由校验通过（地址已隐藏）")
                                     if (info?.tcpReady == true) {
                                         diag.stage(NiuWifiDiagnosticStage.TCP, "TCP 服务已就绪（本次会话确认）")
                                     }
-                                    val freshReady = info?.tcpReady == true &&
-                                        info.hotspotState == NiuVehicleHotspotState.CONNECTED && info.serverAddress != null
+                                    val freshReady = info?.canTryTcp(mode) == true && info.serverAddress != null
                                     if (startRequested) {
                                         tryAutoStartAfterSetup(
                                             replyClass = replyClass,
                                             presetSame = profile != null && !dashboard,
                                             freshReady = freshReady,
+                                            polledInfo = info,
                                         )
                                     } else if (unacknowledged) {
                                         diag.finish("未收到 0x93 回执，已核实本次 IP、路由和 TCP，未请求启动投屏")

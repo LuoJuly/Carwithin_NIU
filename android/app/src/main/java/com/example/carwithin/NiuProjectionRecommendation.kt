@@ -56,14 +56,13 @@ internal data class NiuProjectionRecommendation(
             }
             val candidate = matchModel(label)
             val dashboard = candidate == InstrumentModel.NIU_U3_2026 || candidate == InstrumentModel.NIU_NX_HYPER
-                || candidate == InstrumentModel.NIU_OS_FIVE
-            val title = "仪表 Wi-Fi"
-            val hint = "请先让手机加入仪表热点。"
+            val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
+            val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
             val defaults = candidate?.let { NiuSettings.defaultFor(it) }
             val reason = when {
                 candidate == null || defaults == null -> "未匹配到车型，请保留或手动选择仪表预设。"
                 wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
-                !dashboard && direct -> "直连配置与车型预设不一致，请手动选择。"
+                !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
                         candidate in niuNewSessionModels -> setOf("800×336")

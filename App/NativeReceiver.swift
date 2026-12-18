@@ -412,15 +412,8 @@ final class NativeReceiver {
                 requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
             }
             if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
-                // 仪表 Wi-Fi 手填优先，其次用当前网关。
-                let target: String
-                if !targetText.isEmpty {
-                    target = targetText
-                } else if configuration.niuLinkMode == .instrumentWiFi {
-                    target = PxcConnection.gateway(for: configuration.address) ?? "192.168.1.1"
-                } else {
-                    target = targetText
-                }
+                let target = configuration.niuLinkMode == .instrumentWiFi && targetText.isEmpty
+                    ? NiuWifiLinkSettings.defaultDashboardTarget : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
                     linkMode: configuration.niuLinkMode,
                     onState: { [weak self] in

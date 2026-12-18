@@ -11239,7 +11239,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         }
         if !observationDemultiplexer.isIdle {
             if observationDemultiplexer.hasPendingStatusFrame {
-                _ = invalidatePhoneHotspotObservation()
+                observationDemultiplexer.reset()
             }
             completion(nil)
             return
@@ -11254,21 +11254,29 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             }
             if data == nil, !self.observationDemultiplexer.isIdle,
                self.phoneHotspotObservingReadOnly {
-                _ = self.invalidatePhoneHotspotObservation()
+                if self.observationDemultiplexer.hasPendingStatusFrame {
+                    self.observationDemultiplexer.reset()
+                } else {
+                    _ = self.invalidatePhoneHotspotObservation()
+                }
                 completion(nil)
                 return
             }
             guard self.authorized else { completion(nil); return }
             switch read.result {
-            case .rejected, .wifiOccupied, .bluetoothOccupied, .abnormalCode(_), .statusCode(_):
+            case .wifiOccupied, .bluetoothOccupied:
                 _ = self.invalidatePhoneHotspotObservation()
+                completion(nil)
+                return
+            case .rejected, .abnormalCode, .statusCode:
+                // A read response without a host ends this poll, not the vehicle session.
                 completion(nil)
                 return
             case .success, .pending:
                 break
             }
             if read.hasPartialResponse || self.observationDemultiplexer.hasPendingStatusFrame {
-                _ = self.invalidatePhoneHotspotObservation()
+                if self.observationDemultiplexer.hasPendingStatusFrame { self.observationDemultiplexer.reset() }
                 completion(nil)
                 return
             }

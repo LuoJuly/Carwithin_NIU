@@ -117,7 +117,7 @@ internal fun niuDiagnosticSettingsSummary(
             " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
         else -> ""
     }
-    val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
+    val replyLog = if (settings.effectiveReplyLogging) "回包日志开" else "回包日志关"
     val aspect = settings.aspectCompensation
     val aspectLabel = when {
         !aspect.enabled -> "比例补偿关"

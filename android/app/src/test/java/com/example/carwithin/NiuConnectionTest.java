@@ -40,7 +40,7 @@ public class NiuConnectionTest {
             false, false, false, 0, 0, 0, false, false, true, false);
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);
-            out.write(reply(6, 7, 0, new byte[0], true));
+            out.write(reply(6, 7, 1, new byte[0], true));
             out.flush();
             assertFrame(in, NiuProtocol.STOP);
             out.write(reply(6, 8, 1, new byte[]{0}, true));
@@ -902,6 +902,30 @@ public class NiuConnectionTest {
         assertTrue(logs.stream().noneMatch(line -> line.contains("SSID") || line.contains("password")));
     }
 
+    @Test public void nxWindProDefaultSendsTimestampCountdownWithCrcOnDirectLink() throws Exception {
+        InstrumentModel model = InstrumentModel.NIU_OS_FIVE;
+        NiuSettings settings = NiuSettings.Companion.defaultFor(model);
+        StreamProfile profile = settings.toStreamProfile(model);
+        NiuStreamOptions options = settings.toStreamOptions(settings.resolvedSourceFps());
+        assertTrue(options.wifiDirect());
+        assertTrue(profile.isNiuTimestampCountdown());
+        byte[] picture = java.util.Arrays.copyOf(PICTURE, 4096);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            readMergedAccessUnit(in, picture);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, false, port, 300)) {
+                session.prepareNetwork();
+                assertFalse(session.current().dashboardHotspotCompatConfigured());
+                assertTrue(session.startWithFirstFrame(picture));
+            }
+        });
+    }
+
     @Test public void dashboardWifiStartsOnFirstSocketWithoutAckOrProfileSwitch() throws Exception {
         Handler dashboard = (socket, in, out) -> {
             socket.setSoTimeout(3000);
@@ -999,10 +1023,32 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void dashboardEditsReachTheWire() throws Exception {
+        NiuStreamOptions options = new NiuStreamOptions(
+            true, true, 1, 3000, true, 2, 0,
+            true, true, 3, 15, true, false, 60, false, false, false, false, false,
+            true, true, true);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.videoPackets(PICTURE, true).get(0));
+            assertFrame(in, NiuProtocol.heartbeat());
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_COUNTDOWN, options, port, 2000)) {
+                assertTrue(connection.startWithFirstFrame(PICTURE));
+                connection.heartbeat();
+            }
+        });
+    }
+
     private static NiuStreamOptions hotspotCompat() {
         return new NiuStreamOptions(
-            true, true, 1, 3000, true, 2, 0,
-            true, true, 3, 15, true, false, 60, false, false, true, false, false,
+            false, true, 1, 3000, true, 2, 0,
+            false, false, 3, 0, true, false, 60, false, false, false, false, false,
             true, true, true);
     }
 

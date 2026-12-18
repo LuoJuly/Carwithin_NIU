@@ -44,6 +44,7 @@ internal data class NiuWifiProfileSnapshot(
     val encodingStrategyEnabled: Boolean = false,
     val activeDelayEnabled: Boolean = false,
     val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
+    val dashboardInterop: NiuDashboardInterop? = null,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -81,6 +82,7 @@ internal object NiuProfileSnapshotCodec {
         idleHeartbeatEnabled = settings.idleHeartbeatEnabled,
         nxStartupStrategy = settings.nxStartupStrategy,
         dashboardHotspotCompatEnabled = settings.dashboardHotspotCompatEnabled,
+        dashboardInterop = settings.dashboardInterop.takeIf { settings.dashboardHotspotCompatActive },
         adaptiveFragmentPacing = settings.adaptiveFragmentPacing,
         autoReconnectOnStall = settings.autoReconnectOnStall,
         staticFlashSeconds = settings.staticFlashSeconds,
@@ -124,6 +126,7 @@ internal object NiuProfileSnapshotCodec {
             put("aspectV", snapshot.aspectCompensation.verticalPercent)
             put("nxStartup", snapshot.nxStartupStrategy.name)
             put("hotspotCompat", snapshot.dashboardHotspotCompatEnabled)
+            snapshot.dashboardInterop?.let { put("dashboardInterop", NiuSettingsCodec.encodeInterop(it)) }
             put("adaptivePacing", snapshot.adaptiveFragmentPacing)
             put("autoReconnect", snapshot.autoReconnectOnStall)
             put("staticFlashSeconds", snapshot.staticFlashSeconds)
@@ -187,6 +190,7 @@ internal object NiuProfileSnapshotCodec {
                 enumValue<NiuNxStartupStrategy>(string(json, "nxStartup")) ?: return null
             } else NiuNxStartupStrategy.COMPATIBLE,
             dashboardHotspotCompatEnabled = optionalBool(json, "hotspotCompat", false) ?: return null,
+            dashboardInterop = json.optJSONObject("dashboardInterop")?.let { NiuSettingsCodec.decodeInterop(it) },
             adaptiveFragmentPacing = optionalBool(json, "adaptivePacing", false) ?: return null,
             autoReconnectOnStall = optionalBool(json, "autoReconnect", false) ?: return null,
             staticFlashSeconds = if (json.has("staticFlashSeconds")) int(json, "staticFlashSeconds") ?: return null else 0,
@@ -246,6 +250,9 @@ internal object NiuProfileSnapshotCodec {
             aspectCompensation = snapshot.aspectCompensation,
             idleHeartbeatEnabled = snapshot.idleHeartbeatEnabled,
             nxStartupStrategy = if (base.nxPro2026) snapshot.nxStartupStrategy else base.nxStartupStrategy,
+            dashboardInterop = if (base.dashboardHotspotCompatActive) {
+                snapshot.dashboardInterop ?: base.dashboardInterop
+            } else base.dashboardInterop,
             dashboardHotspotCompatEnabled = if (base.nxHyper || base.u3Pro2026) {
                 snapshot.dashboardHotspotCompatEnabled
             } else false,

@@ -8,6 +8,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuSettingsTest {
+    @Test fun dashboardInteropRoundTripDoesNotChangePhoneOrP2p() {
+        val model = InstrumentModel.NIU_FX_PRO_2025
+        val phone = NiuSettings.defaultFor(model)
+        val wifi = phone.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        assertFalse(wifi.effectiveChecksum)
+        val options = NiuDashboardInterop(true, true, 5, 30, true, true, true)
+        val edited = wifi.copy(dashboardInterop = options)
+        val saved = NiuSettingsCodec.decode(NiuSettingsCodec.encode(edited), wifi, model)
+        assertEquals(options, saved.dashboardInterop)
+        val snapshot = NiuProfileSnapshotCodec.snapshot(saved)
+        val json = NiuProfileSnapshotCodec.encodeWifi(snapshot, model, wifi.connectionMode)
+        val decoded = NiuProfileSnapshotCodec.decodeWifi(json, model, wifi.connectionMode)!!
+        assertEquals(options, NiuProfileSnapshotCodec.applyWifi(decoded, wifi)?.dashboardInterop)
+        assertTrue(saved.toStreamOptions().checksum())
+        assertTrue(saved.effectiveStrictNavigation && saved.effectiveHeartbeatEnabled)
+        assertTrue(saved.effectiveReplyLogging && saved.effectiveIdleHeartbeatEnabled)
+        assertEquals(5, saved.effectiveHeartbeatIntervalSeconds)
+        assertEquals(30, saved.effectiveHeartbeatTimeoutSeconds)
+        val compat = saved.copy(dashboardInterop = options.copy(compatibility = true))
+        assertFalse(compat.effectiveStrictNavigation || compat.effectiveChecksum || compat.effectiveHeartbeatEnabled)
+        assertEquals(0, compat.effectiveHeartbeatTimeoutSeconds)
+        assertTrue(compat.effectiveReplyLogging)
+        for (mode in listOf(NiuConnectionMode.PHONE_HOTSPOT, NiuConnectionMode.WIFI_DIRECT_P2P)) {
+            assertEquals(phone.copy(connectionMode = mode).toStreamOptions(), saved.copy(connectionMode = mode).toStreamOptions())
+        }
+    }
+
     @Test fun dashboardReplyDoesNotImplyFirstFrameOrDisplay() {
         assertTrue(niuHomeLinkStatus(false, true).contains("等待首帧"))
         assertFalse(niuHomeLinkStatus(false, true).contains("首帧已发送"))
@@ -349,8 +376,8 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun nxProExplicitlyUsesP2pCompatibleStartupCountdownAndTwoSecondHeartbeat() {
-        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
+    fun nxProUsesP2pTimestampCountdownAndTwoSecondHeartbeat() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
         assertTrue(settings.nxPro2026)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals(800, settings.width)
@@ -367,17 +394,17 @@ class NiuSettingsTest {
         assertTrue(settings.p2pTransmitActive)
         assertEquals(NiuNxStartupStrategy.COMPATIBLE, settings.nxStartupStrategy)
         assertTrue(settings.nxCompatibleStartupActive)
-        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
-        assertFalse(settings.effectiveChecksum)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
+        assertTrue(settings.effectiveChecksum)
         assertFalse(settings.effectiveStrictNavigation)
         assertTrue(settings.effectiveHeartbeatEnabled)
         assertFalse(settings.effectiveIdleHeartbeatEnabled)
         assertEquals(2, settings.effectiveHeartbeatIntervalSeconds)
         assertEquals(30, settings.effectiveHeartbeatTimeoutSeconds)
         val profile = settings.toStreamProfile(InstrumentModel.NIU_OS_FIVE)
-        assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
         val options = settings.toStreamOptions()
-        assertFalse(options.checksum())
+        assertTrue(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
@@ -960,8 +987,8 @@ class NiuSettingsTest {
         assertFalse(stale.strictNavigation)
         assertTrue(stale.heartbeatEnabled)
         assertTrue(stale.p2pTransmitActive)
-        assertEquals(NiuPacketFormat.COUNTDOWN, stale.effectivePacketFormat)
-        assertFalse(stale.effectiveChecksum)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, stale.effectivePacketFormat)
+        assertTrue(stale.effectiveChecksum)
         // Default compatible strategy: no forced strict wait; 2s periodic heartbeat and 30s reply timeout.
         assertFalse(stale.effectiveStrictNavigation)
         assertTrue(stale.effectiveHeartbeatEnabled)
@@ -970,9 +997,9 @@ class NiuSettingsTest {
         assertEquals(30, stale.effectiveHeartbeatTimeoutSeconds)
 
         val profile = stale.toStreamProfile(model)
-        assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
         val options = stale.toStreamOptions()
-        assertFalse(options.checksum())
+        assertTrue(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
@@ -982,10 +1009,10 @@ class NiuSettingsTest {
         assertTrue(options.replyLogging())
         assertEquals(12, options.fragmentDelayMs())
         assertEquals(31, options.spsLevel())
-        assertEquals("倒计数（标准）", stale.packetFormatLabel)
+        assertEquals("时间戳＋倒计数", stale.packetFormatLabel)
         val summary = stale.detailSummary(model, stale.resolvedSourceFps())
-        assertTrue(summary.contains("TCP 11119"))
-        assertTrue(summary.contains("00 00"))
+        assertTrue(summary.contains("时间戳＋倒计数 TCP"))
+        assertTrue(summary.contains("CRC16（固定）"))
         assertTrue(summary.contains("启动策略 兼容启动"))
 
         // Switching to strict strategy keeps strict ACK gate and starts periodic heartbeats only after video.
@@ -1267,7 +1294,7 @@ class NiuSettingsTest {
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxLegacy.connectionMode)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
             NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).connectionMode)

@@ -150,6 +150,7 @@ final class NiuConnection implements AutoCloseable {
     private final boolean nxCompatibleStartup;
     private final boolean wifiDirect;
     private final boolean hotspotCompatibility;
+    private final boolean dashboardHeartbeat;
     private final boolean adaptiveFragmentPacing;
     private final boolean autoReconnectOnStall;
     private final int activeDelayMs;
@@ -267,12 +268,14 @@ final class NiuConnection implements AutoCloseable {
         this.route = route;
         this.hotspotCompatibility = instrumentWifi || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
-        // Compatibility mode always uses the standard countdown framing and zero checksum;
-        // it must never be overridden by a forced timestamp format or CRC option.
+        // Dashboard Wi-Fi uses countdown framing with its own checksum preference.
         this.format = hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
-        this.strict = phoneHotspot || (!hotspotCompatibility && settings.strictNavigation());
+        // Older session callers may pass unrelated options with only the route flag.
+        boolean useInterop = !hotspotCompatibility || settings.dashboardHotspotCompat();
+        this.dashboardHeartbeat = useInterop && settings.heartbeatEnabled();
+        this.strict = phoneHotspot || (useInterop && settings.strictNavigation());
         this.checksum = this.format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum()
-            && !hotspotCompatibility;
+            && useInterop;
         this.spsLevel = settings.spsLevel();
         this.separateParameterSets = settings.separateParameterSets();
         this.sendParameterSetsOnChange = settings.sendParameterSetsOnChange();
@@ -286,9 +289,9 @@ final class NiuConnection implements AutoCloseable {
         this.autoReconnectOnStall = settings.autoReconnectOnStall();
         this.activeDelayMs = Math.max(0, Math.min(2000, settings.activeDelayMs()));
         this.watchdog.setWriteStallMarginNanos(this.activeDelayMs * 1_000_000L);
-        this.idleHeartbeatEnabled = !hotspotCompatibility && NiuIdleHeartbeatPolicy.idleModeActive(
+        this.idleHeartbeatEnabled = useInterop && NiuIdleHeartbeatPolicy.idleModeActive(
             settings.heartbeatEnabled(), phoneHotspot ? true : settings.idleHeartbeatEnabled());
-        this.heartbeatTimeoutMillis = hotspotCompatibility ? 0L : heartbeatTimeoutOverrideMillis > 0
+        this.heartbeatTimeoutMillis = !useInterop ? 0L : heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : phoneHotspot && settings.heartbeatTimeoutMillis() > 0
                 ? 8_000L : settings.heartbeatTimeoutMillis();
         this.port = port;
@@ -638,7 +641,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     void heartbeat() throws IOException {
-        if (hotspotCompatibility) return;
+        if (hotspotCompatibility && !dashboardHeartbeat) return;
         checkHealth();
         write(NiuProtocol.heartbeat());
         lastHeartbeatSentNanos = System.nanoTime();
@@ -654,7 +657,6 @@ final class NiuConnection implements AutoCloseable {
 
     // Only ordinary idle compatibility uses this gate. NX direct uses periodic sending.
     boolean heartbeatIfIdleDue() throws IOException {
-        if (hotspotCompatibility) return false;
         synchronized (idleHeartbeatLock) {
             if (closed || cancelled || awaitingAck) return false;
             if (!idleHeartbeatEnabled || !startCompleted) return false;
@@ -822,7 +824,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private boolean heartbeatTimeoutExpired() {
-        if (awaitingAck || hotspotCompatibility) return false;
+        if (awaitingAck) return false;
         long now = System.nanoTime();
         if (phoneHotspot) {
             if (heartbeatTimeoutMillis <= 0) return false;
@@ -1041,13 +1043,13 @@ final class NiuConnection implements AutoCloseable {
         if (closed || cancelled) return;
         long now = System.nanoTime();
         if (reply.type == 0x06 && (reply.subtype == 0x07 || reply.subtype == 0x09)
-            && reply.sequence != 0) {
+            && reply.sequence != 0 && !(phoneHotspot && reply.subtype == 0x07)) {
             sequenceMismatches++;
             invalidReplies++;
             logReply(reply, "序号不符（预期 seq=0），已忽略", 0);
             return;
         }
-        if (reply.isAck()) {
+        if (reply.isAck() || (phoneHotspot && reply.type == 0x06 && reply.subtype == 0x07)) {
             if (!startSent) {
                 logReply(reply, "确认早于启动，已忽略", 0);
                 return;
@@ -1059,7 +1061,7 @@ final class NiuConnection implements AutoCloseable {
             // Strict/normal sessions keep their deadline window; NX compatible does not wait for ACK
             // but still treats a structurally valid refusal as terminal.
             if ((strict && !awaitingAck)
-                || (!nxCompatibleStartup && !hotspotCompatibility && now - ackDeadlineNanos >= 0)) {
+                || ((!nxCompatibleStartup && (!hotspotCompatibility || strict)) && now - ackDeadlineNanos >= 0)) {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
             }
@@ -1145,7 +1147,8 @@ final class NiuConnection implements AutoCloseable {
             return "手机热点启动确认（等待有效06/07，兼容短确认，允许06/09先到，启用心跳时写空闲>3秒补发05/09，读超时启用时为8秒）";
         }
         if (hotspotCompatibility) {
-            return "仪表热点兼容（05/09→350ms→05/07，不等待 06/07；标准倒计数 00 00；关闭主动心跳；自适应分片与链路看门狗）";
+            return "仪表热点兼容（" + (strict ? "严格确认" : "旧握手") + "，标准倒计数 00 00，心跳"
+                + (dashboardHeartbeat ? "开" : "关") + "）";
         }
         if (nxCompatibleStartup) {
             return "兼容启动（05/09→05/07，不等待 06/07；首帧后每2秒主动心跳，30秒无有效回包断开）";

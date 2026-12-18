@@ -29,6 +29,25 @@ class NiuFxHotspotTest {
         return body + body.sum().toByte() + byteArrayOf(0x96.toByte())
     }
 
+    @Test fun phoneQueryAcceptsEmbeddedNwAndBothTextEncodingsWithoutFakingReadiness() {
+        val address = "192.168.43.2"
+        val text = "ip=$address:11119".toByteArray()
+        val onlyAddress = readyStatus().copyOf(8).copyOf(40)
+        for (payload in listOf(text, text.map { (it - 0x33).toByte() }.toByteArray(), byteArrayOf(7) + onlyAddress)) {
+            val frame = NiuHotspot20.bigFrameBytes(0x81, payload)
+            val query = NiuFxHotspotProtocol.query(key)
+            assertNull(query.receive(frame.copyOfRange(0, 5)))
+            assertArrayEquals(onlyAddress, query.receive(frame.copyOfRange(5, frame.size)))
+            assertTrue(niuDecodeProjectionStatus(onlyAddress) is NiuProjectionStatusDecode.Invalid)
+            val parsed = niuDecodeProjectionStatus(onlyAddress, allowMissingPhoneTcp = true)
+                as NiuProjectionStatusDecode.Decoded
+            assertFalse(parsed.snapshot.reportsTcpReady)
+            assertEquals(address, parsed.snapshot.serverAddress.toString())
+            frame[frame.lastIndex - 1]++
+            assertTrue(NiuFxHotspotProtocol.query(key).receive(frame)!!.isEmpty())
+        }
+    }
+
     private fun challengeFrame(plainHex: String, challengeKey: String = key): ByteArray {
         val body = hex("012500" + NiuKqiCrypto.aesEncryptHex(plainHex, challengeKey))
         return body + hex(NiuKqiCrypto.checksum(hexString(body)))

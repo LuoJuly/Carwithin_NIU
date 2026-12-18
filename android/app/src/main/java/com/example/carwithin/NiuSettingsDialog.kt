@@ -365,7 +365,7 @@ internal fun NiuNetworkSettingsPage(
                     enabled = !locked,
                 ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
-                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用网关。",
+                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用 192.168.1.1。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -375,7 +375,7 @@ internal fun NiuNetworkSettingsPage(
                         ipText = value.filter { it.isDigit() || it == '.' }.take(15)
                         touched()
                     },
-                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空使用当前网关）") },
+                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空使用 192.168.1.1）") },
                     placeholder = { Text("例如 192.168.1.1") },
                     singleLine = true,
                     enabled = !locked,
@@ -531,7 +531,7 @@ internal fun NiuNetworkSettingsPage(
                         NiuNxStartupStrategy.STRICT ->
                             "严格确认（等待 06/07 状态 0；首帧后每 2 秒主动心跳，30 秒无有效回包断开）"
                     }
-                    Text("NX 风速 Pro 2026 直连启动策略：$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
+                    Text("NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -799,6 +799,7 @@ internal fun NiuVideoSettingsPage(
             checksum = draft.checksum,
             spsLevel = draft.spsLevel,
             packetFormat = draft.packetFormat,
+            dashboardInterop = draft.dashboardInterop,
             strictNavigation = draft.strictNavigation,
             heartbeatEnabled = draft.heartbeatEnabled,
             heartbeatIntervalSeconds = draft.heartbeatIntervalSeconds,
@@ -1424,18 +1425,21 @@ internal fun NiuVideoSettingsPage(
                     timestampCountdownFormat -> listOf("CRC16（固定）")
                     else -> listOf("CRC16", "00 00（零校验）")
                 },
-                enabled = !locked && !draft.p2pTransmitActive && !draft.dashboardHotspotCompatActive &&
+                enabled = !locked && !draft.p2pTransmitActive &&
                     draft.effectivePacketFormat == NiuPacketFormat.COUNTDOWN,
                 expanded = checksumExpanded,
                 setExpanded = { checksumExpanded = it },
             ) { index ->
-                draft = draft.copy(checksum = index == 0)
+                draft = if (draft.dashboardHotspotCompatActive) {
+                    draft.copy(dashboardInterop = draft.dashboardInterop.effective.copy(crc16 = index == 0))
+                } else draft.copy(checksum = index == 0)
                 checksumExpanded = false
                 touched()
             }
             Text(
                 when {
-                    draft.dashboardHotspotCompatActive || draft.p2pTransmitActive -> "当前连接固定使用标准倒计数零校验。"
+                    draft.p2pTransmitActive -> "NX 风速 Pro 直连固定使用时间戳＋倒计数和 CRC16。"
+                    draft.dashboardHotspotCompatActive -> "仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。"
                     timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
                     timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
                     else -> "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。"
@@ -1510,16 +1514,25 @@ internal fun NiuVideoSettingsPage(
         }
     }
 
-    Group("会话与心跳") {
+            Group("仪表互通") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (draft.dashboardHotspotCompatActive) {
-                Text(
-                    "先在系统设置连接仪表 Wi-Fi。直连使用标准握手，无需蓝牙配网，不主动发送心跳。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else if (draft.p2pTransmitActive) {
+                    val dashboard = draft.dashboardHotspotCompatActive
+                    val interop = draft.dashboardInterop.effective
+                    if (dashboard) {
+                        NiuSwitchRow(
+                            "仪表热点兼容模式",
+                            "临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。",
+                            icon = SettingsSymbols.ShieldCheck,
+                            accent = IconBlue,
+                            checked = draft.dashboardInterop.compatibility,
+                            enabled = !locked,
+                        ) {
+                            draft = draft.copy(dashboardInterop = draft.dashboardInterop.copy(compatibility = it))
+                            touched()
+                        }
+                    }
+                    if (draft.p2pTransmitActive) {
                 Text("NX 风速 Pro 2026 · Wi-Fi 直连启动策略",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1548,17 +1561,17 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                val fxDashboard = draft.fxPro2025 && draft.connectionMode == NiuConnectionMode.DASHBOARD_WIFI
                 NiuSwitchRow(
                     "导航启动确认（严格）",
-                    if (fxDashboard) "FX Pro 仪表 Wi-Fi 默认使用旧握手。开启后等待仪表确认，10 秒超时。"
+                        if (dashboard) "默认关闭。开启后等待仪表确认，10 秒超时。"
                     else "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
                     icon = SettingsSymbols.ShieldCheck,
                     accent = IconBlue,
                     checked = draft.effectiveStrictNavigation,
                     enabled = !locked && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT,
                 ) {
-                    draft = if (fxDashboard) draft.copy(fxDashboardStrict = it) else draft.copy(strictNavigation = it)
+                        draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(strict = it))
+                            else draft.copy(strictNavigation = it)
                     touched()
                 }
                 Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
@@ -1570,32 +1583,34 @@ internal fun NiuVideoSettingsPage(
                 } else {
                     NiuSwitchRow(
                         "周期心跳",
-                        "按间隔发送 05/09 心跳；旧档默认 2 秒，U3 参考默认 3 秒",
+                            "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
                         icon = SettingsSymbols.Heart,
                         accent = IconRed,
                         checked = draft.effectiveHeartbeatEnabled,
                         enabled = !locked,
                     ) {
-                        draft = draft.copy(heartbeatEnabled = it)
+                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(heartbeat = it))
+                                else draft.copy(heartbeatEnabled = it)
                         touched()
                     }
                     NiuDropdownRow(
                         label = "心跳发送间隔",
-                        value = niuHeartbeatIntervalLabel(draft.heartbeatIntervalSeconds),
+                            value = niuHeartbeatIntervalLabel(if (dashboard) interop.interval else draft.heartbeatIntervalSeconds),
                         icon = SettingsSymbols.Clock,
                         accent = IconTeal,
                         options = niuHeartbeatIntervals.map { niuHeartbeatIntervalLabel(it) },
-                        enabled = !locked && draft.effectiveHeartbeatEnabled,
+                            enabled = !locked && (dashboard || draft.effectiveHeartbeatEnabled),
                         expanded = heartbeatExpanded,
                         setExpanded = { heartbeatExpanded = it },
                     ) { index ->
-                        draft = draft.copy(heartbeatIntervalSeconds = niuHeartbeatIntervals[index])
+                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(interval = niuHeartbeatIntervals[index]))
+                                else draft.copy(heartbeatIntervalSeconds = niuHeartbeatIntervals[index])
                         heartbeatExpanded = false
                         touched()
                     }
                     NiuDropdownRow(
                         label = "心跳超时检测",
-                        value = niuHeartbeatTimeoutLabel(draft.heartbeatTimeoutSeconds),
+                            value = niuHeartbeatTimeoutLabel(draft.effectiveHeartbeatTimeoutSeconds),
                         icon = SettingsSymbols.Stopwatch,
                         accent = IconOrange,
                         options = niuHeartbeatTimeouts.map { niuHeartbeatTimeoutLabel(it) },
@@ -1603,22 +1618,24 @@ internal fun NiuVideoSettingsPage(
                         expanded = timeoutExpanded,
                         setExpanded = { timeoutExpanded = it },
                     ) { index ->
-                        draft = draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
+                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(timeout = niuHeartbeatTimeouts[index]))
+                                else draft.copy(heartbeatTimeoutSeconds = niuHeartbeatTimeouts[index])
                         timeoutExpanded = false
                         touched()
                     }
                     NiuSwitchRow(
                         "空闲心跳（兼容）",
-                        "仅在主心跳开启时可选。主心跳关闭时不发送任何心跳，空闲策略不生效。开启后采用 Android NIO 空闲策略：写空闲超过 3 秒补发 05/09 心跳；读空闲超过 10 秒判超时（仅有效回包刷新，无效帧和本机写入不刷新；严格启动确认与退出超时不变），且不叠加周期发送。关闭策略回到上方原周期心跳间隔与超时配置。",
+                            "周期心跳开启时生效。写空闲超过 3 秒补发心跳，读空闲超过 10 秒判定超时。",
                         icon = SettingsSymbols.Heart,
                         accent = IconOrange,
-                        checked = draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
-                        enabled = !locked && draft.effectiveHeartbeatEnabled,
+                            checked = if (dashboard) interop.idle else draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
+                            enabled = !locked && (dashboard || draft.effectiveHeartbeatEnabled),
                     ) {
-                        draft = draft.copy(idleHeartbeatEnabled = it)
+                            draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(idle = it))
+                                else draft.copy(idleHeartbeatEnabled = it)
                         touched()
                     }
-                    Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.idleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
+                    Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.effectiveIdleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
@@ -1631,10 +1648,11 @@ internal fun NiuVideoSettingsPage(
                 "在现有可导出日志中记录回包类型、状态、长度、CRC、耗时与脱敏分类统计；不记录载荷、SSID、SN、密钥或原包",
                 icon = SettingsSymbols.Document,
                 accent = IconBlue,
-                checked = draft.replyLogging,
+                    checked = draft.effectiveReplyLogging,
                 enabled = !locked,
             ) {
-                draft = draft.copy(replyLogging = it)
+                    draft = if (dashboard) draft.copy(dashboardInterop = draft.dashboardInterop.copy(logging = it))
+                        else draft.copy(replyLogging = it)
                 touched()
             }
         }

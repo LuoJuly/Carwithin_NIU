@@ -62,7 +62,7 @@ class NiuProjectionRecommendationTest {
         )
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
         assertNull(suggest("NX Pro 2025", "800×260", shared).preferredMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, suggest("NX 2026 风速Pro", "800×480", shared + direct).preferredMode)
+        assertNull(suggest("NX 2026 风速Pro", "800×480", shared + direct).preferredMode)
     }
 
     @Test fun fxTopUsesHotspotWithoutDirectOrBluetooth() {
@@ -158,7 +158,7 @@ class NiuProjectionRecommendationTest {
     @Test fun windProUsesDirectWithoutGeneralNavigationFlag() {
         val advice = suggest("NX 2026 风速Pro 冰川白", "800×480", direct)
         assertEquals(InstrumentModel.NIU_OS_FIVE, advice.model)
-        assertEquals("仪表 Wi-Fi", advice.title)
+        assertEquals("Wi-Fi 直连（P2P）", advice.title)
         assertTrue(advice.preview!!.contains("800×480 · 60 FPS · 6 Mbps"))
         assertEquals(advice, suggest("NX 风速 Pro 2026", "800×480", direct))
     }
@@ -239,7 +239,7 @@ class NiuProjectionRecommendationTest {
             wheelZoomEnabled = true, fps = NIU_DYNAMIC_FPS, fixedMbps = 3,
         )
         val next = NiuProjectionRecommendation.settingsFor(model, current)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, next.connectionMode)
+        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, next.connectionMode)
         assertEquals(current.ipOverride, next.ipOverride)
         assertEquals(current.hotspotIpOverride, next.hotspotIpOverride)
         assertEquals(current.configuredIpOverride, next.configuredIpOverride)
@@ -255,7 +255,7 @@ class NiuProjectionRecommendationTest {
     }
 
     @Test fun conflictingOrMissingCapabilitiesCannotChangeSettings() {
-        assertEquals(InstrumentModel.NIU_OS_FIVE, suggest("NX 2026 风速Pro", "800×480").model)
+        assertNull(suggest("NX 2026 风速Pro", "800×480").model)
         assertNull(suggest("NX 2026 风速Pro", "800×336", direct).model)
         assertNull(suggest("NX 2026 风速Pro", null, direct + ("wifi_navigation" to false)).model)
         assertNull(suggest("NX Pro 2025", "800×480", direct).model)
@@ -336,7 +336,7 @@ class NiuProjectionRecommendationTest {
         assertNull(umax.model)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("NX Pro 2025", "800×480", both).preferredMode)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("FX Pro 2025", "800×480", both).preferredMode)
-        assertEquals("仪表 Wi-Fi",
+        assertEquals("Wi-Fi 直连（P2P）",
             suggest("NX 2026 风速Pro", "800×480", both + ("p2p_navigation" to true)).title)
         // A visible supported row plus unsupported-only bluetooth hint is not the sole-hint case.
         assertEquals(InstrumentModel.NIU_FX_PRO_2025, suggest("FX Pro 2025", "800×336", both).model)

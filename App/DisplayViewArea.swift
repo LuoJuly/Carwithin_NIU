@@ -1354,7 +1354,7 @@ enum NiuPacketBuilder {
 }
 
 /// 周期心跳发送间隔（秒）。iOS 默认关闭心跳，但保存的间隔默认 3 秒。
-enum NiuHeartbeatInterval: Int, CaseIterable, Sendable {
+enum NiuHeartbeatInterval: Int, CaseIterable, Sendable, Codable {
     case second1 = 1
     case second2 = 2
     case second3 = 3
@@ -1367,7 +1367,7 @@ enum NiuHeartbeatInterval: Int, CaseIterable, Sendable {
 }
 
 /// 心跳超时检测；关闭时不做超时断开。10 秒是 2026 U3 试配默认。
-enum NiuHeartbeatTimeout: Int, CaseIterable, Sendable {
+enum NiuHeartbeatTimeout: Int, CaseIterable, Sendable, Codable {
     case off = 0
     case second10 = 10
     case second15 = 15
@@ -1400,7 +1400,24 @@ enum NiuNXDirectStartupPolicy: String, CaseIterable, Equatable, Sendable {
 
 /// 仪表互通的五个独立存档项。与分辨率、帧率、分片格式等互不影响；
 /// 旧用户默认全部关闭（心跳间隔仍保存默认 3 秒）。
+/// Instrument Wi-Fi preferences never inherit hotspot or P2P defaults.
+struct NiuDashboardInterop: Codable, Sendable, Equatable {
+    var strictStart = false
+    var periodicHeartbeat = false
+    var heartbeatInterval: NiuHeartbeatInterval = .second3
+    var heartbeatTimeout: NiuHeartbeatTimeout = .off
+    var idleHeartbeatCompat = false
+    var responseLogging = false
+    var crc16 = false
+    var compatibility = false
+
+    var effective: Self {
+        compatibility ? Self(responseLogging: responseLogging) : self
+    }
+}
+
 struct NiuTransportSettings: Equatable, Sendable {
+    var dashboard = NiuDashboardInterop()
     var strictStart = false
     var periodicHeartbeat = false
     var heartbeatInterval: NiuHeartbeatInterval = .second3
@@ -1424,7 +1441,8 @@ struct NiuTransportSettings: Equatable, Sendable {
     static let nxDirectStartupPolicyKey = "niuVideo.nxDirectStartupPolicy"
     static let keys = [strictStartKey, periodicHeartbeatKey, heartbeatIntervalKey,
                        heartbeatTimeoutKey, responseLoggingKey, idleHeartbeatCompatKey,
-                       nxDirectStartupPolicyKey]
+                       nxDirectStartupPolicyKey, dashboardKey]
+    static let dashboardKey = "niuVideo.dashboardInterop"
 
     /// 实际空闲写阈值：NX 兼容启动覆盖为 2 秒，普通空闲兼容保持 3 秒。
     var idleHeartbeatWriteInterval: TimeInterval {
@@ -1433,6 +1451,10 @@ struct NiuTransportSettings: Equatable, Sendable {
 
     static func load(defaults: UserDefaults = .standard) -> NiuTransportSettings {
         var settings = NiuTransportSettings()
+        if let data = defaults.data(forKey: dashboardKey),
+           let saved = try? JSONDecoder().decode(NiuDashboardInterop.self, from: data) {
+            settings.dashboard = saved
+        }
         if defaults.object(forKey: strictStartKey) != nil {
             settings.strictStart = defaults.bool(forKey: strictStartKey)
         }
@@ -1461,6 +1483,7 @@ struct NiuTransportSettings: Equatable, Sendable {
     }
 
     func save(defaults: UserDefaults = .standard) {
+        defaults.set(try? JSONEncoder().encode(dashboard), forKey: Self.dashboardKey)
         defaults.set(strictStart, forKey: Self.strictStartKey)
         defaults.set(periodicHeartbeat, forKey: Self.periodicHeartbeatKey)
         defaults.set(heartbeatInterval.rawValue, forKey: Self.heartbeatIntervalKey)
@@ -1487,12 +1510,15 @@ struct NiuTransportSettings: Equatable, Sendable {
                  p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false) -> NiuTransportSettings {
         if linkMode == .instrumentWiFi {
             var copy = self
-            copy.strictStart = false
-            copy.periodicHeartbeat = false
-            copy.idleHeartbeatCompat = false
+            let dashboard = self.dashboard.effective
+            copy.strictStart = dashboard.strictStart
+            copy.periodicHeartbeat = dashboard.periodicHeartbeat
+            copy.heartbeatInterval = dashboard.heartbeatInterval
+            copy.idleHeartbeatCompat = dashboard.idleHeartbeatCompat
+            copy.responseLogging = dashboard.responseLogging
             copy.phoneHotspotIdleHeartbeat = false
             copy.idleHeartbeatWriteIntervalOverride = nil
-            copy.heartbeatTimeout = .off
+            copy.heartbeatTimeout = dashboard.heartbeatTimeout
             return copy
         }
         if linkMode == .phoneHotspot {
@@ -1593,7 +1619,7 @@ enum NiuResponseFrameDecoder {
         }
         guard checksumValid else { return .invalidChecksum(type: type, subtype: subtype) }
         switch (type, subtype) {
-        case (0x06, 0x07) where sequence == 0:
+        case (0x06, 0x07) where sequence == 0 || phoneHotspot:
             if phoneHotspot && declared <= 6 { return .startAcknowledged }
             guard payloadEnd - 7 == 1 else { return .malformedShape }
             let status = bytes[7]
@@ -2809,7 +2835,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     /// iOS 没有创建 Wi-Fi Direct/P2P 群组的公开 API；在系统设置手动加入仪表直连网络后可使用。
     var isSupportedOnIOS: Bool { true }
 
-    /// 只有原有模式保留「留空使用网关」的旧回退；P2P 在无手动/本次读取地址时使用固定 192.168.1.1，
+    /// 仪表 Wi-Fi 留空使用固定默认地址；P2P 在无手动/本次读取地址时使用固定 192.168.1.1，
     /// 其他模式必须填写仪表地址，绝不猜测。
     var requiresExplicitTarget: Bool { self != .instrumentWiFi }
 
@@ -2824,7 +2850,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var guidance: String {
         switch self {
         case .instrumentWiFi:
-            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时尝试当前网关。")
+            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
         case .phoneHotspot:
             return CWL("手机热点：iOS 不能自动开启个人热点，请在系统设置手动开启并让仪表加入；不强制蓝牙配网，IP 手填优先。")
         case .joinedNetwork:
@@ -3073,7 +3099,7 @@ enum NiuIPv4 {
         return result
     }
 
-    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空表示沿用旧网关回退。
+    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空使用 192.168.1.1。
     static func issue(_ text: String, allowEmpty: Bool) -> NiuIPv4Issue? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return allowEmpty ? nil : .empty }
@@ -3506,11 +3532,11 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         return .valid(resolved.value)
     }
 
-    /// 原有模式留空时回退调用方提供的网关；其他方式返回 nil，由调用方明确失败。
+    /// 仪表地址留空时使用固定默认值，不随路由器网关变化。
     func resolvedTarget(for mode: NiuWifiLinkMode, gateway: String?) -> String? {
         switch validation(for: mode) {
         case .valid(let value): return value
-        case .optionalAndEmpty: return gateway
+        case .optionalAndEmpty: return mode == .instrumentWiFi ? Self.defaultDashboardTarget : gateway
         case .missing, .invalid: return nil
         }
     }
@@ -3518,7 +3544,7 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
 
 enum NiuWifiTargetValidation: Equatable, Sendable {
     case valid(String)
-    /// 原有仪表 Wi-Fi 模式允许留空，由旧逻辑尝试当前网关。
+    /// 原有仪表 Wi-Fi 模式允许留空，使用默认仪表地址。
     case optionalAndEmpty
     case missing
     case invalid(NiuIPv4Issue)
@@ -3998,6 +4024,7 @@ struct NiuPhoneHotspotEarlyStartEvidence: Equatable, Sendable {
     let eligibleMatchingHotspotSubnet: Bool
     let validTarget: Bool
     let tcpReady: Bool
+    var canProbePhoneTCP = false
 }
 
 enum NiuPhoneHotspotEarlyStartPolicy {
@@ -4008,7 +4035,7 @@ enum NiuPhoneHotspotEarlyStartPolicy {
             evidence.sameAuthenticatedVehicleAndSession &&
             evidence.eligibleMatchingHotspotSubnet &&
             evidence.validTarget &&
-            evidence.tcpReady
+            (evidence.tcpReady || evidence.canProbePhoneTCP)
     }
 
     /// Builds evidence only from a complete, parsed phone-hotspot state and an
@@ -4035,7 +4062,8 @@ enum NiuPhoneHotspotEarlyStartPolicy {
             sameAuthenticatedVehicleAndSession: sameAuthenticatedVehicleAndSession,
             eligibleMatchingHotspotSubnet: matchingSubnet,
             validTarget: validTarget,
-            tcpReady: tcpReady)
+            tcpReady: tcpReady,
+            canProbePhoneTCP: info?.phoneTCPCandidate == true && info?.hotspotState != .failed)
     }
 }
 
@@ -5817,10 +5845,11 @@ enum NiuWiFiProjectionGate {
         guard providerReady else { return .rejected(.providerNotReady) }
         guard generation == expectedGeneration else { return .rejected(.staleGeneration) }
         guard let info else { return .rejected(.missingAddress) }
-        guard info.hotspotState == .connected else {
+        let canProbe = mode == .phoneHotspot && info.phoneTCPCandidate && info.hotspotState != .failed
+        guard info.hotspotState == .connected || canProbe else {
             return .rejected(.notConnected(info.hotspotState))
         }
-        guard info.tcpReady || (mode == .phoneHotspot && info.phoneTCPCandidate) else { return .rejected(.tcpNotReady) }
+        guard info.tcpReady || canProbe else { return .rejected(.tcpNotReady) }
         guard let raw = info.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             return .rejected(.missingAddress)
@@ -6105,15 +6134,15 @@ enum NiuProjectionStatusDecoder {
         if parsed.tcpStatus == 0 && parsed.hotspotStatus == 0 { onIdle() }
         if (parsed.hotspotStatus == 1 || parsed.hotspotStatus == 3), (parsed.tcpStatus ?? 0) <= 2 { onJoining() }
         if let hotspotStatus = parsed.hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
-        guard let address = parsed.address, let hotspotStatus = parsed.hotspotStatus,
-              parsed.tcpStatus != nil || (allowMissingPhoneTCP && hotspotStatus == 3) else {
+        guard let address = parsed.address,
+              (allowMissingPhoneTCP && parsed.hotspotStatus != 2) || (parsed.hotspotStatus != nil && parsed.tcpStatus != nil) else {
             return .failure(.missingRequiredField)
         }
         let server = address.map(String.init).joined(separator: ".")
         guard NiuIPv4.isValid(server) else { return .failure(.invalidAddress) }
         return .success(NiuProjectionStatusSnapshot(serverIPv4: server,
                                                    tcpStatusRaw: parsed.tcpStatus,
-                                                   hotspotState: NiuHotspotState.decode(Int(hotspotStatus)),
+                                                hotspotState: parsed.hotspotStatus.map { NiuHotspotState.decode(Int($0)) } ?? .unknown,
                                                    ignoredFieldCount: parsed.ignoredFieldCount))
     }
 
@@ -6742,12 +6771,9 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
 
     func currentWiFiProjectionInfo() -> NiuWiFiProjectionInfo? {
         refreshLiveness()
-        guard isLiveProvider, snapshot != nil,
-              case .usable(let server) = state else { return nil }
-        return NiuWiFiProjectionInfo(serverIPv4: server,
-                                     hotspotState: .connected,
-                                     tcpReady: snapshot?.tcpStatusRaw != nil,
-                                     phoneTCPCandidate: snapshot?.tcpStatusRaw == nil)
+        guard isLiveProvider, let snapshot, case .usable(let server) = state,
+              let provider else { return nil }
+        return projectionInfo(snapshot, server: server, provider: provider)
     }
 
     func activate(provider: NiuProjectionEventSource,
@@ -6891,6 +6917,17 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         deactivate()
     }
 
+    private func projectionInfo(_ snapshot: NiuProjectionStatusSnapshot, server: String,
+                                provider: NiuProjectionEventSource) -> NiuWiFiProjectionInfo {
+        let ready = snapshot.hotspotState == .connected &&
+            (snapshot.tcpStatusRaw.map { provider.isTcpReady(rawStatus: $0) } ?? false)
+        let adapter = provider as? NiuHotspotAdapter
+        let probe = !ready && mode == .phoneHotspot && snapshot.hotspotState != .failed &&
+            adapter?.isPhoneHotspotCompatibilityAttempt == true && adapter?.allowMissingPhoneTCP == true
+        return NiuWiFiProjectionInfo(serverIPv4: server, hotspotState: snapshot.hotspotState,
+                                     tcpReady: ready, phoneTCPCandidate: probe)
+    }
+
     private func evaluate(_ snapshot: NiuProjectionStatusSnapshot,
                           provider: NiuProjectionEventSource) {
         if snapshot.hotspotState == .failed {
@@ -6898,10 +6935,7 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
             state = .networkFailed
             return
         }
-        let info = NiuWiFiProjectionInfo(serverIPv4: snapshot.serverIPv4,
-                                         hotspotState: snapshot.hotspotState,
-                                         tcpReady: snapshot.tcpStatusRaw.map { provider.isTcpReady(rawStatus: $0) } ?? false,
-                                         phoneTCPCandidate: snapshot.tcpStatusRaw == nil)
+        let info = projectionInfo(snapshot, server: snapshot.serverIPv4, provider: provider)
         switch NiuWiFiProjectionGate.validate(info: info,
                                              providerReady: true,
                                              generation: generation,
@@ -7462,6 +7496,7 @@ struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
     var aspectVerticalPercent: Int
     var responseLogging: Bool
     var nxDirectStartupPolicyRaw: String
+    var dashboardInterop: NiuDashboardInterop? = nil
 
     var name: String {
         get { payload.name }

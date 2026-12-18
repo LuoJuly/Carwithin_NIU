@@ -707,6 +707,7 @@ struct NiuDisplaySmoke {
         customized.responseLogging = true
         customized.idleHeartbeatCompat = true
         customized.nxDirectStartupPolicy = .strict
+        customized.dashboard = NiuDashboardInterop(strictStart: true, heartbeatInterval: .second5, crc16: true)
         customized.save(defaults: defaults)
         precondition(NiuTransportSettings.load(defaults: defaults) == customized,
                      "all transport settings must round-trip")
@@ -808,6 +809,9 @@ struct NiuDisplaySmoke {
         let short = responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [])
         precondition(NiuResponseFrameDecoder.decode(short) == .malformedShape)
         precondition(NiuResponseFrameDecoder.decode(short, phoneHotspot: true) == .startAcknowledged)
+        let sequenced = responseFrame(type: 6, subtype: 7, sequence: 1, payload: [0])
+        precondition(NiuResponseFrameDecoder.decode(sequenced, phoneHotspot: true) == .startAcknowledged)
+        precondition(NiuResponseFrameDecoder.decode(sequenced) != .startAcknowledged)
         precondition(NiuResponseFrameDecoder.decode(
             responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [3]), phoneHotspot: true) == .refusal(status: 3))
         precondition(NiuKeyframeSendPolicy.plan(model: .fxPro2025, format: .timestampCountdown,
@@ -1286,7 +1290,15 @@ struct NiuDisplaySmoke {
             let dashboard = strictFX.adapted(for: .instrumentWiFi, model: model, fxDashboardStrict: true)
             precondition(!dashboard.strictStart && !dashboard.periodicHeartbeat &&
                          !dashboard.idleHeartbeatCompat && dashboard.heartbeatTimeout == .off)
-            precondition(dashboard.responseLogging == source.responseLogging)
+            precondition(!dashboard.responseLogging)
+            var edited = source
+            edited.dashboard = NiuDashboardInterop(strictStart: true, periodicHeartbeat: true,
+                heartbeatInterval: .second5, heartbeatTimeout: .second15,
+                idleHeartbeatCompat: true, responseLogging: true)
+            let active = edited.adapted(for: .instrumentWiFi, model: model)
+            precondition(active.strictStart && active.periodicHeartbeat && active.idleHeartbeatCompat)
+            precondition(active.responseLogging && active.heartbeatInterval == .second5 && active.heartbeatTimeout == .second15)
+            precondition(edited.adapted(for: .phoneHotspot, model: model).periodicHeartbeat == source.periodicHeartbeat)
         }
         precondition(source.adapted(for: .joinedNetwork, model: .fxPro2025) == source)
         precondition(source.adapted(for: .wifiDirectP2P, model: .nxPro2025).heartbeatInterval == .second2)
@@ -2884,6 +2896,12 @@ struct NiuDisplaySmoke {
         let candidate = try! NiuProjectionStatusDecoder.decode(connectedWithoutTCP, allowMissingPhoneTCP: true,
                                                                onProgress: { _ in }).get()
         precondition(candidate.tcpStatusRaw == nil && !candidate.reportsTCPReady)
+        let addressOnly = Data(connectedWithoutTCP.prefix(8)) + Data(repeating: 0, count: 32)
+        let probeOnly = try! NiuProjectionStatusDecoder.decode(addressOnly, allowMissingPhoneTCP: true,
+                                                               onProgress: { _ in }).get()
+        precondition(probeOnly.serverIPv4 == "10.0.0.5" && probeOnly.hotspotState == .unknown)
+        precondition(!probeOnly.reportsTCPReady)
+        precondition(NiuProjectionStatusDecoder.decode(addressOnly) == .failure(.missingRequiredField))
         for value: UInt8 in [0, 1, 2, 3, 9, 255] {
             for network: UInt8 in [0, 1, 2, 3, 255] {
                 let probe = projectionStatusField(address: [10, 1, 2, 3], tcp: value, hotspot: network, ignored: [])
@@ -5392,7 +5410,8 @@ struct NiuDisplaySmoke {
         validation.setTarget("172.20.10.2", for: .phoneHotspot)
         precondition(validation.validation(for: .phoneHotspot) == .valid("172.20.10.2"))
         precondition(validation.resolvedTarget(for: .phoneHotspot, gateway: "192.168.1.1") == "172.20.10.2")
-        precondition(NiuWifiLinkSettings().resolvedTarget(for: .instrumentWiFi, gateway: "192.168.1.1") == "192.168.1.1")
+        let blankDashboard = NiuWifiLinkSettings(targets: [.instrumentWiFi: ""])
+        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: "192.168.43.1") == "192.168.1.1")
 
         let candidates = [
             NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20"),
