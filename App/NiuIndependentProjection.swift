@@ -1717,6 +1717,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private let locationManager = CLLocationManager()
     private let rideTracker = NiuRideTracker()
     private var latestLocation: CLLocation?
+    // In-memory only. Do not feed a cached point into route planning, voice, ETA, or mileage.
+    private var lastMapLocation: CLLocation?
+    private var showingLastMapPosition = false
+    private var mapDisplayLocation: CLLocation? {
+        guard locationAuthorized else { return nil }
+        if let latestLocation, NiuMapLocationPolicy.usable(
+            age: clock() - latestLocation.timestamp.timeIntervalSince1970,
+            accuracy: latestLocation.horizontalAccuracy, cached: true) { return latestLocation }
+        guard let cached = lastMapLocation, NiuMapLocationPolicy.usable(
+            age: clock() - cached.timestamp.timeIntervalSince1970,
+            accuracy: cached.horizontalAccuracy, cached: true) else { return nil }
+        return cached
+    }
+
+    private func prepareMapLocation() {
+        locationManager.distanceFilter = mode == .liveMap ? kCLDistanceFilterNone : 2
+        guard mode == .liveMap, mapDisplayLocation == nil, let cached = locationManager.location,
+              CLLocationCoordinate2DIsValid(cached.coordinate),
+              NiuMapLocationPolicy.usable(age: clock() - cached.timestamp.timeIntervalSince1970,
+                                          accuracy: cached.horizontalAccuracy, cached: true) else { return }
+        lastMapLocation = cached
+    }
     private var locationAuthorized = false
     private var mapTimer: DispatchSourceTimer?
     private var dashboardTimer: DispatchSourceTimer?
@@ -1957,15 +1979,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         appInBackground = true
         appleForegroundFreshSnapshotPending = false
         cancelMapSnapshot()
-        clearAppleRawSnapshotCache()
-        appleDisplayedKind = .none
-        appleSchematicReason = .background
-        lastAppleSchematicSignature = nil
-        lastNavigationBaseImage = nil
-        lastInfoBoxBaseImage = nil
-        lastNavigationHUDModel = nil
-        lastNavigationModelSignature = nil
-        lastReuseStatusKey = nil
+        // Keep the rendered map during transitions. Never start a MapKit request in background.
         guard isRunning, !previewSuspended, mode == .liveMap,
               routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute else { return }
         DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
@@ -1975,23 +1989,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         appInBackground = false
         if routeServiceProvider == .apple {
             cancelMapSnapshot()
-            clearAppleRawSnapshotCache()
             appleForegroundFreshSnapshotPending = true
-            lastSnapshotLocation = nil
-            lastSnapshotWasRoute = false
-            lastSnapshotBuffer = nil
-            lastInfoBoxBaseImage = nil
-            lastNavigationBaseImage = nil
-            lastNavigationHUDModel = nil
-            lastNavigationModelSignature = nil
-            lastReuseStatusKey = nil
-            lastMapRenderAt = 0
+            pendingExplicitMapRefresh = true
             nextMapAttemptAt = 0
             mapBackoff = 0
-            appleDisplayedKind = .none
-            appleSchematicReason = nil
-            lastAppleSchematicSignature = nil
-            lastAppleSchematicRenderAt = 0
         }
         DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
     }
@@ -2041,7 +2042,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         } else {
             snapshotState = "idle"
         }
-        return "provider=\(routeServiceProvider.rawValue) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) snapshot=\(snapshotState) background=\(isBackgroundExecution ? 1 : 0)"
+        return "provider=\(routeServiceProvider.rawValue) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) cachedPosition=\(showingLastMapPosition ? 1 : 0) snapshot=\(snapshotState) background=\(isBackgroundExecution ? 1 : 0)"
     }
 
     var isRunning: Bool { lock.withLock { running } }
@@ -2310,6 +2311,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastBroadcastProblemAt = -.infinity
         lastScreenNotifiedStatus = ""
         latestAcceptedLocationTimestamp = 0
+        showingLastMapPosition = false
         routeOptions = []
         selectedRouteIndex = 0
         routeNavigationGeometry = nil
@@ -2525,6 +2527,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .authorizedWhenInUse, .authorizedAlways:
             locationAuthorized = true
             applyProjectionBackgroundState()
+            prepareMapLocation()
             locationManager.startUpdatingLocation()
         case .notDetermined:
             locationAuthorized = false
@@ -2540,6 +2543,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func handleLocationPermissionRevoked() {
         locationAuthorized = false
+        latestLocation = nil
+        lastMapLocation = nil
+        showingLastMapPosition = false
+        lastSnapshotLocation = nil
+        lastSnapshotBuffer = nil
+        if mode == .liveMap {
+            lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
+            onPreviewImage?(nil, "定位权限已关闭")
+        }
         projectionBackgroundRequested = false
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
@@ -2566,12 +2578,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
+            lastMapLocation = nil
+        }
         guard isRunning, mode == .liveMap || mode == .rideDashboard else { return }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
             locationAuthorized = true
             applyProjectionBackgroundState()
             guard !previewSuspended else { return }
+            prepareMapLocation()
             manager.startUpdatingLocation()
             publishStatus("已获得定位权限，等待真实 GPS 信号…")
         case .denied, .restricted:
@@ -2592,7 +2608,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
               let location = locations.last else { return }
         recordWeatherLocation(location)
         let accuracy = location.horizontalAccuracy
-        guard location.coordinate.latitude.isFinite, location.coordinate.longitude.isFinite,
+        guard CLLocationCoordinate2DIsValid(location.coordinate),
               accuracy >= 0, accuracy <= NiuRideTracker.maximumAccuracyMeters else {
             if mode == .rideDashboard {
                 publishStatus("GPS 精度不足（\(String(format: "%.0f", accuracy)) m），已忽略该样本。")
@@ -2608,10 +2624,24 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         )
         let fixTimestamp = location.timestamp.timeIntervalSince1970
         guard fixTimestamp > latestAcceptedLocationTimestamp else { return }
+        if mode == .liveMap {
+            guard NiuMapLocationPolicy.usable(age: clock() - fixTimestamp, accuracy: accuracy, cached: false) else { return }
+            if let previous = latestLocation,
+               !NiuMapLocationPolicy.plausibleMovement(distance: location.distance(from: previous),
+                   elapsed: location.timestamp.timeIntervalSince(previous.timestamp),
+                   accuracy: accuracy, previousAccuracy: previous.horizontalAccuracy) { return }
+        }
         let before = rideTracker.snapshot(at: clock())
         let after = rideTracker.update(fix)
         guard after.hasFix, fixTimestamp >= latestAcceptedLocationTimestamp else { return }
         latestAcceptedLocationTimestamp = fixTimestamp
+        if mode == .liveMap {
+            if latestLocation == nil, let cached = lastMapLocation,
+               location.distance(from: cached) > NiuAppleMapPolicy.maximumSnapshotMarkerDriftMeters {
+                invalidateMapSnapshotForExplicitRefresh()
+            }
+            lastMapLocation = location
+        }
         latestLocation = location
         if mode == .liveMap, isNavigationFollowing, !after.signalLost {
             etaEstimator.record(fix)
@@ -3133,6 +3163,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         redrawCurrentMapInfoBoxes()
     }
 
+    func setMapConsent(_ enabled: Bool) {
+        NiuRouteProviderSettings.markAmapPromptHandled()
+        guard enabled != amapConsent else { return }
+        if routeServiceProvider == .amap {
+            configureRouteProvider(.amap, vehicle: amapVehicleMode, amapKey: amapKey, consent: enabled)
+        } else {
+            // 只更新高德授权，保留 Apple 地图当前的目的地和导航会话。
+            amapConsent = enabled
+            NiuRouteProviderSettings.setAmapConsent(enabled)
+        }
+    }
+
     func configureRouteProvider(_ provider: NiuRouteProvider, vehicle: NiuAmapVehicleMode,
                                 amapKey key: String, consent: Bool) {
         let trimmedKey = NiuAmapKeyStore.normalized(key)
@@ -3309,7 +3351,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     private func refreshStaleStatusIfNeeded() {
-        guard mode == .liveMap, let location = latestLocation else { return }
+        guard mode == .liveMap, let location = mapDisplayLocation else { return }
         let snapshot = currentSnapshot
         guard !snapshot.hasFix || snapshot.signalLost else { return }
         if statusText.hasPrefix("地图暂时不可用") || statusText.hasPrefix("地图快照") { return }
@@ -3833,7 +3875,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         stopVoiceIfStaleOrInactive()
         refreshStaleStatusIfNeeded()
         guard locationAuthorized else { return }
-        guard let location = latestLocation else { return }
+        guard let location = mapDisplayLocation else { return }
+        let stale = latestLocation == nil || !currentSnapshot.hasFix || currentSnapshot.signalLost
+        if showingLastMapPosition != stale {
+            showingLastMapPosition = stale
+            redrawCurrentMapInfoBoxes()
+        }
         let now = clock()
         if routeServiceProvider == .amap {
             guard !snapshotInFlight else { return }
@@ -3879,7 +3926,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             signalLost: snapshot.signalLost,
             locationAuthorized: locationAuthorized,
             explicitRefreshPending: pendingExplicitMapRefresh,
-            allowsStaleLocationRetry: false,
+            allowsStaleLocationRetry: true,
             snapshotInFlight: snapshotInFlight,
             hasReusableSnapshot: hasReusableSnapshot,
             throttleReady: now - lastMapRenderAt >= cadence,
@@ -4037,11 +4084,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if backgrounded {
             if snapshotInFlight { cancelMapSnapshot() }
             appleForegroundFreshSnapshotPending = false
+            // Reuse the already rendered image only while the marker is still nearby.
+            // Never request or project MapKit snapshots from the background.
+            if let cache = appleCachedRawSnapshot, cache.isFollowing,
+               appleSnapshotCacheMatchesCurrentConfiguration(cache),
+               now >= cache.capturedAt, now - cache.capturedAt <= NiuAppleSnapshotCachePolicy.maximumAgeSeconds,
+               let marker = lastCachedBasemapRenderLocation ?? lastSnapshotLocation,
+               location.distance(from: marker) <= NiuAppleMapPolicy.overviewReuseDistanceMeters,
+               appleDisplayedKind == .basemap || appleDisplayedKind == .cachedBasemap,
+               lastNavigationBaseImage != nil, lastSnapshotBuffer != nil {
+                appleDisplayedKind = .cachedBasemap
+                refreshNavigationHUDIfNeeded()
+                if let existing = lastSnapshotBuffer {
+                    lock.withLock { latestBuffer = existing; latestBufferAt = now }
+                }
+                return
+            }
             renderAppleSchematicIfNeeded(token: token, location: location, snapshot: snapshot,
                                          geometry: geometry, now: now, reason: .background)
             return
         }
 
+        guard applicationActive else { return }
         let activeTimeout = appleSnapshotActiveTimeout ?? NiuAppleMapPolicy.followingSnapshotTimeout(
             hasDisplayedBasemap: appleDisplayedKind == .basemap)
         if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt,
@@ -4089,8 +4153,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .idle:
             return
         case .basemap:
-            if appleDisplayedKind == .cachedBasemap {
-                let moved = lastCachedBasemapRenderLocation.map {
+            if cachedReusable {
+                let moved = (lastCachedBasemapRenderLocation ?? lastSnapshotLocation).map {
                     $0.distance(from: location) >= NiuAppleMapPolicy.reuseDistanceMeters(following: true)
                 } ?? true
                 if moved, renderAppleFollowingFromCachedSnapshot(token: token, location: location, snapshot: snapshot,
@@ -4402,7 +4466,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.lastSnapshotBuffer = buffer
                     self.lastNavigationBaseImage = baseImage
                     self.lastInfoBoxBaseImage = nil
-                    self.lastCachedBasemapRenderLocation = nil
+                    self.lastCachedBasemapRenderLocation = markerLocation
                     self.lastNavigationHUDModel = hudModel
                     self.lastNavigationModelSignature = hudSignature
                     self.appleDisplayedKind = .basemap
@@ -4591,7 +4655,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func refreshNavigationHUDIfNeeded(force: Bool = false) {
         guard isNavigationFollowing, let baseImage = lastNavigationBaseImage,
-              let location = latestLocation, let geometry = routeNavigationGeometry else { return }
+              let location = mapDisplayLocation, let geometry = routeNavigationGeometry else { return }
         let snapshot = currentSnapshot
         let now = clock()
         let signature = navigationModelSignature(snapshot: snapshot, location: location, now: now)
@@ -4678,7 +4742,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         if stale {
             return NiuNavigationHUDModel(speedText: speedText, symbolName: "exclamationmark.triangle.fill",
-                                         distanceText: nil, instructionText: "GPS 信号弱，等待定位更新",
+                                         distanceText: nil, instructionText: "GPS 信号弱 · 显示上次定位",
                                          isWarning: true, progressFraction: fraction,
                                          pillText: "等待定位", isDark: isDark,
                                          etaArrivalText: etaArrival, etaMinutesText: etaMinutes,
@@ -4907,7 +4971,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return routeInFlight ? "已选终点：\(destination.name ?? "终点") · 正在规划骑行路线…"
                     : "已选终点：\(destination.name ?? "终点") · 等待骑行路线"
             }
-            return stale ? "\(fallbackPrefix)上次定位 · GPS 信号丢失（超过 8 秒未更新），等待新的定位样本"
+            return stale ? "\(fallbackPrefix)上次定位 · 等待 GPS 更新"
                 : "\(fallbackPrefix)实时地图 · 跟随当前 GPS 位置"
         }
         let modeLabel = isNavigationFollowing ? "导航中" : "骑行路线"
@@ -5149,6 +5213,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 _ = drawMapWeather(in: cg, size: logical, layout: .make(in: logical), hudScale: scale,
                                    occupiedUntil: routeInfo?.maxX ?? 0,
                                    symbol: niuWeatherSymbolName(for: weather.condition), temperature: temperature)
+            }
+            if showingLastMapPosition {
+                let text = "上次定位" as NSString
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: UIColor.white
+                ]
+                let box = text.size(withAttributes: attributes)
+                let rect = CGRect(x: logical.width - box.width - 20, y: logical.height - box.height - 14,
+                                  width: box.width + 12, height: box.height + 6)
+                UIColor.black.withAlphaComponent(0.72).setFill()
+                UIBezierPath(roundedRect: rect, cornerRadius: 6).fill()
+                text.draw(at: CGPoint(x: rect.minX + 6, y: rect.minY + 3), withAttributes: attributes)
             }
         }
     }
@@ -6199,6 +6275,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let warningLabel = UILabel()
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: false)
+    private weak var mapWaitingLabel: UILabel?
     private let startButton = UIButton(type: .system)
     private let liveMapStatusContainer = UIStackView()
     private let liveMapRunningRow = UIStackView()
@@ -6388,6 +6465,21 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         previewView.layer.cornerRadius = 12
         previewView.clipsToBounds = true
         stack.addArrangedSubview(previewView)
+        let waiting = UILabel()
+        waiting.text = "正在获取定位和地图…"
+        waiting.textColor = .lightGray
+        waiting.isHidden = selectedMode != .liveMap
+        waiting.font = .preferredFont(forTextStyle: .subheadline)
+        waiting.textAlignment = .center
+        waiting.numberOfLines = 0
+        waiting.translatesAutoresizingMaskIntoConstraints = false
+        previewView.addSubview(waiting)
+        NSLayoutConstraint.activate([
+            waiting.centerXAnchor.constraint(equalTo: previewView.centerXAnchor),
+            waiting.centerYAnchor.constraint(equalTo: previewView.centerYAnchor),
+            waiting.widthAnchor.constraint(lessThanOrEqualTo: previewView.widthAnchor, multiplier: 0.9)
+        ])
+        mapWaitingLabel = waiting
         let zoomTitle = UILabel()
         zoomTitle.text = "地图缩放"
         mapZoomRow.alignment = .center
@@ -6440,6 +6532,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         broadcastNote.text = "手机整屏需要系统 ReplayKit 直播：点击下方系统按钮，在「屏幕录制」选择 CarWithin 并手动开始。不采集麦克风/音频；系统允许时扩展会保持 Wi-Fi 输出，离开 App 后受系统后台策略影响，详见文档。"
         broadcastContainer.axis = .vertical
         broadcastContainer.spacing = 8
+        addScreenVideoControls()
         broadcastContainer.addArrangedSubview(broadcastNote)
         let host = UIView()
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -6455,11 +6548,65 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             broadcastPicker.widthAnchor.constraint(equalToConstant: 44),
             broadcastPicker.heightAnchor.constraint(equalToConstant: 44)
         ])
+        pickerHost = host
         broadcastContainer.addArrangedSubview(host)
         stack.addArrangedSubview(broadcastContainer)
 
         // 预览与状态通过 coordinator 的当前值轮询，避免覆盖首页面板的回调。
         refreshUI()
+    }
+
+    private func addScreenVideoControls() {
+        guard let shared = NiuBroadcastSharedStore.sharedDefaults() else { return }
+        var choice = NiuScreenVideoChoice.load(shared)
+        let title = UILabel()
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.text = "智能视频投屏"
+        let modes = UISegmentedControl(items: ["原始画面", "智能识别视频区域", "手动框选区域"])
+        modes.selectedSegmentIndex = choice.mode.rawValue
+        modes.apportionsSegmentWidthsByContent = true
+        let help = UILabel()
+        help.font = .preferredFont(forTextStyle: .footnote)
+        help.textColor = .secondaryLabel
+        help.numberOfLines = 0
+        let editor = NiuScreenBoxEditor()
+        editor.box = choice.box
+        let reset = UIButton(type: .system)
+        reset.setTitle("重置 16:9", for: .normal)
+        let row = UIStackView(arrangedSubviews: [editor, reset])
+        row.alignment = .center
+        row.spacing = 20
+        row.distribution = .equalSpacing
+        let screen = view.window?.windowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
+        let ratio = min(screen.width, screen.height) / max(1, max(screen.width, screen.height))
+        let height = editor.heightAnchor.constraint(equalToConstant: 268)
+        height.priority = .defaultHigh
+        NSLayoutConstraint.activate([height, editor.widthAnchor.constraint(equalTo: editor.heightAnchor, multiplier: ratio)])
+        func update() {
+            row.isHidden = choice.mode != .manual
+            switch choice.mode {
+            case .original: help.text = "按原比例显示完整画面。"
+            case .smart: help.text = "自动识别竖屏上方的横向视频。未识别或转为横屏时显示完整画面，可能包含通知。"
+            case .manual: help.text = "竖屏示意图 · 拖动选框移动，拖动边角调整大小。横屏时显示完整画面。"
+            }
+        }
+        modes.addAction(UIAction { [weak modes] _ in
+            guard let modes, let mode = NiuScreenVideoMode(rawValue: modes.selectedSegmentIndex) else { return }
+            choice.mode = mode
+            choice.save(shared)
+            update()
+        }, for: .valueChanged)
+        editor.onCommit = { rect in
+            choice.box = rect
+            choice.save(shared)
+        }
+        reset.addAction(UIAction { [weak editor] _ in
+            choice.box = CGRect(x: 0, y: 0.04, width: 1, height: ratio * 9 / 16)
+            editor?.box = choice.box
+            choice.save(shared)
+        }, for: .touchUpInside)
+        for item in [title, modes, help, row] as [UIView] { broadcastContainer.addArrangedSubview(item) }
+        update()
     }
 
     private func makeIconView(_ name: String, color: UIColor, pointSize: CGFloat = 15) -> UIImageView {
@@ -7375,7 +7522,10 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         consentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         consentLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         amapConsentSwitch.isOn = coordinator.producer.isAmapConsentEnabled
-        amapConsentSwitch.addAction(UIAction { [weak self] _ in self?.syncRoutingSettingsFromUI() }, for: .valueChanged)
+        amapConsentSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.applyAmapConsent(self.amapConsentSwitch.isOn)
+        }, for: .valueChanged)
         amapConsentSwitch.setContentHuggingPriority(.required, for: .horizontal)
         amapConsentSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
         amapConsentSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -7508,6 +7658,30 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let ok = value.count <= 32 && NiuAmapKeyStore.save(value, slot: NiuAmapKeyStore.plateAccount)
         motorPlateStorageStatus.text = value.count > 32 ? "号牌过长，请检查。" : "无法更新钥匙串中的号牌，请重试。"
         motorPlateStorageStatus.isHidden = ok
+    }
+
+    private func applyAmapConsent(_ enabled: Bool) {
+        coordinator.producer.setMapConsent(enabled)
+        updateRoutingSettingsUI()
+        statusLabel.text = coordinator.currentStatus
+        refreshNavigationControls()
+        refreshLiveMapSection()
+    }
+
+    private func promptForAmapIfNeeded() {
+        guard isDetailVisibleForPreview, !isBeingDismissed, presentedViewController == nil,
+              navigationController?.topViewController === self,
+              NiuRouteProviderSettings.shouldPromptForAmap(mode: selectedMode) else { return }
+        let alert = UIAlertController(title: "允许向高德地图发送位置和搜索信息吗？",
+            message: "使用高德地图时，CarWithin 会将搜索词、当前位置（含底图中心）和目的地发送给高德，用于搜索、路线规划、偏航重算和加载底图。你可以随时在高德地图设置中关闭。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "暂不", style: .cancel) { [weak self] _ in
+            self?.applyAmapConsent(false)
+        })
+        alert.addAction(UIAlertAction(title: "同意", style: .default) { [weak self] _ in
+            self?.applyAmapConsent(true)
+        })
+        present(alert, animated: true)
     }
 
     private func syncRoutingSettingsFromUI() {
@@ -7977,6 +8151,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             guard let self else { return }
             let image = self.coordinator.latestPreviewImage
             if self.previewView.image !== image { self.previewView.updateImage(image) }
+            self.mapWaitingLabel?.isHidden = image != nil || self.selectedMode != .liveMap
             let active = self.coordinator.activeMode == self.selectedMode
             let casting = active && self.coordinator.isCastingIndependent
             if active && self.coordinator.isRunningIndependent {
@@ -8005,6 +8180,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         updatePreviewLifecycle()
+        promptForAmapIfNeeded()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -8041,6 +8217,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
 
     func resumePreviewOnForeground() {
         updatePreviewLifecycle()
+        promptForAmapIfNeeded()
     }
 
     private func updatePreviewLifecycle() {
@@ -8077,6 +8254,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         onModeChange?(selectedMode)
         refreshUI()
         updatePreviewLifecycle()
+        promptForAmapIfNeeded()
     }
 
     private func resolvedTargetSize(for mode: NiuProjectionSourceMode) -> CGSize {
@@ -8100,11 +8278,15 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         refreshLiveMapSection()
         if selectedMode == .phoneScreen, !casting {
             if let problem = NiuIndependentSettings.phoneScreenSigningProblem() {
-                broadcastNote.text = problem
+                pickerHost?.isHidden = true
+                broadcastNote.text = usableBroadcastExtensionID == nil
+                    ? "请安装包含 CarWithin 屏幕直播扩展的完整安装包。"
+                    : "请为主 App 和直播扩展签入同一个 App Group，保留直播扩展后重新安装。地图和骑行仪表可直接使用。"
                 statusLabel.text = problem
                 startButton.isEnabled = false
             } else {
-                broadcastNote.text = "手机整屏需要系统 ReplayKit 直播：点击下方系统按钮，在「屏幕录制」选择 CarWithin 并手动开始。不采集麦克风/音频；开始后可由扩展保持 Wi-Fi 输出，关闭独立投屏会通知扩展结束。"
+                pickerHost?.isHidden = false
+                broadcastNote.text = "先点「开始独立投屏」，再点下方系统录屏按钮，选择 CarWithin 并开始直播。不采集音频。请在停车时设置和观看。"
                 if ((statusLabel.text?.isEmpty) ?? true) {
                     statusLabel.text = "点击「开始独立投屏」准备会话，再点系统直播按钮手动开始屏幕直播。"
                 }
@@ -8421,5 +8603,70 @@ final class NiuRecentDestinationsViewController: UITableViewController {
             self.onChange?(updated)
         })
         present(alert, animated: true)
+    }
+}
+
+// Portrait schematic only. Never feed the screen capture back into its own selector.
+private final class NiuScreenBoxEditor: UIView {
+    var box = NiuScreenVideoChoice().box { didSet { setNeedsDisplay() } }
+    var onCommit: ((CGRect) -> Void)?
+    private var initial = CGRect.zero
+    private var start = CGPoint.zero
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = .tertiarySystemFill
+        layer.cornerRadius = 12
+        clipsToBounds = true
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        let frame = CGRect(x: bounds.width * box.minX, y: bounds.height * box.minY,
+                           width: bounds.width * box.width, height: bounds.height * box.height)
+        UIColor.systemBlue.withAlphaComponent(0.18).setFill()
+        let path = UIBezierPath(rect: frame)
+        path.fill()
+        UIColor.systemBlue.setStroke()
+        path.lineWidth = 3
+        path.stroke()
+        UIColor.systemBlue.setFill()
+        for x in [frame.minX, frame.maxX] {
+            for y in [frame.minY, frame.maxY] {
+                UIBezierPath(ovalIn: CGRect(x: x - 6, y: y - 6, width: 12, height: 12)).fill()
+            }
+        }
+    }
+
+    @objc private func drag(_ pan: UIPanGestureRecognizer) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let delta = pan.translation(in: self)
+        if pan.state == .began {
+            initial = box
+            let p = pan.location(in: self)
+            start = CGPoint(x: (p.x - delta.x) / bounds.width, y: (p.y - delta.y) / bounds.height)
+        }
+        if pan.state == .cancelled || pan.state == .failed { box = initial; return }
+        let dx = delta.x / bounds.width, dy = delta.y / bounds.height
+        var l = initial.minX, t = initial.minY, r = initial.maxX, b = initial.maxY
+        var resize = false
+        if abs(start.x - l) < 0.12 && start.x < initial.midX {
+            l = max(0, min(l + dx, r - 0.25)); resize = true
+        } else if abs(start.x - r) < 0.12 {
+            r = min(1, max(r + dx, l + 0.25)); resize = true
+        }
+        if abs(start.y - t) < 0.055 && start.y < initial.midY {
+            t = max(0, min(t + dy, b - 0.12)); resize = true
+        } else if abs(start.y - b) < 0.055 {
+            b = min(1, max(b + dy, t + 0.12)); resize = true
+        }
+        if resize {
+            box = CGRect(x: l, y: t, width: r - l, height: b - t)
+        } else {
+            box = initial.offsetBy(dx: min(1 - r, max(-l, dx)), dy: min(1 - b, max(-t, dy)))
+        }
+        if pan.state == .ended { onCommit?(box) }
     }
 }

@@ -8,6 +8,13 @@ import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -477,6 +484,24 @@ internal fun NiuIndependentPage(
     var lifecycleVisible by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
+    if (selected == NiuWifiSourceMode.NAVIGATION && lifecycleVisible) {
+        val prefs = remember(context) { niuAmapConsentPrefs(context) }
+        var needsConsent by remember(prefs) { mutableStateOf(!NiuNavigationStore.hasOnlineConsentDecision(prefs)) }
+        if (needsConsent && !nav.onlineConsent) {
+            fun chooseConsent(grant: Boolean) {
+                needsConsent = false
+                NiuNavigationStore.setOnlineConsent(grant, prefs)
+                if (grant) NiuNavigationStore.refreshBasemap(context)
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { chooseConsent(false) },
+                title = { Text("允许向高德地图发送位置和搜索信息吗？") },
+                text = { Text("CarWithin 会将搜索词、当前位置（含底图中心）和目的地发送给高德，用于搜索、路线规划、偏航重算和加载底图。你可以随时在地图设置中关闭。") },
+                confirmButton = { TextButton(onClick = { chooseConsent(true) }) { Text("同意") } },
+                dismissButton = { TextButton(onClick = { chooseConsent(false) }) { Text("暂不") } },
+            )
+        }
+    }
     val permissionTick = control.permissionTick
     val hasPermission = niuHasLocationPermission(context)
     val settings = remember(state.model) { service.niuSettings(state.model) }
@@ -610,7 +635,7 @@ internal fun NiuIndependentPage(
             Text(
                 when (selected) {
                     NiuWifiSourceMode.SCREEN ->
-                        "系统录屏授权后发送手机整屏；不录音、不录制、不保存画面，本页不回放。"
+                        "不录音、不保存画面。请在停车时设置和观看。"
                     NiuWifiSourceMode.CARLIFE -> "沿用原有本机 CarLife 与会话流程，不改变默认行为。"
                     else -> "独立来源只在主动点击开始后运行，不启动 CarLife，也不改变默认投屏设置。"
                 },
@@ -685,6 +710,8 @@ internal fun NiuIndependentPage(
                 }
             }
         }
+
+        if (selected == NiuWifiSourceMode.SCREEN) NiuVideoCropControls()
 
         if (gpsMode) {
             if (!hasPermission) {
@@ -1957,7 +1984,7 @@ private fun NiuNavigationSections(
     }
 
     val basemap = nav.basemap
-    val basemapPosition = stats.takeIf { it.hasRecentFix }?.position
+    val basemapPosition = stats.mapPosition
     val basemapReady = route != null && basemap != null && route.vehicleMode != null &&
         basemap.isFollowing == nav.navigationActive &&
         (!nav.navigationActive || (basemapPosition != null &&
@@ -2139,5 +2166,74 @@ private fun NiuCompactTextField(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun NiuVideoCropControls() {
+    val context = LocalContext.current
+    var choice by remember { mutableStateOf(NiuVideoChoice.load(context)) }
+    val colors = MaterialTheme.colorScheme
+    Text("智能视频投屏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    NiuSegmentedPillBar(
+        labels = NiuVideoMode.entries.map { it.title to when (it) {
+            NiuVideoMode.ORIGINAL -> "原始"
+            NiuVideoMode.SMART -> "智能识别"
+            NiuVideoMode.MANUAL -> "手动框选"
+        } },
+        selectedIndex = choice.mode.ordinal, enabled = true,
+    ) { index ->
+        choice = choice.copy(mode = NiuVideoMode.entries[index])
+        choice.save(context)
+    }
+    Text(when (choice.mode) {
+        NiuVideoMode.ORIGINAL -> "按原比例显示完整画面。"
+        NiuVideoMode.SMART -> "自动识别竖屏上方的横向视频。未识别或转为横屏时显示完整画面，可能包含通知。"
+        NiuVideoMode.MANUAL -> "竖屏示意图 · 拖动选框移动，拖动边角调整大小。横屏时显示完整画面。"
+    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    if (choice.mode != NiuVideoMode.MANUAL) return
+    val metrics = context.resources.displayMetrics
+    val ratio = minOf(metrics.widthPixels, metrics.heightPixels).toFloat() /
+        maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
+        Canvas(Modifier.height(288.dp).aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceVariant).pointerInput(context) {
+                var start = Offset.Zero
+                var initial = choice.box
+                detectDragGestures(
+                    onDragStart = { start = it; initial = choice.box },
+                    onDragEnd = { choice.save(context) },
+                    onDragCancel = { choice = choice.copy(box = initial) },
+                ) { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat()
+                    val h = size.height.toFloat()
+                    choice = choice.copy(box = initial.drag(start.x / w, start.y / h,
+                        (change.position.x - start.x) / w, (change.position.y - start.y) / h))
+                }
+            }) {
+            val box = choice.box
+            val a = Offset(box.left * size.width, box.top * size.height)
+            val b = Offset(box.right * size.width, box.bottom * size.height)
+            val frame = Size(b.x - a.x, b.y - a.y)
+            drawRect(colors.primary.copy(alpha = .2f), a, frame)
+            drawRect(colors.primary, a, frame, style = Stroke(2.dp.toPx()))
+            for (x in listOf(a.x, b.x)) for (y in listOf(a.y, b.y)) {
+                drawCircle(colors.primary, 6.dp.toPx(), Offset(x, y))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val b = choice.box
+            val text = MaterialTheme.typography.bodySmall
+            Text("选区占比", style = text)
+            Text("宽 ${((b.right - b.left) * 100).toInt()}%")
+            Text("高 ${((b.bottom - b.top) * 100).toInt()}%")
+            Text("距顶 ${(b.top * 100).toInt()}%", style = text)
+            TextButton(onClick = {
+                choice = choice.copy(box = NiuVideoBox(bottom = .04f + ratio * 9 / 16))
+                choice.save(context)
+            }) { Text("重置 16:9") }
+        }
     }
 }

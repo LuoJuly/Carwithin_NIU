@@ -321,7 +321,10 @@ internal fun NiuKqiCredentialScreen(
                             onValueChange = { account = it },
                             label = { Text("小牛账号") },
                             shape = RoundedCornerShape(14.dp),
-                            leadingIcon = { Icon(Icons.Outlined.AccountCircle, null) },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.AccountCircle, null, modifier = Modifier.size(23.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true,
                             enabled = !busy,
@@ -334,7 +337,10 @@ internal fun NiuKqiCredentialScreen(
                             singleLine = true,
                             enabled = !busy,
                             shape = RoundedCornerShape(14.dp),
-                            leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            },
                             trailingIcon = {
                                 TextButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
                                     Text(if (showPassword) "隐藏" else "显示")

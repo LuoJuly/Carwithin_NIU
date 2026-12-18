@@ -845,7 +845,8 @@ final class NiuOutput: @unchecked Sendable {
                                                         remaining: remaining, retrying: false, gap: 0))
                 let socket = try TailingSocket.create()
                 let reserved: Bool = lock.withLock {
-                    guard active, !cancelled else { return false }
+                    // Already holding lock. The active getter would acquire the same NSLock again.
+                    guard !cancelled else { return false }
                     connectingSocket = socket
                     return true
                 }
@@ -1029,11 +1030,11 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 仅当前连接的成功写入（视频/控制/心跳）可以推迟空闲兼容心跳；
         /// 旧连接或已停止会话的写入不更新时间。
-        private func recordSuccessfulWrite(generation: Int, at now: TimeInterval) {
+        private func recordSuccessfulWrite(generation: Int, at now: TimeInterval, videoFrame: Bool) {
             lock.withLock {
                 guard generation == socketGeneration, !cancelled else { return }
                 heartbeat.recordSuccessfulWrite(at: now)
-                watchdog.successfulWrite(at: now)
+                if videoFrame { watchdog.successfulVideoWrite(at: now) }
             }
         }
 
@@ -1338,7 +1339,7 @@ final class NiuOutput: @unchecked Sendable {
             }
             if sendBeat {
                 try link.writeHeartbeat(timeout: 2)
-                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
+                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
                 if logFirstRuntimeBeat {
                     onLog("小牛投屏：已发送周期心跳 05/09")
                 }
@@ -1379,7 +1380,7 @@ final class NiuOutput: @unchecked Sendable {
             case .sourceWriteStall:
                 onLog("小牛投屏：Wi-Fi近 2 秒有新画面源但超过 4 秒未成功写入，准备安全重连")
             case .outputBacklog(let bytes):
-                onLog("小牛投屏：Wi-Fi TCP 待发送持续超过 96 KiB（\(bytes / 1024) KB）超过 3 秒，准备安全重连")
+                onLog("小牛投屏：Wi-Fi TCP 积压 \(bytes / 1024) KiB，持续超过 96 KiB 且超过 3 秒无视频写入或队列消退，准备安全重连")
             }
             report("Wi-Fi链路卡顿，正在重连仪表…")
             throw TailingError.timeout(CWL("Wi-Fi链路重连"))
@@ -1793,7 +1794,7 @@ final class NiuOutput: @unchecked Sendable {
                 throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
             }
             let wroteAt = ProcessInfo.processInfo.systemUptime
-            recordSuccessfulWrite(generation: generation, at: wroteAt)
+            recordSuccessfulWrite(generation: generation, at: wroteAt, videoFrame: true)
             bytesSent += packets.reduce(0) { $0 + $1.count }
             if isFirstFrame {
                 lock.withLock {

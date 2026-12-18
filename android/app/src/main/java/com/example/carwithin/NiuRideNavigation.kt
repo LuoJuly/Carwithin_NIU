@@ -1212,6 +1212,8 @@ internal object NiuNavigationStore {
         _state.update { it.copy(autoReplanMeters = meters) }
     }
 
+    fun hasOnlineConsentDecision(prefs: SharedPreferences) = prefs.contains(ONLINE_CONSENT)
+
     fun restoreOnlineConsent(prefs: SharedPreferences) {
         val granted = prefs.getBoolean(ONLINE_CONSENT, false)
         _state.update { it.copy(onlineConsent = granted) }
@@ -1482,7 +1484,7 @@ internal object NiuNavigationStore {
             val snapshot = _state.value
             val route = snapshot.route
             val key = sessionKey()
-            val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
+            val position = stats.mapPosition?.takeIf { NiuRideTracker.hasPermission(app) }
             val routeEligible = niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
             val preRouteEligible = route == null &&
                 niuBasemapPreRouteEligible(position != null, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)

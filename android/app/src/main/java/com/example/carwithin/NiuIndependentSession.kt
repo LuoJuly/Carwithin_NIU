@@ -213,6 +213,7 @@ internal class NiuIndependentSession(
             var nextBeat = Long.MAX_VALUE
             val gopMs = gopSeconds * 1000L
             val screenStart = began
+            val videoCrop = if (mode == NiuWifiSourceMode.SCREEN) NiuScreenCrop(context) else null
             var projectionToken = 0L
             var waitLogged = false
             val codecStallMs = 5_000L
@@ -359,10 +360,10 @@ internal class NiuIndependentSession(
                 if (mode == NiuWifiSourceMode.SCREEN) {
                     if (projectionToken == 0L) projectionToken = NiuWifiProjectionService.activeToken()
                     if (projectionToken == 0L && now - screenStart > 1_500L) {
-                        throw IOException("屏幕共享未能启动或已由系统/通知停止")
+                        throw IllegalStateException("未能启动屏幕共享，请重新授权录屏")
                     }
                     if (projectionToken != 0L && !NiuWifiProjectionService.isTokenActive(projectionToken)) {
-                        throw IOException("屏幕共享已由系统或通知停止")
+                        throw IllegalStateException("屏幕共享已结束，请重新授权录屏")
                     }
                 }
                 val loopAnimation = staticRefresh.update(now, true)
@@ -384,9 +385,11 @@ internal class NiuIndependentSession(
                         when (mode) {
                             NiuWifiSourceMode.SCREEN -> {
                                 val drew = if (projectionToken != 0L) NiuWifiProjectionService.withLatestFrame(projectionToken) { _, source ->
-                                    val rect = niuFitRect(source.width, source.height, contentWidth, contentHeight)
+                                    val crop = videoCrop?.sourceRect(source, now)
+                                    val rect = niuFitRect(crop?.width() ?: source.width, crop?.height() ?: source.height,
+                                        contentWidth, contentHeight)
                                     canvas.drawBitmap(
-                                        source, null,
+                                        source, crop,
                                         RectF(rect[0], rect[1], rect[2], rect[3]),
                                         framePaint,
                                     )

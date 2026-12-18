@@ -205,8 +205,8 @@ internal object NiuNavRenderer {
         val palette = niuNavPalette(darkTheme)
         val infoCardAlpha = niuInfoBoxBackgroundAlpha(infoBoxTransparencyPercent)
         val infoPalette = palette.infoBoxes(darkTheme, infoBoxTransparencyPercent)
-        val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
-        val follow = niuFollowRoute(route, position)
+        val position = stats.mapPosition
+        val follow = niuFollowRoute(route, stats.position.takeIf { stats.hasRecentFix })
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
         val basemapUsable = basemap != null && (
             if (route == null) {
@@ -762,6 +762,7 @@ internal object NiuNavRenderer {
         val offRoute = follow?.offRoute == true
         val maneuver = if (route != null && hasTurns && !staleActive && !offRoute) follow?.nextManeuver else null
         val instruction = when {
+            !stats.hasRecentFix && stats.mapPosition != null -> "上次定位 · 等待有效 GPS"
             staleActive -> "定位过期，等待有效 GPS"
             offRoute -> "已偏离路线，请返回路线"
             follow?.nextInstruction != null -> follow.nextInstruction

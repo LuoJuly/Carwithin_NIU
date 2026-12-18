@@ -2890,6 +2890,15 @@ extension NiuWifiLinkMode {
     }
 }
 
+enum NiuPhonePollInterruption: Equatable, Sendable {
+    case partialResponse, disconnectPending, invalidResponse, sessionChanged
+
+    func mayWait(elapsed: TimeInterval) -> Bool {
+        // One read timeout, without extending the overall provisioning deadline.
+        (self == .partialResponse || self == .disconnectPending) && elapsed >= 0 && elapsed < 1.5
+    }
+}
+
 /// Shared phone-hotspot compatibility policy for all NIU phone-hotspot attempts,
 /// including presets without a bound model identity (NXT Hyper / Ultra / U3).
 /// It never promotes other modes, P2P, dashboard Wi-Fi or configured networks.
@@ -8102,13 +8111,14 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
     private(set) var lastSourceAt: TimeInterval?
     private(set) var lastSuccessfulWriteAt: TimeInterval?
     private(set) var backlogSince: TimeInterval?
+    private var lastBacklogBytes: Int?
 
     mutating func reset() {
         armed = false
         lastResponseAt = nil
         lastSourceAt = nil
         lastSuccessfulWriteAt = nil
-        backlogSince = nil
+        clearBacklog()
     }
 
     /// 首帧成功写入后开始计时；等待首帧期间不武装，避免误判。
@@ -8117,7 +8127,7 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
         lastResponseAt = now
         lastSourceAt = now
         lastSuccessfulWriteAt = now
-        backlogSince = nil
+        clearBacklog()
     }
 
     mutating func sourceArrived(at now: TimeInterval) {
@@ -8130,12 +8140,17 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
         lastResponseAt = now
     }
 
-    mutating func successfulWrite(at now: TimeInterval) {
+    mutating func successfulVideoWrite(at now: TimeInterval) {
         guard armed else { return }
         lastSuccessfulWriteAt = now
+        // 新视频帧持续写完时，队列里可能始终有下一帧，不能据此判断链路中断。
+        clearBacklog()
     }
 
-    mutating func clearBacklog() { backlogSince = nil }
+    mutating func clearBacklog() {
+        backlogSince = nil
+        lastBacklogBytes = nil
+    }
 
     mutating func evaluate(at now: TimeInterval, sessionCurrent: Bool, refused: Bool,
                            pendingOutputBytes: Int?,
@@ -8143,7 +8158,7 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
                            checkResponseIdle: Bool = true) -> Trigger? {
         guard armed else { return nil }
         guard sessionCurrent, !refused else {
-            backlogSince = nil
+            clearBacklog()
             return nil
         }
         let allowance = max(0, timeoutAllowance)
@@ -8159,15 +8174,18 @@ struct NiuCompatibilityWatchdog: Equatable, Sendable {
         }
         if let pending = pendingOutputBytes {
             if pending > Self.backlogThresholdBytes {
-                if let since = backlogSince {
-                    if now >= since, now - since > Self.backlogDuration + allowance {
+                // 即使仍高于阈值，队列正在排空也代表发送有进展。
+                if let since = backlogSince, let previous = lastBacklogBytes,
+                   now >= since, pending >= previous {
+                    if now - since > Self.backlogDuration + allowance {
                         return .outputBacklog(bytes: pending)
                     }
                 } else {
                     backlogSince = now
                 }
+                lastBacklogBytes = pending
             } else {
-                backlogSince = nil
+                clearBacklog()
             }
         }
         return nil

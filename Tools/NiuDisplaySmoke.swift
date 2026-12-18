@@ -187,6 +187,11 @@ struct NiuDisplaySmoke {
         precondition(phoneFollowUp(.observing, mode: .joinedNetwork) == 0)
         precondition(phoneFollowUp(.busy(.vehicle)) == 0 && phoneFollowUp(.unknownStatus(7)) == 0)
         precondition(phoneFollowUp(.rejected) == 0 && phoneFollowUp(.abnormal(2)) == 0)
+        precondition(NiuPhonePollInterruption.partialResponse.mayWait(elapsed: 0.25))
+        precondition(NiuPhonePollInterruption.disconnectPending.mayWait(elapsed: 1.25))
+        precondition(!NiuPhonePollInterruption.partialResponse.mayWait(elapsed: 1.5))
+        precondition(!NiuPhonePollInterruption.invalidResponse.mayWait(elapsed: 0))
+        precondition(!NiuPhonePollInterruption.sessionChanged.mayWait(elapsed: 0))
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)
@@ -1584,6 +1589,20 @@ struct NiuDisplaySmoke {
                      "exactly 3 s backlog does not trigger")
         precondition(updated.evaluate(at: 305.001, sessionCurrent: true, refused: false,
                                       pendingOutputBytes: 96 * 1024 + 1) == .outputBacklog(bytes: 96 * 1024 + 1))
+        // CarPlay can keep a large queue while video is still progressing.
+        updated.arm(at: 320)
+        for index in 1...25 {
+            let now = 320 + Double(index) / 5
+            updated.successfulVideoWrite(at: now)
+            precondition(updated.evaluate(at: now, sessionCurrent: true, refused: false,
+                                          pendingOutputBytes: 126 * 1024) == nil)
+        }
+        precondition(updated.evaluate(at: 327, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 110 * 1024) == nil)
+        precondition(updated.evaluate(at: 329, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 110 * 1024) == nil, "draining resets the timer")
+        precondition(updated.evaluate(at: 330.01, sessionCurrent: true, refused: false,
+                                      pendingOutputBytes: 110 * 1024) == .outputBacklog(bytes: 110 * 1024))
         updated.arm(at: 400)
         _ = updated.evaluate(at: 401, sessionCurrent: true, refused: false, pendingOutputBytes: 96 * 1024 + 1)
         _ = updated.evaluate(at: 402, sessionCurrent: true, refused: false, pendingOutputBytes: 1024)
@@ -6045,6 +6064,11 @@ struct NiuDisplaySmoke {
         precondition(abs(defaultRect.scaleX - 0.625) < 0.0001 && abs(defaultRect.scaleY - 0.5) < 0.0001)
         precondition(abs(defaultRect.scaleX / defaultRect.scaleY - 1.25) < 0.0001)
         precondition(!defaultGeometry.canReuseSource(actualWidth: 800, actualHeight: 260))
+        let mapRect = defaultGeometry.renderRect(actualWidth: defaultGeometry.layoutSize.width,
+                                                 actualHeight: defaultGeometry.layoutSize.height)
+        precondition(mapRect.width == defaultRect.width && mapRect.height == defaultRect.height &&
+                     mapRect.x == defaultRect.x && mapRect.y == defaultRect.y,
+                     "logical map canvas must fill the same display area as CarPlay")
 
         let windGeometry = NiuAspectGeometry(resolution: .w800, compensation: .disabled)
         for margin in [0, 32, 40] {

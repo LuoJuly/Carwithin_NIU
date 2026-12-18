@@ -65,9 +65,71 @@ enum NiuIndependentSettings {
     static let appGroupInfoKey = "NiuAppGroupIdentifier"
     static let broadcastExtensionSuffix = ".NiuBroadcastExtension"
 
+    // Re-signers may update ALTAppGroups and the profiles but leave NiuAppGroupIdentifier intact.
+    // These are hints only. Both processes still have to open their own entitled container.
+    static func groupCandidates(declared: String, appID: String, alternatives: [String],
+                                appGroups: [String], extensionGroups: [String]) -> [String] {
+        let base = "group." + appID
+        let known = [declared, base]
+        let both = Set(appGroups).intersection(extensionGroups)
+        let matching = both.filter { group in
+            !group.contains(".projection.") && !group.hasSuffix(".projection") &&
+                known.contains { !$0.isEmpty && $0 != "group." && group.hasPrefix($0 + ".") }
+        }
+        let allowed = [appGroups, extensionGroups].map { Set($0.filter { !$0.contains("*") }) }
+        var result = [String]()
+        for name in known + alternatives.sorted() + matching.sorted() {
+            guard name.hasPrefix("group."), name.count > 6, !name.contains(".."),
+                  name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                      (97...122).contains($0) || $0 == 45 || $0 == 46 }),
+                  allowed.allSatisfy({ $0.isEmpty || $0.contains(name) }),
+                  !result.contains(name) else { continue }
+            result.append(name)
+        }
+        return result
+    }
+
+    private static func profileGroups(_ bundle: Bundle) -> [String] {
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count < 4_000_000,
+              let start = bytes.range(of: Data("<plist".utf8))?.lowerBound,
+              let end = bytes.range(of: Data("</plist>".utf8), in: start..<bytes.endIndex)?.upperBound,
+              let profile = try? PropertyListSerialization.propertyList(from: bytes.subdata(in: start..<end),
+                  options: [], format: nil) as? [String: Any],
+              let entitlements = profile["Entitlements"] as? [String: Any] else { return [] }
+        return entitlements["com.apple.security.application-groups"] as? [String] ?? []
+    }
+
+    private static let resolvedGroup: String? = {
+        let own = Bundle.main
+        let isExtension = own.bundleURL.pathExtension == "appex"
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let app = isExtension ? (Bundle(url: parentURL) ?? own) : own
+        let ext: Bundle?
+        if isExtension {
+            ext = own
+        } else if let plugins = app.builtInPlugInsURL,
+                  let urls = try? FileManager.default.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil) {
+            ext = urls.compactMap { Bundle(url: $0) }.first { bundle in
+                let info = bundle.infoDictionary?["NSExtension"] as? [String: Any]
+                return info?["NSExtensionPointIdentifier"] as? String == "com.apple.broadcast-services-upload"
+            }
+        } else { ext = nil }
+        let declared = (app.infoDictionary?[appGroupInfoKey] as? String)?.nonEmpty ?? appGroupID
+        let appAliases = app.infoDictionary?["ALTAppGroups"] as? [String] ?? []
+        let extAliases = ext?.infoDictionary?["ALTAppGroups"] as? [String] ?? []
+        let aliases = Set(appAliases + extAliases).filter { value in
+            value.hasPrefix(declared + ".") ||
+                (appAliases.count == 1 && extAliases == appAliases && value != "group." + (app.bundleIdentifier ?? "") + ".projection")
+        }
+        let candidates = groupCandidates(declared: declared, appID: app.bundleIdentifier ?? "",
+            alternatives: Array(aliases), appGroups: profileGroups(app), extensionGroups: ext.map(profileGroups) ?? [])
+        return candidates.first { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil }
+    }()
+
     static func appGroupIdentifier(bundle: Bundle = .main) -> String {
-        (bundle.object(forInfoDictionaryKey: appGroupInfoKey) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty ?? appGroupID
+        if bundle == Bundle.main { return resolvedGroup ?? "" }
+        return (bundle.object(forInfoDictionaryKey: appGroupInfoKey) as? String)?.nonEmpty ?? appGroupID
     }
 
     static func sourceMode(defaults: UserDefaults = .standard) -> NiuProjectionSourceMode {
@@ -111,7 +173,7 @@ enum NiuIndependentSettings {
         }
         let group = appGroupIdentifier(bundle: mainBundle)
         if NiuBroadcastSharedStore.sharedDefaults(groupID: group) == nil {
-            return "手机整屏需要主 App 与直播扩展共享 App Group 容器授权；当前签名未开启或不可用。独立地图与骑行仪表不受影响。"
+            return "未找到可用的共享 App Group，无法启动屏幕直播。"
         }
         return nil
     }
@@ -212,6 +274,22 @@ struct NiuRideSnapshot: Equatable, Sendable {
     var displayAccuracy: String {
         guard let accuracyMeters, accuracyMeters.isFinite, accuracyMeters >= 0 else { return "—" }
         return String(format: "±%.0f m", accuracyMeters)
+    }
+}
+
+/// Cached coordinates are for drawing only. They must not enter tracking or navigation.
+enum NiuMapLocationPolicy {
+    static let maximumCacheAge: TimeInterval = 24 * 60 * 60
+
+    static func usable(age: TimeInterval, accuracy: Double, cached: Bool) -> Bool {
+        age.isFinite && age >= -1 && age <= (cached ? maximumCacheAge : NiuRideTracker.signalTimeout) &&
+            accuracy.isFinite && accuracy >= 0 && accuracy <= NiuRideTracker.distanceAccuracyLimitMeters
+    }
+
+    static func plausibleMovement(distance: Double, elapsed: TimeInterval,
+                                  accuracy: Double, previousAccuracy: Double) -> Bool {
+        guard elapsed > 0, distance.isFinite, distance >= 0 else { return false }
+        return elapsed > 15 || distance <= 40 * elapsed + accuracy + previousAccuracy
     }
 }
 
@@ -518,9 +596,9 @@ enum NiuAppleFollowingMapMode: Equatable, Sendable {
 enum NiuAppleFollowingFallbackPolicy {
     static func decide(_ input: NiuAppleFollowingFallbackInput) -> NiuAppleFollowingMapMode {
         guard input.isFollowing, input.hasRoute, input.hasLocation else { return .idle }
+        if input.hasDisplayedBasemap { return .basemap }
         if input.isBackgrounded { return .schematic(.background) }
         if input.foregroundFreshSnapshotPending { return .schematic(.waitingForSnapshot) }
-        if input.hasDisplayedBasemap { return .basemap }
         if input.snapshotInFlight || !input.isApplicationActive { return .schematic(.waitingForSnapshot) }
         if input.snapshotBackoffPending { return .schematic(.snapshotUnavailable) }
         return .schematic(.waitingForSnapshot)
@@ -1241,6 +1319,7 @@ enum NiuRouteProviderSettings {
     static let providerKey = "niu.map.routeProvider.v1"
     static let amapVehicleKey = "niu.map.amapVehicle.v1"
     static let amapConsentKey = "niu.map.amapConsent.v1"
+    private static let amapPromptHandledKey = "niu.map.amapPromptHandled.v1"
     static let openMeteoWeatherKey = "niu.map.openMeteoWeather.v1"
 
     static func provider(defaults: UserDefaults = .standard) -> NiuRouteProvider {
@@ -1260,6 +1339,14 @@ enum NiuRouteProviderSettings {
     }
     static func setAmapConsent(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: amapConsentKey)
+    }
+
+    static func shouldPromptForAmap(mode: NiuProjectionSourceMode, defaults: UserDefaults = .standard) -> Bool {
+        mode == .liveMap && !amapConsent(defaults: defaults) && !defaults.bool(forKey: amapPromptHandledKey)
+    }
+
+    static func markAmapPromptHandled(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: amapPromptHandledKey)
     }
     /// Defaults on only when this Open-Meteo key is absent; an explicit stored false sticks.
     static func mapWeatherEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -2625,7 +2712,7 @@ enum NiuBroadcastSharedStore {
 
     static func sharedDefaults(groupID: String = NiuIndependentSettings.appGroupIdentifier()) -> UserDefaults? {
         // suiteName 本身不验证授权，必须确认 App Group 容器真实可用。
-        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) != nil else { return nil }
+        guard !groupID.isEmpty, FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) != nil else { return nil }
         return UserDefaults(suiteName: groupID)
     }
 
@@ -3347,5 +3434,107 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
         guard consecutiveFailures > 0 else { return 0 }
         let exponent = min(consecutiveFailures - 1, 10)
         return min(failureBackoffMaximum, failureBackoffBase * pow(2, Double(exponent)))
+    }
+}
+
+enum NiuScreenVideoMode: Int, Codable, CaseIterable {
+    case original, smart, manual
+}
+
+struct NiuScreenVideoChoice: Codable, Equatable {
+    var mode: NiuScreenVideoMode = .original
+    // Upright portrait coordinates, measured from the top left. No screenshot is stored.
+    var box = CGRect(x: 0, y: 0.04, width: 1, height: 0.26)
+    private static let key = "niu.screen.video.selection.v1"
+
+    static func load(_ defaults: UserDefaults?) -> Self {
+        guard let data = defaults?.data(forKey: key),
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.box.size.width >= 0.24, value.box.size.height >= 0.11,
+              CGRect(x: 0, y: 0, width: 1, height: 1).contains(value.box) else { return Self() }
+        return value
+    }
+
+    func save(_ defaults: UserDefaults?) {
+        if let data = try? JSONEncoder().encode(self) { defaults?.set(data, forKey: Self.key) }
+    }
+
+    func crop(in extent: CGRect, detected: CGRect?) -> CGRect {
+        guard extent.height > extent.width, mode != .original,
+              let area = (mode == .manual ? box : detected) else { return extent }
+        let rect = CGRect(x: extent.minX + area.minX * extent.width,
+                          y: extent.maxY - area.maxY * extent.height,
+                          width: area.width * extent.width, height: area.height * extent.height)
+            .integral.intersection(extent)
+        return rect.isEmpty ? extent : rect
+    }
+}
+
+/// Strong, coherent horizontal borders around a textured, wide player. Coordinates are
+/// top down at 64 samples across, matching the Android portrait detector.
+struct NiuScreenPlayerDetector {
+    private var candidate: Range<Int>?
+    private var confirmed: Range<Int>?
+    private var misses = 0
+
+    mutating func sample(_ pixels: [Int], rows: Int) -> Range<Int>? {
+        let found = detect(pixels, rows: rows)
+        if let found, let prior = candidate, near(prior, found) {
+            if confirmed.map({ near($0, found) }) != true { confirmed = found }
+
+            misses = 0
+        } else {
+            misses += 1
+            if misses >= 3 { confirmed = nil }
+        }
+        candidate = found
+        return confirmed
+    }
+
+    private func near(_ a: Range<Int>, _ b: Range<Int>) -> Bool {
+        abs(a.lowerBound - b.lowerBound) <= 2 && abs(a.upperBound - b.upperBound) <= 2
+    }
+
+    private func detect(_ p: [Int], rows: Int) -> Range<Int>? {
+        guard (65...72).contains(rows), p.count >= rows * 64 else { return nil }
+        var edges = [Int](repeating: 0, count: rows)
+        for y in 1..<rows {
+            var count = 0, rising = 0, strength = 0
+            for x in 2...61 {
+                let i = y * 64 + x
+                let d = p[i] - p[i - 64]
+                if abs(d) >= 18 {
+                    count += 1
+                    if d > 0 { rising += 1 }
+                }
+                strength += min(abs(d), 80)
+            }
+            if count >= 34 && max(rising, count - rising) * 10 >= count * 7 {
+                edges[y] = count + strength / 60
+            }
+        }
+        var best = 0
+        var region: Range<Int>?
+        for top in 0...22 where top == 0 || edges[top] > 0 {
+            for h in 26...48 {
+                let bottom = top + h
+                guard bottom < rows, edges[bottom] > 0 else { continue }
+                if top == 0 && (!(34...38).contains(h) || edges[bottom] < 90) { continue }
+                let score = edges[top] + edges[bottom] - 3 * abs(h - 36) - top / 2
+                if score <= best { continue }
+                var detail = 0
+                for y in (top + 2)..<(bottom - 2) {
+                    for x in 3...60 {
+                        let i = y * 64 + x
+                        if abs(p[i] - p[i - 1]) >= 8 { detail += 1 }
+                    }
+                }
+                if detail >= h * 3 {
+                    best = score
+                    region = top..<bottom
+                }
+            }
+        }
+        return region
     }
 }

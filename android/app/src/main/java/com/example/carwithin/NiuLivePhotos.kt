@@ -110,8 +110,8 @@ internal fun NiuLivePhotos(
                 reconnectAttempted = false
                 if (!once) NiuBleTransferStatsStore.reset()
                 val bridge = reconnect ?: return false
-                if (once || stopping || screen != null || !options.autoReconnect) return false
-                if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false)) {
+                if (!isActive || once || stopping || screen != null || !options.autoReconnect) return false
+                if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false, failedSession = activeSession)) {
                     when (val state = bridge.readStatus()) {
                         is NiuBleReconnectStatus.Failed -> {
                             status = state.message
@@ -184,6 +184,7 @@ internal fun NiuLivePhotos(
                 return false
             }
 
+            val streamToken = if (!once && screen == null) NiuKqiCredentialVault.startPhotoStream() else null
             try {
                 while (isActive) {
                     val start = SystemClock.elapsedRealtime()
@@ -386,6 +387,7 @@ internal fun NiuLivePhotos(
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                streamToken?.let { NiuKqiCredentialVault.endPhotoStream(it) }
                 if (!once) NiuBleTransferStatsStore.reset()
                 reconnect?.cancel("连续发送结束")
                 screen?.stop(context)

@@ -23,6 +23,7 @@ internal const val NIU_EARTH_RADIUS_M = 6_371_008.8
 internal const val NIU_FIX_MAX_AGE_MS = 5_000L
 internal const val NIU_FIX_MAX_ACCURACY_M = 50f
 internal const val NIU_MAX_IMPLIED_SPEED_MPS = 40.0
+internal const val NIU_MAP_LAST_FIX_MAX_AGE_MS = 24 * 60 * 60 * 1000L
 internal const val NIU_OFF_ROUTE_METERS = 40.0
 internal const val NIU_NAV_VIEW_METERS = 300.0
 internal const val NIU_MOVING_SPEED_KMH = 2.0
@@ -127,7 +128,12 @@ internal data class NiuRideStats(
     val fixAgeMs: Long? = null,
     val position: NiuGeoPoint? = null,
     val pointsTracked: Int = 0,
-)
+    // Display only. A stale point must never become a live routing, ETA or weather sample.
+    val lastMapPosition: NiuGeoPoint? = null,
+) {
+    val mapPosition: NiuGeoPoint?
+        get() = (if (hasRecentFix) position else lastMapPosition)?.takeIf { it.isValid }
+}
 
 internal fun niuFixIsValid(
     fix: NiuRawFix,
@@ -145,6 +151,12 @@ internal fun niuFixIsValid(
 /** Accumulates only valid recent fixes; no mock data or fabricated values. */
 internal class NiuRideAccumulator {
     private var last: NiuRawFix? = null
+    private var mapSeed: NiuRawFix? = null
+
+    fun seedMap(fix: NiuRawFix, nowElapsedMs: Long) {
+        if (niuFixIsValid(fix, nowElapsedMs, maxAgeMs = NIU_MAP_LAST_FIX_MAX_AGE_MS) &&
+            fix.elapsedRealtimeMs > (mapSeed?.elapsedRealtimeMs ?: -1L)) mapSeed = fix
+    }
     private var startedAtMs = 0L
     private var started = false
     private var distanceMeters = 0.0
@@ -153,6 +165,7 @@ internal class NiuRideAccumulator {
 
     fun reset() {
         last = null
+        mapSeed = null
         started = false
         startedAtMs = 0L
         distanceMeters = 0.0
@@ -165,13 +178,18 @@ internal class NiuRideAccumulator {
         val previous = last
         if (previous != null) {
             val dt = (raw.elapsedRealtimeMs - previous.elapsedRealtimeMs) / 1000.0
-            if (dt in 0.05..15.0) {
+            if (dt <= 0) return snapshot(nowElapsedMs)
+            if (dt <= 15.0) {
                 val d = niuDistanceMeters(
                     NiuGeoPoint(previous.latitude, previous.longitude),
                     NiuGeoPoint(raw.latitude, raw.longitude),
                 )
+                // Allow both fixes' accuracy radii, but reject impossible position jumps.
+                if (d > NIU_MAX_IMPLIED_SPEED_MPS * dt + raw.accuracyMeters + previous.accuracyMeters) {
+                    return snapshot(nowElapsedMs)
+                }
                 val implied = d / dt
-                if (implied <= NIU_MAX_IMPLIED_SPEED_MPS && d.isFinite()) {
+                if (dt >= 0.05 && implied <= NIU_MAX_IMPLIED_SPEED_MPS && d.isFinite()) {
                     distanceMeters += d
                     if (implied * 3.6 <= 120.0) derivedSpeedKmh = implied * 3.6
                 }
@@ -204,6 +222,9 @@ internal class NiuRideAccumulator {
             fixAgeMs = if (fix != null && age != null && age >= 0) age else null,
             position = if (recent && fix != null) NiuGeoPoint(fix.latitude, fix.longitude) else null,
             pointsTracked = tracked,
+            lastMapPosition = if (recent) null else (fix ?: mapSeed)
+                ?.takeIf { niuFixIsValid(it, nowElapsedMs, maxAgeMs = NIU_MAP_LAST_FIX_MAX_AGE_MS) }
+                ?.let { NiuGeoPoint(it.latitude, it.longitude) },
         )
     }
 }

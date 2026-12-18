@@ -104,7 +104,10 @@ final class NiuAccountController: UIViewController {
         account.addAction(UIAction { [weak self] _ in self?.password.becomeFirstResponder() }, for: .editingDidEndOnExit)
         password.returnKeyType = .go
         password.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .editingDidEndOnExit)
-        reveal.frame = CGRect(x: 0, y: 0, width: 46, height: 46)
+        reveal.frame = CGRect(x: 0, y: 0, width: 48, height: 44)
+        reveal.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        reveal.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        reveal.setPreferredSymbolConfiguration(.init(pointSize: 16, weight: .medium), forImageIn: .normal)
         reveal.tintColor = .secondaryLabel
         reveal.setImage(UIImage(systemName: "eye"), for: .normal)
         reveal.accessibilityLabel = CWL("显示密码")
@@ -123,11 +126,20 @@ final class NiuAccountController: UIViewController {
             field.backgroundColor = .tertiarySystemFill
             field.layer.cornerRadius = 12
             field.leftViewMode = .always
-            let icon = UIImageView(image: UIImage(systemName: field === account ? "person" : "lock"))
+            let accessory = UIView(frame: CGRect(x: 0, y: 0, width: 46, height: 44))
+            let symbol = field === account ? "person.circle.fill" : "lock.fill"
+            let config = UIImage.SymbolConfiguration(pointSize: field === account ? 20 : 17, weight: .medium)
+            let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: config))
             icon.tintColor = .secondaryLabel
-            icon.contentMode = .center
-            icon.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-            field.leftView = icon
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            accessory.addSubview(icon)
+            NSLayoutConstraint.activate([
+                accessory.widthAnchor.constraint(equalToConstant: 46),
+                accessory.heightAnchor.constraint(equalToConstant: 44),
+                icon.centerXAnchor.constraint(equalTo: accessory.centerXAnchor),
+                icon.centerYAnchor.constraint(equalTo: accessory.centerYAnchor)
+            ])
+            field.leftView = accessory
             field.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
             field.addTarget(self, action: #selector(resetSelection), for: .editingChanged)
             form.addArrangedSubview(field)
@@ -1119,6 +1131,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var onPresetChange: (() -> Void)?
     var currentLinkModeProvider: (() -> NiuWifiLinkMode?)?
     private let presetList = UIStackView()
+    private var savedPresetSection: UIStackView?
     private var scanTarget: NiuBLEPreset?
     private var presetImageAuthorizationEpoch: Int?
     private var startedHomeScan = false
@@ -1293,11 +1306,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self?.present(alert, animated: true)
             }, for: .touchUpInside)
         }
-        if items.isEmpty && vehicle?.identity.boundPeerDigest == nil {
-            presetList.addArrangedSubview(makePlaceholder(CWL("尚未保存仪表")))
-        } else if !group.arrangedSubviews.isEmpty {
-            presetList.addArrangedSubview(group)
-        }
+        savedPresetSection?.isHidden = group.arrangedSubviews.isEmpty
+        if !group.arrangedSubviews.isEmpty { presetList.addArrangedSubview(group) }
     }
 
     private func presetsChanged() {
@@ -1662,6 +1672,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               protocolVersion > 0 else { return nil }
         return (peerDigest, protocolVersion)
     }
+    // CoreBluetooth may update peripheral.state before delivering didDisconnectPeripheral.
+    // This is permission to wait only, never evidence for a write or projection start.
+    func phoneHotspotPollInterruption(matches setup: NiuAuthorizedNetworkSetup,
+                                      digest: String, generation: UInt32) -> NiuPhonePollInterruption {
+        guard let adapter = liveHotspot, adapter === setup,
+              adapter.projectionSessionGeneration == generation,
+              let link = adapter.link as? NiuPhoneHotspot20,
+              link.phoneHotspotCompatibilityAttemptStillSelected else { return .sessionChanged }
+        if link.phoneHotspotObservationInvalidated { return .invalidResponse }
+        guard let peer = connectedPeripheral,
+              NiuLocalDashboardProfile.hashIdentifier(peer.identifier.uuidString) == digest else {
+            return .sessionChanged
+        }
+        if peer.state != .connected { return .disconnectPending }
+        if link.phoneHotspotObservationHasPendingSetupFrame { return .partialResponse }
+        return .sessionChanged
+    }
+
     func releaseNetworkSession() { disposeBluetooth() }
 
     private struct NetworkWritePlan {
@@ -2358,7 +2386,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if presentationMode == .networkProvisioning {
             setStatus(provisioningGate?.state.message ?? NiuProvisioningHelpState.noBluetoothSelected.message)
         } else {
-            setStatus(presentationMode == .presets ? CWL("打开仪表蓝牙，轻点扫描。") :
+            setStatus(presentationMode == .presets ? CWL("打开仪表蓝牙，将手机靠近仪表。") :
                 CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
         }
         reloadAuthorizedIntegrationSettings()
@@ -2638,27 +2666,51 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let liveSessionSection = liveVehicleSessionSection()
         if presentationMode == .presets {
             view.backgroundColor = .systemGroupedBackground
-            noticeLabel.text = CWL("选择自己的仪表，投屏时会自动连接。")
-            presetList.axis = .vertical
-            refreshPresets()
-            stack.addArrangedSubview(makeSection(title: CWL("已保存"), views: [presetList]))
-            scanButton.setTitle(CWL("扫描"), for: .normal)
-            scanButton.setTitleColor(.systemBlue, for: .normal)
-            scanButton.setTitleColor(.secondaryLabel, for: .disabled)
+            let card = presetGroup()
+            card.isLayoutMarginsRelativeArrangement = true
+            card.directionalLayoutMargins = .init(top: 18, leading: 16, bottom: 16, trailing: 16)
+            card.spacing = 14
+            let icon = UIImageView(image: UIImage(systemName: "antenna.radiowaves.left.and.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)))
+            icon.contentMode = .center
+            icon.tintColor = .systemBlue
+            icon.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.12)
+            icon.layer.cornerRadius = 12
+            icon.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 46).isActive = true
+            let heading = UILabel()
+            heading.text = CWL("添加仪表")
+            heading.font = .preferredFont(forTextStyle: .headline)
+            heading.adjustsFontForContentSizeCategory = true
+            noticeLabel.text = CWL("选中仪表后，投屏时会自动连接。")
+            noticeLabel.adjustsFontForContentSizeCategory = true
+            let copy = UIStackView(arrangedSubviews: [heading, noticeLabel])
+            copy.axis = .vertical
+            copy.spacing = 4
+            let intro = UIStackView(arrangedSubviews: [icon, copy])
+            intro.alignment = .center
+            intro.spacing = 12
+            card.addArrangedSubview(intro)
             scanButton.backgroundColor = .clear
-            scanButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-            scanButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-            let nearby = UILabel()
-            nearby.font = .preferredFont(forTextStyle: .headline)
-            nearby.text = CWL("附近设备")
-            let header = UIStackView(arrangedSubviews: [nearby, UIView(), scanButton])
-            header.alignment = .center
+            var scanStyle = UIButton.Configuration.filled()
+            scanStyle.title = CWL("扫描附近仪表")
+            scanStyle.image = UIImage(systemName: "magnifyingglass")
+            scanStyle.imagePadding = 7
+            scanStyle.cornerStyle = .medium
+            scanStyle.buttonSize = .large
+            scanButton.configuration = scanStyle
+            card.addArrangedSubview(scanButton)
+            stack.addArrangedSubview(card)
+
+            presetList.axis = .vertical
+            let saved = makeSection(title: CWL("已保存"), views: [presetList])
+            savedPresetSection = saved
+            stack.addArrangedSubview(saved)
+            refreshPresets()
             clear(devicesStack)
             devicesStack.spacing = 10
-            stack.addArrangedSubview(header)
-            stack.setCustomSpacing(0, after: header)
-            stack.addArrangedSubview(statusLabel)
-            stack.addArrangedSubview(devicesStack)
+            statusLabel.adjustsFontForContentSizeCategory = true
+            stack.addArrangedSubview(makeSection(title: CWL("附近设备"), views: [statusLabel, devicesStack]))
             return
         }
         if presentationMode == .singleImageTest {
@@ -2671,9 +2723,39 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if presentationMode == .networkProvisioning {
             view.backgroundColor = .systemGroupedBackground
-            noticeLabel.text = CWL("仅连接你在「蓝牙预设」中明确选择的仪表，完成服务匹配、开启通知和车辆授权后继续本次 Wi-Fi 配网；不会扫描并连接其他设备，也不会启动蓝牙图片业务。")
-            stack.addArrangedSubview(noticeLabel)
-            stack.addArrangedSubview(makeSection(title: CWL("本次配网自动授权"), views: [statusLabel, liveSessionStatusLabel]))
+            noticeLabel.text = CWL("仅连接所选仪表，授权后自动配网。")
+            let badge = UIImageView(image: UIImage(systemName: "antenna.radiowaves.left.and.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)))
+            badge.contentMode = .center
+            badge.tintColor = .systemBlue
+            badge.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
+            badge.layer.cornerRadius = 14
+            badge.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            badge.heightAnchor.constraint(equalToConstant: 46).isActive = true
+            let name = UILabel()
+            name.text = NiuBLEPreset.selected?.name ?? CWL("所选仪表")
+            name.font = .preferredFont(forTextStyle: .headline)
+            name.numberOfLines = 0
+            let labels = UIStackView(arrangedSubviews: [name, noticeLabel])
+            labels.axis = .vertical
+            labels.spacing = 4
+            let header = UIStackView(arrangedSubviews: [badge, labels])
+            header.alignment = .center
+            header.spacing = 14
+            statusLabel.font = .preferredFont(forTextStyle: .body)
+            statusLabel.textColor = .label
+            let line = UIView()
+            line.backgroundColor = .separator
+            line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+            let card = UIStackView(arrangedSubviews: [header, line, statusLabel, liveSessionStatusLabel])
+            card.axis = .vertical
+            card.spacing = 14
+            card.isLayoutMarginsRelativeArrangement = true
+            card.directionalLayoutMargins = .init(top: 18, leading: 16, bottom: 18, trailing: 16)
+            card.backgroundColor = .secondarySystemGroupedBackground
+            card.layer.cornerRadius = 20
+            card.layer.cornerCurve = .continuous
+            stack.addArrangedSubview(card)
             return
         }
         if presentationMode == .projectionExperiment {
@@ -4230,7 +4312,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func setScanButtonTitle(_ text: String) {
-        scanButton.setTitle(presentationMode == .presets ? (isScanning ? CWL("扫描中…") : CWL("重新扫描")) : text, for: .normal)
+        guard presentationMode == .presets else {
+            scanButton.setTitle(text, for: .normal)
+            return
+        }
+        scanButton.configuration?.title = isScanning ? CWL("扫描中…") : CWL("重新扫描")
+        scanButton.configuration?.showsActivityIndicator = isScanning
     }
 
     private func openSettings() {
@@ -4351,7 +4438,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         pendingScanRequest = false
         guard connectedPeripheral == nil, connectingPeripheral == nil else { return }
         clearDevices()
-        devicesStack.addArrangedSubview(makePlaceholder(CWL("正在扫描附近设备…")))
+        if presentationMode != .presets {
+            devicesStack.addArrangedSubview(makePlaceholder(CWL("正在扫描附近设备…")))
+        }
         activeScanDeviceLimit = settings.maximumDevices
         let duration = TimeInterval(settings.scanDurationSeconds)
         isScanning = true

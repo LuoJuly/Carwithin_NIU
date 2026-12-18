@@ -1658,8 +1658,8 @@ class MainActivity : ComponentActivity() {
         Group {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
-                        modifier = Modifier.size(32.dp))
+                    Image(painterResource(R.drawable.carwithin_ios_icon), null,
+                        Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)))
                     Column(Modifier.weight(1f)) {
                         Text("本机 CarLife", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
@@ -1720,15 +1720,18 @@ class MainActivity : ComponentActivity() {
                         Text("›")
                     }
                 }
-                TextButton(
-                    onClick = { if (!presetShortcutLocked) openPresets() },
-                    enabled = !presetShortcutLocked,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    val auto = state.model == InstrumentModel.NIU_BLE && preset != null
-                    Text("蓝牙预设：" + (preset?.name ?: "未选择") + (if (auto) " · 自动连接" else ""),
-                        modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
-                    Text("›")
+                if (homeNiu == null || (homeNiu.connectionMode != NiuConnectionMode.DASHBOARD_WIFI &&
+                    (!homeNiu.wifiDirect || homeNiu.p2pTransmitActive))) {
+                    TextButton(
+                        onClick = { if (!presetShortcutLocked) openPresets() },
+                        enabled = !presetShortcutLocked,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val auto = state.model == InstrumentModel.NIU_BLE && preset != null
+                        Text("蓝牙预设：" + (preset?.name ?: "未选择") + (if (auto) " · 自动连接" else ""),
+                            modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+                        Text("›")
+                    }
                 }
                 Button(
                     onClick = {

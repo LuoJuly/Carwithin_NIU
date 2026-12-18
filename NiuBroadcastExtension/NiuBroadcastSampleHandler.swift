@@ -106,6 +106,54 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
         }
     }
 
+    // processingQueue only. Rotate first, then select the source before either encoder.
+    private var detector = NiuScreenPlayerDetector()
+    private var videoChoice = NiuScreenVideoChoice()
+    private var lastSourceSize = CGSize.zero
+    private var lastOrientation: Int32 = 0
+    private var nextSample: TimeInterval = 0
+    private var detectedBox: CGRect?
+
+    private func selectedSource(_ source: CIImage, orientation: Int32) -> CIImage {
+        let size = source.extent.size
+        let now = ProcessInfo.processInfo.systemUptime
+        let rotated = size != lastSourceSize || orientation != lastOrientation
+        if rotated || now >= nextSample {
+            let choice = NiuScreenVideoChoice.load(defaults)
+            if rotated || choice != videoChoice {
+                detector = NiuScreenPlayerDetector()
+                detectedBox = nil
+                lastSourceSize = size
+                lastOrientation = orientation
+                videoChoice = choice
+            }
+            nextSample = now + 0.35
+            if choice.mode == .smart && size.height > size.width {
+                let rows = min(72, Int(size.height * 64 / size.width))
+                let scale = 64 / size.width
+                let thumb = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                let bounds = CGRect(x: thumb.extent.minX, y: thumb.extent.maxY - CGFloat(rows),
+                                    width: 64, height: CGFloat(rows))
+                var gray = [UInt8](repeating: 0, count: rows * 64)
+                if let cg = ciContext.createCGImage(thumb, from: bounds) {
+                    gray.withUnsafeMutableBytes { buffer in
+                        guard let ctx = CGContext(data: buffer.baseAddress, width: 64, height: rows,
+                            bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+                            bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+                        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: rows))
+                    }
+                }
+                let fraction = size.width / (64 * size.height)
+                detectedBox = detector.sample(gray.map { Int($0) }, rows: rows).map { band in
+                    CGRect(x: 0, y: CGFloat(band.lowerBound) * fraction,
+                           width: 1, height: CGFloat(band.count) * fraction)
+                }
+            }
+        }
+        let box = videoChoice.crop(in: source.extent, detected: detectedBox)
+        return source.cropped(to: box).transformed(by: CGAffineTransform(translationX: -box.minX, y: -box.minY))
+    }
+
     private func processVideo(_ sampleBuffer: CMSampleBuffer) {
         guard sessionIsCurrent() else {
             DispatchQueue.main.async { [weak self] in
@@ -124,6 +172,14 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
             return
         }
         let configuration = defaults.flatMap { NiuBroadcastSharedStore.loadConfiguration(defaults: $0) }
+        var source = CIImage(cvPixelBuffer: pixelBuffer)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[AnyHashable: Any]]
+        let raw = (CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
+                                   attachmentModeOut: nil) as? NSNumber)
+            ?? (attachments?.first?[RPVideoSampleOrientationKey] as? NSNumber)
+        let orientation = raw?.int32Value ?? 1
+        if (2...8).contains(orientation) { source = source.oriented(forExifOrientation: orientation) }
+        source = selectedSource(source, orientation: orientation)
         // 输出尺寸：优先与仪表编码目标一致；否则按直播回环 480 宽等比。
         let outputWidth: Int
         let outputHeight: Int
@@ -132,18 +188,11 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
             outputHeight = configuration.height
         } else {
             let targetWidth = 480.0
-            let aspect = Double(sourceHeight) / Double(max(1, sourceWidth))
+            let aspect = Double(source.extent.height / max(1, source.extent.width))
             outputWidth = Int(targetWidth)
-            outputHeight = max(64, Int((targetWidth * aspect).rounded()))
+            outputHeight = min(1280, max(64, Int((targetWidth * aspect).rounded())))
         }
-        var source = CIImage(cvPixelBuffer: pixelBuffer)
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[AnyHashable: Any]]
-        if let raw = attachments?.first?[RPVideoSampleOrientationKey] as? NSNumber {
-            let orientation = raw.int32Value
-            if (2...8).contains(orientation) {
-                source = source.oriented(forExifOrientation: orientation)
-            }
-        }
+
         guard let output = makeOutputBuffer(from: source, width: outputWidth, height: outputHeight) else {
             markNoFrame("无法把屏幕帧降采样到仪表尺寸（内存不足）。")
             return

@@ -11,6 +11,28 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        let group = "group.example.niu", resigned = "group.example.niu.NEWTEAM"
+        expect(NiuIndependentSettings.groupCandidates(declared: group, appID: "example.niu",
+            alternatives: [resigned, "invalid"], appGroups: [group, resigned],
+            extensionGroups: [resigned]) == [resigned], "重签后只使用双方共有的组")
+        expect(NiuIndependentSettings.groupCandidates(declared: group, appID: "example.niu",
+            alternatives: [], appGroups: [group], extensionGroups: [resigned]).isEmpty, "不同组不能共享")
+        expect(NiuIndependentSettings.groupCandidates(declared: group, appID: "example.niu",
+            alternatives: [], appGroups: [group + ".projection"], extensionGroups: [group + ".projection"]).isEmpty,
+            "不借用小组件的组")
+        var player = NiuScreenPlayerDetector()
+        let testFrame: [Int] = (0..<(64 * 72)).map { (4..<40).contains($0 / 64) ? 70 + ($0 % 12) * 8 : 220 }
+        expect(player.sample(testFrame, rows: 72) == nil, "单帧不裁剪")
+        expect(player.sample(testFrame, rows: 72) == (4..<40), "稳定播放器边界")
+        for _ in 0..<3 { _ = player.sample([], rows: 0) }
+        expect(player.sample(testFrame, rows: 72) == nil, "失去边界后恢复原始画面")
+        let tall = CGRect(x: 0, y: 0, width: 640, height: 1280)
+        let manual = NiuScreenVideoChoice(mode: .manual, box: CGRect(x: 0, y: 0.125, width: 1, height: 0.25))
+        expect(manual.crop(in: tall, detected: nil) == CGRect(x: 0, y: 800, width: 640, height: 320),
+               "手动选区转换到 Core Image 的左下坐标")
+        let horizontal = CGRect(x: 0, y: 0, width: 1280, height: 640)
+        expect(manual.crop(in: horizontal, detected: nil) == horizontal, "横屏不沿用竖屏裁剪")
+        expect(NiuScreenVideoChoice().crop(in: tall, detected: manual.box) == tall, "默认完整画面")
         expect(NiuPhoneHotspotPeers.addresses(local: "172.20.10.1", prefix: 28) ==
                (2...14).map { "172.20.10.\($0)" }, "exclude hotspot, network and broadcast")
         expect(NiuPhoneHotspotPeers.addresses(local: "203.0.113.1", prefix: 24).isEmpty, "private hotspot only")
@@ -103,6 +125,15 @@ struct NiuSourceSmoke {
     let wideRouteLonScale = max(0.2, cos(wideRouteRegion.center.latitude * .pi / 180))
     expect(abs((wideRouteRegion.longitudeDelta * wideRouteLonScale) / wideRouteRegion.latitudeDelta - wideRouteAspect) < 0.02,
            "800×260 路线范围宽高比应匹配目标")
+
+    expect(NiuMapLocationPolicy.usable(age: 60, accuracy: 10, cached: true) &&
+           !NiuMapLocationPolicy.usable(age: 60, accuracy: 10, cached: false) &&
+           !NiuMapLocationPolicy.usable(age: 86401, accuracy: 10, cached: true) &&
+           !NiuMapLocationPolicy.usable(age: 0, accuracy: 80, cached: false),
+           "recent historical position is display-only and inaccurate points are rejected")
+    expect(!NiuMapLocationPolicy.plausibleMovement(distance: 900, elapsed: 1, accuracy: 8, previousAccuracy: 8) &&
+           NiuMapLocationPolicy.plausibleMovement(distance: 15, elapsed: 1, accuracy: 8, previousAccuracy: 8),
+           "reject sudden GPS jumps while accepting ordinary movement")
 
     // 3c. 地图刷新决策：静止超过 8 秒但已授权时，显式刷新仍立即请求快照并按退避重试；普通跟随不伪造实时。
     expect(NiuMapRefreshPolicy.decide(mapRefreshInput()) == .requestSnapshot,
@@ -376,10 +407,12 @@ struct NiuSourceSmoke {
            NiuAppleMapPolicy.nextBackoff(current: 15) == 15,
            "Apple 快照失败/超时退避应递增并有上限")
     expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(isBackgrounded: true, hasDisplayedBasemap: true))
-           == .schematic(.background), "Apple 导航后台必须显示实时路线示意")
+           == .basemap, "后台可沿用仍覆盖当前位置的已渲染底图")
+    expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(isBackgrounded: true))
+           == .schematic(.background), "后台无可复用画面时保留路线示意")
     expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(
         hasDisplayedBasemap: true, foregroundFreshSnapshotPending: true))
-           == .schematic(.waitingForSnapshot), "回到前台等待新快照时不得继续显示旧快照/旧示意")
+           == .basemap, "回到前台等待新快照期间保留仍有效的底图")
     expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(hasDisplayedBasemap: true)) == .basemap,
            "前台可用 Apple 底图时应继续显示真实底图")
     expect(NiuAppleFollowingFallbackPolicy.decide(appleFollowingInput(snapshotInFlight: true))
@@ -762,6 +795,19 @@ struct NiuSourceSmoke {
            !NiuAmapConsentPolicy.amapRouteAllowed(provider: .apple, amapConsent: true, hasKey: true) &&
            !NiuAmapConsentPolicy.amapRouteAllowed(provider: .amap, amapConsent: false, hasKey: true),
            "AMap routing consent stays scoped to AMap routes")
+    let consentSuite = "NiuAmapPrompt-\(UUID().uuidString)"
+    let consentDefaults = UserDefaults(suiteName: consentSuite)!
+    defer { consentDefaults.removePersistentDomain(forName: consentSuite) }
+    expect(NiuRouteProviderSettings.shouldPromptForAmap(mode: .liveMap, defaults: consentDefaults) &&
+           !NiuRouteProviderSettings.shouldPromptForAmap(mode: .rideDashboard, defaults: consentDefaults) &&
+           !NiuRouteProviderSettings.amapConsent(defaults: consentDefaults), "first map entry asks without opting in")
+    NiuRouteProviderSettings.markAmapPromptHandled(defaults: consentDefaults)
+    expect(!NiuRouteProviderSettings.shouldPromptForAmap(mode: .liveMap, defaults: consentDefaults) &&
+           !NiuRouteProviderSettings.amapConsent(defaults: consentDefaults), "decline persists without granting")
+    consentDefaults.removePersistentDomain(forName: consentSuite)
+    NiuRouteProviderSettings.setAmapConsent(true, defaults: consentDefaults)
+    expect(!NiuRouteProviderSettings.shouldPromptForAmap(mode: .liveMap, defaults: consentDefaults),
+           "existing consent skips the prompt")
     let openMeteoDefaults = UserDefaults(suiteName: "NiuOpenMeteoConsent-\(UUID().uuidString)")!
     expect(NiuRouteProviderSettings.mapWeatherEnabled(defaults: openMeteoDefaults) &&
            NiuDashWeatherSettings.isEnabled(defaults: openMeteoDefaults),

@@ -32,6 +32,15 @@ internal object NiuKqiCredentialVault {
     private var unavailable = false
     private var account: Pair<NiuKqiCloudSession, String>? = null
     private var revision = 0L
+    // A photo channel is bound to the exact credentials object. A foreground refresh
+    // must not replace it mid-transfer, including a fetch already in flight.
+    private val activePhotoStreams = mutableSetOf<Any>()
+
+    fun startPhotoStream(): Any = synchronized(lock) {
+        Any().also { activePhotoStreams.add(it) }
+    }
+
+    fun endPhotoStream(token: Any) = synchronized(lock) { activePhotoStreams.remove(token) }
     private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val queued = java.util.concurrent.atomic.AtomicBoolean(false)
     fun keepLogin(context: android.content.Context): Boolean = synchronized(lock) {
@@ -74,6 +83,7 @@ internal object NiuKqiCredentialVault {
             try {
                 install(app)
                 val (previous, login, generation) = synchronized(lock) {
+                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
                     val current = credentials ?: return@execute
                     if (expected != null && current !== expected) {
                         message = "已保存车辆已变化，请重新打开登录页。"
@@ -95,6 +105,7 @@ internal object NiuKqiCredentialVault {
                 if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
                 val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
                 synchronized(lock) {
+                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
                     if (generation != revision || credentials !== previous || login !== account ||
                         login.first.expiresAt <= System.currentTimeMillis()) return@execute
                     val merged = mergeRefresh(previous, fresh) ?: return@execute

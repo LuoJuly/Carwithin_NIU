@@ -739,9 +739,25 @@ internal fun NiuBleSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Text("选择自己的仪表，投屏时会自动连接。", style = MaterialTheme.typography.bodyMedium)
-                    Text("已保存", style = MaterialTheme.typography.titleSmall)
-                    if (presets.isEmpty()) Text("尚未保存仪表", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("添加仪表", style = MaterialTheme.typography.titleMedium)
+                            Text("选中仪表后，投屏时会自动连接。", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.material3.Button(
+                                onClick = { if (state.scanning) controller.stopScan() else requestScan() },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Text(if (state.scanning) "停止扫描" else if (sawScan) "重新扫描" else "扫描附近仪表")
+                            }
+                        }
+                    }
+                    if (presets.isNotEmpty()) Text("已保存", style = MaterialTheme.typography.titleSmall)
                     niuOrderPresetsForCurrentVehicle(presets, currentVehicle).forEach { item ->
                         val active = selected?.digest == item.digest
                         val current = niuPresetIsCurrentVehicle(item, currentVehicle)
@@ -774,13 +790,7 @@ internal fun NiuBleSection(
                     }
                 }
                 if (selectingPreset) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("附近设备", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = { if (state.scanning) controller.stopScan() else requestScan() }) {
-                            Text(if (state.scanning) "停止扫描" else "扫描")
-                        }
-                    }
+                    Text("附近设备", style = MaterialTheme.typography.titleSmall)
                     Text(if (state.scanning) "正在查找附近的 NIU Link 和其他设备…" else state.status,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val currentDevice = niuFindCurrentVehicleDevice(state.devices, currentVehicle)

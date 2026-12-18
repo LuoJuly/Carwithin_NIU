@@ -22,6 +22,11 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
@@ -3611,6 +3616,10 @@ internal fun NiuNetworkSetupDialog(
     },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (autoMode && busy && sent) {
+                    NiuSetupProgressCard(attempt?.accepted == true, status)
+                    return@Column
+                }
                 currentCredentials?.let { vehicle ->
                     Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
                         style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
@@ -4029,4 +4038,38 @@ internal fun NiuNetworkSetupDialog(
                 }) { Text("保存并绑定") }
             }
         }, dismissButton = { if (busy) TextButton(onClick = { close() }) { Text("停止等待") } })
+}
+
+@Composable
+private fun NiuSetupProgressCard(readingAddress: Boolean, message: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(24.dp), color = colors.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.primary.copy(alpha = .14f)) {
+                    Icon(SettingsSymbols.Wifi, null, Modifier.padding(11.dp).size(24.dp), tint = colors.primary)
+                }
+                Text("车辆 Wi-Fi 配网", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            val step = if (readingAddress) 2 else 1
+            val labels = listOf("车辆已授权", if (readingAddress) "已提交配网请求" else "正在确认配网请求",
+                if (readingAddress) "正在获取仪表 IP" else "获取仪表 IP")
+            labels.forEachIndexed { index, label ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when {
+                        index < step -> Icon(Icons.Filled.CheckCircle, "完成", Modifier.size(20.dp),
+                            tint = androidx.compose.ui.graphics.Color(0xFF28B578))
+                        index == step -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else -> Surface(Modifier.size(20.dp), shape = androidx.compose.foundation.shape.CircleShape,
+                            color = colors.surfaceVariant, border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)) {}
+                    }
+                    Text(label, color = if (step == index) colors.primary else colors.onSurfaceVariant,
+                        fontWeight = if (step == index) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            Text(message.ifBlank { "请保持 App 在前台。" }, style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant)
+        }
+    }
 }
