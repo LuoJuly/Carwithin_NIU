@@ -3,11 +3,78 @@ package com.example.carwithin
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.test.platform.app.InstrumentationRegistry
+import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.SystemClock
+import com.example.carwithin.vendor.media.H264Decoder
 import java.io.File
 import org.junit.Test
 
 /** Device-only visual inspection. No live vehicle, GPS, or external map requests. */
 class NiuLayoutCaptureTest {
+    /** Use the production GL upload and a real AVC round-trip, including top/bottom orientation. */
+    private fun verifyEncodedMargin(frame: Bitmap, output: File) {
+        val w = frame.width
+        val h = frame.height
+        val result = java.util.concurrent.atomic.AtomicReference<Bitmap>()
+        val error = java.util.concurrent.atomic.AtomicReference<String>()
+        val decoder = H264Decoder(object : H264Decoder.Listener {
+            override fun onDecoderReady(width: Int, height: Int) = Unit
+            override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
+            override fun onDecoderError(message: String) { error.set(message) }
+            override fun onBitmap(bitmap: Bitmap) {
+                if (result.get() == null) result.set(bitmap.copy(Bitmap.Config.ARGB_8888, false))
+            }
+        }, w, h, 60)
+        val encoder = MediaCodec.createEncoderByType("video/avc")
+        try {
+            val format = MediaFormat.createVideoFormat("video/avc", w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 6000000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            GpuEncoderSurface(encoder.createInputSurface(), w, h).use { gpu ->
+                encoder.start()
+                val info = MediaCodec.BufferInfo()
+                val until = SystemClock.elapsedRealtime() + 6000
+                var config = byteArrayOf()
+                var pts = 0L
+                while (result.get() == null && error.get() == null && SystemClock.elapsedRealtime() < until) {
+                    gpu.submit(frame, pts, true)
+                    pts += 16667L
+                    var slot = encoder.dequeueOutputBuffer(info, 30000)
+                    while (slot >= 0) {
+                        val data = ByteArray(info.size)
+                        encoder.getOutputBuffer(slot)!!.get(data)
+                        encoder.releaseOutputBuffer(slot, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) config = data
+                        else if (data.isNotEmpty()) {
+                            val bytes = config + data
+                            config = byteArrayOf()
+                            decoder.feed(bytes, 0, bytes.size, info.presentationTimeUs, w, h)
+                        }
+                        slot = encoder.dequeueOutputBuffer(info, 0)
+                    }
+                }
+            }
+        } finally {
+            decoder.release()
+            encoder.release()
+        }
+        val decoded = checkNotNull(result.get()) { error.get() ?: "AVC round-trip timed out" }
+        check(decoded.width == w && decoded.height == h)
+        for (x in 8 until w step 32) {
+            check(Color.green(decoded.getPixel(x, 39)) < 50)
+            check(Color.green(decoded.getPixel(x, 40)) > 160)
+        }
+        output.outputStream().use { check(decoded.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        decoded.recycle()
+    }
+
     @Test fun captureNavigationAndDashboard() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(context.filesDir, "layouts").apply { mkdirs() }
@@ -20,6 +87,38 @@ class NiuLayoutCaptureTest {
             "武汉站", "骑行路线", "离线测试", NiuRideVehicleMode.ELECTRIC_BICYCLE, 1200,
         )
         val weather = NiuWeather("武昌区", "小雨", "12", "16", "8")
+        val edgeDir = File(context.filesDir, "margins").apply { mkdirs() }
+        val frame = Bitmap.createBitmap(800, 480, Bitmap.Config.ARGB_8888)
+        val surface = Canvas(frame)
+        val defaultArea = niuDefaultDisplayArea(InstrumentModel.NIU_OS_FIVE, 800, 480)
+        check(defaultArea.top == 32)
+        for (area in listOf(OutputDisplayArea(), defaultArea, OutputDisplayArea(top = 40),
+            OutputDisplayArea(left = 18, right = 24, top = 40, bottom = 12))) {
+            val black = android.graphics.Color.BLACK
+            surface.drawColor(black)
+            area.drawInside(surface, 800, 480) { w, h ->
+                NiuNavRenderer.render(surface, w, h, route, stats, 0.0, "定位正常",
+                    NiuRideVehicleMode.ELECTRIC_BICYCLE, true, false, weather = weather,
+                    etaAverageSpeedKmh = 24.2, navigationEtaAnchor =
+                        niuPlannedNavigationEtaAnchor(route, System.currentTimeMillis()))
+            }
+            check(surface.saveCount == 1)
+            val pixels = IntArray(800 * 480)
+            frame.getPixels(pixels, 0, 800, 0, 0, 800, 480)
+            for (y in 0 until 480) for (x in 0 until 800) {
+                val outside = y < area.top || y >= 480 - area.bottom || x < area.left || x >= 800 - area.right
+                if (outside) check(pixels[y * 800 + x] == black)
+            }
+            check(pixels[area.top * 800 + area.left] != black)
+            check(pixels[(479 - area.bottom) * 800 + 799 - area.right] != black)
+            if (area == OutputDisplayArea(top = 40)) {
+                verifyEncodedMargin(frame, File(edgeDir, "decoded-40.png"))
+            }
+            File(edgeDir, "nav-" + area.encode().replace(',', '-') + ".png").outputStream().use {
+                check(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        frame.recycle()
         val values = NiuDashValues(86, 108, 24.6, 12.3, 4.5, 21.0, true)
         for ((w,h) in (niuOfficialSizes + (800 to 260)).distinct()) {
             for (night in listOf(false, true)) {

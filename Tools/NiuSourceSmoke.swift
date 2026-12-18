@@ -199,10 +199,10 @@ struct NiuSourceSmoke {
 
     // 3e. HUD 布局：800×260 精确尺寸；345×255 紧凑适配不越界/不重叠。
     let wideHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 800, height: 260))
-    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 58, height: 58),
-           "800×260 速度圆牌应为 58×58 @ (12,12)")
-    expect(wideHUD.navigationCardRect == CGRect(x: 80, y: 12, width: 198, height: 58),
-           "800×260 导航卡片应为 198×58 且与圆牌垂直居中")
+    expect(wideHUD.speedBadgeRect == CGRect(x: 12, y: 12, width: 50, height: 50),
+           "800×260 速度圆牌应为 50×50 @ (12,12)")
+    expect(wideHUD.navigationCardRect == CGRect(x: 72, y: 12, width: 198, height: 50),
+           "800×260 导航卡片应为 198×50 且与圆牌垂直居中")
     let compactHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 345, height: 255))
     expect(compactHUD.speedBadgeRect.height == compactHUD.navigationCardRect.height &&
            compactHUD.speedBadgeRect.minX == 10 &&
@@ -214,8 +214,8 @@ struct NiuSourceSmoke {
     expect(compactHUD.progressTrackTopY > compactHUD.speedBadgeRect.maxY &&
            compactHUD.progressTrackBottomY < 255 - compactHUD.inset,
            "进度轨道应在圆牌下方且离开底部署名区")
-    expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 58,
-           "345×255 紧凑导航卡片高 48，800×260 宽屏高 58")
+    expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 50,
+           "345×255 紧凑导航卡片高 48，800×260 宽屏高 50")
     for (w, h) in [(240,240), (345,255), (480,192), (480,272), (800,260), (800,336),
                    (800,480), (1024,600), (1280,520), (1920,240)] {
         let output = CGSize(width: CGFloat(w), height: CGFloat(h))
@@ -243,8 +243,8 @@ struct NiuSourceSmoke {
         }
     }
     let fullHDHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 1280, height: 520))
-    expect(fullHDHUD.navigationCardRect.height == 58 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
-           "1280×520 导航卡片高 58 且不越界")
+    expect(fullHDHUD.navigationCardRect.height == 50 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
+           "1280×520 导航卡片高 50 且不越界")
 
     // 3e-1. Apple 导航跟随：快照超时/回退策略与本地 WGS84 示意投影（无 GCJ/高德服务）。
     expect(NiuAppleMapPolicy.reuseDistanceMeters(following: true) == 1.5 &&

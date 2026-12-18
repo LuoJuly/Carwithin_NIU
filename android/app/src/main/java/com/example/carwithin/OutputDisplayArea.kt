@@ -33,6 +33,22 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+/** Render in output pixels. Clip as well as translate because drawColor and maps can fill the canvas. */
+internal inline fun OutputDisplayArea.drawInside(
+    canvas: android.graphics.Canvas, width: Int, height: Int, draw: (Int, Int) -> Unit,
+) {
+    val w = width - left - right
+    val h = height - top - bottom
+    val checkpoint = canvas.save()
+    try {
+        canvas.translate(left.toFloat(), top.toFloat())
+        canvas.clipRect(0, 0, w, h)
+        draw(w, h)
+    } finally {
+        canvas.restoreToCount(checkpoint)
+    }
+}
+
 internal const val NIU_DEFAULT_TOP_MARGIN = 48
 internal const val NIU_DEFAULT_MIN_SIDE = 320
 

@@ -350,8 +350,9 @@ struct NiuAspectGeometry: Equatable, Sendable {
 
     /// 无补偿时保持原有居中 FIT；有补偿时先按 X:Y 相对缩放，再居中 FIT 到固定输出。
     /// 实际源与请求不同也走同一 FIT，不会裁剪或二次拉伸/放大。
-    func renderRect(actualWidth: Int, actualHeight: Int) -> RenderRect {
-        let outWidth = Double(outputWidth), outHeight = Double(outputHeight)
+    func renderRect(actualWidth: Int, actualHeight: Int, area: DisplayViewArea = .full) -> RenderRect {
+        let inner = area.rect(width: outputWidth, height: outputHeight)
+        let outWidth = Double(inner.width), outHeight = Double(inner.height)
         let sourceWidth = Double(max(0, actualWidth)), sourceHeight = Double(max(0, actualHeight))
         guard outWidth > 0, outHeight > 0, sourceWidth > 0, sourceHeight > 0 else {
             return RenderRect(x: 0, y: 0, width: 0, height: 0, scaleX: 0, scaleY: 0)
@@ -365,8 +366,9 @@ struct NiuAspectGeometry: Equatable, Sendable {
         let scaleY = relativeY * fit
         let drawnWidth = sourceWidth * scaleX
         let drawnHeight = sourceHeight * scaleY
-        return RenderRect(x: (outWidth - drawnWidth) / 2,
-                          y: (outHeight - drawnHeight) / 2,
+        // Core Image uses a bottom-left origin. The settings use a top-left origin.
+        return RenderRect(x: Double(inner.x) + (outWidth - drawnWidth) / 2,
+                          y: Double(outputHeight - inner.y - inner.height) + (outHeight - drawnHeight) / 2,
                           width: drawnWidth, height: drawnHeight,
                           scaleX: scaleX, scaleY: scaleY)
     }

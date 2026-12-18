@@ -5983,6 +5983,15 @@ struct NiuDisplaySmoke {
         precondition(abs(defaultRect.scaleX / defaultRect.scaleY - 1.25) < 0.0001)
         precondition(!defaultGeometry.canReuseSource(actualWidth: 800, actualHeight: 260))
 
+        let windGeometry = NiuAspectGeometry(resolution: .w800, compensation: .disabled)
+        for margin in [0, 32, 40] {
+            let fit = windGeometry.renderRect(actualWidth: 800, actualHeight: 480 - margin,
+                                               area: DisplayViewArea(top: margin))
+            precondition(fit.x == 0 && fit.y == 0 && fit.width == 800 && fit.height == Double(480 - margin))
+        }
+        let insetFit = windGeometry.renderRect(actualWidth: 758, actualHeight: 428,
+                                               area: DisplayViewArea(left: 18, right: 24, top: 40, bottom: 12))
+        precondition(insetFit.x == 18 && insetFit.y == 12 && insetFit.width == 758 && insetFit.height == 428)
         let disabledGeometry = NiuAspectGeometry(resolution: .w260, compensation: .disabled)
         precondition(!disabledGeometry.usesCompensation)
         precondition(disabledGeometry.sourceSize == NiuAspectGeometry.Size(width: 1600, height: 520))

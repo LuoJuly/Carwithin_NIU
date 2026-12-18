@@ -1000,7 +1000,7 @@ struct NiuNavigationHUDLayout: Equatable {
         let height: CGFloat = max(100, size.height.isFinite ? size.height : 255)
         let compact: Bool = width < 600
         let inset: CGFloat = compact ? 10 : 12
-        let badgeSize: CGFloat = compact ? 48 : 58
+        let badgeSize: CGFloat = compact ? 48 : 50
         let gap: CGFloat = compact ? 8 : 10
         let cardHeight = badgeSize
         let availableCardWidth: CGFloat = width - inset * 2 - badgeSize - gap
@@ -1019,7 +1019,7 @@ struct NiuNavigationHUDLayout: Equatable {
             progressTrackX: badgeRect.midX,
             progressTrackTopY: trackTop,
             progressTrackBottomY: trackBottom,
-            speedFontSize: compact ? 25 : 30,
+            speedFontSize: compact ? 23 : 25,
             speedUnitFontSize: compact ? 9 : 10,
             distanceFontSize: compact ? 17 : 20,
             instructionFontSize: compact ? 11 : 12,
@@ -1027,7 +1027,7 @@ struct NiuNavigationHUDLayout: Equatable {
             cardIconLeftPadding: compact ? 7 : 10,
             cardTextLeftInset: compact ? 34 : 42,
             cardTextRightInset: compact ? 7 : 9,
-            cardIconPointSize: compact ? 21 : 25,
+            cardIconPointSize: compact ? 18 : 20,
             arrivalFontSize: compact ? 10 : 11.5,
             arrivalPillPaddingHorizontal: compact ? 8 : 10,
             arrivalPillHeight: compact ? 22 : 24

@@ -32,10 +32,19 @@ internal class NiuIndependentSession(
     private val settings: NiuSettings,
     private val mode: NiuWifiSourceMode,
     private val screenConsent: Intent?,
+    initialArea: OutputDisplayArea,
     private val onState: (running: Boolean, connected: Boolean, status: String, detail: String) -> Unit,
     private val onLog: (String) -> Unit = {},
     private val gateNotice: String = "",
 ) {
+    @Volatile private var displayArea = initialArea.bounded(settings.width, settings.height)
+
+    fun updateDisplayArea(key: String, area: OutputDisplayArea) {
+        if (key == niuDisplayAreaKey(model, settings)) {
+            displayArea = area.bounded(settings.width, settings.height)
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private var worker: Thread? = null
@@ -179,6 +188,7 @@ internal class NiuIndependentSession(
             val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap = frameBitmap
             val canvas = Canvas(frameBitmap)
+            var lastArea: OutputDisplayArea? = null
             val framePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val info = MediaCodec.BufferInfo()
             val partial = ByteArrayOutputStream()
@@ -358,64 +368,73 @@ internal class NiuIndependentSession(
                 val animationFrameAllowed = !animationCadence || !loopAnimation || animationPhaseDue
                 if ((staticPending || (now >= nextFrame && animationFrameAllowed)) && inFlight < 2) {
                     var ready = true
-                    when (mode) {
-                        NiuWifiSourceMode.SCREEN -> {
-                            canvas.drawColor(Color.BLACK)
-                            val drew = if (projectionToken != 0L) NiuWifiProjectionService.withLatestFrame(projectionToken) { _, source ->
-                                val rect = niuFitRect(source.width, source.height, width, height)
-                                canvas.drawBitmap(
-                                    source, null,
-                                    RectF(rect[0], rect[1], rect[2], rect[3]),
-                                    framePaint,
+                    // Take one snapshot per frame, including any static effect. Never resize the encoder.
+                    val area = displayArea
+                    if (area != lastArea) {
+                        if (lastArea != null) requestSyncNow(now)
+                        lastArea = area
+                        runCatching { onLog("独立投屏显示区域 " + width + "×" + height + " · 左右上下 px=" + area.encode()) }
+                    }
+                    canvas.drawColor(Color.BLACK)
+                    area.drawInside(canvas, width, height) { contentWidth, contentHeight ->
+                        when (mode) {
+                            NiuWifiSourceMode.SCREEN -> {
+                                val drew = if (projectionToken != 0L) NiuWifiProjectionService.withLatestFrame(projectionToken) { _, source ->
+                                    val rect = niuFitRect(source.width, source.height, contentWidth, contentHeight)
+                                    canvas.drawBitmap(
+                                        source, null,
+                                        RectF(rect[0], rect[1], rect[2], rect[3]),
+                                        framePaint,
+                                    )
+                                } else false
+                                if (!drew) {
+                                    ready = false
+                                    if (!waitLogged) {
+                                        waitLogged = true
+                                        state(false, "等待系统录屏画面…")
+                                    }
+                                    if (projectionToken != 0L && now - screenStart > 10_000L) {
+                                        throw IOException("10 秒内未收到录屏画面，请重新授权录屏后重试")
+                                    }
+                                } else waitLogged = false
+                            }
+                            NiuWifiSourceMode.NAVIGATION -> {
+                                val stats = NiuRideTracker.stats.value
+                                NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
+                                val nav = NiuNavigationStore.state.value
+                                val mapDark = nav.mapAppearanceMode.isNight(niuSystemDark(context))
+                                NiuNavRenderer.render(
+                                    canvas, contentWidth, contentHeight,
+                                    nav.route,
+                                    stats,
+                                    NiuRideTracker.heading.value,
+                                    NiuRideTracker.status.value,
+                                    nav.vehicleMode,
+                                    nav.navigationActive,
+                                    mapDark,
+                                    routeAlternatives = nav.alternatives,
+                                    weather = nav.weather,
+                                    basemap = nav.basemap,
+                                    etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
+                                    navigationEtaAnchor = nav.navigationEtaAnchor,
+                                    infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
                                 )
-                            } else false
-                            if (!drew) {
-                                ready = false
-                                if (!waitLogged) {
-                                    waitLogged = true
-                                    state(false, "等待系统录屏画面…")
-                                }
-                                if (projectionToken != 0L && now - screenStart > 10_000L) {
-                                    throw IOException("10 秒内未收到录屏画面，请重新授权录屏后重试")
-                                }
-                            } else waitLogged = false
+                            }
+                            NiuWifiSourceMode.DASHBOARD -> {
+                                val stats = NiuRideTracker.stats.value
+                                NiuNavigationStore.onDashboardSample(context.applicationContext, stats, now)
+                                val nav = NiuNavigationStore.state.value
+                                val options = NiuDashPrefs.load(context)
+                                val values = NiuDashData.read(context.applicationContext, stats, options)
+                                NiuDashRenderer.render(
+                                    canvas, contentWidth, contentHeight, stats, options, values,
+                                    weather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null,
+                                    systemDark = niuSystemDark(context),
+                                    compensation = settings.aspectCompensation,
+                                )
+                            }
+                            else -> ready = false
                         }
-                        NiuWifiSourceMode.NAVIGATION -> {
-                            val stats = NiuRideTracker.stats.value
-                            NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
-                            val nav = NiuNavigationStore.state.value
-                            val mapDark = nav.mapAppearanceMode.isNight(niuSystemDark(context))
-                            NiuNavRenderer.render(
-                                canvas, width, height,
-                                nav.route,
-                                stats,
-                                NiuRideTracker.heading.value,
-                                NiuRideTracker.status.value,
-                                nav.vehicleMode,
-                                nav.navigationActive,
-                                mapDark,
-                                routeAlternatives = nav.alternatives,
-                                weather = nav.weather,
-                                basemap = nav.basemap,
-                                etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
-                                navigationEtaAnchor = nav.navigationEtaAnchor,
-                                infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
-                            )
-                        }
-                        NiuWifiSourceMode.DASHBOARD -> {
-                            val stats = NiuRideTracker.stats.value
-                            NiuNavigationStore.onDashboardSample(context.applicationContext, stats, now)
-                            val nav = NiuNavigationStore.state.value
-                            val options = NiuDashPrefs.load(context)
-                            val values = NiuDashData.read(context.applicationContext, stats, options)
-                            NiuDashRenderer.render(
-                                canvas, width, height, stats, options, values,
-                                weather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null,
-                                systemDark = niuSystemDark(context),
-                                compensation = settings.aspectCompensation,
-                            )
-                        }
-                        else -> ready = false
                     }
                     if (ready) {
                         val frameNow = SystemClock.elapsedRealtime()
@@ -435,8 +454,9 @@ internal class NiuIndependentSession(
                         staticAnimation = staticRefresh.update(frameNow, true)
                         val staticEffect = staticRefresh.beginFrame(frameNow, staticAnimation)
                         if (staticEffect != NiuStaticRefresh.Effect.NONE) {
-                            NiuStaticOverlay.draw(canvas, width, height, frameNow, staticEffect,
-                                staticRefresh.glowEnabled())
+                            area.drawInside(canvas, width, height) { w, h ->
+                                NiuStaticOverlay.draw(canvas, w, h, frameNow, staticEffect, staticRefresh.glowEnabled())
+                            }
                         }
                         val staticKey = staticRefresh.isKeyframeRequested()
                         val periodicAllowed = !(options.encodingStrategy() && staticAnimation)

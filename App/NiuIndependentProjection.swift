@@ -5065,10 +5065,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let compact = layout.compact
         let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 23 : 25, weight: .semibold)
         let tempSize = (temperature as NSString).size(withAttributes: [.font: font])
-        let config = UIImage.SymbolConfiguration(pointSize: compact ? 26 : 30, weight: .semibold)
+        let config = UIImage.SymbolConfiguration(pointSize: compact ? 18 : 20, weight: .semibold)
         let icon = UIImage(systemName: symbol, withConfiguration: config)?
             .withTintColor(niuDashColor(mapInfoBoxColors.text), renderingMode: .alwaysOriginal)
-        let iconSize = icon?.size ?? CGSize(width: compact ? 26 : 30, height: compact ? 26 : 30)
+        let iconSize = icon?.size ?? CGSize(width: compact ? 18 : 20, height: compact ? 18 : 20)
         let padding: CGFloat = compact ? 16 : 20
         let spacing: CGFloat = 8
         let rawWidth = ceil(tempSize.width + iconSize.width + spacing + padding * 2)

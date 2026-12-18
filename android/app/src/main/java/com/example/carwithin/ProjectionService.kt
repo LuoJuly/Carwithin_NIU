@@ -213,6 +213,16 @@ internal fun browserCanvasSize(width: Int, height: Int): Pair<Int, Int>? {
     return (fittedWidth to fittedHeight).takeIf { fittedWidth >= 320 && fittedHeight >= 320 }
 }
 
+// Wi-Fi Direct group and independent video TCP have different lifetimes.
+internal fun ProjectionState.withIndependentTransport(
+    p2pHost: String?, status: String, disconnected: String = "小牛独立源未连接仪表",
+): ProjectionState = copy(
+    connecting = false,
+    connected = p2pHost != null,
+    connection = if (p2pHost != null) "小牛 P2P 已连接 · $p2pHost:11119" else disconnected,
+    output = status,
+)
+
 internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
@@ -1482,6 +1492,9 @@ class ProjectionService : Service() {
         return pendingIndependent == null && niuIndependent != null
     }
 
+    private fun independentP2pHost(): String? =
+        route?.takeIf { !apRoute && niuP2pMode() }?.remote()?.hostAddress
+
     private fun launchIndependentNiu(mode: NiuWifiSourceMode, target: P2pController.Route, consent: Intent?) {
         val model = state.value.model
         val niu = runCatching { niuSettings(model) }.getOrNull()
@@ -1503,12 +1516,9 @@ class ProjectionService : Service() {
                             detail = "",
                         )
                     }
+                    val host = independentP2pHost()
                     mutableState.update {
-                        it.copy(
-                            connecting = false,
-                            connected = false,
-                            output = outcome.message,
-                            connection = outcome.message,
+                        it.withIndependentTransport(host, outcome.message, outcome.message).copy(
                             niuLinkStage = "BLE 占用核验未通过 · 未启动小牛 TCP",
                             niuBleGateNotice = "",
                         )
@@ -1550,6 +1560,7 @@ class ProjectionService : Service() {
             niu,
             mode,
             consent,
+            initialArea = displayArea(model),
             onState = { running, connected, status, detail ->
                 main.post {
                     if (niuIndependent === session) {
@@ -1577,9 +1588,14 @@ class ProjectionService : Service() {
                                 apRoute = false
                                 route = null
                             }
+                            // A late stop callback must not resurrect a disconnected/replaced group.
+                            val host = independentP2pHost()
+                            val direct = niuP2pMode()
                             mutableState.update {
-                                it.copy(connecting = false, output = status, connection = "小牛独立源未连接仪表")
+                                if (direct && host == null) it.copy(output = status)
+                                else it.withIndependentTransport(host, status)
                             }
+                            if (host != null && route == target) p2p.recheckAfterProjection()
                             releaseForegroundIfIdle()
                         }
                     }
@@ -1590,13 +1606,10 @@ class ProjectionService : Service() {
         )
         niuIndependent = session
         syncBackgroundLocationKeepAlive()
+        val host = independentP2pHost()
         mutableState.update {
-            it.copy(
-                connecting = false,
-                connected = false,
-                output = "小牛独立源（${mode.title}）正在启动…",
-                niuBleGateNotice = gateNotice,
-            )
+            it.withIndependentTransport(host, "小牛独立源（${mode.title}）正在启动…", it.connection)
+                .copy(niuBleGateNotice = gateNotice)
         }
         niuIndependentStateFlow.update {
             it.copy(
@@ -3514,6 +3527,7 @@ class ProjectionService : Service() {
             }
         }
         if (resetDisplayArea) settings.edit().remove(niuDisplayAreaKey(model, saved)).apply()
+        areaRevision.update { it + 1 }
         val (canvasW, canvasH) = resolvedCanvasFor(state.value.resolutionMode, model)
         mutableState.update { it.copy(resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH) }
         return true
@@ -3815,6 +3829,9 @@ class ProjectionService : Service() {
         return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
     }
 
+    private val areaRevision = MutableStateFlow(0L)
+    internal val displayAreaRevision = areaRevision.asStateFlow()
+
     internal fun displayArea(model: InstrumentModel): OutputDisplayArea {
         val profile = effectiveProfile(model) ?: return OutputDisplayArea()
         if (model.usesNiu) {
@@ -3836,6 +3853,10 @@ class ProjectionService : Service() {
         val key = if (model.usesNiu) niuDisplayAreaKey(model, niuSettings(model))
         else "output_area_${model.name}"
         settings.edit().putString(key, bounded.encode()).apply()
+        if (model.usesNiu) {
+            niuIndependent?.updateDisplayArea(key, bounded)
+            areaRevision.update { it + 1 }
+        }
     }
 
     /** Reuse an already running local CarLife session and attach the instrument output once. */

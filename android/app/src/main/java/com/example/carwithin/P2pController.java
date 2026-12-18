@@ -82,6 +82,27 @@ public final class P2pController {
         });
     }
 
+    /** Reuse only a verified system group after the independent TCP sender has stopped.
+     * Preserve requestedConnection so disconnect() still knows who created the group. */
+    void recheckAfterProjection() {
+        if (closed || connecting) return;
+        if (route == null || target == null || !awaitingGroup || !ready()) {
+            fail("P2P 链路不可用，请重新扫描仪表");
+            return;
+        }
+        int gen = ++generation;
+        connecting = true;
+        updateStatus("投屏已停止，正在核对 P2P 连接…");
+        main.postDelayed(() -> {
+            if (current(gen) && connecting) fail("P2P 复核超时，请重新扫描仪表");
+        }, 3500);
+        try {
+            verify(gen);
+        } catch (SecurityException e) {
+            fail("P2P 权限不可用，请授权后重新扫描仪表");
+        }
+    }
+
     private void refreshPeers() {
         int gen=generation;
         if(scanning && ready())manager.requestPeers(channel,list->{
@@ -233,8 +254,15 @@ public final class P2pController {
                         if(lp!=null && iface.equals(lp.getInterfaceName()))network=n;
                     }
                     Route next=new Route(target,iface,local,(Inet4Address)info.groupOwnerAddress,network);
+                    boolean rechecked = connecting && route != null;
                     connecting=false;
-                    if(route!=null && route.equals(next))return;
+                    if(route!=null && route.equals(next)) {
+                        if (rechecked) {
+                            listener.log("投屏已停止，原 P2P 仪表身份和路由已复核，可再次启动");
+                            listener.route(next);
+                        }
+                        return;
+                    }
                     if(route!=null)invalidate();route=next;
                     listener.log("身份已核对："+target.mac()+"，"+iface+" "+local.getHostAddress()+" → "+next.remote().getHostAddress());
                     listener.route(next);
@@ -257,7 +285,7 @@ public final class P2pController {
     private void invalidate(){verification++;route=null;listener.route(null);}
     public void disconnect() {
         final Target previous=requestedConnection ? target : null;
-        final boolean pending=connecting;
+        final boolean pending=connecting && route==null;
         fail("已断开 P2P");
         final int gen=generation;
         if(previous!=null && ready()){

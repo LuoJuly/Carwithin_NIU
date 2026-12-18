@@ -1013,6 +1013,7 @@ final class NiuConnection implements AutoCloseable {
                     fail(header);
                     return;
                 } catch (EOFException closedByPeer) {
+                    if (cancelled || closed || closing.get()) return;
                     long frameBytes = countedInput != null ? countedInput.bytes() - before : 0L;
                     if (frameBytes > 0) {
                         invalidReplies++;
@@ -1025,6 +1026,7 @@ final class NiuConnection implements AutoCloseable {
                     fail(closedByPeer);
                     return;
                 } catch (IOException error) {
+                    if (cancelled || closed || closing.get()) return;
                     long frameBytes = countedInput != null ? countedInput.bytes() - before : 0L;
                     invalidReplies++;
                     if (frameBytes > 0) {

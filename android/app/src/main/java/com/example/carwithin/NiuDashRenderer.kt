@@ -445,6 +445,99 @@ private fun drawSky(canvas: Canvas, scene: Int, dark: Boolean) {
     canvas.drawRect(0f, 160f, 800f, 100f, p)
 }
 
+/** One vector set for the phone preview, navigation and dashboard encoder frames. */
+internal fun drawNiuWeatherIcon(
+    canvas: Canvas, dataAvailable: Boolean, condition: String, dark: Boolean, pale: Boolean,
+    paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG),
+) {
+    fun shape(style: Paint.Style, color: Int): Paint = paint.apply {
+        reset()
+        isAntiAlias = true
+        this.style = style
+        this.color = color
+    }
+    val alpha = if (dataAvailable) 1f else 0.45f
+    val glyph = if (dataAvailable) niuDashWeatherGlyph(condition) else NiuDashWeatherGlyph.CLOUDY
+    // Center the visible vector, including the lower rain, snow and fog strokes.
+    val iconMidY = when (glyph) {
+        NiuDashWeatherGlyph.CLEAR -> 10f
+        NiuDashWeatherGlyph.PARTLY_CLOUDY -> 12.5f
+        NiuDashWeatherGlyph.CLOUDY -> 16.5f
+        NiuDashWeatherGlyph.THUNDER -> 20f
+        else -> 21f
+    }
+    canvas.translate(0f, -iconMidY)
+    val cloudFill = if (dark) 0xFFA9C5DD.toInt() else 0xFFF5FBFF.toInt()
+    fun drawMoon() {
+        val p = shape(Paint.Style.FILL, withAlpha(0xFFEDC98C.toInt(), alpha))
+        canvas.drawPath(NiuDashVectors.moon, p)
+        p.color = withAlpha(0xFFC0DEEF.toInt(), alpha)
+        canvas.drawPath(NiuDashVectors.star, p)
+    }
+    fun drawSun() {
+        val p = shape(Paint.Style.FILL, withAlpha(0xFFFFAE15.toInt(), alpha))
+        canvas.drawCircle(21f, 11f, 7.6f, p)
+        val rays = shape(Paint.Style.STROKE, withAlpha(0xFFED9206.toInt(), alpha))
+        rays.strokeWidth = 2.2f
+        rays.strokeCap = Paint.Cap.ROUND
+        canvas.drawPath(NiuDashVectors.sunRays, rays)
+    }
+    fun drawCloud() {
+        val cloud = shape(Paint.Style.FILL, withAlpha(cloudFill, alpha))
+        canvas.drawPath(NiuDashVectors.cloud, cloud)
+        if (pale) {
+            val stroke = shape(Paint.Style.STROKE, withAlpha(0xFF35658A.toInt(), alpha))
+            stroke.strokeWidth = 1.6f
+            stroke.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(NiuDashVectors.cloud, stroke)
+        }
+    }
+    when (glyph) {
+        NiuDashWeatherGlyph.CLEAR ->
+            if (dataAvailable && niuDashWeatherUsesMoon(condition, dark)) drawMoon() else drawSun()
+        NiuDashWeatherGlyph.PARTLY_CLOUDY -> {
+            if (dataAvailable && niuDashWeatherUsesMoon(condition, dark)) drawMoon() else drawSun()
+            drawCloud()
+        }
+        NiuDashWeatherGlyph.CLOUDY -> drawCloud()
+        NiuDashWeatherGlyph.RAIN -> {
+            drawCloud()
+            val rain = shape(Paint.Style.STROKE, withAlpha(
+                if (pale) 0xFF2E7FBF.toInt() else 0xFF5DB8F5.toInt(), alpha,
+            ))
+            rain.strokeWidth = 2.2f
+            rain.strokeCap = Paint.Cap.ROUND
+            canvas.drawLine(12f, 27f, 10f, 33f, rain)
+            canvas.drawLine(19f, 27f, 17f, 33f, rain)
+            canvas.drawLine(26f, 27f, 24f, 33f, rain)
+        }
+        NiuDashWeatherGlyph.THUNDER -> {
+            drawCloud()
+            val bolt = shape(Paint.Style.FILL, withAlpha(0xFFFFD24A.toInt(), alpha))
+            canvas.drawPath(NiuDashVectors.bolt, bolt)
+        }
+        NiuDashWeatherGlyph.SNOW -> {
+            drawCloud()
+            val snow = shape(Paint.Style.FILL, withAlpha(
+                if (pale) 0xFF3F86A6.toInt() else 0xFFDDF4FF.toInt(), alpha,
+            ))
+            canvas.drawCircle(11f, 29f, 2.2f, snow)
+            canvas.drawCircle(19f, 32f, 2.2f, snow)
+            canvas.drawCircle(27f, 29f, 2.2f, snow)
+        }
+        NiuDashWeatherGlyph.FOG -> {
+            drawCloud()
+            val fog = shape(Paint.Style.STROKE, withAlpha(
+                if (pale) 0xFF35658A.toInt() else cloudFill, alpha,
+            ))
+            fog.strokeWidth = 2.2f
+            fog.strokeCap = Paint.Cap.ROUND
+            canvas.drawLine(9f, 29f, 27f, 29f, fog)
+            canvas.drawLine(12f, 34f, 24f, 34f, fog)
+        }
+    }
+}
+
 private class DashDraw(
     val canvas: Canvas,
     val W: Float,
@@ -689,89 +782,6 @@ private class DashDraw(
         canvas.restore()
     }
 
-    private fun drawWeatherIcon(dataAvailable: Boolean, condition: String, night: Boolean) {
-        val alpha = if (dataAvailable) 1f else 0.45f
-        val glyph = if (dataAvailable) niuDashWeatherGlyph(condition) else NiuDashWeatherGlyph.CLOUDY
-        // Center the visible vector, including the lower rain, snow and fog strokes.
-        val iconMidY = when (glyph) {
-            NiuDashWeatherGlyph.CLEAR -> 10f
-            NiuDashWeatherGlyph.PARTLY_CLOUDY -> 12.5f
-            NiuDashWeatherGlyph.CLOUDY -> 16.5f
-            NiuDashWeatherGlyph.THUNDER -> 20f
-            else -> 21f
-        }
-        canvas.translate(0f, -iconMidY)
-        val cloudFill = if (dark) 0xFFA9C5DD.toInt() else 0xFFF5FBFF.toInt()
-        fun drawMoon() {
-            val p = shape(Paint.Style.FILL, withAlpha(0xFFEDC98C.toInt(), alpha))
-            canvas.drawPath(NiuDashVectors.moon, p)
-            p.color = withAlpha(0xFFC0DEEF.toInt(), alpha)
-            canvas.drawPath(NiuDashVectors.star, p)
-        }
-        fun drawSun() {
-            val p = shape(Paint.Style.FILL, withAlpha(0xFFFFAE15.toInt(), alpha))
-            canvas.drawCircle(21f, 11f, 7.6f, p)
-            val rays = shape(Paint.Style.STROKE, withAlpha(0xFFED9206.toInt(), alpha))
-            rays.strokeWidth = 2.2f
-            rays.strokeCap = Paint.Cap.ROUND
-            canvas.drawPath(NiuDashVectors.sunRays, rays)
-        }
-        fun drawCloud() {
-            val cloud = shape(Paint.Style.FILL, withAlpha(cloudFill, alpha))
-            canvas.drawPath(NiuDashVectors.cloud, cloud)
-            if (pale) {
-                val stroke = shape(Paint.Style.STROKE, withAlpha(0xFF35658A.toInt(), alpha))
-                stroke.strokeWidth = 1.6f
-                stroke.strokeJoin = Paint.Join.ROUND
-                canvas.drawPath(NiuDashVectors.cloud, stroke)
-            }
-        }
-        when (glyph) {
-            NiuDashWeatherGlyph.CLEAR ->
-                if (dataAvailable && niuDashWeatherUsesMoon(condition, night)) drawMoon() else drawSun()
-            NiuDashWeatherGlyph.PARTLY_CLOUDY -> {
-                if (dataAvailable && niuDashWeatherUsesMoon(condition, night)) drawMoon() else drawSun()
-                drawCloud()
-            }
-            NiuDashWeatherGlyph.CLOUDY -> drawCloud()
-            NiuDashWeatherGlyph.RAIN -> {
-                drawCloud()
-                val rain = shape(Paint.Style.STROKE, withAlpha(
-                    if (pale) 0xFF2E7FBF.toInt() else 0xFF5DB8F5.toInt(), alpha,
-                ))
-                rain.strokeWidth = 2.2f
-                rain.strokeCap = Paint.Cap.ROUND
-                canvas.drawLine(12f, 27f, 10f, 33f, rain)
-                canvas.drawLine(19f, 27f, 17f, 33f, rain)
-                canvas.drawLine(26f, 27f, 24f, 33f, rain)
-            }
-            NiuDashWeatherGlyph.THUNDER -> {
-                drawCloud()
-                val bolt = shape(Paint.Style.FILL, withAlpha(0xFFFFD24A.toInt(), alpha))
-                canvas.drawPath(NiuDashVectors.bolt, bolt)
-            }
-            NiuDashWeatherGlyph.SNOW -> {
-                drawCloud()
-                val snow = shape(Paint.Style.FILL, withAlpha(
-                    if (pale) 0xFF3F86A6.toInt() else 0xFFDDF4FF.toInt(), alpha,
-                ))
-                canvas.drawCircle(11f, 29f, 2.2f, snow)
-                canvas.drawCircle(19f, 32f, 2.2f, snow)
-                canvas.drawCircle(27f, 29f, 2.2f, snow)
-            }
-            NiuDashWeatherGlyph.FOG -> {
-                drawCloud()
-                val fog = shape(Paint.Style.STROKE, withAlpha(
-                    if (pale) 0xFF35658A.toInt() else cloudFill, alpha,
-                ))
-                fog.strokeWidth = 2.2f
-                fog.strokeCap = Paint.Cap.ROUND
-                canvas.drawLine(9f, 29f, 27f, 29f, fog)
-                canvas.drawLine(12f, 34f, 24f, 34f, fog)
-            }
-        }
-    }
-
     private fun chargeBar(x: Float, y: Float, bw: Float, height: Float) {
         val soc = values.soc
         val filled = if (soc == null) 0 else floor(soc / 5.0 + 0.5).toInt().coerceIn(0, 20)
@@ -931,7 +941,7 @@ private class DashDraw(
         canvas.save()
         canvas.translate(px, headerY)
         canvas.scale(weatherIconScale, weatherIconScale)
-        drawWeatherIcon(weatherHasData, weatherValue?.weather.orEmpty(), dark)
+        drawNiuWeatherIcon(canvas, weatherHasData, weatherValue?.weather.orEmpty(), dark, pale, shapePaint)
         canvas.restore()
 
         val needBMS = show[0] && !options.cloudSoc && values.bmsFresh

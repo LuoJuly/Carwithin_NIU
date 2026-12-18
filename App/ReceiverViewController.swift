@@ -10777,8 +10777,8 @@ extension ReceiverViewController {
     }
 
     private func viewAreaSection() -> SettingsSection {
-        SettingsSection(footer: CWL("只让 CarPlay 画在输出画面的一部分，其余留黑。用于只显示画面一部分的仪表或自定义仪表布局。"), [
-            .page(CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
+        SettingsSection(footer: CWL("设置仪表可见区域，边距留黑，避免状态栏遮挡画面。"), [
+            .page(outputMode == .niu ? CWL("显示区域") : CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
                 let plan = self.planDisplay(for: self.targetScreen)
                 let area = self.loadViewArea(output: self.outputMode.rawValue)
                 guard !area.isFull else { return CWL("全屏") }
@@ -10796,7 +10796,7 @@ extension ReceiverViewController {
         summary.numberOfLines = 0
         summary.font = .preferredFont(forTextStyle: .footnote)
         summary.textColor = .secondaryLabel
-        return page(CWL("CarPlay 显示区域")) { [unowned self] in
+        return page(outputMode == .niu ? CWL("显示区域") : CWL("CarPlay 显示区域")) { [unowned self] in
             let plan = self.planDisplay(for: self.targetScreen)
             func refresh() {
                 let rect = self.loadViewArea(output: output).rect(width: plan.width, height: plan.height)
@@ -10824,7 +10824,7 @@ extension ReceiverViewController {
                 headerRows.insert(.info(CWL("仪表与源画面"), niuSendSummary(NiuVideoSettings.load())), at: 0)
             }
             let marginFooter = output == HeadUnitOutput.niu.rawValue
-                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 为 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay 时生效。")
+                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 为 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。")
                 : CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, headerRows),
@@ -13515,14 +13515,19 @@ extension ReceiverViewController {
         }
         let settings = NiuVideoSettings.load()
         let resolution = settings.resolution
-        guard sourceMode == .rideDashboard else {
+        guard mode == .niu, sourceMode == .liveMap || sourceMode == .rideDashboard else {
             return CGSize(width: resolution.width, height: resolution.height)
+        }
+        let area = DisplayViewArea.loadNIU(model: settings.model, resolution: resolution)
+        let inner = area.rect(width: resolution.width, height: resolution.height)
+        if sourceMode == .liveMap {
+            return CGSize(width: inner.width, height: inner.height)
         }
         // 骑行仪表按逻辑画布绘制；输出层（NiuAspectGeometry）负责把逻辑画面缩放回固定输出分辨率，
         // 补偿只发生一次。预览沿用逻辑宽高比；编码输出仍保留 settings.resolution 尺寸。
         let compensation = settings.aspectCompensation
         let logical = NiuDashGeometry.logicalSize(
-            outputWidth: resolution.width, outputHeight: resolution.height,
+            outputWidth: inner.width, outputHeight: inner.height,
             compensationEnabled: compensation.isEffective,
             horizontalPercent: compensation.horizontalPercent,
             verticalPercent: compensation.verticalPercent)

@@ -99,12 +99,14 @@ internal fun NiuSourcePreview(
     val cloudRevision by NiuDashCloud.revision.collectAsState()
     val configuration = LocalConfiguration.current
     val darkTheme = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    val settings = remember(state.model) { service.niuSettings(state.model) }
+    val revision by service.displayAreaRevision.collectAsState()
+    val settings = remember(state.model, revision) { service.niuSettings(state.model) }
+    val area = remember(state.model, revision) { service.displayArea(state.model) }
     val ratio = if (mode == NiuWifiSourceMode.DASHBOARD) {
         niuDashPreviewAspectRatio(settings.width, settings.height, settings.aspectCompensation)
             .coerceIn(0.5f, 4f)
     } else {
-        (settings.width.toFloat() / settings.height.coerceAtLeast(1)).coerceIn(1f, 3f)
+        settings.width.toFloat() / settings.height.coerceAtLeast(1)
     }
     AndroidView(
         modifier = modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp)),
@@ -130,7 +132,10 @@ internal fun NiuSourcePreview(
             view.dashOptions = dashOptions
             view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
             view.dashCloudRevision = cloudRevision
-            view.dashLogicalHeight = settings.height.toFloat()
+            view.compensation = settings.aspectCompensation
+            view.frameWidth = settings.width
+            view.frameHeight = settings.height
+            view.area = area
             view.invalidate()
         },
     )
@@ -272,12 +277,20 @@ private class NiuPreviewView(context: Context) : View(context) {
     var dashOptions: NiuDashOptions = NiuDashOptions()
     var dashWeather: NiuWeather? = null
     var dashCloudRevision: Long = 0L
-    var dashLogicalHeight: Float = 260f
+    var compensation = NiuAspectCompensation.NONE
+    var frameWidth = 800
+    var frameHeight = 260
+    var area = OutputDisplayArea()
 
     override fun onDraw(target: Canvas) {
-        val width = width.coerceAtLeast(1)
-        val height = height.coerceAtLeast(1)
         target.drawColor(Color.BLACK)
+        val saved = target.save()
+        target.scale(width.toFloat() / frameWidth, height.toFloat() / frameHeight)
+        area.drawInside(target, frameWidth, frameHeight) { w, h -> drawContent(target, w, h) }
+        target.restoreToCount(saved)
+    }
+
+    private fun drawContent(target: Canvas, width: Int, height: Int) {
         if (mode == NiuWifiSourceMode.NAVIGATION) {
             NiuNavRenderer.render(
                 target, width, height, route, stats, heading, gpsStatus, vehicleMode,
@@ -290,8 +303,7 @@ private class NiuPreviewView(context: Context) : View(context) {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)
             NiuDashRenderer.render(
                 target, width, height, stats, dashOptions, values, dashWeather, darkTheme,
-                compensation = NiuAspectCompensation.NONE,
-                outputHeightHint = dashLogicalHeight,
+                compensation = compensation,
             )
         }
     }

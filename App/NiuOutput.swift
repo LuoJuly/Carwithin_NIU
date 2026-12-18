@@ -387,6 +387,7 @@ final class NiuOutput: @unchecked Sendable {
         let linkMode: NiuWifiLinkMode
         let settings: NiuVideoSettings
         let geometry: NiuAspectGeometry
+        let independentArea: DisplayViewArea
         let independentSource: Bool
         /// True only for NX 风速 Pro 2026 + Wi-Fi 直连 + 兼容启动策略。
         let nxDirectCompatibility: Bool
@@ -517,6 +518,10 @@ final class NiuOutput: @unchecked Sendable {
             self.adaptivePacingActive = adaptedSettings.advanced.adaptiveFragmentPacing
             self.linkWatchdogActive = adaptedSettings.advanced.linkWatchdogReconnect
             self.advanceDelayActive = adaptedSettings.advanced.activeDelayEnabled
+            // CarPlay already applies its own view area in the source. Only inset raw independent frames.
+            self.independentArea = independent
+                ? DisplayViewArea.loadNIU(model: settings.model, resolution: settings.resolution)
+                : .full
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
                                               compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
@@ -2218,7 +2223,7 @@ final class NiuOutput: @unchecked Sendable {
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
             let overlay = bmsOverlay
-            if geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
+            if independentArea.isFull, geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
                overlay == nil, effect == nil {
                 return image
             }
@@ -2229,22 +2234,13 @@ final class NiuOutput: @unchecked Sendable {
                 throw ConfigurationError(CWL("无法分配小牛仪表缩放画面（{1}）", [String(describing: status)]))
             }
             let source = CIImage(cvPixelBuffer: image)
-            let scaled: CIImage
-            let positioned: CIImage
-            if geometry.usesCompensation {
-                let rect = geometry.renderRect(actualWidth: sourceWidth, actualHeight: sourceHeight)
-                scaled = source.transformed(by: CGAffineTransform(scaleX: CGFloat(rect.scaleX),
+            let rect = geometry.renderRect(actualWidth: sourceWidth, actualHeight: sourceHeight,
+                                           area: independentArea)
+            let scaled = source.transformed(by: CGAffineTransform(scaleX: CGFloat(rect.scaleX),
                                                                   y: CGFloat(rect.scaleY)))
-                positioned = scaled.transformed(by: CGAffineTransform(
-                    translationX: CGFloat(rect.x) - scaled.extent.minX,
-                    y: CGFloat(rect.y) - scaled.extent.minY))
-            } else {
-                let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
-                scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                positioned = scaled.transformed(by: CGAffineTransform(
-                    translationX: (CGFloat(width) - scaled.extent.width) / 2,
-                    y: (CGFloat(height) - scaled.extent.height) / 2))
-            }
+            let positioned = scaled.transformed(by: CGAffineTransform(
+                translationX: CGFloat(rect.x) - scaled.extent.minX,
+                y: CGFloat(rect.y) - scaled.extent.minY))
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             var canvas = positioned.composited(over: CIImage(color: .black)).cropped(to: bounds)
             // 动效只改亮度/水波光影，按原图方向与比例绘制在已适配画面上；
@@ -2258,6 +2254,12 @@ final class NiuOutput: @unchecked Sendable {
             if let overlay {
                 canvas = BMSVideoCompositor.composite(overlay, configuration: bmsConfiguration,
                                                       over: canvas, in: bounds)
+            }
+            if !independentArea.isFull {
+                let inner = independentArea.rect(width: width, height: height)
+                let visible = CGRect(x: inner.x, y: height - inner.y - inner.height,
+                                     width: inner.width, height: inner.height)
+                canvas = canvas.cropped(to: visible).composited(over: CIImage(color: .black)).cropped(to: bounds)
             }
             compositor.render(canvas, to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
             return buffer
