@@ -8,6 +8,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuRideEtaTest {
+    @Test fun hudAvoidsTheRouteAndCreditsAcrossDisplaySizes() {
+        for ((w, h) in listOf(240 to 240, 345 to 255, 480 to 192, 480 to 272,
+            800 to 260, 800 to 336, 800 to 480, 1024 to 600, 1280 to 520, 1920 to 240)) {
+            val hud = NiuMapHudLayout(w.toFloat(), h.toFloat())
+            val s = hud.scale
+            assertTrue(hud.bottomCardLimit >= 162f * s)
+            assertTrue(hud.trackEnd(true) > 92f * s)
+            assertTrue(hud.trackEnd(true) + 10f * s < hud.bottomEdge(true) - 58f * s)
+            for (width in listOf(114f * s, 152f * s, 232f * s)) {
+                if (hud.weatherBelow(width)) {
+                    assertTrue(12f * s + minOf(width, hud.bottomCardLimit) < w / 2f)
+                    assertTrue(hud.bottomEdge(true) - 58f * s > 76f * s)
+                } else {
+                    assertTrue(w - 12f * s - width >= hud.topCardRight + 8f * s)
+                }
+            }
+            if (w == 345) assertTrue(hud.weatherBelow(114f * s))
+            if (w >= 480) assertFalse(hud.weatherBelow(114f * s))
+        }
+    }
+
     private val weather = NiuWeather("朝阳", "晴", "20", "22", "12")
 
     @Test fun missingAmapDurationFallsBackTo25KmhWithExpectedMinuteExamples() {

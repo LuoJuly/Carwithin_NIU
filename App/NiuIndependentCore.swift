@@ -961,6 +961,40 @@ struct NiuNavigationHUDLayout: Equatable {
     let arrivalPillPaddingHorizontal: CGFloat
     let arrivalPillHeight: CGFloat
 
+    // Scale the overlay independently of the map. Very short or narrow
+    // outputs retain at least a 345 × 192 logical canvas.
+    static func renderScale(for size: CGSize) -> CGFloat {
+        let limit = min(size.width / 345, size.height / 192)
+        return min(limit, max(1, min(size.width / 800, size.height / 336)))
+    }
+
+    func weatherFrame(in size: CGSize, measuredWidth: CGFloat, occupiedUntil: CGFloat) -> CGRect {
+        let right = size.width - inset
+        let gap: CGFloat = compact ? 8 : 10
+        let height = navigationCardRect.height
+        if right - measuredWidth >= occupiedUntil + gap {
+            return CGRect(x: right - measuredWidth, y: navigationCardRect.minY,
+                          width: measuredWidth, height: height)
+        }
+        // Keep the centre clear for the vehicle and leave the map credits visible.
+        return CGRect(x: inset, y: size.height - 30 - height,
+                      width: min(measuredWidth, size.width / 2 - inset - 18), height: height)
+    }
+
+    func arrivalFrame(in size: CGSize, measuredWidth: CGFloat, weather: CGRect?) -> CGRect {
+        let lowerLeft = weather?.minX == inset
+        let available = size.width / 2 - inset - 18
+        let width = min(available, measuredWidth)
+        return CGRect(x: size.width - inset - width,
+                      y: size.height - (lowerLeft ? 30 : inset) - navigationCardRect.height,
+                      width: width, height: navigationCardRect.height)
+    }
+
+    func trackEnd(above weather: CGRect?) -> CGFloat {
+        guard let weather, weather.minX == inset else { return progressTrackBottomY }
+        return min(progressTrackBottomY, weather.minY - 10)
+    }
+
     static func make(in size: CGSize) -> NiuNavigationHUDLayout {
         let width: CGFloat = max(120, size.width.isFinite ? size.width : 345)
         let height: CGFloat = max(100, size.height.isFinite ? size.height : 255)

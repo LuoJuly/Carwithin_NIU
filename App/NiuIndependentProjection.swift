@@ -4980,8 +4980,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             baseImage.draw(in: CGRect(origin: .zero, size: size))
             let cg = context.cgContext
-            let routeInfoRect = drawOverviewRouteInfo(in: cg, size: size)
-            drawOverviewWeather(in: cg, size: size, below: routeInfoRect)
+            let scale = NiuNavigationHUDLayout.renderScale(for: size)
+            cg.scaleBy(x: scale, y: scale)
+            let logical = CGSize(width: size.width / scale, height: size.height / scale)
+            let routeInfo = drawOverviewRouteInfo(in: cg, size: logical)
+            if let weather = mapWeatherSlot.report?.display,
+               let temperature = niuWeatherTemperatureText(weather.temperature) {
+                _ = drawMapWeather(in: cg, size: logical, layout: .make(in: logical),
+                                   occupiedUntil: routeInfo?.maxX ?? 0,
+                                   symbol: niuWeatherSymbolName(for: weather.condition), temperature: temperature)
+            }
         }
     }
 
@@ -5048,12 +5056,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return cardRect
     }
 
-    private func drawOverviewWeather(in cg: CGContext, size: CGSize, below routeInfoRect: CGRect?) {
-        guard let weather = mapWeatherSlot.report?.display,
-              let temperature = niuWeatherTemperatureText(weather.temperature) else { return }
-        let symbol = niuWeatherSymbolName(for: weather.condition)
-        guard !symbol.isEmpty else { return }
-        let compact = size.height < 320
+    private func drawMapWeather(in cg: CGContext, size: CGSize, layout: NiuNavigationHUDLayout,
+                                occupiedUntil: CGFloat, symbol: String, temperature: String) -> CGRect? {
+        guard !symbol.isEmpty, !temperature.isEmpty else { return nil }
+        let compact = layout.compact
         let font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 23 : 25, weight: .semibold)
         let tempSize = (temperature as NSString).size(withAttributes: [.font: font])
         let config = UIImage.SymbolConfiguration(pointSize: compact ? 26 : 30, weight: .semibold)
@@ -5062,23 +5068,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let iconSize = icon?.size ?? CGSize(width: compact ? 26 : 30, height: compact ? 26 : 30)
         let padding: CGFloat = compact ? 16 : 20
         let spacing: CGFloat = 8
-        let height: CGFloat = compact ? 52 : 56
-        let maxWidth = max(80, size.width - 20)
-        let rawWidth = tempSize.width + iconSize.width + spacing + padding * 2
-        let width = min(maxWidth, rawWidth)
-        let preferredY: CGFloat = 10
-        let preferredRect = CGRect(x: size.width - 10 - width, y: preferredY, width: width, height: height)
-        let y: CGFloat
-        if compact, size.width < 600 {
-            y = max(preferredY, (routeInfoRect?.maxY ?? 0) + 6)
-        } else if let routeInfoRect, preferredRect.intersects(routeInfoRect) {
-            y = routeInfoRect.maxY + 6
-        } else {
-            y = preferredY
-        }
-        let rect = CGRect(x: preferredRect.minX, y: y, width: width, height: height)
-        let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
-        drawInfoBox(path, in: cg, colors: mapInfoBoxColors)
+        let rawWidth = ceil(tempSize.width + iconSize.width + spacing + padding * 2)
+        let frame = layout.weatherFrame(in: size, measuredWidth: rawWidth, occupiedUntil: occupiedUntil)
+        drawInfoBox(UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2), in: cg, colors: mapInfoBoxColors)
+        cg.saveGState()
+        defer { cg.restoreGState() }
+        let scale = min(1, frame.width / rawWidth)
+        cg.translateBy(x: frame.minX, y: frame.midY)
+        cg.scaleBy(x: scale, y: scale)
+        let rect = CGRect(x: 0, y: -frame.height / 2, width: rawWidth, height: frame.height)
         if let icon {
             icon.draw(in: CGRect(x: rect.minX + padding, y: rect.midY - icon.size.height / 2,
                                  width: icon.size.width, height: icon.size.height))
@@ -5089,10 +5087,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                   width: max(0, rect.maxX - padding - tempX),
                                                   height: tempSize.height),
                                        withAttributes: [.font: font, .foregroundColor: niuDashColor(mapInfoBoxColors.text)])
+        return frame
     }
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
-        let size = targetSize
+        let output = targetSize
+        let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
+        let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
         let layout = NiuNavigationHUDLayout.make(in: size)
         let colors = mapInfoBoxColors
         let primaryText = niuDashColor(colors.text)
@@ -5103,9 +5104,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            baseImage.draw(in: CGRect(origin: .zero, size: size))
+        return UIGraphicsImageRenderer(size: output, format: format).image { context in
+            baseImage.draw(in: CGRect(origin: .zero, size: output))
             let cg = context.cgContext
+            cg.scaleBy(x: hudScale, y: hudScale)
             func fillInfoBox(_ path: UIBezierPath) {
                 self.drawInfoBox(path, in: cg, colors: colors)
             }
@@ -5182,10 +5184,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                          font: warningFont, color: warningColor, alignment: .left, lineBreak: .byTruncatingTail)
             }
 
-            // 左侧竖向路线进度轨道：底部为起点，顶部圆点为终点。
+            let weather = drawMapWeather(in: cg, size: size, layout: layout,
+                                         occupiedUntil: cardRect.maxX, symbol: model.weatherSymbolName ?? "",
+                                         temperature: model.weatherTemperature ?? "")
             let trackX = layout.progressTrackX
             let trackTop = layout.progressTrackTopY
-            let trackBottom = layout.progressTrackBottomY
+            let trackBottom = layout.trackEnd(above: weather)
             if trackBottom > trackTop + 4 {
                 let fraction = CGFloat(min(1, max(0, model.progressFraction.isFinite ? model.progressFraction : 0)))
                 let positionY = trackBottom - fraction * (trackBottom - trackTop)
@@ -5228,50 +5232,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 triangle.stroke()
             }
 
-            // 右上天气胶囊：仅使用真实 Open-Meteo 天气数据，避开左上 HUD。
-            if let weatherSymbol = model.weatherSymbolName,
-               let weatherTemperature = model.weatherTemperature, !weatherTemperature.isEmpty {
-                let tempFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 23 : 25, weight: .semibold)
-                let tempSize = (weatherTemperature as NSString).size(withAttributes: [.font: tempFont])
-                let iconPointSize: CGFloat = layout.compact ? 26 : 30
-                let iconConfiguration = UIImage.SymbolConfiguration(pointSize: iconPointSize, weight: .semibold)
-                let rawIcon = UIImage(systemName: weatherSymbol, withConfiguration: iconConfiguration)
-                let iconImage = rawIcon?.withTintColor(primaryText, renderingMode: .alwaysOriginal)
-                let iconSize = iconImage?.size ?? CGSize(width: iconPointSize, height: iconPointSize)
-                let weatherHeight: CGFloat = layout.compact ? 52 : 56
-                let edgePadding: CGFloat = layout.compact ? 16 : 20
-                let spacing: CGFloat = 8
-                let maxWeatherWidth = max(80, size.width - layout.inset * 2)
-                let weatherWidth = min(maxWeatherWidth,
-                                       tempSize.width + iconSize.width + spacing + edgePadding * 2)
-                let preferredRect = CGRect(x: size.width - layout.inset - weatherWidth,
-                                           y: layout.inset, width: weatherWidth, height: weatherHeight)
-                let topRowBottom = max(layout.speedBadgeRect.maxY, layout.navigationCardRect.maxY)
-                let weatherY: CGFloat
-                if layout.compact || preferredRect.intersects(layout.speedBadgeRect) ||
-                    preferredRect.intersects(layout.navigationCardRect) {
-                    weatherY = topRowBottom + (layout.compact ? 6 : 8)
-                } else {
-                    weatherY = layout.inset
-                }
-                let weatherRect = CGRect(x: preferredRect.minX, y: weatherY,
-                                         width: weatherWidth, height: weatherHeight)
-                fillInfoBox(UIBezierPath(roundedRect: weatherRect, cornerRadius: weatherHeight / 2))
-                if let iconImage {
-                    iconImage.draw(in: CGRect(x: weatherRect.minX + edgePadding,
-                                              y: weatherRect.midY - iconImage.size.height / 2,
-                                              width: iconImage.size.width, height: iconImage.size.height))
-                }
-                let tempX = weatherRect.minX + edgePadding + iconSize.width + spacing
-                drawLine(weatherTemperature,
-                         in: CGRect(x: tempX, y: weatherRect.midY - tempSize.height / 2,
-                                    width: max(0, weatherRect.maxX - edgePadding - tempX),
-                                    height: tempSize.height),
-                         font: tempFont, color: primaryText, alignment: .left, lineBreak: .byClipping)
-            }
-
-            // 右下 ETA 胶囊最后绘制，与预览信息框共用昼夜配色和透明度。
-            let maxPillWidth = max(80, size.width - layout.inset * 2)
             if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
                 let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 12.5 : 13.5, weight: .bold)
@@ -5288,23 +5248,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     return max(valueWidth, captionWidth).rounded(.up)
                 }
                 let rawContentWidth = widths.reduce(0, +) + columnGap * CGFloat(max(0, widths.count - 1))
-                let pillWidth = min(maxPillWidth, rawContentWidth + horizontalPadding * 2)
-                let pillHeight = layout.navigationCardRect.height
-                let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
-                                      y: size.height - layout.inset - pillHeight,
-                                      width: pillWidth, height: pillHeight)
-                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
-                let availableInner = max(0, pillWidth - horizontalPadding * 2)
-                let scale = rawContentWidth > availableInner && rawContentWidth > 0
-                    ? availableInner / rawContentWidth : 1
-                let scaledGap = columnGap * scale
-                let totalScaled = widths.reduce(0, { $0 + $1 * scale }) +
-                    scaledGap * CGFloat(max(0, widths.count - 1))
+                let pillRect = layout.arrivalFrame(in: size, measuredWidth: rawContentWidth + horizontalPadding * 2,
+                                                   weather: weather)
+                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: layout.cardCornerRadius))
+                let availableInner = pillRect.width - horizontalPadding * 2
+                let scale = min(1, availableInner / max(1, rawContentWidth))
+                cg.saveGState()
+                defer { cg.restoreGState() }
+                cg.translateBy(x: pillRect.midX, y: pillRect.midY)
+                cg.scaleBy(x: scale, y: scale)
+                cg.translateBy(x: -pillRect.midX, y: -pillRect.midY)
                 let contentHeight = valueHeight + 1 + captionHeight
                 let contentTop = pillRect.midY - contentHeight / 2
-                var cursorX = pillRect.minX + horizontalPadding + max(0, (availableInner - totalScaled) / 2)
+                var cursorX = pillRect.midX - rawContentWidth / 2
                 for index in 0..<values.count {
-                    let columnWidth = widths[index] * scale
+                    let columnWidth = widths[index]
                     drawLine(values[index],
                              in: CGRect(x: cursorX, y: contentTop, width: columnWidth, height: valueHeight),
                              font: valueFont, color: primaryText, alignment: .center, lineBreak: .byClipping)
@@ -5312,7 +5270,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                              in: CGRect(x: cursorX, y: contentTop + valueHeight + 1,
                                         width: columnWidth, height: captionHeight),
                              font: captionFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
-                    cursorX += columnWidth + scaledGap
+                    cursorX += columnWidth + columnGap
                 }
             } else {
                 let pillFont = UIFont.monospacedDigitSystemFont(ofSize: layout.arrivalFontSize, weight: .semibold)
@@ -5324,12 +5282,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     .font: pillFont, .foregroundColor: primaryText, .paragraphStyle: paragraph
                 ]
                 let measured = (text as NSString).size(withAttributes: attributes)
-                let pillHeight = layout.navigationCardRect.height
-                let pillWidth = min(maxPillWidth, measured.width.rounded(.up) + layout.arrivalPillPaddingHorizontal * 2)
-                let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
-                                      y: size.height - layout.inset - pillHeight,
-                                      width: pillWidth, height: pillHeight)
-                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
+                let pillRect = layout.arrivalFrame(in: size,
+                    measuredWidth: measured.width.rounded(.up) + layout.arrivalPillPaddingHorizontal * 2,
+                    weather: weather)
+                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: layout.cardCornerRadius))
                 drawLine(text,
                          in: CGRect(x: pillRect.minX + layout.arrivalPillPaddingHorizontal,
                                     y: pillRect.midY - pillFont.lineHeight / 2,

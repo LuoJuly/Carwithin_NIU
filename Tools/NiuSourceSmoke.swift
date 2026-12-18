@@ -215,6 +215,32 @@ struct NiuSourceSmoke {
            "进度轨道应在圆牌下方且离开底部署名区")
     expect(compactHUD.navigationCardRect.height == 48 && wideHUD.navigationCardRect.height == 58,
            "345×255 紧凑导航卡片高 48，800×260 宽屏高 58")
+    for (w, h) in [(240,240), (345,255), (480,192), (480,272), (800,260), (800,336),
+                   (800,480), (1024,600), (1280,520), (1920,240)] {
+        let output = CGSize(width: CGFloat(w), height: CGFloat(h))
+        let scale = NiuNavigationHUDLayout.renderScale(for: output)
+        let size = CGSize(width: output.width / scale, height: output.height / scale)
+        let hud = NiuNavigationHUDLayout.make(in: size)
+        for width in [CGFloat(115), 155, 232] {
+            let weather = hud.weatherFrame(in: size, measuredWidth: width,
+                                           occupiedUntil: hud.navigationCardRect.maxX)
+            let eta = hud.arrivalFrame(in: size, measuredWidth: 210, weather: weather)
+            let bounds = CGRect(origin: .zero, size: size)
+            expect(bounds.contains(weather) && bounds.contains(eta) && !weather.intersects(eta),
+                   "天气和到达时间应完整显示且互不遮挡")
+            expect(!weather.intersects(hud.navigationCardRect) && !weather.intersects(hud.speedBadgeRect),
+                   "天气不得遮挡转向或速度")
+            if weather.minX == hud.inset {
+                expect(hud.trackEnd(above: weather) < weather.minY && weather.maxX < size.width / 2 &&
+                       eta.minX > size.width / 2 && weather.maxY == eta.maxY,
+                       "底部两栏为进度条和定位箭头留出空间")
+            }
+            if w == 345 { expect(weather.minX == hud.inset, "345 宽天气应在左下角") }
+            if w >= 480 && width == 115 {
+                expect(weather.minY == hud.navigationCardRect.minY, "空间足够时天气应与转向同排")
+            }
+        }
+    }
     let fullHDHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 1280, height: 520))
     expect(fullHDHUD.navigationCardRect.height == 58 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
            "1280×520 导航卡片高 58 且不越界")

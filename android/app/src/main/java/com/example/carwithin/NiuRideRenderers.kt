@@ -12,6 +12,16 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
+internal data class NiuMapHudLayout(val w: Float, val h: Float) {
+    // Reserve room for both bottom cards and a clear lane around the vehicle.
+    val scale = minOf(w / 390f, h / 230f, max(0.9f, min(w / 800f, h / 260f)))
+    val topCardRight = 284f * scale
+    val bottomCardLimit = w * 0.5f - 30f * scale
+    fun weatherBelow(width: Float) = w - 12f * scale - width < topCardRight + 8f * scale
+    fun bottomEdge(lowerWeather: Boolean) = h - (if (lowerWeather) 30f else 12f) * scale
+    fun trackEnd(lowerWeather: Boolean) = if (lowerWeather) bottomEdge(true) - 70f * scale else h - 30f * scale
+}
+
 internal object NiuDashboardRenderer {
     internal fun fitText(text: String, paint: Paint, maxWidth: Float): String {
         if (paint.measureText(text) <= maxWidth) return text
@@ -155,7 +165,8 @@ internal object NiuNavRenderer {
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
-        val s = max(w / 800f, h / 260f).coerceIn(0.5f, 3f)
+        val hud = NiuMapHudLayout(w, h)
+        val s = hud.scale
         val palette = niuNavPalette(darkTheme)
         val infoCardAlpha = niuInfoBoxBackgroundAlpha(infoBoxTransparencyPercent)
         val infoPalette = palette.infoBoxes(darkTheme, infoBoxTransparencyPercent)
@@ -179,13 +190,14 @@ internal object NiuNavRenderer {
 
         drawSpeedCard(canvas, w, h, s, stats, infoPalette)
         drawNextCard(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette)
-        val weatherBottom = drawWeather(canvas, w, h, s, weather, infoPalette)
+        val weatherRect = drawWeather(canvas, hud, weather, infoPalette)
+        val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
-            infoCardAlpha, weatherBottom)
-        drawProgressTrack(canvas, w, h, s, route, follow, palette)
+            infoCardAlpha, if (lowerWeather) 0f else weatherRect?.bottom ?: 0f)
+        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, follow, palette)
         val etaReserve = min(w * 0.56f, 200f * s)
-        drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn)
-        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, infoPalette, nowMs,
+        drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
+        drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
             etaAverageSpeedKmh, navigationEtaAnchor)
     }
 
@@ -779,6 +791,8 @@ internal object NiuNavRenderer {
         val maxTextWidth = min(w * 0.38f, 220f * s)
         val shown = NiuDashboardRenderer.fitText(text, paint, maxTextWidth)
         val width = paint.measureText(shown) + 20f * s
+        // The next-turn card already contains the warning on narrow displays.
+        if (weatherBottomY == 0f && w - width < 304f * s) return
         val top = if (weatherBottomY > 0f) weatherBottomY + 4f * s else 12f * s
         val rect = RectF(w - 12f * s - width, top, w - 12f * s, top + 26f * s)
         drawCard(canvas, rect, 13f * s, s, infoPalette)
@@ -792,17 +806,15 @@ internal object NiuNavRenderer {
 
     private fun drawProgressTrack(
         canvas: Canvas,
-        w: Float,
-        h: Float,
+        bottomY: Float,
         s: Float,
         route: NiuRoute?,
         follow: NiuRouteFollow?,
         palette: NiuNavPalette,
     ) {
         if (route == null) return
-        val x = 24f * s
+        val x = 44f * s
         val topY = 92f * s
-        val bottomY = (h - 30f * s).coerceAtLeast(topY + 24f * s)
         val progress = follow?.progressFraction?.coerceIn(0f, 1f) ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
         val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -830,9 +842,8 @@ internal object NiuNavRenderer {
 
     private fun drawEtaPill(
         canvas: Canvas,
-        w: Float,
-        h: Float,
-        s: Float,
+        hud: NiuMapHudLayout,
+        bottom: Float,
         route: NiuRoute?,
         follow: NiuRouteFollow?,
         navigationActive: Boolean,
@@ -842,6 +853,8 @@ internal object NiuNavRenderer {
         navigationEtaAnchor: NiuNavigationEtaAnchor?,
     ) {
         if (route == null) return
+        val w = hud.w
+        val s = hud.scale
         val anchorDisplay = if (navigationActive) {
             navigationEtaAnchor?.let { niuNavigationEtaDisplay(it, nowMs) }
         } else null
@@ -891,8 +904,11 @@ internal object NiuNavRenderer {
             }
             val colW = 46f * s
             val width = colW * 3f + 24f * s
-            val rect = RectF(w - 12f * s - width, h - 12f * s - cardHeight, w - 12f * s, h - 12f * s)
+            val rect = RectF(w - 12f * s - width, bottom - cardHeight, w - 12f * s, bottom)
             drawOpaquePill(canvas, rect, 16f * s, s, palette)
+            val measured = maxOf(valuePaint.measureText(arrival), valuePaint.measureText(minutesText),
+                valuePaint.measureText(km))
+            if (measured > colW - 2f * s) valuePaint.textSize *= (colW - 2f * s) / measured
             val valueMetrics = valuePaint.fontMetrics
             val labelMetrics = labelPaint.fontMetrics
             val valueHeight = valueMetrics.descent - valueMetrics.ascent
@@ -913,9 +929,9 @@ internal object NiuNavRenderer {
                 typeface = Typeface.DEFAULT_BOLD
                 textSize = 11f * s
             }
-            val shown = NiuDashboardRenderer.fitText(text, paint, w * 0.5f)
+            val shown = NiuDashboardRenderer.fitText(text, paint, hud.bottomCardLimit - 24f * s)
             val width = paint.measureText(shown) + 24f * s
-            val rect = RectF(w - 12f * s - width, h - 12f * s - cardHeight, w - 12f * s, h - 12f * s)
+            val rect = RectF(w - 12f * s - width, bottom - cardHeight, w - 12f * s, bottom)
             drawOpaquePill(canvas, rect, 17f * s, s, palette)
             val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
             canvas.drawText(shown, rect.left + 12f * s, baseline, paint)
@@ -935,32 +951,35 @@ internal object NiuNavRenderer {
 
     private fun drawWeather(
         canvas: Canvas,
-        w: Float,
-        h: Float,
-        s: Float,
+        hud: NiuMapHudLayout,
         weather: NiuWeather?,
         palette: NiuNavPalette,
-    ): Float {
-        if (weather == null) return 0f
+    ): RectF? {
+        if (weather == null) return null
+        val s = hud.scale
         val temp = weather.temperature.trim()
         val desc = weather.weather.trim()
         val label = when {
             temp.isNotEmpty() -> if (temp.endsWith("°") || temp.endsWith("°C") || temp.endsWith("℃")) temp else "${temp}°C"
             desc.isNotEmpty() -> desc
-            else -> return 0f
+            else -> return null
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.textPrimary
             typeface = Typeface.DEFAULT_BOLD
             textSize = 23f * s
         }
-        val shown = NiuDashboardRenderer.fitText(label, paint, 160f * s)
+        val lower = hud.weatherBelow(72f * s + paint.measureText(label))
+        val textLimit = if (lower) hud.bottomCardLimit - 72f * s else 160f * s
+        if (temp.isNotBlank() && paint.measureText(label) > textLimit) {
+            paint.textSize *= textLimit / paint.measureText(label)
+        }
+        val shown = NiuDashboardRenderer.fitText(label, paint, textLimit + 0.1f)
         val width = 72f * s + paint.measureText(shown)
-        val right = w - 12f * s
-        val left = right - width
-        val nextCardRight = (86f + 198f) * s
-        val top = if (left < nextCardRight + 8f * s) (12f + 58f + 6f) * s else 12f * s
-        val height = 56f * s
+        val left = if (lower) 12f * s else hud.w - 12f * s - width
+        val right = left + width
+        val height = 58f * s
+        val top = if (lower) hud.bottomEdge(true) - height else 12f * s
         val rect = RectF(left, top, right, top + height)
         drawOpaquePill(canvas, rect, 28f * s, s, palette)
         val cx = rect.left + 28f * s
@@ -993,7 +1012,7 @@ internal object NiuNavRenderer {
         }
         val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
         canvas.drawText(shown, rect.left + 48f * s, baseline, paint)
-        return rect.bottom
+        return rect
     }
 
     private fun drawAttribution(
@@ -1005,6 +1024,7 @@ internal object NiuNavRenderer {
         etaReserve: Float,
         palette: NiuNavPalette,
         basemapDrawn: Boolean,
+        lowerWeather: Boolean,
     ) {
         val text = attributionText(route, basemapDrawn)
         if (text.isNotBlank()) {
@@ -1012,9 +1032,11 @@ internal object NiuNavRenderer {
                 color = palette.textSecondary
                 textSize = 8.5f * s
             }
-            val left = 42f * s
-            val maxWidth = (w - etaReserve - 8f * s - left).coerceAtLeast(32f * s)
-            canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, h - 36f * s, paint)
+            val left = (if (lowerWeather) 12f else 56f) * s
+            val reserve = if (lowerWeather) 0f else etaReserve
+            val maxWidth = (w - reserve - 8f * s - left).coerceAtLeast(32f * s)
+            val y = h - (if (lowerWeather) 10f else 36f) * s
+            canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, y, paint)
         }
     }
 }
