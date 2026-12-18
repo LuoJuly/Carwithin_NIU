@@ -808,6 +808,17 @@ internal object NiuNavigationStore {
         _state.update { niuNavigationStateAfterModeChange(it, mode, announce) }
     }
 
+    // Local autofill must not cancel an active route or grant permission to send the plate.
+    fun restoreMotorcyclePlate(raw: String) {
+        val value = raw.trim().take(32)
+        if (value.isEmpty()) return
+        _state.update { current ->
+            if (current.vehicleMode == NiuRideVehicleMode.MOTORCYCLE && current.motorcyclePlate.isBlank()) {
+                current.copy(motorcyclePlate = value, motorcyclePlateConsent = false)
+            } else current
+        }
+    }
+
     fun updateMotorcyclePlate(raw: String) {
         if (_state.value.vehicleMode != NiuRideVehicleMode.MOTORCYCLE) {
             if (_state.value.motorcyclePlate.isNotEmpty() || _state.value.motorcyclePlateConsent) {
@@ -1092,7 +1103,6 @@ internal object NiuNavigationStore {
                 error = null,
                 autoReplanNotice = null,
                 message = "已清除路线",
-                motorcyclePlate = "",
                 motorcyclePlateConsent = false,
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,

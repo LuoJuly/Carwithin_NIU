@@ -1706,7 +1706,7 @@ private fun NiuNavigationSections(
                     val restored = withContext(Dispatchers.IO) { NiuMotorPlateStore.load(context) }
                     if (!edited && NiuNavigationStore.state.value.motorcyclePlate.isBlank()) {
                         when (restored) {
-                            is NiuAmapKeyLoadResult.Restored -> NiuNavigationStore.updateMotorcyclePlate(restored.key)
+                            is NiuAmapKeyLoadResult.Restored -> NiuNavigationStore.restoreMotorcyclePlate(restored.key)
                             NiuAmapKeyLoadResult.Failed -> plateWarning = true
                             NiuAmapKeyLoadResult.Missing -> Unit
                         }

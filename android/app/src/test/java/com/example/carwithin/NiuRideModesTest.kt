@@ -369,6 +369,28 @@ class NiuRideModesTest {
         assertTrue(NiuNavRenderer.previewLabel(changedGpx.vehicleMode, changedGpx.route).contains("GPX"))
     }
 
+    @Test fun savedPlateRestoresOnlyInMotorcycleModeWithoutReplacingEditsOrConsent() {
+        val store = NiuNavigationStore
+        val previous = store.state.value.vehicleMode
+        try {
+            store.selectVehicleMode(NiuRideVehicleMode.BICYCLE)
+            store.restoreMotorcyclePlate("京B00002")
+            assertEquals("", store.state.value.motorcyclePlate)
+            store.selectVehicleMode(NiuRideVehicleMode.MOTORCYCLE)
+            store.restoreMotorcyclePlate(" 京B00002 ")
+            assertEquals("京B00002", store.state.value.motorcyclePlate)
+            assertFalse(store.state.value.motorcyclePlateConsent)
+            store.updateMotorcyclePlate("京C00003")
+            store.setMotorcyclePlateConsent(true)
+            store.restoreMotorcyclePlate("京B00002")
+            assertEquals("京C00003", store.state.value.motorcyclePlate)
+            assertTrue(store.state.value.motorcyclePlateConsent)
+        } finally {
+            store.clearMotorcyclePlate()
+            store.selectVehicleMode(previous)
+        }
+    }
+
     @Test fun storeModeAndPlateMemoryLifecycle() {
         NiuNavigationStore.clearRoute()
         NiuNavigationStore.clearMotorcyclePlate()
@@ -410,7 +432,7 @@ class NiuRideModesTest {
         NiuNavigationStore.updateMotorcyclePlate("京B00001")
         NiuNavigationStore.setMotorcyclePlateConsent(true)
         NiuNavigationStore.clearRoute()
-        assertEquals("", NiuNavigationStore.state.value.motorcyclePlate)
+        assertEquals("京B00001", NiuNavigationStore.state.value.motorcyclePlate)
         assertFalse(NiuNavigationStore.state.value.motorcyclePlateConsent)
         assertEquals(NiuRideVehicleMode.MOTORCYCLE, NiuNavigationStore.state.value.vehicleMode)
 
