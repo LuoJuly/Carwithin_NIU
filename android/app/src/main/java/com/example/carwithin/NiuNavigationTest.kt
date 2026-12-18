@@ -245,7 +245,7 @@ internal interface NiuAuthorizedProjectionEventSource {
 
 internal data class NiuProjectionStatusSnapshot(
     val serverAddress: NiuIpv4,
-    val tcpRawStatus: Int,
+    val tcpRawStatus: Int?,
     val hotspotRawState: Int,
 ) {
     val hotspotState: NiuVehicleHotspotState get() = niuVehicleHotspotState(hotspotRawState)
@@ -313,6 +313,7 @@ internal fun niuDecodeProjectionStatus(
     onTcpStatus: (Int) -> Unit = {},
     onFieldsValid: (NiuVehicleHotspotState, Int?) -> Unit = { _, _ -> },
     onRawStatus: (Int?, Int?) -> Unit = { _, _ -> },
+    allowMissingPhoneTcp: Boolean = false,
     onProgress: (NiuVehicleHotspotState) -> Unit = {},
 ): NiuProjectionStatusDecode {
     if (data.size != 40) return NiuProjectionStatusDecode.Invalid("投影状态长度必须为 40 字节")
@@ -365,7 +366,7 @@ internal fun niuDecodeProjectionStatus(
         }
     }
     // Callbacks are emitted only after the complete structural check (including zero padding)
-    // above. A structurally valid partial snapshot is progress only, never an address; an
+    // above. Only an accepted phone setup may probe an IP when TCP status is absent. An
     // explicit idle is exactly TCP=0 with hotspot=0, never the FAILED hotspot state 2.
     val reportedHotspot = hotspot?.let(::niuVehicleHotspotState) ?: NiuVehicleHotspotState.UNKNOWN
     onRawStatus(hotspot, tcpStatus)
@@ -376,12 +377,12 @@ internal fun niuDecodeProjectionStatus(
     hotspot?.let { onProgress(niuVehicleHotspotState(it)) }
     val parsedAddress = address
         ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 服务 IPv4")
-    val parsedTcp = tcpStatus
-        ?: return NiuProjectionStatusDecode.Invalid("缺少 TCP 状态")
+    if (tcpStatus == null && !(allowMissingPhoneTcp && reportedHotspot == NiuVehicleHotspotState.CONNECTED))
+        return NiuProjectionStatusDecode.Invalid("缺少 TCP 状态")
     val parsedHotspot = hotspot
         ?: return NiuProjectionStatusDecode.Invalid("缺少热点状态")
     return NiuProjectionStatusDecode.Decoded(
-        NiuProjectionStatusSnapshot(parsedAddress, parsedTcp, parsedHotspot),
+        NiuProjectionStatusSnapshot(parsedAddress, tcpStatus, parsedHotspot),
     )
 }
 
@@ -471,7 +472,11 @@ internal data class NiuVehicleProjectionInfo(
     val serverAddress: NiuIpv4?,
     val hotspotState: NiuVehicleHotspotState,
     val tcpReady: Boolean,
-)
+    val phoneTcpCandidate: Boolean = false,
+) {
+    fun canTryTcp(mode: NiuConnectionMode) =
+        tcpReady || (mode == NiuConnectionMode.PHONE_HOTSPOT && phoneTcpCandidate)
+}
 
 internal sealed interface NiuVehicleAddressResult {
     data class Valid(val address: NiuIpv4) : NiuVehicleAddressResult
@@ -507,7 +512,7 @@ internal fun niuValidateVehicleProjection(
     if (info.hotspotState != NiuVehicleHotspotState.CONNECTED) {
         return NiuVehicleAddressResult.Rejected("车辆热点状态：${info.hotspotState.title}。")
     }
-    if (!info.tcpReady) {
+    if (!info.canTryTcp(mode)) {
         return NiuVehicleAddressResult.Rejected("车辆 TCP 投影尚未就绪。")
     }
     val address = info.serverAddress

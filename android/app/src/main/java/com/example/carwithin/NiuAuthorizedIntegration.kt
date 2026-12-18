@@ -119,16 +119,17 @@ internal class NiuProjectionSessionCoordinator(
         }
 
     /** FX attempt polling uses only the attempt token and the fixed v21 projection query. */
-    fun queryFxProjectionInfo(token: Long, timeoutMillis: Long): NiuVehicleProjectionInfo? {
+    fun queryFxProjectionInfo(token: Long, timeoutMillis: Long, allowMissingPhoneTcp: Boolean = false): NiuVehicleProjectionInfo? {
         if (token <= 0L) return null
         val fxSource = provider as? NiuHotspotAdapter ?: return null
-        return queryProjectionInfoWith(timeoutMillis) { timeout ->
+        return queryProjectionInfoWith(timeoutMillis, allowMissingPhoneTcp) { timeout ->
             fxSource.pollFxPhoneStatus(token, timeout)
         }
     }
 
     private fun queryProjectionInfoWith(
         timeoutMillis: Long,
+        allowMissingPhoneTcp: Boolean = false,
         readStatus: (Long) -> NiuAuthorizedProjectionStatusReply?,
     ): NiuVehicleProjectionInfo? {
         lastStatusCode = null
@@ -162,7 +163,8 @@ internal class NiuProjectionSessionCoordinator(
             return null
         }
         var progress = NiuVehicleHotspotState.UNKNOWN
-        val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data) { progress = it }
+        val result = niuDecodeProjectionStatus(niuStatusField(reply.data) ?: reply.data,
+            allowMissingPhoneTcp = allowMissingPhoneTcp) { progress = it }
         if (progress == NiuVehicleHotspotState.FAILED) {
             state = NiuProjectionSessionState.NETWORK_FAILED
             return null
@@ -183,8 +185,9 @@ internal class NiuProjectionSessionCoordinator(
             state = NiuProjectionSessionState.WAITING_NETWORK
             return null
         }
-        val tcpReady = runCatching { provider.isTcpReady(decoded.tcpRawStatus) }.getOrDefault(false)
-        if (!tcpReady) {
+        val tcpReady = decoded.tcpRawStatus?.let { runCatching { provider.isTcpReady(it) }.getOrDefault(false) } == true
+        val candidate = allowMissingPhoneTcp && decoded.tcpRawStatus == null
+        if (!tcpReady && !candidate) {
             state = NiuProjectionSessionState.WAITING_TCP
             return null
         }
@@ -198,7 +201,8 @@ internal class NiuProjectionSessionCoordinator(
         return NiuVehicleProjectionInfo(
             serverAddress = decoded.serverAddress,
             hotspotState = NiuVehicleHotspotState.CONNECTED,
-            tcpReady = true,
+            tcpReady = tcpReady,
+            phoneTcpCandidate = candidate,
         )
     }
 

@@ -601,7 +601,7 @@ internal data class NiuSettings(
 
     /** Effective merge switch: only FX Pro 2025 may ever enable the experimental strategy. */
     val effectiveKeyframeMerge: Boolean
-        get() = fxPro2025 && keyframeMergeEnabled
+        get() = fxPro2025 && (connectionMode == NiuConnectionMode.PHONE_HOTSPOT || keyframeMergeEnabled)
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
         // NX 风速 Pro 2026 over Wi-Fi Direct uses fixed framing; other models and routes keep

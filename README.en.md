@@ -117,9 +117,9 @@ All NIU Wi-Fi models can use phone hotspot mode. Once the dashboard IP is known,
 
 ### BLE provisioning and Wi-Fi transport
 
-1. Check the vehicle and Bluetooth preset. If the instrument is already reachable, start directly. In phone hotspot mode, starting projection can send the hotspot details to the authorized vehicle automatically. Shared-network setup still uses a separate confirmation.
-2. The built-in adapter checks protocol 20 or 21, current authorization, Wi-Fi navigation and a known vehicle network flag. It stops on a busy or changed session and avoids overwriting an active or pending connection.
-3. Dashboard AP requests use mode 0 without credentials. A regular phone hotspot uses mode 1. Vehicles advertising feature 52 use mode 4 for network setup, including phone hotspots. Each confirmation submits at most once. The app checks association, TCP readiness and the address after the reply. If the channel is occupied, stop any other projection before retrying.
+1. Check the vehicle and Bluetooth preset. A reachable phone hotspot route still requires current BLE v21 authorization. In phone hotspot mode, starting projection can send the hotspot details to the authorized vehicle automatically. Shared-network setup still uses a separate confirmation.
+2. Phone hotspot setup requires an authorized BLE v21 channel. A v20 account record can authorize the same vehicle over v21 without changing the saved credentials. A v20-only instrument cannot use this setup. Other connection modes keep their own protocols.
+3. The app submits hotspot details once and polls every second for up to 18 seconds. After explicit acceptance, a connected instrument with a valid IPv4 address and matching local route can be probed on port 11119 if TCP status is absent. Connection and start retries share a 90-second budget. A valid 06/07 frame can omit status. Explicit refusals stop startup. FX Pro 2025 combines SPS/PPS with IDR in phone hotspot mode and retains the selected video quality.
 4. Manual phone hotspot profiles use Keychain on iOS or encrypted local storage on Android. Android keeps system-generated hotspot credentials in memory. The provisioning payload has no additional application-layer encryption. Prefer a temporary password.
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
@@ -251,6 +251,8 @@ For a local build, open `TDSCarKit.xcodeproj` on macOS with Xcode or open `andro
 ## Credits and license
 
 Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation (commit `8a24d92` referenced for the new compatibility flow; this repository does not claim vehicle verification from it), and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
+
+Thanks to [Wilsonpan0505](https://github.com/Wilsonpan0505) for sharing [CarWithin X NIU](https://github.com/Wilsonpan0505/carwithin-niu-wilsonpansys), including phone hotspot provisioning, dashboard startup and shutdown, and test results for the 2025 FX Pro and NXT Ultra.
 
 Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) source and test notes. They helped us compare how NIU dashboards acknowledge navigation requests, handle heartbeats and reassemble video frames.
 

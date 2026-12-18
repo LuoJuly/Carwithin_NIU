@@ -2309,8 +2309,8 @@ enum NiuScreenIPC {
 /// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
 enum NiuPhoneHotspotTcpWait {
     static let budget: TimeInterval = 90
-    static let connectTimeout: TimeInterval = 4
-    static let phaseGaps: [TimeInterval] = [1, 2, 3, 5]
+    static let connectTimeout: TimeInterval = 1.5
+    static let phaseGaps: [TimeInterval] = [2, 2, 2, 5]
 
     static func gap(afterFailure failureIndex: Int) -> TimeInterval {
         phaseGaps[min(max(0, failureIndex), phaseGaps.count - 1)]

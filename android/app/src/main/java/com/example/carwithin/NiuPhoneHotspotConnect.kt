@@ -9,12 +9,10 @@ import java.net.SocketTimeoutException
 /** Shared phone-hotspot first TCP connection wait policy and redacted UI/diagnostic text. */
 internal object NiuPhoneHotspotTcpWait {
     const val BUDGET_MS = 90_000L
-    const val CONNECT_TIMEOUT_MS = 4_000L
+    const val CONNECT_TIMEOUT_MS = 1_500L
 
     fun gapAfterFailure(failedAttempts: Int): Long = when (failedAttempts) {
-        0 -> 1_000L
-        1 -> 2_000L
-        2 -> 3_000L
+        0, 1, 2 -> 2_000L
         else -> 5_000L
     }
 

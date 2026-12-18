@@ -147,9 +147,9 @@ CarLife 源帧率和 Wi-Fi 视频输出帧率分开设置。要试 60 FPS，请�
 ### 蓝牙辅助配网与 Wi-Fi 协议
 
 1. 登录小牛账户，选中车辆并核对蓝牙预设。手机热点模式下，点击启动会先检查已有连接。若需配网，App 尝试复用授权会话或连接并授权所选蓝牙设备。**启动时可自动把热点名称、密码发给所选车辆，无需再点「确认配网」。** 仅编辑预设或查看地图不会发起配网。
-2. 适配器核对协议 20 或 21、车辆授权、Wi-Fi 导航和网络配置能力。授权失败、目标不一致或仪表忙碌时，请按提示处理。仪表已经连入其他网络时，请先在车端核对。配网报文本身没有额外的应用层加密，建议使用临时密码。
-3. 请求仪表开启热点使用模式 0，不带网络资料。普通手机热点使用模式 1。支持车辆网络配置（能力 52）时使用模式 4。单次配网只提交一次，随后查询入网状态、仪表 IP 和 TCP 就绪状态。条件满足后继续原来的启动操作。
-4. 视频通过 TCP 11119 发送。先准备带 SPS/PPS 的 IDR 首帧，再请求启动导航。严格模式等待接受回执，兼容模式允许无回包时继续。明确拒绝时都会停止。投屏支持周期心跳、超时检测与有限次数重连，正常停止时尝试发送结束帧。
+2. 手机热点模式要求仪表提供蓝牙 v21 通道并完成车辆授权。账户凭据标记为 v20 时可用同一辆车的 v21 通道授权，凭据保持原样。仪表仅提供 v20 时停止配网。其他连接方式保留各自的协议。
+3. 手机热点模式只提交一次热点资料，随后每秒查询入网状态，最长 18 秒。车辆明确接受并上报已入网、有效 IPv4 且本机路由匹配时，缺失 TCP 状态可尝试实连 11119。首次连接与启动确认重试共用 90 秒预算。启动以校验有效的 06/07 为准，允许省略状态，非零状态仍会停止。FX Pro 2025 手机热点自动合并 SPS/PPS 与 IDR，保留车型画质。
+4. 视频通过 TCP 11119 发送。先准备带 SPS/PPS 的 IDR 首帧，再请求启动导航。手机热点须等到启动确认，其他模式沿用各自的确认策略。明确拒绝时都会停止。投屏支持周期心跳、超时检测与有限次数重连，正常停止时尝试发送结束帧。
 
 **手机热点等待与降帧**　所有小牛 Wi-Fi 车型都可选手机热点。取得仪表 IP 后，首次连接遇到暂时性网络错误会在 45 秒内重试，间隔从 1、2、3 秒增加到 5 秒。授权失败需先处理车辆和账号。链路卡顿时可在手机热点模式开启「低码率自适应」，限制为最高 15 FPS、1 Mbps，持续拥塞时逐步降至约 5 FPS，稳定后逐步恢复，始终受用户设置上限约束。此开关默认关闭，不改写车型参数。
 
@@ -506,6 +506,7 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 - 感谢 **xmz**（GitHub: [xmz28](https://github.com/xmz28)）开源 **CarWithin**。本项目的本机 CarPlay 接收、输出框架、工程结构与大量基础能力都来自该项目；没有原作者的工作，就没有这个修改版。
 - 感谢 [DestroyerNo18](https://github.com/DestroyerNo18) 开源 [Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)。本项目的小牛 Wi-Fi 投屏基于其为 NX 风速 Pro 5 寸仪表实现的 TCP 11119 视频传输方案；新增仪表热点兼容模式参考其 `8a24d92` 的公开协议实现，不据此宣称已完成实车验证。
 - 感谢 [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) 提供时间戳和字节偏移分片的实现参考。
+- 感谢 [Wilsonpan0505](https://github.com/Wilsonpan0505) 分享 [CarWithin X NIU](https://github.com/Wilsonpan0505/carwithin-niu-wilsonpansys) 的手机热点配网、仪表连接及退出确认实现，以及 FX Pro 和 NXT Ultra 2025 的实车验证记录。
 - 感谢 [riczs2022](https://github.com/riczs2022) 分享 [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) 的适配源码和测试记录，为分析小牛仪表的导航启动应答、心跳兼容性和视频分片格式提供了参考。
 - 感谢 [BaesTheorem](https://github.com/BaesTheorem/niu-kqi) 开源 [niu-kqi](https://github.com/BaesTheorem/niu-kqi)。本项目的车辆凭据获取与两轮 AES-128-ECB + MD5 蓝牙握手协议移植自该项目（MIT）；仅移植协议与只读凭据读取，不包含其车辆控制命令。
 - 感谢 [loyekozej483-design](https://github.com/loyekozej483-design) 分享 [xing08](https://github.com/loyekozej483-design/xing08)，为小牛仪表蓝牙图片投屏的 JPEG 元数据、分片和连续发送节奏提供了参考。

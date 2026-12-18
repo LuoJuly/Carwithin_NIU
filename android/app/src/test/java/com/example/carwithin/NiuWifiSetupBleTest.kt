@@ -119,6 +119,7 @@ class NiuWifiSetupBleTest {
             NiuConnectionMode.DASHBOARD_WIFI,
         ),
         private val authorized: Boolean = true,
+        override val hotspotV21Upgrade: Boolean = false,
     ) : NiuAuthorizedNetworkSetup {
         override fun supportsSetup(mode: NiuConnectionMode) = authorized && mode in supportedModes
         override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long) =
@@ -130,7 +131,10 @@ class NiuWifiSetupBleTest {
             projectionFeatures = mapOf("wifi_navigation" to true, "sup_conf_network" to true),
         )
         val setup = SetupFake(setupDeviceDigest = digest)
+        val upgraded = SetupFake(setupDeviceDigest = digest, setupProtocolVersion = 21, hotspotV21Upgrade = true)
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
+            supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, upgraded))
+        assertEquals("配网待验证", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, setup))
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.CONFIGURED_NETWORK, true, setup))
@@ -161,7 +165,7 @@ class NiuWifiSetupBleTest {
         // Explicit false sup_conf_network still allows phone hotspot but not configured-network support.
         val manual = supported.copy(projectionFeatures = mapOf("wifi_navigation" to true, "sup_conf_network" to false))
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
-            manual, manual, NiuConnectionMode.PHONE_HOTSPOT, true, setup))
+            manual, manual, NiuConnectionMode.PHONE_HOTSPOT, true, upgraded))
         assertEquals("配网待验证", niuPresetSetupCapabilityLabel(
             manual, manual, NiuConnectionMode.CONFIGURED_NETWORK, true, setup))
     }

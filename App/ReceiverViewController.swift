@@ -4563,6 +4563,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             bluetooth = NiuBluetoothViewController.connectionPresence
         }
+        if validTarget && hasMatchingHotspotInterface {
+            let current = networkBluetooth?.networkProvisioningSessionCurrent == true &&
+                networkBluetooth?.networkProvisioningProtocolVersion == 21
+            if !current && !NiuBluetoothViewController.liveDashboardUsesV21 {
+                return bluetooth == .disconnected ? .bluetoothDisconnected : .missingAuthorizedBluetooth
+            }
+        }
         return NiuPhoneHotspotStartupDiagnosis.diagnose(
             hasTarget: validTarget,
             hasMatchingHotspotInterface: hasMatchingHotspotInterface,
@@ -4815,7 +4822,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         if activeNiuAutoProvisioning != nil { return true }
-        // A known working manual/learned route skips provisioning.
+        // Only a live v21 session and matching route can skip provisioning.
         guard niuPhoneHotspotStartupProblem() != nil else { return false }
         let scope = niuPhoneHotspotScope
         guard let profile = currentNiuPhoneHotspotProfile(), profile.valid else {
@@ -6182,6 +6189,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                     }
                     let decision = reply.decision(for: mode)
+                    (setup as? NiuHotspotAdapter)?.allowMissingPhoneTCP =
+                        mode == .phoneHotspot && startAfterProvisioning && decision == .accepted
                     if let reason = NiuProvisioningBlockReason.from(reply: reply, mode: mode) {
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：回执分类（\(reason.logLabel)）")
                     }
@@ -6800,7 +6809,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                     return
                                                 }
                                             }
-                                            owner.recordNiuWLANConfirmed(ssid: profile?.ssid, mode: mode, submittedPassword: profile?.password)
+                                            if currentInfo?.tcpReady == true {
+                                                owner.recordNiuWLANConfirmed(ssid: profile?.ssid, mode: mode, submittedPassword: profile?.password)
+                                            } else {
+                                                ReceiverViewController.logNiuNetworkSetup("仪表已入网，未上报 TCP 状态，待实连 11119")
+                                            }
                                             let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
                                                 NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
                                             }
@@ -11433,6 +11446,11 @@ extension ReceiverViewController {
     /// 仅小牛 FX Pro 2025 的 Wi-Fi 输出显示：关键帧合并发送（实验，默认关，下次投屏生效）。
     private func niuFXProKeyframeSection(_ settings: NiuVideoSettings) -> SettingsSection? {
         guard settings.model == .fxPro2025 else { return nil }
+        if NiuWifiLinkSettings.load().mode == .phoneHotspot {
+            return SettingsSection(CWL("FX Pro 关键帧策略"), footer: nil, [
+                .info(CWL("手机热点"), CWL("自动合并 SPS/PPS 与 IDR"), icon: ("rectangle.compress.vertical", .systemIndigo))
+            ])
+        }
         let strategyDetail: () -> String = {
             let current = NiuVideoSettings.load()
             guard current.model == .fxPro2025 else { return CWL("仅小牛 FX Pro 2025 可用") }
@@ -13612,7 +13630,7 @@ extension ReceiverViewController {
                 let adapted = settings.adapted(for: link.mode)
                 let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                                 format: adapted.format,
-                                                                mergeEnabled: settings.mergeKeyframeParameterSets)
+                                                                mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot)
                 wifiConfiguration = NiuBroadcastWifiConfiguration(
                     targetAddress: target, localAddress: local, linkModeRaw: link.mode.rawValue,
                     width: settings.resolution.width, height: settings.resolution.height,
@@ -13627,7 +13645,7 @@ extension ReceiverViewController {
                     lowBitrateAdaptive: settings.phoneHotspotLowBitrateAdaptive && link.mode == .phoneHotspot,
                     phoneHotspotRuntime: link.mode == .phoneHotspot,
                     heartbeatEnabled: adapted.periodicHeartbeat,
-                    heartbeatTimeoutSeconds: Int(adapted.heartbeatTimeout.seconds),
+                    heartbeatTimeoutSeconds: link.mode == .phoneHotspot && adapted.heartbeatTimeout.seconds > 0 ? 8 : Int(adapted.heartbeatTimeout.seconds),
                     dashboardCompatibilityAllowed: link.mode == .instrumentWiFi &&
                         NiuLocalLinkPolicy.select(niuLocalCandidates(for: .instrumentWiFi),
                                                   for: .wifiDirectP2P, target: target).address == local
@@ -13686,7 +13704,7 @@ extension ReceiverViewController {
                 let current = NiuVideoSettings.load()
                 let policy = NiuKeyframeSendPolicy.plan(model: current.model,
                                                         format: current.adapted(for: link.mode).format,
-                                                        mergeEnabled: current.mergeKeyframeParameterSets)
+                                                        mergeEnabled: current.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot)
                 log(policy.mergesParameterSets
                     ? "小牛投屏：FX Pro 关键帧合并发送（实验）已开启；屏幕共享扩展本次确保 SPS/PPS+IDR 且避免重复前置（写入不代表仪表已显示）"
                     : "小牛投屏：FX Pro 关键帧合并发送（实验）未开启；屏幕共享扩展保持原行为（写入不代表仪表已显示）")

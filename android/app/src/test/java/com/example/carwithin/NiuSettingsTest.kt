@@ -172,7 +172,8 @@ class NiuSettingsTest {
         assertTrue(nxOptions.strictNavigation() && nxOptions.separateParameterSets())
         assertTrue(nxOptions.sendParameterSetsOnChange())
         assertTrue(nxOptions.heartbeatEnabled() && nxOptions.replyLogging())
-        assertEquals(fxOptions, nxOptions)
+        assertTrue(fxOptions.keyframeMergeEnabled())
+        assertEquals(fxDefaults.copy(fxPro2025 = false, nxPro2025 = true).toStreamOptions(), nxOptions)
         assertFalse(nxOptions.keyframeMergeEnabled())
         assertEquals(settings, NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), settings, nx))
 
@@ -1168,8 +1169,9 @@ class NiuSettingsTest {
         for (candidate in InstrumentModel.entries.filter { it.usesNiu }) {
             val defaults = NiuSettings.defaultFor(candidate)
             assertFalse("$candidate merge must default off", defaults.keyframeMergeEnabled)
-            assertFalse("$candidate effective merge must default off", defaults.effectiveKeyframeMerge)
-            assertFalse(defaults.toStreamOptions().keyframeMergeEnabled())
+            assertEquals(candidate == fx, defaults.effectiveKeyframeMerge)
+            assertEquals(candidate == fx, defaults.toStreamOptions().keyframeMergeEnabled())
+            assertFalse(defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).effectiveKeyframeMerge)
         }
         val base = NiuSettings.defaultFor(fx)
         val before = base.toStreamOptions()
@@ -1200,7 +1202,7 @@ class NiuSettingsTest {
         assertFalse(legacy.keyframeMergeEnabled)
         // Standard/reset defaults turn it off.
         assertFalse(NiuSettings.standardFor(fx, enabled).keyframeMergeEnabled)
-        assertFalse(NiuSettings.standardFor(fx, enabled).toStreamOptions().keyframeMergeEnabled())
+        assertTrue(NiuSettings.standardFor(fx, enabled).toStreamOptions().keyframeMergeEnabled())
 
         // Other models never gain the switch, even from persisted or copied settings.
         val otherEnabled = NiuSettings.defaultFor(other).copy(keyframeMergeEnabled = true)

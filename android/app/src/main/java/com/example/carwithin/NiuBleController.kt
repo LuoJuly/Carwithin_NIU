@@ -1284,7 +1284,9 @@ internal class NiuBleController(
                         gattRoleFailure = roleResult.failure,
                         notify = notifyTracker.state,
                         phase = phase,
-                        status = niuBleConnectionPhaseText(phase, detectedVersion) +
+                        status = if (phoneHotspotSetup && roles == null)
+                            "手机热点需要蓝牙 v21 通道，${roleResult.failure?.text ?: "未就绪"}。请检查仪表兼容性。"
+                        else niuBleConnectionPhaseText(phase, detectedVersion) +
                             " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
                         liveAuthorization = null,

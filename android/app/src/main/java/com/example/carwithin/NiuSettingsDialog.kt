@@ -1514,11 +1514,11 @@ internal fun NiuVideoSettingsPage(
             if (model == InstrumentModel.NIU_FX_PRO_2025) {
                 NiuSwitchRow(
                     "关键帧合并发送（实验）",
-                    "仅 FX Pro 2025 显示；默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
+                    "FX Pro 2025 手机热点自动合并，其他方式默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
                     icon = SettingsSymbols.Film,
                     accent = IconPurple,
-                    checked = draft.keyframeMergeEnabled,
-                    enabled = !locked,
+                    checked = draft.effectiveKeyframeMerge,
+                    enabled = !locked && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT,
                 ) {
                     draft = draft.copy(keyframeMergeEnabled = it)
                     touched()

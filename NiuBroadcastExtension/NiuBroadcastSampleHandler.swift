@@ -698,6 +698,7 @@ private final class NiuBroadcastWifiSender {
     private var frameIndex: Int64 = 0
     private var lastLargeFrameWarning = -Double.infinity
     private var waitingForStartAck = false
+    private var phoneAckRetries = 0
     private var startAcknowledged = false
     private var startRefused: UInt8?
     private var ackStartedAt: TimeInterval = 0
@@ -811,11 +812,18 @@ private final class NiuBroadcastWifiSender {
             return
         }
         if waitingForStartAck && !startAcknowledged {
-            if now - ackStartedAt > 10 {
+            if now - ackStartedAt >= (phoneHotspotRuntime ? 5 : 10) || (phoneConnectDeadline.map { now >= $0 } ?? false) {
+                if phoneHotspotRuntime, let deadline = phoneConnectDeadline, now + 2 < deadline, phoneAckRetries < 3 {
+                    phoneAckRetries += 1
+                    closeConnection(sendStop: false)
+                    nextConnectAt = now + 2
+                    onStatus?("waiting", "未收到启动确认，2 秒后重新连接仪表（\(phoneAckRetries + 1)/4）")
+                    return
+                }
                 if retryDashboardStartup() { return }
                 if phoneHotspotRuntime || configuration.strictStart {
                     terminalFailure = true
-                    onStatus?("error", "启动确认失败：仪表未在 10 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
+                    onStatus?("error", "启动确认失败：仪表未在 \(phoneHotspotRuntime ? 5 : 10) 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
                 } else {
                     onStatus?("error", "仪表未在 10 秒内确认导航启动，扩展 Wi-Fi 已停止本次连接。")
                 }
@@ -1112,7 +1120,6 @@ private final class NiuBroadcastWifiSender {
         lastEncodedAt = -Double.infinity
         lastWriteAt = now
         lastValidReplyAt = now
-        phoneConnectDeadline = nil
         phoneConnectFailedAttempts = 0
         phoneConnectAttempt = 0
         nextConnectAt = 0
@@ -1198,7 +1205,7 @@ private final class NiuBroadcastWifiSender {
                     continue
                 }
                 let declared = Int(bytes[2]) << 8 | Int(bytes[3])
-                guard declared >= 6, declared <= 4096 else {
+                guard declared >= (self.phoneHotspotRuntime ? 5 : 6), declared <= 4096 else {
                     buffer.removeFirst()
                     continue
                 }
@@ -1223,13 +1230,14 @@ private final class NiuBroadcastWifiSender {
     private func handleReply(_ frame: Data, generation: Int) {
         guard readerGeneration == generation else { return }
         let bytes = [UInt8](frame)
-        guard bytes.count >= 10, bytes[0] == 0x5a, bytes[1] == 0xa5, bytes.last == 0x96 else { return }
+        guard bytes.count >= (phoneHotspotRuntime ? 9 : 10), bytes[0] == 0x5a, bytes[1] == 0xa5, bytes.last == 0x96 else { return }
         let declared = Int(bytes[2]) << 8 | Int(bytes[3])
         guard declared == bytes.count - 4 else { return }
         let checksumOffset = bytes.count - 3
         let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
         let crcValid = checksum == NiuBroadcastWire.crc16(frame.prefix(checksumOffset))
-        let type = bytes[4], subtype = bytes[5], sequence = bytes[6]
+        let type = bytes[4], subtype = bytes[5], sequence: UInt8 = declared == 5 ? 0 : bytes[6]
+        if declared == 5 && (type != 6 || subtype != 7) { return }
         let payloadEnd = bytes.count - 3
         // 06/09 可在 06/07 之前先到；只刷新有效回包时间，绝不作为启动成功。
         if type == 0x06, subtype == 0x09, sequence == 0 {
@@ -1241,10 +1249,13 @@ private final class NiuBroadcastWifiSender {
             return
         }
         guard crcValid else { return }
-        if type == 0x06, subtype == 0x07, sequence == 0, payloadEnd - 7 == 1 {
-            let status = bytes[7]
+        if type == 0x06, subtype == 0x07, sequence == 0,
+           payloadEnd - 7 == 1 || (phoneHotspotRuntime && declared <= 6) {
+            let status: UInt8 = declared <= 6 ? 0 : bytes[7]
             let now = ProcessInfo.processInfo.systemUptime
             if status == 0 {
+                phoneConnectDeadline = nil
+                phoneAckRetries = 0
                 startAcknowledged = true
                 startRefused = nil
                 waitingForStartAck = false

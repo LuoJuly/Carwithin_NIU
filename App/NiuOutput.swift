@@ -548,7 +548,9 @@ final class NiuOutput: @unchecked Sendable {
                         ? CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗 20/4/3 秒）")
                         : CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗关闭）")
                 } else if settings.periodicHeartbeat {
-                    if settings.idleHeartbeatCompat {
+                    if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
+                        heartbeatSummary = CWL("手机热点心跳（写空闲>3s / 读空闲8s）")
+                    } else if settings.idleHeartbeatCompat {
                         heartbeatSummary = CWL("心跳：空闲兼容（写空闲>{1}s / 读空闲>10s）",
                             [String(Int(settings.transport.idleHeartbeatWriteInterval))])
                     } else {
@@ -594,7 +596,7 @@ final class NiuOutput: @unchecked Sendable {
             if settings.model == .fxPro2025 || settings.model == .nxPro2025 {
                 let policy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                         format: settings.format,
-                                                        mergeEnabled: settings.mergeKeyframeParameterSets)
+                                                        mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
                 onLog(policy.mergesParameterSets
                     ? CWL("小牛投屏：FX Pro 关键帧合并发送（实验）已用于本次会话：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍正常分片）；写入不代表仪表已显示")
                     : CWL("小牛投屏：2025 Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示"))
@@ -604,6 +606,7 @@ final class NiuOutput: @unchecked Sendable {
                 var retry = 0
                 var lastProblem: String?
                 var phoneConnectDeadline: TimeInterval?
+                var phoneAckRetries = 0
                 while active {
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
@@ -724,6 +727,23 @@ final class NiuOutput: @unchecked Sendable {
                            case .address(let matched) = resolveLocalAddress(for: .wifiDirectP2P),
                            matched == local, tryDashboardCompatibility() { continue }
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
+                        if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
+                           refused == nil, framesSent == previousFrames,
+                           !lock.withLock({ startGate.acknowledged }), phoneAckRetries < 3,
+                           let deadline = phoneConnectDeadline, ProcessInfo.processInfo.systemUptime + 2 < deadline {
+                            phoneAckRetries += 1
+                            finishNavigation()
+                            report("未收到启动确认，2 秒后重新连接仪表（\(phoneAckRetries + 1)/4）")
+                            let retryAt = ProcessInfo.processInfo.systemUptime + 2
+                            while active && ProcessInfo.processInfo.systemUptime < retryAt {
+                                Thread.sleep(forTimeInterval: 0.05)
+                            }
+                            continue
+                        }
+                        if framesSent > previousFrames {
+                            phoneConnectDeadline = nil
+                            phoneAckRetries = 0
+                        }
                         if NiuOutputRetryPolicy.shouldStop(active: active, refreshing: isRefreshing,
                                                            navigationRequested: navigationRequested,
                                                            sentAnyFrame: framesSent > previousFrames,
@@ -854,7 +874,6 @@ final class NiuOutput: @unchecked Sendable {
                         socket.close()
                         throw NiuPhoneHotspotConnectError.transientLocalChanged
                     }
-                    deadline = nil
                     return socket
                 } catch {
                     lock.withLock { if connectingSocket === socket { connectingSocket = nil } }
@@ -1015,7 +1034,7 @@ final class NiuOutput: @unchecked Sendable {
                 startGate.begin(at: now, enabled: settings.strictStart)
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
-                                              timeout: settings.heartbeatTimeout.seconds,
+                                              timeout: linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 ? 8 : settings.heartbeatTimeout.seconds,
                                               idleHeartbeatCompat: settings.idleHeartbeatCompat,
                                               idleWriteInterval: settings.transport.idleHeartbeatWriteInterval,
                                               idleReadTimeout: NiuHeartbeatState.idleReadTimeout,
@@ -1213,8 +1232,12 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         /// 解析一帧仪表回包并按连接代次更新状态；旧连接的迟到回包不会影响新连接。
+        private var startAckWindow: TimeInterval {
+            linkMode == .phoneHotspot ? 5 : NiuResponseFrameDecoder.acknowledgementDeadline
+        }
+
         private func handleResponse(_ frame: Data, generation: Int) {
-            let kind = NiuResponseFrameDecoder.decode(frame)
+            let kind = NiuResponseFrameDecoder.decode(frame, phoneHotspot: linkMode == .phoneHotspot)
             let category = NiuResponseFrameLogClassifier.classify(kind, frame: frame)
             let now = ProcessInfo.processInfo.systemUptime
             var logLine: String?
@@ -1235,7 +1258,7 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 startGate.record(kind, at: now,
                                  deadline: (nxDirectCompatibility || p2pCompatibilityActive) ? .infinity
-                                     : NiuResponseFrameDecoder.acknowledgementDeadline)
+                                     : startAckWindow)
                 if startGate.refusedStatus != nil {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
                     link?.beginClosing()
@@ -1284,17 +1307,17 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 let settings = wireSettings
                 if settings.strictStart || startGate.refusedStatus != nil {
-                    let outcome = startGate.outcome(at: now)
+                    let outcome = startGate.outcome(at: now, deadline: startAckWindow)
                     switch outcome {
                     case .refused(let status):
                         failure = NiuDashboardRefusal.message(status: status)
                     case .timedOut:
                         failure = CWL("仪表未在 {1} 秒内确认导航启动",
-                                      [String(Int(NiuResponseFrameDecoder.acknowledgementDeadline))])
+                                      [String(Int(startAckWindow))])
                         timeoutDescription = CWL("启动等待超时（严格确认未收到有效 06/07）")
                         if linkMode == .phoneHotspot {
                             telemetryDiagnostic = telemetry.diagnostic(
-                                .timeout(seconds: NiuResponseFrameDecoder.acknowledgementDeadline), at: now)
+                                .timeout(seconds: startAckWindow), at: now)
                         }
                     case .cancelled:
                         // 深度刷新/停止主动取消：走 closed 路径，由现有重连逻辑处理。
@@ -1304,12 +1327,12 @@ final class NiuOutput: @unchecked Sendable {
                     }
                     // 严格确认未完成时完全不评估心跳，避免覆盖 ACK 超时/拒绝原因。
                     strictPending = outcome == .waiting || outcome == .inactive
-                    allowed = !strictPending && startGate.allowsVideo(at: now)
+                    allowed = !strictPending && startGate.allowsVideo(at: now, deadline: startAckWindow)
                 }
                 if !strictPending, failure == nil, heartbeat.isTimedOut(at: now) {
                     let timeoutSeconds = settings.periodicHeartbeat && settings.idleHeartbeatCompat &&
                         !settings.transport.phoneHotspotIdleHeartbeat
-                        ? NiuHeartbeatState.idleReadTimeout : settings.heartbeatTimeout.seconds
+                        ? NiuHeartbeatState.idleReadTimeout : (linkMode == .phoneHotspot ? 8 : settings.heartbeatTimeout.seconds)
                     failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
                                   [String(Int(timeoutSeconds))])
                     timeoutDescription = nxDirectCompatibility
@@ -1550,7 +1573,7 @@ final class NiuOutput: @unchecked Sendable {
             lastBacklogProbe = -.infinity
             let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                              format: wireSettings.format,
-                                                             mergeEnabled: settings.mergeKeyframeParameterSets)
+                                                             mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
             var pending: H264EncodedFrame? = first
             var firstFrameQueued = false
             var next = ProcessInfo.processInfo.systemUptime

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleDetectionTest {
-    @Test fun hotspotNegotiationPrefersCompleteV20ButAcceptsV21WithPartialV20() {
+    @Test fun hotspotRequiresCompleteV21EvenWhenV20IsAvailable() {
         fun pair(version: Int): NiuBleService {
             val protocol = niuBleProtocolServices.single { it.protocolVersion == version }
             return NiuBleService(protocol.serviceUuid, listOf(
@@ -18,7 +18,10 @@ class NiuBleDetectionTest {
         val v21 = pair(21)
         val mixed = listOf(v20.copy(characteristics = v20.characteristics.take(1)), v21)
         assertEquals(21, niuHotspotGattRoles(mixed, 20).roles?.protocolVersion)
-        assertEquals(20, niuHotspotGattRoles(listOf(v20, v21), 20).roles?.protocolVersion)
+        assertEquals(21, niuHotspotGattRoles(listOf(v20, v21), 20).roles?.protocolVersion)
+        assertNull(niuHotspotGattRoles(listOf(v20), 20).roles)
+        assertNull(niuHotspotGattRoles(listOf(v20), 21).roles)
+        assertEquals(20, niuBleResolveGattRoles(listOf(v20, v21)).roles?.protocolVersion)
         assertEquals(null, niuBleResolveGattRoles(mixed).roles)
         assertEquals(null, niuHotspotGattRoles(mixed + v21, 20).roles)
         val summary = niuHotspotGattSummary(mixed, 20)

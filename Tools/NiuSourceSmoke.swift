@@ -18,8 +18,8 @@ struct NiuSourceSmoke {
                 sentFrame: mask & 4 != 0, refused: mask & 8 != 0, stopping: mask & 16 != 0)
             precondition(retry == (mask == 1))
         }
-        precondition(NiuPhoneHotspotTcpWait.budget == 90)
-        precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [1, 2, 3, 5, 5])
+        precondition(NiuPhoneHotspotTcpWait.budget == 90 && NiuPhoneHotspotTcpWait.connectTimeout(remaining: 90) == 1.5)
+        precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [2, 2, 2, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
         var hotspot = NiuPhoneHotspotAdaptivePolicy(enabled: true, userFps: 60, userBitrate: 6_000_000)
         precondition(hotspot.targetFps == 15 && hotspot.bitrate == 1_000_000)

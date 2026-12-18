@@ -405,6 +405,10 @@ enum NiuFXProAllServiceResolver {
     static func resolve(characteristics: [NiuFXProCharacteristicDescriptor],
                         credentialProtocolVersion: Int,
                         allowHotspotV21: Bool = false) -> Result<NiuFXProAllServiceResolution, NiuFXProDiscoveryFailure> {
+        // Only provisioning over the phone hotspot requires v21. Preserve the account record.
+        if allowHotspotV21 && credentialProtocolVersion == 20 {
+            return resolve(characteristics: characteristics, credentialProtocolVersion: 21)
+        }
         guard supportedProtocolVersions.contains(credentialProtocolVersion),
               let expectedNotify = notifyUUID(for: credentialProtocolVersion),
               let expectedTransmit = transmitUUID(for: credentialProtocolVersion) else {
@@ -430,16 +434,6 @@ enum NiuFXProAllServiceResolver {
         let transmitMatches = normalized.filter { $0.uuid == expectedTransmit }
         guard notifyMatches.count <= 1 else { return .failure(.ambiguousNotify(notifyMatches.count)) }
         guard transmitMatches.count <= 1 else { return .failure(.ambiguousTransmit(transmitMatches.count)) }
-        if allowHotspotV21, credentialProtocolVersion == 20 {
-            let rx = notifyMatches.contains { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
-            let tx = transmitMatches.contains { $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse) }
-            if (!rx || !tx), normalized.contains(where: {
-                $0.uuid == notifyUUID(for: 21) || $0.uuid == transmitUUID(for: 21)
-            }) {
-                // Resolve the actual v21 pair, including precise missing/duplicate/property errors.
-                return resolve(characteristics: normalized, credentialProtocolVersion: 21)
-            }
-        }
 
         func hasCoherentOtherPair(_ version: Int) -> Bool {
             guard version != credentialProtocolVersion,

@@ -919,6 +919,13 @@ class ProjectionService : Service() {
         niuTempHotspotController?.adoptIdentity(identity) == true
 
     private fun niuPhoneHotspotRouteUsable(niu: NiuSettings): Boolean {
+        // Neither a manual IP nor a previous successful route proves current BLE authorization.
+        val session = niuValidatedProvider() ?: return false
+        val setup = networkSetupFor(session) ?: return false
+        val identity = niuSetupSendIdentity(NiuKqiCredentialVault.current(),
+            NiuBlePresets.selected(this)?.digest) ?: return false
+        if (!session.isReady() || setup.setupDeviceDigest != identity.deviceDigest ||
+            !setup.matchesSetupProtocol(identity.credentials, NiuConnectionMode.PHONE_HOTSPOT)) return false
         if (route != null) return true
         val target = niuModeTarget(niu).trim()
         return target.isNotEmpty() && niuHotspotRoute(target).route != null
@@ -2220,7 +2227,7 @@ class ProjectionService : Service() {
                 val credentialsNow = NiuKqiCredentialVault.current()
                 val protocol = setup.setupProtocolVersion
                 val protocolSupported = credentialsNow != null && protocol != null &&
-                    protocol == credentialsNow.protocolVersion &&
+                    setup.matchesSetupProtocol(credentialsNow, mode) &&
                     protocol in setOf(20, 21) &&
                     credentialsNow.projectionFeatures["wifi_navigation"] == true &&
                     credentialsNow.projectionFeatures["sup_conf_network"] != null
@@ -2267,6 +2274,8 @@ class ProjectionService : Service() {
             return "车辆不匹配：授权会话与当前账户车辆或所选蓝牙设备不一致，未发送网络信息。"
         }
         if (setup.setupVehicleName.isBlank()) return "车辆授权会话缺少车辆名称，未发送网络信息。"
+        if (mode == NiuConnectionMode.PHONE_HOTSPOT && !setup.matchesSetupProtocol(identity.credentials, mode))
+            return "手机热点要求已授权的蓝牙 v21 通道，请重新连接仪表。未发送网络信息。"
         if (!runCatching { setup.supportsSetup(mode) }.getOrDefault(false)) {
             val block = runCatching { setup.setupBlockReason(mode) }.getOrNull()
             if (!block.isNullOrBlank()) return block
@@ -2477,7 +2486,7 @@ class ProjectionService : Service() {
                 val info = attempt.confirmedInfo
                     ?: return NiuSetupStartPlan(false, "尚未确认本次实际投影状态，未启动投屏。", noConflict = true)
                 if (info.serverAddress != address || info.hotspotState != NiuVehicleHotspotState.CONNECTED ||
-                    !info.tcpReady) {
+                    !info.canTryTcp(attempt.mode)) {
                     return NiuSetupStartPlan(false, "本次投影状态已失效或未就绪，未使用手填 IP，未启动投屏。",
                         noConflict = true)
                 }

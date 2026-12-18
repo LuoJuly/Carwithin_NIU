@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuHotspotParityTest {
+    @Test fun absentTcpMayOnlyBeProbedAfterAcceptedHotspotSetup() {
+        val field = byteArrayOf(78, 87, 0, 1, 10, 0, 0, 5, 3, 3).copyOf(40)
+        assertTrue(niuDecodeProjectionStatus(field) is NiuProjectionStatusDecode.Invalid)
+        val decoded = niuDecodeProjectionStatus(field, allowMissingPhoneTcp = true) as NiuProjectionStatusDecode.Decoded
+        assertNull(decoded.snapshot.tcpRawStatus)
+        assertFalse(decoded.snapshot.reportsTcpReady)
+        val candidate = NiuVehicleProjectionInfo(decoded.snapshot.serverAddress, decoded.snapshot.hotspotState, false, true)
+        assertTrue(candidate.canTryTcp(NiuConnectionMode.PHONE_HOTSPOT))
+        assertFalse(candidate.canTryTcp(NiuConnectionMode.CONFIGURED_NETWORK))
+        field[9] = 2
+        assertTrue(niuDecodeProjectionStatus(field, allowMissingPhoneTcp = true) is NiuProjectionStatusDecode.Invalid)
+    }
+
     @Test fun fxVideoPresetPreservesVehicleAndConnectionSettings() {
         for (model in listOf(InstrumentModel.NIU_FX_PRO_2025, InstrumentModel.NIU_NX_PRO_2025)) {
             val current = NiuSettings.defaultFor(model).copy(hotspotIpOverride = "192.168.45.2")
@@ -25,8 +38,9 @@ class NiuHotspotParityTest {
     @Test fun serviceStartupRetriesAreBoundedAndDiagnosticsRedactAddresses() {
         val wait = NiuPhoneHotspotTcpWait
         assertEquals(90_000L, wait.BUDGET_MS)
-        assertEquals(listOf(1000L, 2000L, 3000L, 5000L, 5000L), (0..4).map(wait::gapAfterFailure))
+        assertEquals(listOf(2000L, 2000L, 2000L, 5000L, 5000L), (0..4).map(wait::gapAfterFailure))
         assertEquals(175L, wait.connectTimeoutMs(175))
+        assertEquals(1500L, wait.connectTimeoutMs(90_000))
         assertTrue(wait.isTransientConnectError(java.net.ConnectException()))
         assertFalse(wait.isTransientConnectError(IllegalArgumentException()))
         val address = "192.0.2.42"

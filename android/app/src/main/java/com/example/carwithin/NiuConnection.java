@@ -32,7 +32,9 @@ final class NiuConnection implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 4_000;
     private static final long HANDSHAKE_GAP_MS = 350;
     private static final long STOP_WAIT_MS = 250;
-    private static final long STOP_ACK_MS = 6_000L;
+    private static final long STOP_ACK_MS = 30_000L;
+    private static final long STOP_HEARTBEAT_MS = 4_000L;
+    private static final long STOP_LINGER_MS = 1_500L;
     static final long ACK_TIMEOUT_MS = 10_000;
 
     /**
@@ -62,6 +64,7 @@ final class NiuConnection implements AutoCloseable {
 
         boolean startWithFirstFrame(byte[] frame) throws IOException {
             NiuConnection first = current;
+            if (first.phoneHotspot) return startPhoneHotspot(frame, first);
             try {
                 return first.startWithFirstFrame(frame);
             } catch (IOException error) {
@@ -83,6 +86,43 @@ final class NiuConnection implements AutoCloseable {
                 if (retry.replyLogger != null)
                     retry.replyLogger.accept("小牛仪表 Wi-Fi：首次启动未完成，使用 P2P 兼容握手重试（仅本次连接）");
                 return retry.startWithFirstFrame(frame);
+            }
+        }
+
+        // Each missed 06/07 needs a fresh socket, reader and ACK latch. All share
+        // the original TCP deadline. BLE setup is never repeated.
+        private boolean startPhoneHotspot(byte[] frame, NiuConnection first) throws IOException {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(NiuPhoneHotspotTcpWait.BUDGET_MS);
+            for (int attempt = 1; ; attempt++) {
+                NiuConnection link = current;
+                link.phoneStartDeadlineNanos = deadline;
+                try {
+                    return link.startWithFirstFrame(frame);
+                } catch (IOException error) {
+                    link.close();
+                    if (stopped || link.ackReceived || link.startRejected || !link.startSent ||
+                        Thread.currentThread().isInterrupted() || attempt >= 4) throw error;
+                    long retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    if (retryAt >= deadline) throw error;
+                    if (first.replyLogger != null)
+                        first.replyLogger.accept("手机热点：未收到启动确认，2 秒后重试 " + (attempt + 1) + "/4");
+                    while (!stopped && System.nanoTime() < retryAt) {
+                        try { Thread.sleep(50); }
+                        catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw error;
+                        }
+                    }
+                    if (stopped) throw error;
+                    NiuConnection next = new NiuConnection(first.route, first.format, options, first.port, first.ackTimeoutMillis);
+                    next.setReplyLogger(first.replyLogger);
+                    next.setLinkObserver(first.linkObserver);
+                    current = next;
+                    if (stopped) {
+                        next.close();
+                        throw error;
+                    }
+                }
             }
         }
 
@@ -186,6 +226,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile long lastValidReplyLatencyMillis = -1;
     private volatile long lastHeartbeatSentNanos;
     private volatile long lastStartSentNanos;
+    private long phoneStartDeadlineNanos;
     private volatile long ackDeadlineNanos;
     private volatile boolean firstOutboundHeartbeatLogged;
     private volatile boolean idleHeartbeatActivityLogged;
@@ -263,12 +304,13 @@ final class NiuConnection implements AutoCloseable {
         this.idleHeartbeatEnabled = !hotspotCompatibility && NiuIdleHeartbeatPolicy.idleModeActive(
             settings.heartbeatEnabled(), phoneHotspot ? true : settings.idleHeartbeatEnabled());
         this.heartbeatTimeoutMillis = hotspotCompatibility ? 0L : heartbeatTimeoutOverrideMillis > 0
-            ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
+            ? heartbeatTimeoutOverrideMillis : phoneHotspot && settings.heartbeatTimeoutMillis() > 0
+                ? 8_000L : settings.heartbeatTimeoutMillis();
         this.compatibleReadIdleNanos = heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis * 1_000_000L
             : NiuIdleHeartbeatPolicy.NX_COMPATIBLE_READ_IDLE_NANOS;
         this.port = port;
-        this.ackTimeoutMillis = Math.max(1, ackTimeoutMillis);
+        this.ackTimeoutMillis = Math.max(1, phoneHotspot ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
     }
 
     void setReplyLogger(Consumer<String> logger) {
@@ -459,8 +501,10 @@ final class NiuConnection implements AutoCloseable {
                 awaitingAck = true;
                 lastStartSentNanos = System.nanoTime();
                 ackDeadlineNanos = lastStartSentNanos + ackTimeoutMillis * 1_000_000L;
+                if (phoneStartDeadlineNanos != 0)
+                    ackDeadlineNanos = Math.min(ackDeadlineNanos, phoneStartDeadlineNanos);
                 writeStart();
-                logStage("启动包 05/07 已写入（严格确认，等待 06/07 seq0 状态0）");
+                logStage("启动包 05/07 已写入（严格确认，等待 06/07）");
                 startReader();
                 awaitNavigationAck();
             } else {
@@ -493,11 +537,12 @@ final class NiuConnection implements AutoCloseable {
 
     /**
      * Phone-hotspot first TCP connection phase: monotonic 90 s total budget including
-     * connect time, transient-only retries at 1/2/3/5 s gaps, timely cancel/socket close.
+     * connect time, transient-only retries at 2 s gaps for the first three retries, then 5 s gaps, timely cancel/socket close.
      */
     private void connectPhoneHotspot() throws IOException {
         long startedNanos = System.nanoTime();
-        long deadlineNanos = startedNanos + NiuPhoneHotspotTcpWait.BUDGET_MS * 1_000_000L;
+        long deadlineNanos = phoneStartDeadlineNanos != 0 ? phoneStartDeadlineNanos :
+            startedNanos + NiuPhoneHotspotTcpWait.BUDGET_MS * 1_000_000L;
         int attempt = 0;
         int failedAttempts = 0;
         while (true) {
@@ -941,7 +986,7 @@ final class NiuConnection implements AutoCloseable {
                 long before = countedInput != null ? countedInput.bytes() : 0L;
                 try {
                     NiuProtocol.Reply reply = strict
-                        ? NiuProtocol.readFrame(in)
+                        ? NiuProtocol.readFrame(in, phoneHotspot)
                         : NiuProtocol.parseReply(NiuProtocol.readReply(in));
                     if (cancelled) {
                         if (stopAttempted && reply.isStopReply()) {
@@ -1041,7 +1086,7 @@ final class NiuConnection implements AutoCloseable {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
             }
-            if (reply.payload.length != 1) {
+            if (reply.payload.length != 1 && !(phoneHotspot && reply.payload.length == 0)) {
                 lengthMismatches++;
                 invalidReplies++;
                 logReply(reply, "长度不符（确认载荷 " + reply.payload.length + " 字节，预期 1），已忽略", lastStartSentNanos);
@@ -1062,7 +1107,7 @@ final class NiuConnection implements AutoCloseable {
                 if (awaitingAck) rejectStrict("小牛仪表导航确认 CRC 校验失败");
                 return;
             }
-            int status = reply.payload[0] & 0xff;
+            int status = reply.payload.length == 0 ? 0 : reply.payload[0] & 0xff;
             if (status != 0) {
                 refusedReplies++;
                 logReply(reply, "明确拒绝/占用（状态 " + status + "）", lastStartSentNanos);
@@ -1112,6 +1157,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void rejectStrict(String message) {
+        startRejected = true;
         if (strict) {
             fail(new IOException(message));
         }
@@ -1119,7 +1165,7 @@ final class NiuConnection implements AutoCloseable {
 
     private String startupStrategyLabel() {
         if (phoneHotspot) {
-            return "手机热点严格确认（仅05/07，等待有效06/07后才放行首帧；允许06/09先到；启用心跳时写空闲>3秒补发05/09，读超时沿用配置）";
+            return "手机热点启动确认（等待有效06/07，兼容短确认，允许06/09先到，启用心跳时写空闲>3秒补发05/09，读超时启用时为8秒）";
         }
         if (hotspotCompatibility) {
             return "仪表热点兼容（05/09→350ms→05/07，不等待 06/07；标准倒计数 00 00；关闭主动心跳；自适应分片与链路看门狗）";
@@ -1316,15 +1362,29 @@ final class NiuConnection implements AutoCloseable {
 
     private void waitForStopReply() {
         try {
-            if (!stopReply.await(STOP_ACK_MS, TimeUnit.MILLISECONDS)) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_ACK_MS);
+            long interval = TimeUnit.MILLISECONDS.toNanos(STOP_HEARTBEAT_MS);
+            while (stopReply.getCount() > 0 && !closed) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0 || stopReply.await(Math.min(remaining, interval), TimeUnit.NANOSECONDS)) break;
+                synchronized (writeLock) {
+                    if (closed || stopReply.getCount() == 0 || System.nanoTime() >= deadline) break;
+                    out.write(NiuProtocol.heartbeat());
+                    out.flush();
+                }
+            }
+            if (stopReply.getCount() != 0) {
                 logStop("小牛 TCP 结束确认超时，未收到有效 06/08");
             } else if (stopStatus == 0) {
                 logStop("小牛 TCP 已收到 06/08 结束确认，仪表画面恢复待核实");
+                Thread.sleep(STOP_LINGER_MS);
             } else if (stopStatus > 0) {
                 logStop("小牛 TCP 结束请求被拒绝，状态 " + stopStatus);
             } else {
                 logStop("小牛 TCP 在 06/08 结束确认前断开");
             }
+        } catch (IOException error) {
+            logStop("小牛 TCP 等待退出时心跳写入失败，仪表恢复状态未知");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {

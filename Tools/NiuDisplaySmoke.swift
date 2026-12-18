@@ -805,6 +805,13 @@ struct NiuDisplaySmoke {
         let ack = responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [0])
         precondition(NiuResponseFrameDecoder.decode(ack) == .startAcknowledged)
         precondition(NiuResponseFrameDecoder.decode(ack).isLiveResponse)
+        let short = responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [])
+        precondition(NiuResponseFrameDecoder.decode(short) == .malformedShape)
+        precondition(NiuResponseFrameDecoder.decode(short, phoneHotspot: true) == .startAcknowledged)
+        precondition(NiuResponseFrameDecoder.decode(
+            responseFrame(type: 0x06, subtype: 0x07, sequence: 0, payload: [3]), phoneHotspot: true) == .refusal(status: 3))
+        precondition(NiuKeyframeSendPolicy.plan(model: .fxPro2025, format: .timestampCountdown,
+                                               mergeEnabled: false, phoneHotspot: true).mergesParameterSets)
         let metadata = NiuResponseFrameDecoder.metadata(ack)
         precondition(metadata?.type == 0x06 && metadata?.subtype == 0x07)
         precondition(metadata?.sequence == 0 && metadata?.payloadLength == 1)
@@ -1370,8 +1377,8 @@ struct NiuDisplaySmoke {
         precondition(wait.isPending && wait.isDraining)
         precondition(!wait.arm(generation: 8, at: 100), "stale generation cannot arm stop")
         precondition(wait.arm(generation: 7, at: 100))
-        precondition(wait.isArmed && wait.armedAt == 100 && wait.deadline == 106)
-        precondition(!wait.arm(generation: 7, at: 101) && wait.deadline == 106,
+        precondition(wait.isArmed && wait.armedAt == 100 && wait.deadline == 130)
+        precondition(!wait.arm(generation: 7, at: 101) && wait.deadline == 130,
                      "duplicate arm must not reset the stop deadline")
         precondition(!wait.record(stopAckKind, generation: 7, at: 99.999),
                      "responses received before arm time are ignored")
@@ -1402,8 +1409,8 @@ struct NiuDisplaySmoke {
         precondition(wait.isPending)
         precondition(wait.record(stopAckKind, generation: 7, at: 104.7))
         precondition(wait.result == .confirmed && wait.isConfirmed && !wait.isPending)
-        precondition(abs(wait.lingerRemaining(at: 104.8) - 0.1) < 0.0001)
-        precondition(wait.lingerRemaining(at: 105.0) == 0)
+        precondition(abs(wait.lingerRemaining(at: 104.8) - 1.4) < 0.0001)
+        precondition(wait.lingerRemaining(at: 106.2) == 0)
         precondition(!wait.record(stopAckKind, generation: 7, at: 104.8))
 
         var refusedWait = NiuStopWaitState(generation: 9)
@@ -1415,12 +1422,13 @@ struct NiuDisplaySmoke {
 
         var timedOut = NiuStopWaitState(generation: 10)
         precondition(timedOut.arm(generation: 10, at: 200))
-        timedOut.evaluate(at: 205.999)
+        precondition(timedOut.takeHeartbeatIfDue(at: 208))
+        timedOut.evaluate(at: 229.999)
         precondition(timedOut.isPending)
-        precondition(!timedOut.takeHeartbeatIfDue(at: 206), "no pending heartbeat at deadline")
-        timedOut.evaluate(at: 206)
+        precondition(!timedOut.takeHeartbeatIfDue(at: 230), "no pending heartbeat at deadline")
+        timedOut.evaluate(at: 230)
         precondition(timedOut.result == .timedOut)
-        precondition(!timedOut.record(stopAckKind, generation: 10, at: 206),
+        precondition(!timedOut.record(stopAckKind, generation: 10, at: 230),
                      "late stop ACK must not confirm")
 
         var disconnected = NiuStopWaitState(generation: 11)
@@ -2917,6 +2925,12 @@ struct NiuDisplaySmoke {
         }
         precondition(snapshot.serverIPv4 == "192.168.1.50")
         precondition(snapshot.tcpStatusRaw == 9 && !snapshot.reportsTCPReady)
+        var missingTCP = Data([78, 87, 0, 1, 10, 0, 0, 5, 3, 3])
+        missingTCP.append(Data(repeating: 0, count: 30))
+        precondition(NiuProjectionStatusDecoder.decode(missingTCP) == .failure(.missingRequiredField))
+        let candidate = try! NiuProjectionStatusDecoder.decode(missingTCP, allowMissingPhoneTCP: true,
+                                                               onProgress: { _ in }).get()
+        precondition(candidate.tcpStatusRaw == nil && !candidate.reportsTCPReady)
         for value: UInt8 in [0, 1, 2, 3, 9, 255] {
             for network: UInt8 in [0, 1, 2, 3, 255] {
                 let probe = projectionStatusField(address: [10, 1, 2, 3], tcp: value, hotspot: network, ignored: [])
@@ -6721,10 +6735,13 @@ struct NiuDisplaySmoke {
         precondition(discoveryFailure(proDiscovery([descriptor("pro", notify21, readProps),
                                                      descriptor("pro", transmit21, txProps)])) == .notifyPropertyMissing)
         precondition(discoveryFailure(proDiscovery(proV21Pair + [descriptor("pro", ticketUUID, txProps)])) == .ticketReadUnsupported)
-        guard case .success(let preferredV20) = proDiscovery(ticketedPro + [
+        guard case .success(let preferredHotspotV21) = proDiscovery(ticketedPro + [
             descriptor("pro", notify20, notifyProps), descriptor("pro", transmit20, txProps)
-        ]) else { preconditionFailure("complete v20 pair should remain preferred") }
-        precondition(preferredV20.protocolVersion == 20)
+        ]) else { preconditionFailure("phone hotspot requires v21") }
+        precondition(preferredHotspotV21.protocolVersion == 21)
+        precondition(discoveryFailure(proDiscovery([
+            descriptor("pro", notify20, notifyProps), descriptor("pro", transmit20, txProps)
+        ])) == .protocolMismatch(otherProtocolVersion: 20))
 
         // Alternate/separate services, with unrelated services first, still resolve.
         let alternate = NiuFXProAllServiceResolver.resolve(characteristics: [
@@ -7019,11 +7036,11 @@ struct NiuDisplaySmoke {
                 for model in allTicketModels {
                     precondition(NiuProvisioningCapabilityPolicy.modeSupported(
                         mode: .phoneHotspot, flags: flags,
-                        sessionProtocolVersion: version, credentialProtocolVersion: version,
+                        sessionProtocolVersion: 21, credentialProtocolVersion: version,
                         verifiedFXProTicket: true, model: model))
                     precondition(NiuProvisioningCapabilityPolicy.failureReason(
                         mode: .phoneHotspot, flags: flags,
-                        sessionProtocolVersion: version, credentialProtocolVersion: version,
+                        sessionProtocolVersion: 21, credentialProtocolVersion: version,
                         verifiedFXProTicket: true, model: model) == nil)
                 }
             }
@@ -7034,18 +7051,18 @@ struct NiuDisplaySmoke {
             for model in noTicketModels {
                 precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
                     mode: .phoneHotspot, flags: flags,
-                    sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                    sessionProtocolVersion: 21, credentialProtocolVersion: 20,
                     verifiedFXProTicket: false, model: model))
                 precondition(NiuProvisioningCapabilityPolicy.failureReason(
                     mode: .phoneHotspot, flags: flags,
-                    sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                    sessionProtocolVersion: 21, credentialProtocolVersion: 20,
                     verifiedFXProTicket: false, model: model) == .capabilityFlagMissing)
             }
         }
         for flags in [explicitWifiFalse, explicitWifiFalseWithNetwork] {
             precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
                 mode: .phoneHotspot, flags: flags,
-                sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+                sessionProtocolVersion: 21, credentialProtocolVersion: 20,
                 verifiedFXProTicket: true, model: fx),
                 "explicit wifi_navigation=false stays blocked")
             precondition(!NiuProvisioningCapabilityPolicy.modeSupported(
@@ -7055,12 +7072,12 @@ struct NiuDisplaySmoke {
         }
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: explicitFalse,
-            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            sessionProtocolVersion: 21, credentialProtocolVersion: 20,
             verifiedFXProTicket: false, model: fx),
             "explicit sup_conf_network=false stays allowed")
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: explicitTrue,
-            sessionProtocolVersion: 20, credentialProtocolVersion: 20,
+            sessionProtocolVersion: 21, credentialProtocolVersion: 20,
             verifiedFXProTicket: false, model: nil))
         for flags in [missingNetworkFlag, missingWifiTrueNetwork,
                       missingWifiFalseNetwork, missingBothFlags] {
@@ -7101,6 +7118,8 @@ struct NiuDisplaySmoke {
                 verifiedFXProTicket: true, model: model))
             precondition(NiuProvisioningCapabilityPolicy.protocolMatches(
                 mode: .phoneHotspot, model: model, session: 21, credential: 20))
+            precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
+                mode: .phoneHotspot, model: model, session: 20, credential: 20))
             precondition(!NiuProvisioningCapabilityPolicy.protocolMatches(
                 mode: .phoneHotspot, model: model, session: 20, credential: 21))
             for mode in NiuWifiLinkMode.allCases where mode != .phoneHotspot {

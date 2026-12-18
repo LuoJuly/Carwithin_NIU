@@ -2082,11 +2082,11 @@ internal class NiuNetworkSetupAttempt(
     }
 
     /** Attempt-scoped projection query: FX uses its fixed frame only while this attempt token lives. */
-    fun queryProjectionStatus(timeoutMillis: Long): NiuVehicleProjectionInfo? {
+    fun queryProjectionStatus(timeoutMillis: Long, allowProbe: Boolean = false): NiuVehicleProjectionInfo? {
         val token = fxPollToken
         val coordinator = session as? NiuProjectionSessionCoordinator
         return if (token > 0L && coordinator != null) {
-            coordinator.queryFxProjectionInfo(token, timeoutMillis)
+            coordinator.queryFxProjectionInfo(token, timeoutMillis, allowProbe && mode == NiuConnectionMode.PHONE_HOTSPOT)
         } else session.queryProjectionInfo(timeoutMillis)
     }
 
@@ -2099,7 +2099,7 @@ internal class NiuNetworkSetupAttempt(
     fun confirmStatus(info: NiuVehicleProjectionInfo, address: NiuIpv4) {
         if (!accepted || (mode != NiuConnectionMode.PHONE_HOTSPOT &&
                 mode != NiuConnectionMode.CONFIGURED_NETWORK)) return
-        if (info.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady &&
+        if (info.hotspotState == NiuVehicleHotspotState.CONNECTED && info.canTryTcp(mode) &&
             info.serverAddress == address) {
             confirmedAddress = address
             confirmedInfo = info
@@ -2601,12 +2601,13 @@ internal fun NiuNetworkSetupDialog(
                 var freshReadyNow = freshReady
                 if (!dashboard) {
                     val liveInfo = runInterruptible(Dispatchers.IO) {
-                        if (setup.live(service.setupSession(setup))) setup.queryProjectionStatus(1_500L)
+                        if (setup.live(service.setupSession(setup))) setup.queryProjectionStatus(1_500L,
+                            allowProbe = replyClass == NiuReplyClass.ACCEPTED && setup.fxPhoneCompatibility)
                         else null
                     }
                     if (liveInfo == null || !setup.live(service.setupSession(setup)) ||
                         liveInfo.hotspotState != NiuVehicleHotspotState.CONNECTED ||
-                        !liveInfo.tcpReady || liveInfo.serverAddress == null) {
+                        !liveInfo.canTryTcp(mode) || liveInfo.serverAddress == null) {
                         service.clearNiuSetupProjection(setup)
                         diag.fail("最新投影状态未就绪或会话已变化，未启动投屏")
                         status = "最新投影状态未就绪或会话已变化，未启动投屏。"
@@ -3035,7 +3036,8 @@ internal fun NiuNetworkSetupDialog(
                                 if (!pageActive || !lifecycleResumed) break
                                 if (!setup.live(service.setupSession(setup))) continue
                                 val info = runInterruptible(Dispatchers.IO) {
-                                    setup.queryProjectionStatus(1_500L)
+                                    setup.queryProjectionStatus(1_500L, allowProbe = startRequested &&
+                                        replyClass == NiuReplyClass.ACCEPTED && setup.fxPhoneCompatibility)
                                 }
                                 if (!pageActive || !lifecycleResumed) break
                                 if (!setup.live(service.setupSession(setup))) continue
@@ -3086,13 +3088,14 @@ internal fun NiuNetworkSetupDialog(
                                             mode = mode,
                                             replyClass = replyClass,
                                             submittedProfilePresent = profile != null,
-                                            statusVerified = true,
+                                            statusVerified = info?.tcpReady == true,
                                         ) && service.markNiuNetworkConfirmed(setup, profile)) {
                                         historyVersion++
                                     }
                                     service.niuBleLog.record(
                                         if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
                                             "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP，启动前将再次核验"
+                                        else if (info?.phoneTcpCandidate == true) "仪表已入网，未上报 TCP 状态，待实连 11119"
                                         else "蓝牙配网：成功（TCP 已确认）",
                                     )
                                     if (replyClass != NiuReplyClass.REUSED) {

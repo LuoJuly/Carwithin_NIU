@@ -1578,13 +1578,13 @@ enum NiuResponseFrameDecoder {
     /// 06/07 导航启动 ACK 的等待上限（单调时钟秒）。
     static let acknowledgementDeadline: TimeInterval = 10
 
-    static func decode(_ frame: Data) -> NiuResponseFrameKind {
+    static func decode(_ frame: Data, phoneHotspot: Bool = false) -> NiuResponseFrameKind {
         let bytes = [UInt8](frame)
-        guard bytes.count >= 10, bytes[0] == 0x5a, bytes[1] == 0xa5 else { return .malformedShape }
+        guard bytes.count >= (phoneHotspot ? 9 : 10), bytes[0] == 0x5a, bytes[1] == 0xa5 else { return .malformedShape }
         let declared = Int(bytes[2]) << 8 | Int(bytes[3])
-        guard declared == bytes.count - 4, declared >= 6 else { return .malformedShape }
+        guard declared == bytes.count - 4, declared >= 6 || (phoneHotspot && bytes[4] == 6 && bytes[5] == 7) else { return .malformedShape }
         guard bytes[bytes.count - 1] == 0x96 else { return .malformedShape }
-        let type = bytes[4], subtype = bytes[5], sequence = bytes[6]
+        let type = bytes[4], subtype = bytes[5], sequence: UInt8 = declared == 5 ? 0 : bytes[6]
         let payloadEnd = bytes.count - 3
         let checksumOffset = payloadEnd
         let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
@@ -1597,6 +1597,7 @@ enum NiuResponseFrameDecoder {
         guard checksumValid else { return .invalidChecksum(type: type, subtype: subtype) }
         switch (type, subtype) {
         case (0x06, 0x07) where sequence == 0:
+            if phoneHotspot && declared <= 6 { return .startAcknowledged }
             guard payloadEnd - 7 == 1 else { return .malformedShape }
             let status = bytes[7]
             return status == 0 ? .startAcknowledged : .refusal(status: status)
@@ -1867,10 +1868,10 @@ enum NiuKeyframeSendPolicy {
     }
 
     static func plan(model: NiuModelIdentity?, format: NiuFragmentFormat,
-                     mergeEnabled: Bool) -> Plan {
+                     mergeEnabled: Bool, phoneHotspot: Bool = false) -> Plan {
         let fx = isSupported(model: model)
         let sharedDefault = (model == .nxPro2025 || fx) && format == .timestampCountdown
-        let merge = fx && mergeEnabled
+        let merge = fx && (phoneHotspot || mergeEnabled)
         let separate = sharedDefault && !merge
         let deduplicate = sharedDefault && !merge
         return Plan(mergesParameterSets: merge,
@@ -2455,9 +2456,9 @@ struct NiuStopWaitState: Equatable, Sendable {
         case armed
     }
 
-    static let waitTimeout: TimeInterval = 6
+    static let waitTimeout: TimeInterval = 30
     static let pendingHeartbeatInterval: TimeInterval = 4
-    static let successLinger: TimeInterval = 0.2
+    static let successLinger: TimeInterval = 1.5
 
     let generation: Int
     private(set) var phase: Phase = .draining
@@ -2865,7 +2866,7 @@ enum NiuPhoneHotspotCompatibility {
     static let pollInterval: TimeInterval = 1
 
     static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
-    static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需车辆明确确认、上报有效 IPv4、TCP 11119 就绪且本机热点路由匹配；超时不会视为成功，也不会自动重发密码。")
+    static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需已授权的蓝牙 v21 通道、有效 IPv4 与匹配的热点路由。仪表已接受但缺少 TCP 状态时，以实际连接 11119 为准；超时不会视为成功，也不会自动重发密码。")
     static let guidance = CWL("开启 iPhone 个人热点，在「车辆 Wi-Fi 配网」里确认发送热点信息，等待仪表加入。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
@@ -3782,7 +3783,10 @@ struct NiuWiFiProjectionInfo: Equatable, Sendable {
     let hotspotState: NiuHotspotState
     let tcpReady: Bool
 
-    init(serverIPv4: String?, hotspotState: NiuHotspotState, tcpReady: Bool) {
+    let phoneTCPCandidate: Bool
+
+    init(serverIPv4: String?, hotspotState: NiuHotspotState, tcpReady: Bool, phoneTCPCandidate: Bool = false) {
+        self.phoneTCPCandidate = phoneTCPCandidate
         self.serverIPv4 = serverIPv4
         self.hotspotState = hotspotState
         self.tcpReady = tcpReady
@@ -4513,9 +4517,11 @@ enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
                                 session: Int, credential: Int) -> Bool {
         guard [20, 21].contains(session) else { return false }
-        if session == credential { return true }
-        return NiuPhoneHotspotCompatibility.applies(model: model, mode: mode) &&
-            session == 21 && credential == 20
+        if mode == .phoneHotspot {
+            return session == 21 && (credential == 21 ||
+                (credential == 20 && NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)))
+        }
+        return session == credential
     }
 
     /// `verifiedFXProTicket` is true only for a verified ticket already matched
@@ -5781,7 +5787,7 @@ enum NiuWiFiProjectionGate {
         guard info.hotspotState == .connected else {
             return .rejected(.notConnected(info.hotspotState))
         }
-        guard info.tcpReady else { return .rejected(.tcpNotReady) }
+        guard info.tcpReady || (mode == .phoneHotspot && info.phoneTCPCandidate) else { return .rejected(.tcpNotReady) }
         guard let raw = info.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             return .rejected(.missingAddress)
@@ -5859,7 +5865,7 @@ struct NiuPartialProjectionStatus: Equatable, Sendable {
 
 struct NiuProjectionStatusSnapshot: Equatable, Sendable {
     let serverIPv4: String
-    let tcpStatusRaw: UInt8
+    let tcpStatusRaw: UInt8?
     // The network status is permission to try TCP, never proof of an open socket.
     var reportsTCPReady: Bool { hotspotState == .connected && tcpStatusRaw == 2 }
     let hotspotState: NiuHotspotState
@@ -6050,6 +6056,7 @@ enum NiuProjectionStatusDecoder {
 
     static func decode(_ data: Data, onIdle: () -> Void = {}, onJoining: () -> Void = {},
                        onTCPStatus: (UInt8) -> Void = { _ in },
+                       allowMissingPhoneTCP: Bool = false,
                        onProgress: (NiuHotspotState) -> Void)
         -> Result<NiuProjectionStatusSnapshot, NiuProjectionStatusDecodeError> {
         let parsed: ParsedStatus
@@ -6065,13 +6072,14 @@ enum NiuProjectionStatusDecoder {
         if parsed.tcpStatus == 0 && parsed.hotspotStatus == 0 { onIdle() }
         if (parsed.hotspotStatus == 1 || parsed.hotspotStatus == 3), (parsed.tcpStatus ?? 0) <= 2 { onJoining() }
         if let hotspotStatus = parsed.hotspotStatus { onProgress(.decode(Int(hotspotStatus))) }
-        guard let address = parsed.address, let tcpStatus = parsed.tcpStatus, let hotspotStatus = parsed.hotspotStatus else {
+        guard let address = parsed.address, let hotspotStatus = parsed.hotspotStatus,
+              parsed.tcpStatus != nil || (allowMissingPhoneTCP && hotspotStatus == 3) else {
             return .failure(.missingRequiredField)
         }
         let server = address.map(String.init).joined(separator: ".")
         guard NiuIPv4.isValid(server) else { return .failure(.invalidAddress) }
         return .success(NiuProjectionStatusSnapshot(serverIPv4: server,
-                                                   tcpStatusRaw: tcpStatus,
+                                                   tcpStatusRaw: parsed.tcpStatus,
                                                    hotspotState: NiuHotspotState.decode(Int(hotspotStatus)),
                                                    ignoredFieldCount: parsed.ignoredFieldCount))
     }
@@ -6395,6 +6403,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     /// when the vehicle also declares vehicle-network support.
     private enum SubmittedBranch { case dashboard, phoneHotspotConfig, phoneHotspotCompatibility, vehicleNetwork }
     private var submittedBranch: SubmittedBranch?
+    var allowMissingPhoneTCP = false
     var isPhoneHotspotCompatibilityAttempt: Bool { submittedBranch == .phoneHotspotCompatibility }
     private func reserve(timeout: TimeInterval) -> UUID? {
         let now = ProcessInfo.processInfo.systemUptime
@@ -6445,6 +6454,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     func isTcpReady(rawStatus: UInt8) -> Bool { rawStatus == 2 }
     func setProjectionStatusHandler(_ handler: ((Data) -> Void)?) {
         activeRequest = nil
+        allowMissingPhoneTCP = false
         submittedBranch = nil
         dashboardTCPReady = false
         dashboardServerIPv4 = nil
@@ -6703,7 +6713,8 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
               case .usable(let server) = state else { return nil }
         return NiuWiFiProjectionInfo(serverIPv4: server,
                                      hotspotState: .connected,
-                                     tcpReady: true)
+                                     tcpReady: snapshot?.tcpStatusRaw != nil,
+                                     phoneTCPCandidate: snapshot?.tcpStatusRaw == nil)
     }
 
     func activate(provider: NiuProjectionEventSource,
@@ -6776,7 +6787,10 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         }
         var progress: NiuHotspotState = .unknown
         let field = NiuProjectionStatusDecoder.field(from: data) ?? data
-        switch NiuProjectionStatusDecoder.decode(field, onProgress: { progress = $0 }) {
+        let adapter = provider as? NiuHotspotAdapter
+        let allowProbe = mode == .phoneHotspot && adapter?.isPhoneHotspotCompatibilityAttempt == true &&
+            adapter?.allowMissingPhoneTCP == true
+        switch NiuProjectionStatusDecoder.decode(field, allowMissingPhoneTCP: allowProbe, onProgress: { progress = $0 }) {
         case .success(let decoded):
             lastDecodeError = nil
             snapshot = decoded
@@ -6853,7 +6867,8 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         }
         let info = NiuWiFiProjectionInfo(serverIPv4: snapshot.serverIPv4,
                                          hotspotState: snapshot.hotspotState,
-                                         tcpReady: provider.isTcpReady(rawStatus: snapshot.tcpStatusRaw))
+                                         tcpReady: snapshot.tcpStatusRaw.map { provider.isTcpReady(rawStatus: $0) } ?? false,
+                                         phoneTCPCandidate: snapshot.tcpStatusRaw == nil)
         switch NiuWiFiProjectionGate.validate(info: info,
                                              providerReady: true,
                                              generation: generation,

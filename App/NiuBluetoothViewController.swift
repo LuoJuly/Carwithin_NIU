@@ -3640,6 +3640,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return owner.addressEpoch
     }
 
+    static var liveDashboardUsesV21: Bool {
+        liveDashboardEpoch != nil && addressOwner?.networkProvisioningProtocolVersion == 21
+    }
+
     static var liveDashboardProgress: NiuHotspotState {
         guard liveDashboardEpoch != nil, let value = addressOwner?.addressObservation,
               ProcessInfo.processInfo.systemUptime - value.time <= 15 else { return .unknown }
@@ -8054,14 +8058,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let reason = fxProBlockReason(for: failure)
             let detailText: String
             if case .protocolMismatch(let other) = failure {
-                detailText = "协议不匹配：凭据/会话期望 v\(credentials.protocolVersion)，发现 v\(other)；未采用其他协议"
+                detailText = "手机热点要求蓝牙 v21，发现 v\(other)；未采用其他协议"
             } else {
                 detailText = "\(failure.logLabel)"
             }
             let message = reason == .protocolMismatch
-                ? CWL("手机热点兼容协议不匹配（{1}）：{2} 未继续授权或提交配网。",
+                ? CWL("手机热点要求蓝牙 v21（{1}）。未找到可用的 v21 通道，已停止配网。",
                       [failure.logLabel, failure.guidance])
-                : CWL("手机热点兼容服务角色不可用（{1}）：{2} 未继续授权或提交配网。",
+                : CWL("手机热点要求蓝牙 v21（{1}）。{2} 未继续授权或提交配网。",
                       [failure.logLabel, failure.guidance])
             failFXProvisioning(message, reason: reason,
                                detail: detailText,
@@ -8069,7 +8073,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .success(let resolved):
             if resolved.protocolVersion != credentials.protocolVersion {
                 appendDiagnosticLog(.photoStage(
-                    "手机热点兼容：v20 通道不可用，本次使用 v21 进行车辆授权，保留原凭据"))
+                    "手机热点要求蓝牙 v21，本次使用 v21 进行车辆授权，保留原凭据"))
             }
             guard let notify = characteristicMap[resolved.notifyServiceUUID]?[resolved.roles.notifyUUID.lowercased()],
                   let transmit = characteristicMap[resolved.transmitServiceUUID]?[resolved.roles.transmitUUID.lowercased()] else {
@@ -10802,7 +10806,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     var fxChallengeLimitReached: Bool { fxChallengeGate.isLimitReached }
     var fxChallengeCount: Int { fxChallengeGate.accepted.count }
     var supportsPhoneHotspotCompatibility: Bool {
-        guard [20, 21].contains(protocolVersion) else { return false }
+        guard protocolVersion == 21 else { return false }
         let mode = NiuWifiLinkSettings.load().mode
         let settings = NiuVideoSettings.load()
         return mode == .phoneHotspot &&

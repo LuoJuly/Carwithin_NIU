@@ -76,15 +76,11 @@ internal fun niuBleTxSupportText(roles: NiuBleGattRoles): String = when {
 private fun niuBleRoleUuid(serviceUuid: String, node: String): String =
     node + serviceUuid.lowercase(Locale.US).substring(8)
 
-/** Only the phone-hotspot connector may negotiate a complete v21 service over a partial v20 one. */
+/** Phone hotspot only. The stored protocol is metadata, never a fallback transport. */
 internal fun niuHotspotGattRoles(services: List<NiuBleService>, credential: Int?): NiuBleGattRoleResult {
-    val primary = niuBleResolveGattRoles(services)
-    if (credential != 20 || primary.ready || niuBleDetectServices(services).firstOrNull()?.protocolVersion != 20 ||
-        primary.failure !in setOf(NiuBleGattRoleFailure.NOTIFY_MISSING, NiuBleGattRoleFailure.TX_MISSING,
-            NiuBleGattRoleFailure.NOTIFY_PROPERTY_MISSING, NiuBleGattRoleFailure.TX_PROPERTY_MISSING)) return primary
+    if (credential != null && credential !in 20..21) return NiuBleGattRoleResult(failure = NiuBleGattRoleFailure.NO_SERVICE)
     val v21 = niuBleProtocolServices.single { it.protocolVersion == 21 }
-    val candidates = services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) }
-    return if (candidates.isEmpty()) primary else niuBleResolveGattRoles(candidates)
+    return niuBleResolveGattRoles(services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) })
 }
 
 internal fun niuHotspotGattSummary(services: List<NiuBleService>, credential: Int?): String {

@@ -24,6 +24,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class NiuConnectionTest {
+    @Test public void shortStartAckIsScopedToPhoneHotspotAndRequiresValidCrc() throws Exception {
+        byte[] ack = reply(6, 7, 0, new byte[0], true);
+        NiuProtocol.Reply shortReply = NiuProtocol.readFrame(new java.io.ByteArrayInputStream(ack), true);
+        assertTrue(shortReply.checksumValid);
+        assertEquals(0, shortReply.payload.length);
+        ack[ack.length - 2] ^= 1;
+        assertFalse(NiuProtocol.readFrame(new java.io.ByteArrayInputStream(ack), true).checksumValid);
+    }
+
     @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
         java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
         NiuStreamOptions options = new NiuStreamOptions(true, true, 0, 0, false, 2, 22,
@@ -31,7 +40,7 @@ public class NiuConnectionTest {
             false, false, false, 0, 0, 0, false, false, true, false);
         runPeer((socket, in, out) -> {
             assertFrame(in, NiuProtocol.START);
-            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.write(reply(6, 7, 0, new byte[0], true));
             out.flush();
             assertFrame(in, NiuProtocol.STOP);
             out.write(reply(6, 8, 1, new byte[]{0}, true));

@@ -324,9 +324,13 @@ final class NiuProtocol {
      * exception by shape and rejects every other invalid checksum.
      */
     static Reply readFrame(InputStream in) throws IOException {
+        return readFrame(in, false);
+    }
+
+    static Reply readFrame(InputStream in, boolean phoneHotspot) throws IOException {
         byte[] header = readHeader(in);
         int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
-        if (length < 6 || length > MAX_FRAME_LENGTH) {
+        if (length < (phoneHotspot ? 5 : 6) || length > MAX_FRAME_LENGTH) {
             throw new InvalidLengthException(length);
         }
         byte[] body = new byte[length];
@@ -341,8 +345,10 @@ final class NiuProtocol {
         boolean checksumValid = crc16(checked) == actual;
         int type = body[0] & 0xff;
         int subtype = body[1] & 0xff;
-        int sequence = body[2] & 0xff;
-        byte[] payload = Arrays.copyOfRange(body, 3, length - 3);
+        // Only a complete, CRC-checked phone start reply may omit sequence/status.
+        if (length == 5 && (type != 6 || subtype != 7)) throw new InvalidLengthException(length);
+        int sequence = length == 5 ? 0 : body[2] & 0xff;
+        byte[] payload = length == 5 ? new byte[0] : Arrays.copyOfRange(body, 3, length - 3);
         return new Reply(type, subtype, sequence, payload, checksumValid, true, 4 + length);
     }
 
