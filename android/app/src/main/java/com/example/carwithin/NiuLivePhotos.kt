@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -56,7 +57,6 @@ internal fun NiuLivePhotos(
 
     var refreshPending by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf(false) }
-    var transmitting by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
     fun cancelTransferSession(reason: String) {
         val active = transferringSession
@@ -278,8 +278,9 @@ internal fun NiuLivePhotos(
                         status = "屏幕共享已结束"
                         break
                     }
-                    status = if (count == 0) "等待首图启动、图片信息和分组确认…" else "已确认 $count 张，发送下一张…"
-                    transmitting = true
+                    // Keep the last receipt visible until the next one arrives. Replacing
+                    // it with a shorter progress message moves the preview on every frame.
+                    if (count == 0) status = "正在发送首图，等待仪表确认…"
                     transferringSession = activeSession
                     val result = try {
                         withContext(Dispatchers.IO) {
@@ -289,7 +290,6 @@ internal fun NiuLivePhotos(
                         }
                     } finally {
                         if (transferringSession === activeSession) transferringSession = null
-                        transmitting = false
                     }
                     if (activeSession !== NiuAuthorizedIntegration.imageAvailability().session) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
@@ -350,7 +350,7 @@ internal fun NiuLivePhotos(
                             targetBytes = nextTarget,
                         )
                     }
-                    status = "已确认 $count 张 · ${jpeg.size} 字节 · $elapsed ms · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
+                    status = formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
                     val baseInterval = options.intervalMs(result.chunks)
                     val effectiveInterval = if (options.adaptiveTransfer) {
                         adaptive.intervalMs(baseInterval, forceFull = refreshPending)
@@ -363,7 +363,7 @@ internal fun NiuLivePhotos(
                         } else {
                             ""
                         }
-                        onLog("$status · 目标间隔 $effectiveInterval ms$adaptiveNote")
+                        onLog("${status.replace('\n', ' ')} · 目标间隔 $effectiveInterval ms$adaptiveNote")
                     }
                     if (stopping) {
                         status = "已完成当前图片，按要求停止"
@@ -395,7 +395,7 @@ internal fun NiuLivePhotos(
                 stopping = false
                 single = false
                 refreshPending = false
-                onLog("连续图片结束 · 已确认 $count 张 · $status")
+                onLog("连续图片结束 · 已确认 $count 张 · ${status.replace('\n', ' ')}")
             }
         }
         sending = job
@@ -463,7 +463,11 @@ internal fun NiuLivePhotos(
         preview()
         if (!ready && sending == null) return
     }
-    Text(status)
+    Text(
+        status, modifier = Modifier.fillMaxWidth(),
+        minLines = 2, maxLines = if (sending != null) 2 else Int.MAX_VALUE,
+        overflow = TextOverflow.Ellipsis,
+    )
     if (sending != null) {
         OutlinedButton(enabled = !stopping, onClick = { stop("用户停止") },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }

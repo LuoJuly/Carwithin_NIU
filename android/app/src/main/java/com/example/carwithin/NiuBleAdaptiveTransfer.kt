@@ -259,11 +259,14 @@ internal object NiuBleTransferStatsStore {
     }
 }
 
+internal fun formatNiuBlePhotoReceipt(count: Int, bytes: Int, elapsedMs: Long, chunks: Int, retries: Int): String =
+    "已确认 $count 张 · $elapsedMs ms\n$bytes 字节 · $chunks 片 · 补发 $retries 片"
+
 internal fun formatNiuBleTransferStats(snapshot: NiuBleTransferStatsSnapshot?): String {
     if (snapshot == null) return "传输统计 · 等待确认真实回执"
     return String.format(
         java.util.Locale.ROOT,
-        "确认帧 %.1f FPS · 确认耗时 %.0f ms · 有效 %.1f KiB/s · 重传 %.1f%% · 当前目标 %.1f KiB",
+        "确认 %.1f FPS · %.0f ms · %.1f KiB/s\n重传 %.1f%% · 目标 %.1f KiB",
         snapshot.fps,
         snapshot.confirmMs,
         snapshot.effectiveKiBPerSecond,

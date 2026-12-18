@@ -1800,6 +1800,7 @@ class MainActivity : ComponentActivity() {
                     Text("${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · JPEG ≤ ${options[NiuPhotoField.LIMIT]} 字节 · 最短间隔 ${options[NiuPhotoField.INTERVAL]} ms",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Text(formatNiuBleTransferStats(bleStats),
+                        minLines = 2, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Text(when {
                         !state.carLifeRunning -> "等待启动 CarLife"

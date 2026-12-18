@@ -656,12 +656,20 @@ internal fun NiuBleSection(
                 reconnect = liveReconnect, preview = {
                     val jpeg = confirmed
                     val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-                    if (bitmap != null && jpeg != null) {
-                        Text("蓝牙输出预览 · 最近已确认 JPEG · " + bitmap.width + "×" + bitmap.height +
-                            " · " + jpeg.size + " 字节", style = MaterialTheme.typography.bodySmall)
-                        Image(bitmap, "最近获仪表回执的蓝牙图片",
-                            Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height))
-                    } else Text("蓝牙输出预览 · 等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
+                    Text("蓝牙输出预览 · ${settings.imageWidth}×${settings.imageHeight}",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    if (ready || bitmap != null) {
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.fillMaxWidth().aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (bitmap != null) {
+                                Image(bitmap, "最近获仪表回执的蓝牙图片", Modifier.fillMaxWidth())
+                            } else {
+                                Text("等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 })
             TextButton(onClick = close) { Text("断开并关闭") }
         }
