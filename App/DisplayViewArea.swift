@@ -101,7 +101,7 @@ struct DisplayViewArea: Equatable {
     /// - NX Hyper 不继承 NX 风速 Pro 的旧键，避免跨车型污染；无存档时默认上边距 48 px。
     static func loadNIU(model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) -> DisplayViewArea {
-        guard let model, model.supportsP2PCompatibility else {
+        guard let model, model.usesCompatibilityVideoDefaults else {
             return load(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                         defaults: defaults)
         }
@@ -121,7 +121,7 @@ struct DisplayViewArea: Equatable {
 
     static func saveNIU(_ area: DisplayViewArea, model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) {
-        guard let model, model.supportsP2PCompatibility else {
+        guard let model, model.usesCompatibilityVideoDefaults else {
             area.save(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                       defaults: defaults)
             return
@@ -510,7 +510,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .nxPro2025: return CWL("800×336 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .fxtUltra2025: return CWL("800×336 · 小牛 FXT Ultra 2025 5 寸（试配）")
-        case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（P2P 兼容）")
+        case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（仪表 Wi-Fi）")
         case .nxHyper2026: return CWL("800×480 · 小牛 NX Hyper 2024 5 寸（P2P 兼容）")
         case .custom: return CWL("自定义尺寸…")
         }
@@ -526,7 +526,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
-        case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192，可选 568×320 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
+        case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192，可选 568×320 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
         }
@@ -1467,7 +1467,7 @@ struct NiuTransportSettings: Equatable, Sendable {
 
     /// 纯值适配：返回会话临时副本，不修改调用者保存的原始设置。
     /// 手机热点保持严格确认。
-    /// P2P 兼容连接（NX 风速 Pro / NX Hyper / U3 Pro 新预设默认，其它车型可显式开启）
+    /// P2P 兼容连接（NX 风速 Pro / NX Hyper 新预设默认，其它车型可显式开启）
     /// 关闭主动心跳并在 NiuOutput 中沿用旧 05/09→350ms→05/07 不等 ACK 的兼容链；
     /// 关闭兼容后恢复原 P2P 策略（含 NX 直连时间戳＋倒计数＋CRC16）。
     func adapted(for linkMode: NiuWifiLinkMode,
@@ -2682,15 +2682,17 @@ struct NiuProjectionRecommendation: Equatable {
                 : CWL("缺少明确的投屏方式，请按实际仪表选择车型预设。")
             return Self(title: CWL("手动选择"), guidance: reason, preset: nil)
         }
-        let title = direct ? CWL("Wi-Fi 直连（P2P）") : CWL("仪表 Wi-Fi")
-        guard let candidate = matchModel(label) else {
+        let matched = matchModel(label)
+        let dashboard = matched == .u3All2026
+        let title = direct && !dashboard ? CWL("Wi-Fi 直连（P2P）") : CWL("仪表 Wi-Fi")
+        guard let candidate = matched else {
             return Self(title: title, guidance: CWL("未匹配到车型，请保留或手动选择仪表预设。"), preset: nil)
         }
         guard wifi == true else {
             return Self(title: title, guidance: CWL("Wi-Fi 导航能力待确认，请手动选择预设。"), preset: nil)
         }
         let compatible = candidate.modelIdentity?.supportsP2PCompatibility == true
-        if !compatible, (candidate.modelIdentity?.requiresDirectP2P == true) != direct {
+        if !dashboard, !compatible, (candidate.modelIdentity?.requiresDirectP2P == true) != direct {
             return Self(title: direct ? title : CWL("手动选择"),
                         guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
         }
@@ -2705,6 +2707,10 @@ struct NiuProjectionRecommendation: Equatable {
             if !compatibilityPanel, panel != candidate.resolution?.title {
                 return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
             }
+        }
+        if dashboard {
+            return Self(title: title, guidance: CWL("请先让手机加入 U3 Pro 仪表热点。"),
+                        preset: candidate, preferredMode: .instrumentWiFi)
         }
         if compatible {
             return Self(title: CWL("Wi-Fi 直连（P2P）"),
@@ -2803,9 +2809,10 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
 
 extension NiuWifiLinkMode {
     /// Mode applied when explicitly selecting a model preset; nil keeps the current choice.
-    /// NX 风速 Pro 2026 / NX Hyper / U3 Pro default to Wi-Fi Direct (P2P) compatibility;
+    /// NX 风速 Pro 2026 / NX Hyper default to Wi-Fi Direct. U3 Pro uses the dashboard hotspot.
     /// NX Pro / FX Pro 2025 keep phone hotspot; other models keep their current mode.
     static func modelSelectionDefault(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
+        if model == .u3Pro2026 { return .instrumentWiFi }
         if model?.supportsP2PCompatibility == true { return .wifiDirectP2P }
         return model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
     }
@@ -6918,8 +6925,13 @@ enum NiuModelIdentity: String, Equatable, Sendable {
     /// 该车型保留原有直连 P2P 策略（仅 NX 风速 Pro 2026）；P2P 兼容关闭时沿用。
     var requiresDirectP2P: Bool { self == .nxWindPro2026 }
 
-    /// 默认使用 P2P 兼容连接的车型：NX 风速 Pro 2026、NX Hyper、U3 Pro。
+    /// 默认使用 P2P 兼容连接的车型：NX 风速 Pro 2026、NX Hyper。
     var supportsP2PCompatibility: Bool {
+        NiuP2PCompatibility.supportedModels.contains(self)
+    }
+
+    /// 视频参数与连接方式分开，U3 Pro 走仪表热点也保留相同的画面默认值。
+    var usesCompatibilityVideoDefaults: Bool {
         self == .nxWindPro2026 || self == .nxHyper2026 || self == .u3Pro2026
     }
 
@@ -6944,9 +6956,9 @@ enum NiuModelIdentity: String, Equatable, Sendable {
 }
 
 /// iOS Wi-Fi Direct（P2P）兼容连接策略。与 Android P2P 无关；iOS 不创建 P2P 组。
-/// 三款新车型默认启用；其它车型和旧存档默认关闭，由用户显式切换并按车型持久化。
+/// 两款 NX 车型默认启用；其它车型和旧存档默认关闭，由用户显式切换并按车型持久化。
 enum NiuP2PCompatibility {
-    static let supportedModels: [NiuModelIdentity] = [.nxWindPro2026, .nxHyper2026, .u3Pro2026]
+    static let supportedModels: [NiuModelIdentity] = [.nxWindPro2026, .nxHyper2026]
     static let effectiveFormat: NiuFragmentFormat = .countdown
     static let effectiveChecksum: NiuFragmentChecksum = .zero
     static let handshakeDelay: TimeInterval = 0.35
@@ -6957,15 +6969,15 @@ enum NiuP2PCompatibility {
         linkMode == .wifiDirectP2P
     }
 
-    /// 新选/重选这三款预设时默认开启；旧存档在缺少显式键时仍保持旧 P2P 行为。
+    /// 新选/重选这两款 NX 预设时默认开启；旧存档在缺少显式键时仍保持旧 P2P 行为。
     static func defaultEnabled(model: NiuModelIdentity?, preset: NiuPreset) -> Bool {
         if let model { return model.supportsP2PCompatibility }
-        return preset == .nxHyper2026 || preset == .u3All2026
+        return preset == .nxHyper2026
     }
 }
 
 /// P2P 兼容开关按车型（无车型身份时按预设）独立持久化。
-/// 旧存档缺键时默认关闭；显式点选三款新预设时写入显式默认，之后尊重用户切换。
+/// 旧存档缺键时默认关闭；显式点选这两款 NX 预设时写入显式默认，之后尊重用户切换。
 enum NiuP2PCompatibilityStore {
     static let keyPrefix = "niuVideo.p2pCompatibility."
 

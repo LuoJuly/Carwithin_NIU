@@ -54,14 +54,15 @@ internal data class NiuProjectionRecommendation(
                     else -> NiuProjectionRecommendation("手动选择", "缺少明确的投屏方式，请按实际仪表选择车型预设。")
                 }
             }
-            val title = if (direct) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
-            val hint = if (direct) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
             val candidate = matchModel(label)
+            val dashboard = candidate == InstrumentModel.NIU_U3_2026
+            val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
+            val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
             val defaults = candidate?.let { NiuSettings.defaultFor(it) }
             val reason = when {
                 candidate == null || defaults == null -> "未匹配到车型，请保留或手动选择仪表预设。"
                 wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
-                (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
+                !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
                         candidate in niuNewSessionModels -> setOf("800×336")
@@ -74,6 +75,9 @@ internal data class NiuProjectionRecommendation(
                         "云端分辨率与预设不同，请按实际仪表手动选择。"
                     } else null
                 }
+            }
+            if (reason == null && dashboard) {
+                return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.DASHBOARD_WIFI)
             }
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)

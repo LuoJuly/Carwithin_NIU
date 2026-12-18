@@ -2322,7 +2322,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(tailingCard)
 
         configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("小牛 NX 风速 Pro 2026、NX Hyper、U3 Pro 新选默认 Wi-Fi Direct（P2P）兼容连接，也可在 Wi-Fi 预设切回旧方式。iOS 不创建 P2P 组；可手动加入仪表网络，或编辑 P2P 分组中的 SSID 预设。IP 手填优先，兼容连接留空优先当前网关、无可用网关才用 192.168.1.1，TCP 11119。此输出只推送画面，请在 iPhone 上操作。"),
+            instructions: CWL("小牛 NX 风速 Pro 2026、NX Hyper 新选默认 Wi-Fi Direct（P2P）兼容连接。U3 Pro 默认使用仪表 Wi-Fi（手机连仪表热点），也可在 Wi-Fi 预设切回旧方式。iOS 不创建 P2P 组；可手动加入仪表网络，或编辑 P2P 分组中的 SSID 预设。IP 手填优先，兼容连接留空优先当前网关、无可用网关才用 192.168.1.1，TCP 11119。此输出只推送画面，请在 iPhone 上操作。"),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
         niuSettings.configuration = .tinted()
@@ -3853,7 +3853,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         firstLaunchNoticeShowing = true
         let alert = UIAlertController(
             title: CWL("使用前必读"),
-            message: CWL("1. 小牛 Wi-Fi 投屏按仪表选择车型与连接方式；NX 风速 Pro、NX Hyper、U3 Pro 新选默认 Wi-Fi Direct（P2P）兼容连接，其他车型和旧存档保留原方式。修改输出设置后下次启动生效。\n\n2. 后台定位保活是可选项，默认关闭。只有在「设置 → 后台与画中画」主动开启后才会分步申请定位权限；iOS 是否授予“始终”权限受系统限制。它只用于维持投屏后台运行，不保存位置轨迹，也不上传坐标；不开启时原后台音频、画中画和地图定位行为不变。\n\n3. 静止白圈、呼吸光影、水波光影等静止刷新默认关闭。开启后仅在画面真实静止达到设定秒数才刷新；白圈/光影只出现在呼吸或水波，暗场/黑场仅发送单帧后立即恢复。不同仪表固件仍可能有差异，不保证消除所有花屏。\n\n4. U3 Pro 默认 480×192，也可在车型尺寸或分辨率中选择 568×320（4.3 寸 U3 Pro 可选），仍保留 U3 Pro 车型身份与兼容链。\n\n5. 骑行中请勿操作手机，注意安全。"),
+            message: CWL("1. 小牛 Wi-Fi 投屏按仪表选择车型与连接方式；NX 风速 Pro、NX Hyper 新选默认 Wi-Fi Direct（P2P）兼容连接。U3 Pro 默认使用仪表 Wi-Fi（手机连仪表热点），其他车型和旧存档保留原方式。修改输出设置后下次启动生效。\n\n2. 后台定位保活是可选项，默认关闭。只有在「设置 → 后台与画中画」主动开启后才会分步申请定位权限；iOS 是否授予“始终”权限受系统限制。它只用于维持投屏后台运行，不保存位置轨迹，也不上传坐标；不开启时原后台音频、画中画和地图定位行为不变。\n\n3. 静止白圈、呼吸光影、水波光影等静止刷新默认关闭。开启后仅在画面真实静止达到设定秒数才刷新；白圈/光影只出现在呼吸或水波，暗场/黑场仅发送单帧后立即恢复。不同仪表固件仍可能有差异，不保证消除所有花屏。\n\n4. U3 Pro 默认 480×192，也可在车型尺寸或分辨率中选择 568×320（4.3 寸 U3 Pro 可选），仍保留 U3 Pro 车型身份与兼容链。\n\n5. 骑行中请勿操作手机，注意安全。"),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default) { [weak self] _ in
@@ -11234,9 +11234,9 @@ extension ReceiverViewController {
             // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
             settings.format = .countdown
         }
-        if modelSelection, settings.model?.supportsP2PCompatibility == true {
+        if modelSelection, settings.model?.usesCompatibilityVideoDefaults == true {
             // 三款兼容车型显式新选/重选：统一恢复 1.5.44 发送默认；
-            // P2P 兼容连接由下方按车型显式选择/默认开启，不再启用仪表 Wi-Fi 兼容链。
+            // 连接方式单独按车型选择，U3 Pro 使用仪表 Wi-Fi。
             settings.quality = .extreme
             settings.frameRate = .fps60
             settings.bitrateLimit = .mbps6
@@ -14190,7 +14190,7 @@ extension ReceiverViewController {
                 niuSessionNote = ""
             }
             var sections = [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先在「Wi-Fi 预设」选择连接方式，再填写该方式自己的仪表 IPv4；切换方式不覆盖其他方式的地址。小牛 NX 风速 Pro 2026、NX Hyper、U3 Pro 新选默认 Wi-Fi Direct（P2P）兼容连接；其余车型和旧存档默认旧方式，可在 Wi-Fi Direct (P2P) 分组切换“使用兼容连接”。iOS 不创建 P2P 组；兼容连接可手动加入仪表网络，或在分组内点 SSID 行编辑独立预设（钥匙串保存，不读取系统密码）；IP 手填优先，留空优先当前 Wi-Fi 网关，无可用网关才用 192.168.1.1，校验当前 Wi-Fi IPv4 与子网，TCP 11119。旧仪表 Wi-Fi、手机热点和已配置网络保留各自原行为。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸/帧率/画质/源帧率/关键帧/SPS 等级/分片格式/校验/互通开关或高级投屏选项后需重新启动生效。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("先在「Wi-Fi 预设」选择连接方式，再填写该方式自己的仪表 IPv4；切换方式不覆盖其他方式的地址。小牛 NX 风速 Pro 2026、NX Hyper 新选默认 Wi-Fi Direct（P2P）兼容连接。U3 Pro 默认使用仪表 Wi-Fi（手机连仪表热点）；其余车型和旧存档默认旧方式，可在 Wi-Fi Direct (P2P) 分组切换“使用兼容连接”。iOS 不创建 P2P 组；兼容连接可手动加入仪表网络，或在分组内点 SSID 行编辑独立预设（钥匙串保存，不读取系统密码）；IP 手填优先，留空优先当前 Wi-Fi 网关，无可用网关才用 192.168.1.1，校验当前 Wi-Fi IPv4 与子网，TCP 11119。旧仪表 Wi-Fi、手机热点和已配置网络保留各自原行为。此输出只推送画面、不转发触控，请在 iPhone 上操作。全新安装默认小牛 NXT Hyper 2024 5 寸的 800×260；尺寸只是建议值，可改。修改尺寸/帧率/画质/源帧率/关键帧/SPS 等级/分片格式/校验/互通开关或高级投屏选项后需重新启动生效。"), [
                     .page(CWL("Wi-Fi 预设"), icon: ("wifi.router", .systemGreen), detail: { [unowned self] in
                         let mode = self.selectedNiuLinkMode
                         if mode == .phoneHotspot {

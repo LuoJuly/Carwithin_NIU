@@ -2828,7 +2828,7 @@ struct NiuVideoSettings: Equatable {
         settings.model = NiuModelStore.resolve(defaults: defaults, preset: settings.preset,
                                                linkMode: NiuWifiLinkSettings.load(defaults: defaults).mode)
         let keepsCustomResolution = settings.preset.isExperimentalModel ||
-            settings.model?.supportsP2PCompatibility == true
+            settings.model?.usesCompatibilityVideoDefaults == true
         if presetLoad.migratedFromTimestampExperimental {
             settings.resolution = .w800
         } else if keepsCustomResolution, hasStoredResolution {
@@ -3028,7 +3028,7 @@ struct NiuVideoSettings: Equatable {
         defaults.set(frameRate.rawValue, forKey: Self.frameRateKey)
         // 试配车型与兼容车型允许编辑尺寸，保存实际尺寸；固定预设仍以预设尺寸为准。
         let keepsEditableResolution = preset.isExperimentalModel ||
-            model?.supportsP2PCompatibility == true
+            model?.usesCompatibilityVideoDefaults == true
         let storedResolution = keepsEditableResolution ? resolution : (preset.resolution ?? resolution)
         storedResolution.save(defaults: defaults)
         defaults.set(quality.rawValue, forKey: Self.qualityKey)

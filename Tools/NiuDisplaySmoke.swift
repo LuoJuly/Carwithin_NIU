@@ -191,7 +191,7 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
         for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
             let guidance = NiuWifiLinkMode.wifiDirectP2P.guidance(for: model, p2pCompatibility: true)
@@ -235,11 +235,15 @@ struct NiuDisplaySmoke {
         precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .phoneHotspot &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         let u3 = suggest("U3 Pro 2026", "480×192", wifi)
-        precondition(u3.preset == .u3All2026 && u3.preferredMode == .wifiDirectP2P &&
-                     u3.title == CWL("Wi-Fi 直连（P2P）") &&
+        precondition(u3.preset == .u3All2026 && u3.preferredMode == .instrumentWiFi &&
+                     u3.title == CWL("仪表 Wi-Fi") &&
                      u3.preview?.contains("480×192 · 60 FPS · 6 Mbps") == true)
         precondition(suggest("U3 Pro 2026", "600×320", wifi).preset == nil)
-        precondition(suggest("U3 Pro 2026", "480×192", direct).preferredMode == .wifiDirectP2P)
+        for flags in [direct, shared] {
+            let advice = suggest("U3 Pro 2026", "480×192", flags)
+            precondition(advice.preset == .u3All2026 && advice.preferredMode == .instrumentWiFi)
+            precondition(advice.title == CWL("仪表 Wi-Fi"))
+        }
         precondition(suggest("NX Pro", "800×480", wifi).preset == nil)
         precondition(suggest("NXT Hyper", nil, [:]).preset == nil)
         precondition(suggest("U MAX", nil, ["bluetooth_navigation": true]).title == CWL("不支持"))
@@ -591,7 +595,10 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.u3All2026.isExperimentalModel)
         precondition(NiuPreset.u3All2026.modelTransportDefaults == u3Expected)
         precondition(NiuModelIdentity.u3Pro2026.modelTransportDefaults == u3Expected)
-        precondition(NiuModelIdentity.u3Pro2026.supportsP2PCompatibility)
+        precondition(!NiuModelIdentity.u3Pro2026.supportsP2PCompatibility)
+        precondition(NiuModelIdentity.u3Pro2026.usesCompatibilityVideoDefaults)
+        precondition(!NiuP2PCompatibility.defaultEnabled(model: .u3Pro2026, preset: .u3All2026))
+        precondition(!NiuP2PCompatibility.defaultEnabled(model: nil, preset: .u3All2026))
         precondition(NiuPreset.u3All2026.standardVideoDefaults == nil)
         precondition(NiuPreset.niuOS800x480.modelTransportDefaults == nil)
         for preset in [NiuPreset.nxtHyper260, .nxtHyper336, .niuOS480x192,
@@ -1457,7 +1464,7 @@ struct NiuDisplaySmoke {
     /// 链路看门狗边界与会话复位。
     private static func compatibilityPolicies() {
         precondition(NiuP2PCompatibility.supportedModels ==
-                     [.nxWindPro2026, .nxHyper2026, .u3Pro2026])
+                     [.nxWindPro2026, .nxHyper2026])
         for model in NiuP2PCompatibility.supportedModels {
             precondition(model.supportsP2PCompatibility)
             precondition(NiuP2PCompatibility.defaultEnabled(model: model, preset: model.preset))
@@ -1478,7 +1485,7 @@ struct NiuDisplaySmoke {
                      "legacy/plain 800×480 preset without a compatible model stays legacy by default")
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)

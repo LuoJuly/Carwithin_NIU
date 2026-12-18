@@ -10,6 +10,16 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun u3PrefersInstrumentHotspotEvenWhenCloudListsOtherModes() {
+        for (flags in listOf(wifi, direct, wifi + ("sup_conf_network" to true))) {
+            val advice = suggest("U3 Pro 2026", "480×192", flags)
+            assertEquals("仪表 Wi-Fi", advice.title)
+            assertEquals(InstrumentModel.NIU_U3_2026, advice.model)
+            assertEquals(NiuConnectionMode.DASHBOARD_WIFI, advice.preferredMode)
+        }
+        assertNull(suggest("U3 Pro 2026", "800×480", direct).model)
+    }
+
     @Test fun fxtUltraKeepsItsIdentityWithNxtUltraSettings() {
         val fxt = InstrumentModel.NIU_FXT_ULTRA_2025
         val nxt = InstrumentModel.NIU_NXT_MASTER_2025
