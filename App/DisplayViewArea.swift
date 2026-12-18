@@ -2996,6 +2996,11 @@ enum NiuWiFiJoin {
         return true
     }
 
+    static func canConfirmCurrent(mode: NiuWifiLinkMode, network: String?, local: String?, previous: String?) -> Bool {
+        guard mode == .instrumentWiFi, network == nil, let local, local == previous else { return false }
+        return NiuIPv4.isValid(local)
+    }
+
     struct Confirmation {
         let ssid: String
         private var candidate: String?

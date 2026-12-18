@@ -352,6 +352,7 @@ internal fun NiuBleSection(
             }
             imageHandoff.onLiveState(next)
         }
+        liveHost.refreshSdkAvailability()
         onDispose {
             liveHost.onStateChanged = null
             val link = NiuWifiBleOwner.Link(controller, liveHost, imageHandoff, kqiFactory)
@@ -821,7 +822,7 @@ internal fun NiuBleSection(
                             Text("单张图片测试")
                         }
                     }
-                    Text("点完成回到首页，可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
+                    Text("返回首页后可刷新画面或连续发送。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

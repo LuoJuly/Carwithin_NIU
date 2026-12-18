@@ -5275,6 +5275,12 @@ struct NiuDisplaySmoke {
         precondition(NiuWiFiJoin.autoJoinSelection(storedSSID: "Foreign", scopedEntrySSIDs: ["Foreign"],
                                                    mode: .wifiDirectP2P) == .unsupported)
         var confirmation = NiuWiFiJoin.Confirmation(ssid: "test-ap")
+        let dashboardIP = "192.168.1.2"
+        precondition(NiuWiFiJoin.canConfirmCurrent(mode: .instrumentWiFi, network: nil, local: dashboardIP, previous: dashboardIP))
+        precondition(!NiuWiFiJoin.canConfirmCurrent(mode: .instrumentWiFi, network: "other", local: dashboardIP, previous: dashboardIP))
+        precondition(!NiuWiFiJoin.canConfirmCurrent(mode: .instrumentWiFi, network: nil, local: dashboardIP, previous: nil))
+        precondition(!NiuWiFiJoin.canConfirmCurrent(mode: .instrumentWiFi, network: nil, local: "169.254.1.2", previous: "169.254.1.2"))
+        precondition(!NiuWiFiJoin.canConfirmCurrent(mode: .phoneHotspot, network: nil, local: dashboardIP, previous: dashboardIP))
         precondition(!confirmation.observe(network: "test-ap", local: "192.168.1.2"))
         precondition(!confirmation.observe(network: "other", local: "192.168.1.2"))
         precondition(!confirmation.observe(network: "test-ap", local: "192.168.1.2"))

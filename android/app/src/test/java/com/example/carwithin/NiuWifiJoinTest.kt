@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun onlyHiddenNetworksWithValidAddressesCanOfferConfirmation() {
+        assertTrue(niuHiddenDashboardWifi(null, "192.168.1.2"))
+        assertTrue(niuHiddenDashboardWifi("<unknown ssid>", "192.168.1.2"))
+        assertFalse(niuHiddenDashboardWifi("other", "192.168.1.2"))
+        assertFalse(niuHiddenDashboardWifi(null, "169.254.1.2"))
+        assertFalse(niuHiddenDashboardWifi(null, null))
+    }
+
+    @Test fun dashboardRequiresAnExactVisibleSsid() {
+        assertTrue(niuMatchesDashboardWifi("NIU Link+ 319913", "\"NIU Link+ 319913\""))
+        assertFalse(niuMatchesDashboardWifi("dashboard", "dashboard "))
+        assertFalse(niuMatchesDashboardWifi("dashboard", null))
+        assertFalse(niuMatchesDashboardWifi("<unknown ssid>", "<unknown ssid>"))
+        assertFalse(niuMatchesDashboardWifi("dashboard", "other"))
+    }
+
     @Test fun exampleIsEditableButNeverAnActualNetwork() {
         val ap = niuJoinKey(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.DASHBOARD_WIFI)!!
         val lan = niuJoinKey(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.CONFIGURED_NETWORK)!!

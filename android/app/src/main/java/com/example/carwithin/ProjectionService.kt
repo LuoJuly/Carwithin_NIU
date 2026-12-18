@@ -794,6 +794,7 @@ class ProjectionService : Service() {
     internal val niuJoinStore by lazy { NiuJoinStore(settings) }
     internal fun hasNiuJoinProfile(id: String) = settings.contains(id)
     private val niuJoin by lazy { NiuWifiJoin(getSystemService(ConnectivityManager::class.java), main) }
+    internal val niuWifiConfirmation get() = niuJoin.confirmation
     private var niuTempHotspotController: NiuLocalHotspotController? = null
     private fun tempHotspotController(): NiuLocalHotspotController =
         niuTempHotspotController ?: NiuLocalHotspotController(
@@ -1157,7 +1158,7 @@ class ProjectionService : Service() {
         niuJoinOwnerKey = id
         niuJoinOwnerProfile = profile
         mutableState.update { it.copy(connecting = true, connection = "正在请求指定 Wi-Fi，请留意系统确认…") }
-        niuJoin.start(profile, ready = {
+        niuJoin.start(profile, dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI, ready = {
             if (requestToken != niuSetupJoinToken) return@start
             if (state.value.model != model || niuSettings(model).connectionMode != mode) {
                 endNiuJoin("车型或连接方式已变化，已取消入网")

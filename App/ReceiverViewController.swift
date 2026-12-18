@@ -389,6 +389,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var niuJoinRequest: UUID?
+    private weak var niuCurrentNetworkAlert: UIAlertController?
     private var niuDashboardJoinRequest: UUID?
     private var niuDashboardJoinTask: Task<Void, Never>?
     private var niuSetup: NiuNetworkSetupAttempt? {
@@ -8064,6 +8065,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("小牛投屏：已取消启动，保留失效的启动时加入 Wi-Fi 选择。"))
     }
 
+    private func failBoundWiFiJoin(_ reason: String, ssid: String, mode: NiuWifiLinkMode) {
+        failNiuJoin(reason)
+        _ = applyNiuWLANFallback(failedSSID: ssid, mode: mode, reason: reason)
+    }
+
+    private func finishBoundWiFiJoin(token: UUID) {
+        updateNiuSetupDiagnostic(token: token) { diagnostic in
+            let now = ProcessInfo.processInfo.systemUptime
+            diagnostic.complete(.networkJoin, at: now)
+            diagnostic.complete(.address, at: now)
+            diagnostic.begin(.firstFrame, at: now)
+            diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
+        }
+        finishNiuNetworkJoin()
+    }
+
     /// Return true when this attempt owns startup, including an explicit failure.
     private func beginNiuNetworkJoinIfNeeded() -> Bool {
         #if targetEnvironment(macCatalyst)
@@ -8130,10 +8147,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
                                               stage: .networkJoin,
                                               detail: "系统入网超时")
-            self.failNiuJoin(CWL("入网超时，请确认仪表网络已开启，或切换到「仅使用当前网络」。"))
-            _ = self.applyNiuWLANFallback(failedSSID: ssid, mode: mode, reason: NiuProvisioningBlockReason.timedOut.message)
+            self.failBoundWiFiJoin(CWL("入网超时，请确认仪表网络已开启，或切换到「仅使用当前网络」。"), ssid: ssid, mode: mode)
         }
+        let modelKey = niuWLANModelKey
+        let joinSettings = NiuWifiLinkSettings.load()
+        let scope = niuWLANScope(for: mode)
         networkStartupTask = Task { [weak self] in
+            var applyFailed = false
             let current = await NEHotspotNetwork.fetchCurrent()
             guard self?.niuJoinRequest == request, !Task.isCancelled else { return }
             if current?.ssid.utf8.elementsEqual(ssid.utf8) != true {
@@ -8141,14 +8161,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     try await NEHotspotConfigurationManager.shared.apply(config)
                 } catch {
                     guard let self, self.niuJoinRequest == request, !Task.isCancelled else { return }
-                    if (error as NSError).code != NEHotspotConfigurationError.alreadyAssociated.rawValue {
-                        self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
-                                                          stage: .networkJoin,
-                                                          detail: "系统未加入网络")
-                        self.failNiuJoin(CWL("系统未加入网络。请核对预设、系统确认和热点配置签名权限，或改为手动连接。"))
-                        _ = self.applyNiuWLANFallback(failedSSID: ssid, mode: mode, reason: NiuProvisioningBlockReason.notConnected.message)
+                    let code = (error as NSError).code
+                    if code == NEHotspotConfigurationError.userDenied.rawValue {
+                        self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .networkJoin, detail: "用户取消入网")
+                        self.failNiuJoin(CWL("已取消加入 Wi-Fi。"))
                         return
                     }
+                    applyFailed = code != NEHotspotConfigurationError.alreadyAssociated.rawValue
+                    self.log("小牛投屏：系统加入 Wi-Fi 返回代码 \(code)，重新核对当前网络。")
                 }
             }
             guard self?.niuJoinRequest == request, !Task.isCancelled else { return }
@@ -8158,13 +8178,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                    at: ProcessInfo.processInfo.systemUptime)
             }
             var confirmation = NiuWiFiJoin.Confirmation(ssid: ssid)
-            for _ in 0..<24 {
+            var previousLocal: String?
+            let attempts = applyFailed ? 4 : 24
+            for attempt in 1...attempts {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, self?.niuJoinRequest == request else { return }
                 let network = await NEHotspotNetwork.fetchCurrent()
                 guard let self, !Task.isCancelled, self.niuJoinRequest == request else { return }
-                guard self.outputMode == .niu, NiuWifiLinkSettings.load().mode == mode,
-                      NiuWiFiJoin.name(mode) == ssid, self.modeControl.selectedSegmentIndex == 1 else {
+                guard self.outputMode == .niu, NiuWifiLinkSettings.load() == joinSettings,
+                      self.niuWLANModelKey == modelKey,
+                      NiuWiFiJoin.name(mode)?.utf8.elementsEqual(ssid.utf8) == true, self.modeControl.selectedSegmentIndex == 1 else {
                     self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken,
                                                         stage: .networkJoin,
                                                         detail: "连接方式或绑定变化")
@@ -8172,35 +8195,55 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 let local = ReceiverConfiguration.wifiIPv4Address()
+                defer { previousLocal = network == nil ? local : nil }
+                if attempt == attempts, let local,
+                   NiuWiFiJoin.canConfirmCurrent(mode: mode, network: network?.ssid, local: local, previous: previousLocal),
+                   UIApplication.shared.applicationState == .active, self.presentedViewController == nil {
+                    let alert = UIAlertController(title: CWL("使用当前 Wi-Fi？"),
+                        message: CWL("系统无法读取网络名称。请确认手机已连接仪表热点，仅本次使用当前网络，保留原预设。"), preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { [weak self] _ in
+                        guard let self, self.niuJoinRequest == request else { return }
+                        self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .address, detail: "用户取消确认")
+                        self.failNiuJoin(CWL("已取消使用当前 Wi-Fi。"))
+                    })
+                    alert.addAction(UIAlertAction(title: CWL("本次使用当前网络"), style: .default) { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            let latest = await NEHotspotNetwork.fetchCurrent()
+                            guard let self, self.niuJoinRequest == request else { return }
+                            guard self.outputMode == .niu, self.modeControl.selectedSegmentIndex == 1,
+                                  self.niuWLANModelKey == modelKey, self.niuWLANScope(for: mode) == scope,
+                                  NiuWifiLinkSettings.load() == joinSettings,
+                                  NiuWiFiJoin.name(mode)?.utf8.elementsEqual(ssid.utf8) == true,
+                                  UIApplication.shared.applicationState == .active,
+                                  ReceiverConfiguration.wifiIPv4Address() == local,
+                                  latest == nil || latest?.ssid.utf8.elementsEqual(ssid.utf8) == true else {
+                                self.cancelActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .address, detail: "网络或投屏设置已变化")
+                                self.failNiuJoin(CWL("网络或投屏设置已变化，请重新连接仪表 Wi-Fi。"))
+                                return
+                            }
+                            self.log("小牛投屏：已手动确认当前仪表 Wi-Fi，继续校验路由。")
+                            self.finishBoundWiFiJoin(token: diagnosticToken)
+                        }
+                    })
+                    self.niuCurrentNetworkAlert = alert
+                    self.present(alert, animated: true)
+                    return
+                }
                 guard confirmation.observe(network: network?.ssid, local: local),
                       UIApplication.shared.applicationState == .active else { continue }
-                self.niuJoinRequest = nil
-                self.waitingForNetwork = false
-                self.modeControl.isEnabled = true
-                self.setEditing(true)
-                self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
                 self.applyWiFiPreset(preset)
-                self.updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
-                    let now = ProcessInfo.processInfo.systemUptime
-                    diagnostic.complete(.networkJoin, at: now)
-                    diagnostic.complete(.address, at: now)
-                    diagnostic.begin(.firstFrame, at: now)
-                    diagnostic.pending(.firstFrame, detail: "等待启动投屏", at: now)
-                }
                 self.log(CWL("小牛投屏：已核对目标 Wi-Fi 和本机地址，继续检查仪表路由。"))
-                self.continuingNiuJoin = true
-                self.toggleReceiver()
-                self.continuingNiuJoin = false
+                self.finishBoundWiFiJoin(token: diagnosticToken)
                 return
             }
             guard !Task.isCancelled, self?.niuJoinRequest == request else { return }
             self?.failActiveNiuSetupDiagnostic(token: diagnosticToken,
                                                stage: .address,
                                                detail: "未确认目标网络或本机 IPv4")
-            self?.failNiuJoin(CWL("未能确认目标 Wi-Fi 或 IPv4。请检查 Wi-Fi 信息权限，或改为「仅使用当前网络」。"))
-            if let self {
-                _ = self.applyNiuWLANFallback(failedSSID: ssid, mode: mode, reason: NiuProvisioningBlockReason.timedOut.message)
-            }
+            let reason = applyFailed
+                ? CWL("系统未加入目标 Wi-Fi。请核对密码和系统权限，或手动连接后选择「仅使用当前网络」。")
+                : CWL("未能确认目标 Wi-Fi 或 IPv4。请检查 Wi-Fi 信息权限，或改为「仅使用当前网络」。")
+            self?.failBoundWiFiJoin(reason, ssid: ssid, mode: mode)
         }
         return true
         #endif
@@ -8475,6 +8518,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         transientNiuTarget = nil
         transientNiuSource = nil
         niuJoinRequest = nil
+        niuCurrentNetworkAlert?.dismiss(animated: false)
+        niuCurrentNetworkAlert = nil
         cancelNiuDashboardAutoJoin()
         if !preservingProjectionActivity {
             endWidgetSession()

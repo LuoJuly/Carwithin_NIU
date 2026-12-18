@@ -547,6 +547,16 @@ class MainActivity : ComponentActivity() {
         }
         if (service != null) {
             val addresses by service.niuAddressChoices.collectAsState()
+            val confirmation by service.niuWifiConfirmation.collectAsState()
+            confirmation?.let { answer ->
+                AlertDialog(
+                    onDismissRequest = { answer(false) },
+                    title = { Text("使用当前 Wi-Fi？") },
+                    text = { Text("系统无法读取网络名称。请确认手机已连接仪表热点，仅本次使用当前网络，保留原预设。") },
+                    confirmButton = { TextButton(onClick = { answer(true) }) { Text("本次使用当前网络") } },
+                    dismissButton = { TextButton(onClick = { answer(false) }) { Text("取消") } },
+                )
+            }
             if (addresses.isNotEmpty()) {
                 AlertDialog(
                     onDismissRequest = { service.chooseNiuDashboard(null) },
