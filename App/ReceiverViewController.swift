@@ -11181,22 +11181,21 @@ extension ReceiverViewController {
                 settings.fragmentDelayMs = 1
                 settings.spsLevel = .auto
                 settings.checksum = .crc16
-            } else if previousModel == .nxPro2025 || previousModel == .fxPro2025 || previousModel == .nxtMaster2025 {
-                if settings.model == .nxtMaster2025 {
+            } else if previousModel?.usesPhoneHotspotCompatibility == true {
+                if settings.model == .nxtMaster2025 || settings.model == .fxtUltra2025 {
                     settings.fragmentedWrite = true
                     settings.fragmentDelayMs = 1
                     settings.spsLevel = .auto
                     settings.checksum = .crc16
                 } else {
                     settings.loadPacketPreferences()
-                    if settings.sourceFrameRate == .fps30 { settings.sourceFrameRate = .fps60 }
                 }
             }
         }
         settings.resolution = resolution ?? preset.resolution ?? settings.resolution
         let effectiveModelDefaults = settings.model?.modelTransportDefaults ?? preset.modelTransportDefaults
         if !modelSelection, let model = settings.model,
-           model == .nxPro2025 || model == .fxPro2025 || model == .nxtMaster2025 || model == .u3Pro2026 {
+           model.usesPhoneHotspotCompatibility || model == .u3Pro2026 {
             // A size change must not reset this model's packet layout or compatibility chain.
             settings.preset = model.preset
         } else if let modelDefaults = effectiveModelDefaults {
@@ -11220,10 +11219,8 @@ extension ReceiverViewController {
                 settings.responseLogging = false
                 settings.idleHeartbeatCompat = false
             }
-            // 试配车型把源帧率设成 30；切回旧车型时恢复 60，避免输出被意外限制在 30 FPS。
-            if previousPreset.isExperimentalModel, settings.sourceFrameRate == .fps30 {
-                settings.sourceFrameRate = .fps60
-            }
+            // 选择内置车型时恢复 60 FPS。手动调整分辨率或加载自定义预设保留原源帧率。
+            settings.sourceFrameRate = .fps60
         }
         if let presetDefaults = settings.preset.standardVideoDefaults {
             // 显式点选标准/车型预设：H.264、默认 60 FPS、固定 6,000,000 bit/s；
@@ -11444,6 +11441,7 @@ extension ReceiverViewController {
         case .nxPro2025: return ("niu_nx_pro", .label)
         case .fxPro2025: return ("niu_fx_pro", .label)
         case .nxtMaster2025: return ("niu_nxt_ultra", .label)
+        case .fxtUltra2025: return ("niu_fxt_ultra", .label)
         case .u3All2026: return ("niu_u3_pro", .label)
         default: return ("scooter", .systemGray)
         }

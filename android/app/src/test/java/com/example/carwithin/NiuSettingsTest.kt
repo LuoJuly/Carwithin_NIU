@@ -14,6 +14,7 @@ class NiuSettingsTest {
         InstrumentModel.NIU_NX_HYPER,
         InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_NXT_MASTER_2025,
+        InstrumentModel.NIU_FXT_ULTRA_2025,
         InstrumentModel.NIU_U3_2026,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
@@ -25,6 +26,7 @@ class NiuSettingsTest {
     )
     private val u3ReferenceModels = listOf(
         InstrumentModel.NIU_NXT_MASTER_2025,
+        InstrumentModel.NIU_FXT_ULTRA_2025,
         InstrumentModel.NIU_U3_2026,
     )
 
@@ -80,8 +82,8 @@ class NiuSettingsTest {
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(15, settings.heartbeatTimeoutSeconds)
         assertTrue(settings.replyLogging)
-        assertEquals(NiuSourceFrameRate.FPS30, settings.sourceFrameRate)
-        assertEquals(30, settings.resolvedSourceFps())
+        assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
+        assertEquals(60, settings.resolvedSourceFps())
         assertFalse(settings.keyframeMergeEnabled)
         assertFalse(settings.effectiveKeyframeMerge)
         assertTrue(settings.nxPro2025)
@@ -116,7 +118,7 @@ class NiuSettingsTest {
         assertEquals(6, reset.fixedMbps)
         assertEquals(0, reset.spsLevel)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, reset.packetFormat)
-        assertEquals(NiuSourceFrameRate.FPS30, reset.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, reset.sourceFrameRate)
         assertTrue(reset.heartbeatEnabled)
         assertEquals(15, reset.heartbeatTimeoutSeconds)
         assertTrue(reset.replyLogging)
@@ -190,7 +192,7 @@ class NiuSettingsTest {
         assertEquals(NiuPresetKind.STANDARD, defaults.preset)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
         assertTrue(defaults.strictNavigation)
-        assertEquals(NiuSourceFrameRate.FPS30, defaults.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
         assertNull(defaults.validationMessage(fx))
         // New standard round-trips without becoming a custom preset.
@@ -288,7 +290,7 @@ class NiuSettingsTest {
         assertFalse(settings.heartbeatEnabled)
         assertEquals(2, settings.heartbeatIntervalSeconds)
         assertEquals(0, settings.heartbeatTimeoutSeconds)
-        assertEquals(NiuSourceFrameRate.AUTO, settings.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         assertNull(settings.validationMessage(InstrumentModel.NIU_OS_FIVE))
         assertTrue(settings.p2pTransmitActive)
         assertEquals(NiuNxStartupStrategy.COMPATIBLE, settings.nxStartupStrategy)
@@ -371,7 +373,7 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun nxtUltraUses800x33660Fps6MbpsWithStrictSource30AndHeartbeat() {
+    fun nxtUltraUses800x33660Fps6MbpsWithStrictSource60AndHeartbeat() {
         val candidate = InstrumentModel.NIU_NXT_MASTER_2025
         val settings = NiuSettings.defaultFor(candidate)
         assertEquals(800, settings.width)
@@ -386,8 +388,8 @@ class NiuSettingsTest {
         assertEquals(3, settings.heartbeatIntervalSeconds)
         assertEquals(10, settings.heartbeatTimeoutSeconds)
         assertFalse(settings.replyLogging)
-        assertEquals(NiuSourceFrameRate.FPS30, settings.sourceFrameRate)
-        assertEquals(30, settings.resolvedSourceFps())
+        assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
+        assertEquals(60, settings.resolvedSourceFps())
         assertEquals(60, settings.effectiveFps())
         assertNull(settings.validationMessage(candidate))
         val profile = settings.toStreamProfile(candidate)
@@ -400,7 +402,7 @@ class NiuSettingsTest {
         assertEquals(3, options.heartbeatIntervalSeconds())
         assertEquals(10, options.heartbeatTimeoutSeconds())
         assertFalse(options.dynamicFps())
-        assertEquals(30, options.sourceFps())
+        assertEquals(60, options.sourceFps())
         // Saved old 15/1 settings stay until the user resets/reselects the standard preset.
         val oldSaved = NiuSettingsCodec.decode(
             """{"v":2,"preset":"STANDARD","w":800,"h":336,"fps":15,"mbps":1,"format":"TIMESTAMP_COUNTDOWN","source":"FPS30"}""",
@@ -501,7 +503,7 @@ class NiuSettingsTest {
             assertEquals(2, settings.heartbeatIntervalSeconds)
             assertEquals(0, settings.heartbeatTimeoutSeconds)
             assertFalse(settings.replyLogging)
-            assertEquals(NiuSourceFrameRate.AUTO, settings.sourceFrameRate)
+            assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         }
     }
 

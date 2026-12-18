@@ -146,7 +146,7 @@ private val instrumentBrands = listOf(
     "小牛" to listOf(
         InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
-        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
+        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
     "台铃" to listOf(InstrumentModel.TAILING),
@@ -2262,6 +2262,7 @@ class MainActivity : ComponentActivity() {
         InstrumentModel.NIU_NX_PRO_2025 -> R.drawable.niu_nx_pro
         InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_fx_pro
         InstrumentModel.NIU_NXT_MASTER_2025 -> R.drawable.niu_nxt_ultra
+        InstrumentModel.NIU_FXT_ULTRA_2025 -> R.drawable.niu_fxt_ultra
         InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
         else -> R.drawable.niu_nxt_hyper
     }

@@ -66,6 +66,7 @@ internal fun niuShareModelKey(model: InstrumentModel): String? = when (model) {
     InstrumentModel.NIU_NX_PRO_2025 -> "nxPro2025"
     InstrumentModel.NIU_FX_PRO_2025 -> "fxPro2025"
     InstrumentModel.NIU_NXT_MASTER_2025 -> "nxtUltra"
+    InstrumentModel.NIU_FXT_ULTRA_2025 -> "fxtUltra"
     InstrumentModel.NIU_U3_2026 -> "u3Pro"
     InstrumentModel.NIU_480, InstrumentModel.NIU_1024 -> NIU_SHARE_GENERIC_MODEL
     else -> null
@@ -78,6 +79,7 @@ internal fun niuShareModelFor(key: String): InstrumentModel? = when (key) {
     "nxPro2025" -> InstrumentModel.NIU_NX_PRO_2025
     "fxPro2025" -> InstrumentModel.NIU_FX_PRO_2025
     "nxtUltra" -> InstrumentModel.NIU_NXT_MASTER_2025
+    "fxtUltra" -> InstrumentModel.NIU_FXT_ULTRA_2025
     "u3Pro" -> InstrumentModel.NIU_U3_2026
     NIU_SHARE_GENERIC_MODEL -> InstrumentModel.NIU_480
     else -> null

@@ -10,6 +10,23 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun fxtUltraKeepsItsIdentityWithNxtUltraSettings() {
+        val fxt = InstrumentModel.NIU_FXT_ULTRA_2025
+        val nxt = InstrumentModel.NIU_NXT_MASTER_2025
+        assertEquals(nxt.ordinal + 1, fxt.ordinal)
+        assertEquals(NiuSettings.defaultFor(nxt), NiuSettings.defaultFor(fxt))
+        assertEquals("fxtUltra", niuShareModelKey(fxt))
+        assertEquals(fxt, niuShareModelFor("fxtUltra"))
+        assertNotEquals(niuPhoneHotspotKey(nxt), niuPhoneHotspotKey(fxt))
+        for (label in listOf("FXT Ultra 2025", "小牛 FXT 2025款 Ultra", "FXT-Ultra")) {
+            val result = suggest(label, "800×336")
+            assertEquals(fxt, result.model)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, result.preferredMode)
+        }
+        assertNull(suggest("FXT Ultra 2025", "800×480").model)
+        assertNull(suggest("FXT Ultra 2026", "800×336").model)
+    }
+
     @Test fun configuredNetworkRequiresMatchingProfileAndExplicitCapability() {
         val shared = wifi + ("sup_conf_network" to true)
         // FX Pro 2025 prefers the phone-hotspot compatibility flow over configured network.
@@ -83,7 +100,7 @@ class NiuProjectionRecommendationTest {
             assertEquals(60, applied.fps)
             assertEquals(6, applied.fixedMbps)
             assertEquals(6_000_000, applied.effectiveBitrate)
-            assertEquals(NiuSourceFrameRate.FPS30, applied.sourceFrameRate)
+            assertEquals(NiuSourceFrameRate.FPS60, applied.sourceFrameRate)
             assertTrue(applied.strictNavigation)
             assertEquals(NiuConnectionMode.PHONE_HOTSPOT, applied.connectionMode)
             assertEquals(current.ipOverride, applied.ipOverride)
@@ -113,7 +130,7 @@ class NiuProjectionRecommendationTest {
         assertEquals(6, nxApplied.fixedMbps)
         assertEquals(6_000_000, nxApplied.effectiveBitrate)
         assertEquals(0, nxApplied.spsLevel)
-        assertEquals(NiuSourceFrameRate.FPS30, nxApplied.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, nxApplied.sourceFrameRate)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxApplied.connectionMode)
         assertEquals(nxCurrent.ipOverride, nxApplied.ipOverride)
         assertEquals(NiuPresetKind.STANDARD, nxApplied.preset)

@@ -64,7 +64,7 @@ internal data class NiuProjectionRecommendation(
                 (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
-                        candidate == InstrumentModel.NIU_NXT_MASTER_2025 -> setOf("800×336")
+                        candidate in niuNewSessionModels -> setOf("800×336")
                         niuPhoneHotspotCompatibilityModel(candidate) ->
                             // 2025 Pro panels report 800×480 while the shared output preset is 800×336.
                             setOf("800×480", "800×336")
@@ -78,8 +78,8 @@ internal data class NiuProjectionRecommendation(
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)
                 return NiuProjectionRecommendation("手机热点",
-                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 默认使用手机热点兼容配网流程，推荐预设 " +
-                        "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 30 FPS）；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
+                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 默认使用手机热点兼容配网流程，推荐预设 " +
+                        "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
                     candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {
@@ -104,6 +104,7 @@ internal data class NiuProjectionRecommendation(
                 sku.matches(Regex("FX(2025款?)?(顶配版|PRO)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_FX_PRO_2025
                 sku.matches(Regex("NXT(2024款?)?HYPER(2024款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_HYPER
                 sku.matches(Regex("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_MASTER_2025
+                sku.matches(Regex("FXT(2025款?)?ULTRA(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_FXT_ULTRA_2025
                 sku.matches(Regex("U3(2026款?)?PRO(2026款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_U3_2026
                 else -> null
             }

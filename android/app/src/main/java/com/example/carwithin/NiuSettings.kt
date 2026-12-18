@@ -96,9 +96,10 @@ internal const val NIU_MAX_AREA = 1920 * 1080
 internal const val NIU_MIN_BITRATE = 400_000
 internal const val NIU_MAX_BITRATE = 6_000_000
 
-/** NXT Ultra 2025 keeps its original strict timestamp/countdown reference defaults. */
+/** NXT and FXT Ultra 2025 share the original strict timestamp/countdown reference defaults. */
 internal val niuNewSessionModels = setOf(
     InstrumentModel.NIU_NXT_MASTER_2025,
+    InstrumentModel.NIU_FXT_ULTRA_2025,
 )
 
 /** Only these Android models use the dashboard-hotspot compatibility chain by default. */
@@ -735,7 +736,7 @@ internal data class NiuSettings(
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (shared2025) 15 else if (u3Reference) 10 else 0,
                 replyLogging = shared2025,
-                sourceFrameRate = if (shared2025 || u3Reference) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.AUTO,
+                sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
                 nxPro2026 = nxProReference,

@@ -13,6 +13,18 @@ class NiuInstrumentTest {
     )
 
     @Test
+    fun allNiuWifiPresetsRequest60FpsUnlessManuallyOverridden() {
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
+            val defaults = NiuSettings.defaultFor(model)
+            assertEquals(model.name, NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
+            assertEquals(model.name, 60, defaults.toStreamOptions().sourceFps())
+            val manual = defaults.copy(sourceFrameRate = NiuSourceFrameRate.FPS30)
+            assertEquals(30, NiuSettingsCodec.decode(NiuSettingsCodec.encode(manual), defaults, model).resolvedSourceFps())
+            assertEquals(60, NiuSettings.standardFor(model, manual).resolvedSourceFps())
+        }
+    }
+
+    @Test
     fun niuModelsExposeTheirSuggestedSizes() {
         val expected = mapOf(
             InstrumentModel.NIU_NXT_HYPER to (800 to 260),
@@ -21,6 +33,7 @@ class NiuInstrumentTest {
             InstrumentModel.NIU_NX_PRO_2025 to (800 to 480),
             InstrumentModel.NIU_FX_PRO_2025 to (800 to 480),
             InstrumentModel.NIU_NXT_MASTER_2025 to (800 to 336),
+            InstrumentModel.NIU_FXT_ULTRA_2025 to (800 to 336),
             InstrumentModel.NIU_U3_2026 to (480 to 192),
             InstrumentModel.NIU_480 to (480 to 192),
             InstrumentModel.NIU_1024 to (1024 to 600),
@@ -72,7 +85,7 @@ class NiuInstrumentTest {
         assertEquals(336, ultra.height)
         assertEquals(60, ultra.fps)
         assertEquals(6_000_000, ultra.effectiveBitrate)
-        assertEquals(NiuSourceFrameRate.FPS30, ultra.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, ultra.sourceFrameRate)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, ultra.effectivePacketFormat)
         assertTrue(ultra.strictNavigation)
         assertTrue(ultra.heartbeatEnabled)

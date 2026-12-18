@@ -17,7 +17,7 @@ internal const val NIU_FX_HOTSPOT_MAX_CHALLENGES = 2
 internal fun niuPhoneHotspotCompatibilityModel(model: InstrumentModel): Boolean =
     model == InstrumentModel.NIU_NX_PRO_2025 ||
         model == InstrumentModel.NIU_FX_PRO_2025 ||
-        model == InstrumentModel.NIU_NXT_MASTER_2025
+        model in niuNewSessionModels
 
 /** Every NIU Wi-Fi model actively selecting phone hotspot uses the dedicated compatibility chain. */
 internal fun niuPhoneHotspotCompatibility(model: InstrumentModel, mode: NiuConnectionMode): Boolean =

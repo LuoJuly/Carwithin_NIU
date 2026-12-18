@@ -225,6 +225,12 @@ struct NiuDisplaySmoke {
         precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260)
         precondition(suggest("NXT Hyper 2027", nil, wifi).preset == nil)
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
+        for name in ["FXT Ultra 2025", "小牛 FXT 2025款 Ultra", "FXT-Ultra"] {
+            let result = suggest(name, "800×336", wifi)
+            precondition(result.preset == .fxtUltra2025 && result.preferredMode == .phoneHotspot)
+        }
+        precondition(suggest("FXT Ultra 2025", "800×480", wifi).preset == nil)
+        precondition(suggest("FXT Ultra 2026", "800×336", wifi).preset == nil)
         let ultra = suggest("NXT Ultra", "800×336", wifi)
         precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .phoneHotspot &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
@@ -387,8 +393,8 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 7)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 8)
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")
@@ -491,8 +497,8 @@ struct NiuDisplaySmoke {
     /// 六个车型预设；与四个官方尺寸分开。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 7)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases.count == 8)
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
         precondition(fx.modelTransportDefaults?.periodicHeartbeat == true &&
@@ -500,7 +506,7 @@ struct NiuDisplaySmoke {
                      fx.modelTransportDefaults?.heartbeatTimeoutSeconds == 15)
         precondition(fx.resolution == .w336 && fx.modelTransportDefaults?.frameRate == 60 &&
                      fx.modelTransportDefaults?.bitrateMbps == 6)
-        precondition(fx.modelTransportDefaults?.sourceFrameRate == 30 &&
+        precondition(fx.modelTransportDefaults?.sourceFrameRate == 60 &&
                      fx.modelTransportDefaults?.responseLogging == true)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
         let nx25 = NiuPreset.nxPro2025
@@ -516,12 +522,12 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelTransportDefaults == fx.modelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
-            frameRate: 60, sourceFrameRate: 30, bitrateMbps: 6, keyframeIntervalSeconds: 1,
+            frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6, keyframeIntervalSeconds: 1,
             format: .timestampCountdown, strictStart: true, periodicHeartbeat: true,
             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: true))
         precondition(fx.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(NiuPreset.shared2025ModelTransportDefaults.frameRate == 60 &&
-                     NiuPreset.shared2025ModelTransportDefaults.sourceFrameRate == 30 &&
+                     NiuPreset.shared2025ModelTransportDefaults.sourceFrameRate == 60 &&
                      NiuPreset.shared2025ModelTransportDefaults.bitrateMbps == 6)
         let nxWind = NiuPreset.niuOS800x480
         precondition(nxWind.modelIdentity == .nxWindPro2026 && NiuModelIdentity.nxWindPro2026.preset == nxWind)
@@ -557,13 +563,20 @@ struct NiuDisplaySmoke {
                      NiuPreset.u3All2026.detail.contains("60 FPS") &&
                      NiuPreset.u3All2026.detail.contains("6 Mbps"))
 
-        // NXT Ultra keeps its old 800×336 / source 30 / strict / heartbeat shape but sends 60 FPS / 6 Mbps.
-        let ultraExpected = NiuModelTransportDefaults(frameRate: 60, sourceFrameRate: 30, bitrateMbps: 6,
+        // NXT Ultra and FXT Ultra share 800×336 / source 60 / strict / heartbeat shape but sends 60 FPS / 6 Mbps.
+        let ultraExpected = NiuModelTransportDefaults(frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6,
                                                       keyframeIntervalSeconds: 1, format: .timestampCountdown,
                                                       strictStart: true, periodicHeartbeat: true,
                                                       heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 10,
                                                       responseLogging: false)
         precondition(NiuPreset.nxtMaster2025.modelTransportDefaults == ultraExpected)
+        let fxt = NiuPreset.fxtUltra2025
+        precondition(fxt.resolution == .w336 && fxt.modelTransportDefaults == ultraExpected)
+        precondition(fxt.modelIdentity == .fxtUltra2025 && fxt.modelIdentity?.preset == fxt)
+        precondition(fxt.modelIdentity?.modelTransportDefaults == ultraExpected)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxtUltra2025) == .phoneHotspot)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "fxtUltra") == .fxtUltra2025)
+        precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: fxt) == "fxtUltra")
         precondition(NiuPreset.nxtMaster2025.isExperimentalModel &&
                      NiuPreset.nxtMaster2025.standardVideoDefaults == nil)
         precondition(!NiuModelIdentity.nxPro2025.supportsP2PCompatibility &&
@@ -596,7 +609,7 @@ struct NiuDisplaySmoke {
         precondition(legacy.frameRate == 60 && legacy.bitrateMbps == 6)
 
         // New presets use stable raw values and survive a reload like the existing models.
-        for preset in [NiuPreset.nxtMaster2025, .u3All2026, .nxHyper2026] {
+        for preset in [NiuPreset.nxtMaster2025, .fxtUltra2025, .u3All2026, .nxHyper2026] {
             NiuPresetStore.save(preset, defaults: defaults)
             precondition(NiuPresetStore.load(defaults: defaults, resolution: .w800) == preset,
                          "\(preset) must survive reload")
@@ -5858,7 +5871,7 @@ struct NiuDisplaySmoke {
         let otherCases: [(NiuPreset, NiuResolution)] = [
             (.nxtHyper336, .w336), (.niuOS800x480, .w800), (.niuOS480x192, .w192),
             (.niuOS1024x600, .w1024), (.nxPro2025, .w336), (.fxPro2025, .w336),
-            (.nxtMaster2025, .w336), (.u3All2026, .w192), (.custom, .w260)
+            (.nxtMaster2025, .w336), (.fxtUltra2025, .w336), (.u3All2026, .w192), (.custom, .w260)
         ]
 
         // Defaults and boundaries: only NXT Hyper 800×260 defaults to on 125% / 100%.

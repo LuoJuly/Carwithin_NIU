@@ -2992,7 +2992,7 @@ struct NiuVideoSettings: Equatable {
         settings.resolution = .w336
         settings.frameRate = .fps60
         settings.bitrateLimit = .mbps6
-        settings.sourceFrameRate = .fps30
+        settings.sourceFrameRate = .fps60
         settings.keyframeInterval = .second1
         settings.spsLevel = .auto
         settings.format = .timestampCountdown

@@ -21,9 +21,10 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
 | 小牛 NX Hyper 2024 5 寸 | 800×480 | 60 FPS · 6 Mbps | New independent Wi-Fi profile (NX 赛道版); iOS fresh/reselected defaults to P2P compatibility; targeted for both platforms, awaiting vehicle testing |
 | 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Legacy Wi-Fi Direct tested on Android**. iOS fresh/reselected profiles default to Wi-Fi Direct (P2P) compatibility in the P2P group; Android keeps its previous P2P default and behavior |
-| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 30 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 30 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
-| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 30 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
+| 小牛 NX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
+| 小牛 FX Pro 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 15 s timeout and reply log. Awaiting vehicle testing. |
+| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
+| 小牛 FXT Ultra 2025 5 寸 | 800×336 | 60 FPS · 6 Mbps | Phone hotspot, 60 FPS source, strict start, 3 s heartbeat / 10 s timeout. Trial profile awaiting vehicle testing. |
 | 小牛 U3 Pro 2026 4.3 寸 | 480×192 (optional 568×320) | 60 FPS · 6 Mbps | iOS fresh/reselected defaults to P2P compatibility in the P2P group; 60 FPS source and 2 s GOP. Trial profile awaiting vehicle testing. |
 
 > Platform difference　NX Wind Pro 2026, NX Hyper and U3 Pro default to the **Wi-Fi Direct (P2P)** group with the compatibility connection on iOS fresh/reselection. Other models and old saves keep the legacy P2P/original behavior and can explicitly toggle “Use compatibility connection” per model. Legacy instrument Wi-Fi restores its previous behavior. Android's P2P default and sending behavior stay unchanged. These defaults and advanced options are not claimed as vehicle-tested.
@@ -142,7 +143,7 @@ After confirming a stable image, stop projection and select 保存实测参数 i
 
 Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in legacy Wi-Fi Direct mode; its fresh/reselected iOS default is the Wi-Fi Direct (P2P) compatibility connection (standard countdown, `00 00` checksum). Legacy instrument Wi-Fi is restored to its previous behavior.
 
-NX Pro 2025, FX Pro 2025 and NXT Ultra 2025 now default to **60 FPS and fixed 6 Mbps** on fresh selection/reselection while retaining a 30 FPS source and their original connection, strict-start and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 keeps **480×192** as its default and adds **568×320** as an optional size in the model profile or resolution page; both keep the U3 Pro model identity, compatibility chain and sending settings, and manual sizes remain available. Its fresh selection uses P2P compatibility with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
+All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra use phone hotspot, 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 keeps **480×192** as its default and adds **568×320** as an optional size in the model profile or resolution page; both keep the U3 Pro model identity, compatibility chain and sending settings, and manual sizes remain available. Its fresh selection uses P2P compatibility with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
 
 ### Standalone navigation
 

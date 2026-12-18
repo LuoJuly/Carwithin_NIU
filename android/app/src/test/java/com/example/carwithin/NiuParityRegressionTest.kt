@@ -72,6 +72,7 @@ class NiuParityRegressionTest {
             nxHyper, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025,
             InstrumentModel.NIU_FX_PRO_2025, InstrumentModel.NIU_NXT_HYPER,
             InstrumentModel.NIU_NXT_MASTER_2025,
+            InstrumentModel.NIU_FXT_ULTRA_2025,
         )) {
             assertTrue("${model.name} must not gain the U3 optional size", niuOptionalVideoSizes(model).isEmpty())
         }

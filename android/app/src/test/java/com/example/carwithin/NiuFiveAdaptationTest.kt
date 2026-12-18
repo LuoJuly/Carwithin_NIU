@@ -219,7 +219,7 @@ class NiuFiveAdaptationTest {
         assertEquals(60, defaults.fps)
         assertEquals(6_000_000, defaults.effectiveBitrate)
         assertEquals(1, defaults.gopSeconds)
-        assertEquals(NiuSourceFrameRate.AUTO, defaults.sourceFrameRate)
+        assertEquals(NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
         assertTrue(defaults.effectiveChecksum)
         assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, defaults.toStreamProfile(model).transport())

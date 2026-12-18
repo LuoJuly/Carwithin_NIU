@@ -426,7 +426,7 @@ internal fun NiuNetworkSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (fxPhone) Text(
-                    "小牛手机热点兼容配网：NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 默认手机热点。",
+                    "小牛手机热点兼容配网：NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 默认手机热点。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -1141,7 +1141,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (niuPhoneHotspotCompatibilityModel(model)) {
-                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 新默认预设：默认手机热点，800×336 · 60 FPS · 6 Mbps（源 30 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
+                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：默认手机热点，800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
