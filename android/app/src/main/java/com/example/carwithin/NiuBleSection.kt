@@ -14,14 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -654,8 +653,6 @@ internal fun NiuBleSection(
         if (expanded && !singleTest) NiuPresetDialog(
             title = if (selectingPreset) "蓝牙预设" else "连接仪表",
             onDismissRequest = collapse,
-            confirmText = "完成",
-            onConfirm = collapse,
             dismissText = if (selectingPreset && onManualConnect != null) "手动连接" else null,
             onDismiss = { close(); onManualConnect?.invoke() },
         ) {
@@ -829,21 +826,20 @@ internal fun NiuBleSection(
             }
         }
         candidate?.let { item ->
-            NiuPresetDialog(
-                title = item.name,
+            AlertDialog(
+                title = { Text(item.name) },
+                text = { Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？") },
                 onDismissRequest = { candidate = null },
-                confirmText = "保存并自动连接",
-                onConfirm = {
-                    controller.stopScan()
-                    NiuBlePresets.select(context, item)
-                    candidate = null
-                    close()
+                dismissButton = { TextButton(onClick = { candidate = null }) { Text("取消") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        controller.stopScan()
+                        NiuBlePresets.select(context, item)
+                        candidate = null
+                        close()
+                    }) { Text("保存并自动连接") }
                 },
-                dismissText = "取消",
-                onDismiss = { candidate = null },
-            ) {
-                Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？")
-            }
+            )
         }
     }
     if (open && homeDismiss == null) {
@@ -858,13 +854,12 @@ internal fun NiuBleSection(
             }
             Unit
         }
-        AlertDialog(
+        NiuSettingsScreen(
             onDismissRequest = closeDialog,
             title = { Text("蓝牙连接与调试") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 if (photoOptions != null) {

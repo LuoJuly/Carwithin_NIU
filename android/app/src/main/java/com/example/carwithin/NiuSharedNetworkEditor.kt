@@ -172,12 +172,12 @@ internal fun NiuSharedNetworkEditorDialog(
         }) { scanning = false }
         return
     }
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("Wi-Fi 管理") },
         text = {
             Column(
-                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (editing == null) {
@@ -258,7 +258,6 @@ internal fun NiuSharedNetworkEditorDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
     deleteTarget?.let { target ->
         AlertDialog(

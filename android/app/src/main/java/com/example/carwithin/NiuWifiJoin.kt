@@ -22,6 +22,8 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1405,8 +1407,6 @@ internal fun NiuWifiJoinDialog(
                     else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }
         },
-        dismissText = "取消",
-        onDismiss = dismiss,
     ) {
         val fieldColors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -2424,7 +2424,7 @@ internal fun NiuNetworkSetupDialog(
         return
     }
     if (credentialDialog) {
-        NiuKqiCredentialDialog(onDismiss = { credentialDialog = false }, onLoaded = {
+        NiuKqiCredentialScreen(onDismiss = { credentialDialog = false }, onLoaded = {
             credentialDialog = false
             presetRefresh++
             credentialRefresh++
@@ -3482,11 +3482,11 @@ internal fun NiuNetworkSetupDialog(
             modeSupported = modeSupported,
         ))
     } ?: "配网待验证"
-    AlertDialog(onDismissRequest = { close() }, title = {
+    NiuSettingsScreen(onDismissRequest = { close() }, title = {
         Text((if (autoMode) "自动配网 · " else "") + mode.title + " · " + (attempt?.vehicle ?: "未连接车辆蓝牙"))
     },
         text = {
-            Column {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 currentCredentials?.let { vehicle ->
                     Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
                         style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
@@ -3904,5 +3904,5 @@ internal fun NiuNetworkSetupDialog(
                     } else status = "未能加密保存仪表热点。"
                 }) { Text("保存并绑定") }
             }
-        }, dismissButton = { TextButton(onClick = { close() }) { Text(if (busy) "停止等待" else "关闭") } })
+        }, dismissButton = { if (busy) TextButton(onClick = { close() }) { Text("停止等待") } })
 }

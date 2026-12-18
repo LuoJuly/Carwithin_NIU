@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -67,13 +65,12 @@ internal fun NiuBleSettingsDialog(
         }
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("蓝牙参数") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -180,9 +177,6 @@ internal fun NiuBleSettingsDialog(
             }) {
                 Text("保存")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

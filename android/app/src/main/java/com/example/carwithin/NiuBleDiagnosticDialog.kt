@@ -58,7 +58,7 @@ internal fun NiuBleDiagnosticDialog(
             }
         }
     }
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("BLE 诊断日志") },
         text = {
@@ -70,7 +70,7 @@ internal fun NiuBleDiagnosticDialog(
                 }
                 val entries = if (offline) snapshot.simulation else snapshot.vehicle
                 key(offline) {
-                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).fillMaxWidth(),
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (entries.isEmpty()) item { Text("暂无日志") }
                         items(entries.asReversed()) { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -95,7 +95,6 @@ internal fun NiuBleDiagnosticDialog(
                 }
             }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("关闭") } },
         confirmButton = {
             Button(enabled = !snapshot.empty && pending == null && !saving, onClick = {
                 pending = exportText()

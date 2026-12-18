@@ -94,12 +94,12 @@ internal fun OutputDisplayAreaDialog(
     val height = profile.height()
     var area by remember(model, initial, profile) { mutableStateOf(initial) }
     val green = MaterialTheme.colorScheme.tertiary
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = dismiss,
         title = { Text("显示区域 · ${model.title}") },
         text = {
             Column(
-                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (summary != null) {
@@ -134,7 +134,6 @@ internal fun OutputDisplayAreaDialog(
             }
         },
         confirmButton = { TextButton(onClick = { apply(area) }) { Text("应用") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
     )
 }
 

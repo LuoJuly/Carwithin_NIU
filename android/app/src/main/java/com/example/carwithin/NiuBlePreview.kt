@@ -18,11 +18,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -616,13 +614,12 @@ internal fun NiuBleImagePreviewDialog(
         )
     }
     val overAdaptiveLimit = prepared?.let { it.maxBytes > 0 && it.jpeg.size > it.maxBytes } == true
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text(if (singleTest) "测试发送一张图片" else "蓝牙导航图片测试") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -924,9 +921,6 @@ internal fun NiuBleImagePreviewDialog(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
 }

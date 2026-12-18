@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -370,13 +368,12 @@ internal fun NiuBleStreamDialog(
         NiuStreamSyncPhase.IDLE -> "开始速率同步"
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = dismiss,
         title = { Text("连续导航图片（本地回环）") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 580.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -608,9 +605,6 @@ internal fun NiuBleStreamDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = dismiss) { Text("关闭") }
         },
     )
 }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.res.painterResource
@@ -76,7 +75,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
         }
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text(if (onUseWifi != null) "扫描 Wi-Fi 二维码" else "仪表二维码") },
         text = {
@@ -128,7 +127,6 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
             }
         },
         confirmButton = { TextButton({ parse(input) }, enabled = input.isNotBlank() && !reading) { Text("解析") } },
-        dismissButton = { TextButton(onDismiss) { Text("关闭") } },
     )
 }
 

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.carwithin.ui.theme.CarWithinTheme
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -480,11 +481,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
+        var accountBusy by remember(page) { mutableStateOf(false) }
         var pairingParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         fun showPairing() {
             pairingParent = page
@@ -513,7 +515,7 @@ class MainActivity : ComponentActivity() {
                 else -> 1
             }
             Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> 2
+            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_ACCOUNT -> 2
             Page.NIU_PRESETS -> if (niuPresetParent == Page.OUTPUT) (if (outputParent == Page.SETTINGS) 3 else 2) else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
             Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY, Page.LOGS -> 3
@@ -522,6 +524,7 @@ class MainActivity : ComponentActivity() {
         }
         var checking by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<UpdateResult?>(null) }
+        var document by remember { mutableStateOf<UpdateResult?>(null) }
         var releaseDetails by remember { mutableStateOf<AndroidReleaseDetails?>(null) }
         var downloadingUpdate by remember { mutableStateOf<Pair<AndroidUpdates.Update, Boolean>?>(null) }
         var loadingRelease by remember { mutableStateOf<AndroidUpdates.Release?>(null) }
@@ -741,6 +744,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun back() {
+            if (page == Page.NIU_ACCOUNT && accountBusy) return
             if (page == Page.NIU_VIDEO && niuPageActions.advanced) {
                 niuPageActions.advanced = false
                 return
@@ -748,7 +752,7 @@ class MainActivity : ComponentActivity() {
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
-                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> Page.SETTINGS
+                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_ACCOUNT -> Page.SETTINGS
                 Page.LOGS -> Page.DIAGNOSTICS
                 Page.NIU_PRESETS -> niuPresetParent
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
@@ -885,6 +889,7 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
+                            Page.NIU_ACCOUNT -> "小牛账户登录"
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
                             Page.NIU_VIDEO -> if (niuPageActions.advanced) "高级投屏选项" else "Wi-Fi 输出设置"
@@ -914,7 +919,7 @@ class MainActivity : ComponentActivity() {
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         if (page != Page.HOME && page != Page.SETTINGS) {
                             NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
-                                Modifier.align(Alignment.CenterStart), onClick = ::back)
+                                Modifier.align(Alignment.CenterStart), enabled = !accountBusy, onClick = ::back)
                         }
                         when (page) {
                             Page.HOME -> NavigationButton(Icons.Outlined.Settings, "设置",
@@ -953,9 +958,11 @@ class MainActivity : ComponentActivity() {
                         val mainScroll = rememberScrollState()
                         val advancedScroll = rememberScrollState()
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(
-                                if (visiblePage == Page.NIU_VIDEO && niuPageActions.advanced) advancedScroll else mainScroll
-                            ).padding(horizontal = 20.dp, vertical = 18.dp),
+                            Modifier.fillMaxSize()
+                                .then(if (visiblePage == Page.NIU_ACCOUNT) Modifier.imePadding() else Modifier)
+                                .verticalScroll(
+                                    if (visiblePage == Page.NIU_VIDEO && niuPageActions.advanced) advancedScroll else mainScroll
+                                ).padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             when (visiblePage) {
@@ -1057,10 +1064,17 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
+                                Page.NIU_ACCOUNT -> NiuKqiCredentialScreen(
+                                    standalone = true,
+                                    onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },
+                                    onBusyChanged = { if (page == Page.NIU_ACCOUNT) accountBusy = it },
+                                    onDismiss = ::back,
+                                    onLoaded = {},
+                                )
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
                                         Setting(SettingsSymbols.Book, Orange, "使用说明") {
-                                            result = UpdateResult("使用说明", if (state.model.usesNiu) {
+                                            document = UpdateResult("使用说明", if (state.model.usesNiu) {
                                                 niuUsageNotes + "\n\n" +
                                                 "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
                                                     "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表；网络页可保存或使用当前 Wi-Fi 的已存预设（不会读取系统密码）。\n\n" +
@@ -1070,7 +1084,7 @@ class MainActivity : ComponentActivity() {
                                             } else state.model.usage)
                                         }
                                         Rule()
-                                        NiuAccountSetting(service)
+                                        NiuAccountSetting { page = Page.NIU_ACCOUNT }
                                         Rule()
                                         val selectedSsid = if (service != null && state.model.usesNiu) {
                                             val mode = service.niuSettings(state.model).connectionMode
@@ -1326,7 +1340,7 @@ class MainActivity : ComponentActivity() {
                                             val text = listOf("CarNine-NOTICE.txt", "KCP-LICENSE.txt").joinToString("\n\n") { file ->
                                                 assets.open("licenses/$file").bufferedReader().use { it.readText() }
                                             }
-                                            result = UpdateResult("第三方许可", text)
+                                            document = UpdateResult("第三方许可", text)
                                         }) { Text("第三方许可") }
                                     }
                                 }
@@ -1402,6 +1416,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+        document?.let { detail ->
+            NiuSettingsScreen(
+                onDismissRequest = { document = null },
+                title = { Text(detail.title) },
+                text = { Text(detail.message, Modifier.verticalScroll(rememberScrollState())) },
+            )
         }
         result?.let { detail ->
             AlertDialog(
@@ -3251,7 +3272,7 @@ private val Green = UiColor(0xFF357E46)
 private val Gray = UiColor(0xFF686870)
 
 @Composable
-private fun NavigationButton(
+internal fun NavigationButton(
     icon: ImageVector, label: String, modifier: Modifier = Modifier, primary: Boolean = false,
     enabled: Boolean = true, onClick: () -> Unit,
 ) {
@@ -3468,9 +3489,8 @@ private class PreviewView(
 }
 
 @Composable
-private fun NiuAccountSetting(service: ProjectionService?) {
+private fun NiuAccountSetting(open: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    var open by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<String?>(null) }
     fun refresh() {
@@ -3484,9 +3504,6 @@ private fun NiuAccountSetting(service: ProjectionService?) {
         refresh()
         ready = true
     }
-    Setting(SettingsSymbols.Account, Blue, "小牛账户登录", if (ready) "小牛账号" else "读取中…",
-        enabled = ready, subtitle = selected) { open = true }
-    if (open) NiuKqiCredentialDialog(standalone = true,
-        onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },
-        onDismiss = { refresh(); open = false }, onLoaded = { refresh() })
+    Setting(SettingsSymbols.Account, Blue, "小牛账户登录", if (ready) null else "读取中…",
+        enabled = ready, subtitle = selected) { open() }
 }

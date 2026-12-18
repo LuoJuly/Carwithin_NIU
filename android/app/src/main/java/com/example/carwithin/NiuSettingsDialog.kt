@@ -1901,11 +1901,11 @@ internal fun NiuVideoSettingsPage(
         )
     }
     if (repairStage == 2) {
-        AlertDialog(
+        NiuSettingsScreen(
             onDismissRequest = { repairStage = 0 },
             title = { Text("${NiuWifiRepairGuidance.ENTRY_TITLE} · 手动步骤") },
             text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                Column(Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NiuWifiRepairGuidance.MANUAL_STEPS.forEach { Text(it) }
                     Text(NiuWifiRepairGuidance.SAFETY_NOTE,
@@ -1945,9 +1945,6 @@ internal fun NiuVideoSettingsPage(
                         },
                     ) { Text("打开 Wi-Fi 预设 / 重连") }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { repairStage = 0 }) { Text("关闭") }
             },
         )
     }
