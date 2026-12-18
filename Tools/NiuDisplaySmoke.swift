@@ -6524,8 +6524,15 @@ struct NiuDisplaySmoke {
             sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
             projectionSessionActive: true, imageChannelReady: false)
         precondition(mismatch.protocolVersion.contains("不一致"))
-        precondition(mismatch.provisioning == CWL("配网：会话验证不支持此方式"))
+        // 已授权且绑定同一车辆时，手机热点允许账户 v20 使用会话 v21，仍显示版本差异。
+        precondition(mismatch.provisioning == CWL("配网：会话已验证支持此方式"))
         precondition(mismatch.image == CWL("蓝牙图片：会话已声明，通道未就绪"))
+        let reverseMismatch = NiuCurrentDeviceCapabilityPolicy.diagnose(
+            flags: declared, credentialProtocolVersion: 21, hasCredential: true,
+            mode: .phoneHotspot, sessionProtocolVersion: 20, sessionAuthorized: true,
+            sessionBoundToSameDevice: true, sessionProvidesBluetoothNavigation: true,
+            projectionSessionActive: true, imageChannelReady: false)
+        precondition(reverseMismatch.provisioning == CWL("配网：会话验证不支持此方式"))
 
         let noImage = NiuCurrentDeviceCapabilityPolicy.diagnose(
             flags: declared, credentialProtocolVersion: 20, hasCredential: true,

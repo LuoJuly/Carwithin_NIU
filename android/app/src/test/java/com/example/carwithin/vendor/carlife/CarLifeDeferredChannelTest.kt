@@ -1,6 +1,6 @@
-package com.example.carwithin
+package com.example.carwithin.vendor.carlife
 
-import com.example.carwithin.vendor.carlife.CarLifeLink
+import com.example.carwithin.vendor.carlife.CarLifeLink.Channel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,11 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.ConnectException
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -27,26 +28,23 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class CarLifeDeferredChannelTest {
     private companion object {
-        const val CMD_PORT = 7240
-        val LATER_PORTS = listOf(8240, 9240, 9241, 9242, 9340, 9440)
+        val LATER_CHANNELS = Channel.values().filterNot { it == Channel.CMD }
         const val MSG_VERSION = 98305
         const val MSG_MD_VERSION = 65538
         const val MSG_MD_INFO = 65540
         const val MSG_PHONE_CHALLENGE = 98376
     }
 
-    private val servers = Collections.synchronizedList(mutableListOf<ServerSocket>())
+    private val servers = ConcurrentHashMap<Channel, ServerSocket>()
     private val clients = Collections.synchronizedList(mutableListOf<Socket>())
     private val versions = AtomicInteger()
     private val closes = Collections.synchronizedList(mutableListOf<String>())
     private val states = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun listen(port: Int): ServerSocket =
-        ServerSocket().apply {
-            // Consecutive cases use the same CarLife ports while old connections may be in TIME_WAIT.
-            servers += this
-            reuseAddress = true
-            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
+    // 每个用例独立持有系统分配的监听端口，监听就绪后再发布给连接线程。
+    private fun listen(channel: Channel): ServerSocket =
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).also {
+            servers[channel] = it
         }
 
     /** 接受连接并统计 HU 版本协商帧（CMD 短头：2 字节长度 + 2 字节保留 + 4 字节消息号）。 */
@@ -84,11 +82,13 @@ class CarLifeDeferredChannelTest {
         override fun onVideoInit(width: Int, height: Int, fps: Int) = Unit
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) = Unit
         override fun onClosed(reason: String) { closes += reason }
-    }, 1024, 608, 30).also { it.configureHost(1, deferred, false) }
+    }, 1024, 608, 30) { channel ->
+        servers[channel]?.localPort ?: throw ConnectException("$channel 尚未监听")
+    }.also { it.configureHost(1, deferred, false) }
 
     @Test
     fun failedLaterChannelEndsWithOneTimeoutAndOneNegotiation() {
-        acceptAndCount(listen(CMD_PORT))
+        acceptAndCount(listen(Channel.CMD))
         val link = link()
         link.connect(1200)
 
@@ -106,8 +106,8 @@ class CarLifeDeferredChannelTest {
         try {
             // 首次尝试时 CMD 尚未监听，其余通道先于 CMD 就绪。
             Thread.sleep(2500)
-            LATER_PORTS.forEach { listen(it) }
-            val server = listen(CMD_PORT).apply { soTimeout = 5000 }
+            LATER_CHANNELS.forEach { listen(it) }
+            val server = listen(Channel.CMD).apply { soTimeout = 5000 }
             server.accept().use { client ->
                 client.soTimeout = 2000
                 val input = DataInputStream(client.getInputStream())
@@ -131,7 +131,7 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun stopDuringDeferredOpenClosesOnceAsStopped() {
-        acceptAndCount(listen(CMD_PORT))
+        acceptAndCount(listen(Channel.CMD))
         val link = link()
         val worker = Thread { link.connect(5000) }.also { it.isDaemon = true; it.start() }
         Thread.sleep(700)
@@ -146,7 +146,7 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun abandoningAnAttemptWhileCmdReaderRunsKeepsTheSessionAlive() {
-        acceptAndCount(listen(CMD_PORT))
+        acceptAndCount(listen(Channel.CMD))
         val link = link()
         val worker = Thread { link.connect(8000) }.also { it.isDaemon = true; it.start() }
         // CMD 已连通、读线程已在读，正在等待 VIDEO。
@@ -162,13 +162,13 @@ class CarLifeDeferredChannelTest {
     }
     @Test
     fun retryAfterPartialHandshakeSendsFreshChallenge() {
-        val server = listen(CMD_PORT).apply { soTimeout = 5000 }
+        val server = listen(Channel.CMD).apply { soTimeout = 5000 }
         val link = link()
         val worker = Thread { link.connect(8000) }.also { it.isDaemon = true; it.start() }
         try {
             val firstChallenge = readChallenge(server.accept().also { clients += it })
             val secondClient = server.accept().also { clients += it }
-            LATER_PORTS.forEach { listen(it) }
+            LATER_CHANNELS.forEach { listen(it) }
             val secondChallenge = readChallenge(secondClient)
             worker.join(3000)
 
@@ -208,7 +208,7 @@ class CarLifeDeferredChannelTest {
 
     @After
     fun tearDown() {
-        servers.forEach { runCatching { it.close() } }
+        servers.values.forEach { runCatching { it.close() } }
         clients.toList().forEach { runCatching { it.close() } }
         clients.clear()
         servers.clear()
