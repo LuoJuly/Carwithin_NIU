@@ -300,21 +300,15 @@ internal fun NiuKqiCredentialScreen(
                         )
                     }
                     if (accountMode) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f),
-                                selected = region == NiuKqiRegion.DOMESTIC,
-                                onClick = { region = NiuKqiRegion.DOMESTIC; message = null },
-                                label = { Text("国内") },
-                            )
-                            FilterChip(
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f),
-                                selected = region == NiuKqiRegion.OVERSEAS,
-                                onClick = { region = NiuKqiRegion.OVERSEAS; message = null },
-                                label = { Text("海外") },
-                            )
+                        Text("账号区域", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NiuSegmentedPillBar(
+                            labels = listOf("国内" to "国内", "海外" to "海外"),
+                            selectedIndex = if (region == NiuKqiRegion.DOMESTIC) 0 else 1,
+                            enabled = !busy,
+                        ) { index ->
+                            region = if (index == 0) NiuKqiRegion.DOMESTIC else NiuKqiRegion.OVERSEAS
+                            message = null
                         }
                         OutlinedTextField(
                             value = account,
@@ -361,9 +355,6 @@ internal fun NiuKqiCredentialScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (standalone) keepLoginRow()
-                    Text("登录后自动读取绑定车辆，仅在本机加密保存所选车辆的蓝牙凭据和投屏能力。切换车辆会替换旧凭据。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(
                         modifier = Modifier.fillMaxWidth(), enabled = !busy,
                         onClick = { if (accountMode) signIn() else loadJson() },
@@ -372,6 +363,11 @@ internal fun NiuKqiCredentialScreen(
             }
         }
         if (choices.isEmpty()) {
+            if (standalone) keepLoginRow()
+            if (accountMode) Text(
+                "登录后自动读取绑定车辆，仅在本机加密保存所选车辆的蓝牙凭据和投屏能力。切换车辆会替换旧凭据。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (standalone) saved?.let { vehicle ->
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1624,6 +1624,22 @@ private fun NiuNavigationSections(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "路线服务",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    "高德 Web / GPX",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
             Text(
                 "地图显示模式",
                 style = MaterialTheme.typography.bodyMedium,
@@ -1749,22 +1765,8 @@ private fun NiuNavigationSections(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "路线服务",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                )
-                Text(
-                    "高德 Web / GPX",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
+            Text("高德出行方式", style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurfaceVariant)
             NiuSegmentedPillBar(
                 labels = listOf(
                     "自行车" to "自行车",

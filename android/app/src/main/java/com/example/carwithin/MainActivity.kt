@@ -1394,6 +1394,21 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Page.LOGS -> {
                                     Group("连接日志") {
+                                        if (state.logs.isEmpty()) {
+                                            Text("暂无日志", Modifier.padding(16.dp))
+                                        } else {
+                                            androidx.compose.foundation.lazy.LazyColumn(
+                                                Modifier.fillMaxWidth().heightIn(max = 240.dp),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                items(state.logs.size) { index ->
+                                                    Text(state.logs[index], style = MaterialTheme.typography.bodySmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Group {
                                         NiuDiagnosticLogActions(
                                             logs = state.logs,
                                             clearRecent = { service?.clearRecentLogs() },
@@ -1406,10 +1421,6 @@ class MainActivity : ComponentActivity() {
                                                 ) else null
                                             },
                                         )
-                                        Rule()
-                                        if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
-                                        else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                            style = MaterialTheme.typography.bodySmall) }
                                     }
                                     val summary = NiuBleDiagnosticLog.shared().summary()
                                     Group("蓝牙摘要") {

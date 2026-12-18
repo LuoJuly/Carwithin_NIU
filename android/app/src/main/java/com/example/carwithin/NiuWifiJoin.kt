@@ -24,6 +24,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -41,6 +43,8 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.*
@@ -2271,6 +2275,7 @@ internal fun NiuNetworkSetupDialog(
     var status by remember(model, mode) { mutableStateOf("") }
     var busy by remember(model, mode) { mutableStateOf(false) }
     var sent by remember(model, mode) { mutableStateOf(false) }
+    var readingAddress by remember(model, mode) { mutableStateOf(false) }
     var retryable by remember(model, mode) { mutableStateOf(false) }
     var startAfterSetup by remember(model, mode) { mutableStateOf(autoMode) }
     var pageActive by remember(model, mode) { mutableStateOf(true) }
@@ -2565,6 +2570,7 @@ internal fun NiuNetworkSetupDialog(
             }
         }
         sent = true
+        readingAddress = false
         retryable = false
         busy = true
         password = ""
@@ -2842,6 +2848,7 @@ internal fun NiuNetworkSetupDialog(
                         diag.detail("未收到 0x93 回执，仅按 1 秒间隔最多 18 秒只读核实入网/TCP/IP")
                     }
                     val accepted = setup.accept(service.setupSession(setup), reply)
+                    readingAddress = setup.accepted
                     if (!accepted) {
                         when (replyClass) {
                             NiuReplyClass.UNKNOWN -> {
@@ -3586,7 +3593,8 @@ internal fun NiuNetworkSetupDialog(
         }
     }
     val currentCredentials = NiuKqiCredentialVault.current()
-    val currentSelectedDigest = NiuBlePresets.selected(appContext)?.digest
+    val selectedInstrument = NiuBlePresets.selected(appContext)
+    val currentSelectedDigest = selectedInstrument?.digest
     val liveSetupAttempt = attempt?.takeIf { it.live(service.setupSession(it)) }
     val protocolSupported = currentCredentials != null && liveSetupAttempt != null && run {
         val protocol = liveSetupAttempt.setup.setupProtocolVersion
@@ -3611,14 +3619,23 @@ internal fun NiuNetworkSetupDialog(
             modeSupported = modeSupported,
         ))
     } ?: "配网待验证"
+    val showingProgress = busy && sent
     NiuSettingsScreen(onDismissRequest = { close() }, title = {
-        Text((if (autoMode) "自动配网 · " else "") + mode.title + " · " + (attempt?.vehicle ?: "未连接车辆蓝牙"))
+        Text(if (autoMode || busy) "配网自动授权" else "车辆 Wi-Fi 配网")
     },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if (autoMode && busy && sent) {
-                    NiuSetupProgressCard(attempt?.accepted == true, status)
-                    return@Column
+                if (autoMode || busy) {
+                    NiuInstrumentHeader(selectedInstrument?.name ?: attempt?.vehicle ?: "所选仪表",
+                        "仅连接所选仪表，授权后自动配网。")
+                    HorizontalDivider(Modifier.padding(vertical = 14.dp))
+                    if (busy) {
+                        Text(if (sent) "所选车辆已授权，正在继续本次配网…"
+                            else bleMessage.ifBlank { status })
+                        return@Column
+                    }
+                } else {
+                    Text(mode.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 currentCredentials?.let { vehicle ->
                     Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
@@ -3631,9 +3648,8 @@ internal fun NiuNetworkSetupDialog(
                         color = if (setupCapabilityText == "支持配网") MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (fxPhone) {
-                    Text(if (autoMode) "自动创建或复用临时热点，开始投屏时通过已授权蓝牙发送一次热点信息，无需再次确认。"
-                        else "建议使用下方的临时热点。如果系统不支持或已有热点，可在系统设置中开启个人热点并填写名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
+                if (fxPhone && !autoMode) {
+                    Text("建议使用下方的临时热点。如果系统不支持或已有热点，可在系统设置中开启个人热点并填写名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -3659,7 +3675,7 @@ internal fun NiuNetworkSetupDialog(
                 }
                 if (mode == NiuConnectionMode.PHONE_HOTSPOT &&
                     (!sent || tempHotspot is NiuTempHotspotStatus.Starting || tempHotspot is NiuTempHotspotStatus.Ready)) {
-                    Text("临时热点由 Android 系统创建，通常没有互联网，仅供本机与车辆本次配网；名称和密码只保留在内存，不写入预设、日志或剪贴板。系统不支持、定位关闭或已有热点占用时会提示改用系统个人热点或手动填写。",
+                    if (!autoMode) Text("临时热点由 Android 系统创建，通常没有互联网，仅供本机与车辆本次配网；名称和密码只保留在内存，不写入预设、日志或剪贴板。系统不支持、定位关闭或已有热点占用时会提示改用系统个人热点或手动填写。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     when (val temp = tempHotspot) {
@@ -3935,7 +3951,7 @@ internal fun NiuNetworkSetupDialog(
                 ap?.let { Text("绑定仪表热点「" + it.name + "」？启动时会请求加入，不会覆盖已有预设。") }
                 if (autoMode && !busy) {
                     val phase = blePhase
-                    if (phase != null && phase != NiuSetupBlePhase.IDLE) {
+                    if (phase != null && phase != NiuSetupBlePhase.IDLE && bleMessage != status) {
                         Text(bleMessage.ifBlank { phase.text },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED)
@@ -3983,7 +3999,7 @@ internal fun NiuNetworkSetupDialog(
                         } else {
                             "上一次配网未完成；请重新核对网络并点击发送，可能需重新输入密码。不会自动重发。"
                         }
-                    }) { Text(if (autoMode) "重试自动配网" else "重新手动发起") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (autoMode) "重试自动配网" else "重新手动发起") }
                 }
                 if (autoMode && !busy && !sent && !retryable &&
                     (autoSendTriggered || blePhase in setOf(NiuSetupBlePhase.FAILED, NiuSetupBlePhase.CANCELLED) ||
@@ -4000,12 +4016,12 @@ internal fun NiuNetworkSetupDialog(
                         }
                         presetOrigin = null
                         status = "正在重试自动配网…"
-                    }) { Text("重试自动配网") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("重试自动配网") }
                 }
             }
         },
         confirmButton = {
-            if (!autoMode && !sent) {
+            if (!busy && !autoMode && !sent) {
                 if (dashboard) {
                     if (boundInfo.status == NiuDashboardJoinStatus.READY) {
                         Row {
@@ -4023,7 +4039,7 @@ internal fun NiuNetworkSetupDialog(
                     }
                 }
             }
-            ap?.let { network ->
+            if (!busy) ap?.let { network ->
                 TextButton(onClick = {
                     val id = niuJoinKey(model, mode)
                     val setupNow = attempt
@@ -4037,39 +4053,77 @@ internal fun NiuNetworkSetupDialog(
                     } else status = "未能加密保存仪表热点。"
                 }) { Text("保存并绑定") }
             }
-        }, dismissButton = { if (busy) TextButton(onClick = { close() }) { Text("停止等待") } })
+        }, dismissButton = {
+            if (busy && !sent) NiuStopWaitingButton(close)
+        })
+    if (showingProgress) {
+        NiuSetupProgressDialog(readingAddress, status, close)
+    }
 }
 
 @Composable
-private fun NiuSetupProgressCard(readingAddress: Boolean, message: String) {
+internal fun NiuInstrumentHeader(title: String, subtitle: String? = null, symbol: androidx.compose.ui.graphics.vector.ImageVector = SettingsSymbols.Antenna) {
     val colors = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(24.dp), color = colors.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Surface(shape = RoundedCornerShape(14.dp), color = colors.primary.copy(alpha = .14f)) {
+            Icon(symbol, null, Modifier.padding(11.dp).size(24.dp), tint = colors.primary)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) }
+        }
+    }
+}
+
+@Composable
+private fun NiuStopWaitingButton(onStop: () -> Unit) {
+    FilledTonalButton(onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f),
+            contentColor = MaterialTheme.colorScheme.onSurface)) {
+        Text("停止等待", fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun NiuSetupProgressDialog(readingAddress: Boolean, message: String, onStop: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = onStop, properties = DialogProperties(
+        dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+        Surface(shape = RoundedCornerShape(26.dp), color = colors.surfaceContainerHigh,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).widthIn(max = 344.dp).fillMaxWidth()) {
+            Column(Modifier.verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 22.dp, top = 24.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                NiuInstrumentHeader("车辆 Wi-Fi 配网", symbol = SettingsSymbols.Wifi)
+                NiuSetupSteps(readingAddress)
+                Text(message.ifBlank { "请保持 App 在前台。" }, style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant)
+                NiuStopWaitingButton(onStop)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NiuSetupSteps(readingAddress: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val step = if (readingAddress) 2 else 1
+        val labels = listOf("车辆已授权", if (readingAddress) "已提交配网请求" else "正在确认配网请求",
+            if (readingAddress) "正在获取仪表 IP" else "获取仪表 IP")
+        labels.forEachIndexed { index, label ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(shape = RoundedCornerShape(14.dp), color = colors.primary.copy(alpha = .14f)) {
-                    Icon(SettingsSymbols.Wifi, null, Modifier.padding(11.dp).size(24.dp), tint = colors.primary)
+                when {
+                    index < step -> Icon(Icons.Filled.CheckCircle, "完成", Modifier.size(20.dp),
+                        tint = androidx.compose.ui.graphics.Color(0xFF28B578))
+                    index == step -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else -> Surface(Modifier.size(20.dp), shape = androidx.compose.foundation.shape.CircleShape,
+                        color = colors.surfaceVariant, border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)) {}
                 }
-                Text("车辆 Wi-Fi 配网", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(label, color = if (step == index) colors.primary else colors.onSurfaceVariant,
+                    fontWeight = if (step == index) FontWeight.Bold else FontWeight.Normal)
             }
-            val step = if (readingAddress) 2 else 1
-            val labels = listOf("车辆已授权", if (readingAddress) "已提交配网请求" else "正在确认配网请求",
-                if (readingAddress) "正在获取仪表 IP" else "获取仪表 IP")
-            labels.forEachIndexed { index, label ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when {
-                        index < step -> Icon(Icons.Filled.CheckCircle, "完成", Modifier.size(20.dp),
-                            tint = androidx.compose.ui.graphics.Color(0xFF28B578))
-                        index == step -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else -> Surface(Modifier.size(20.dp), shape = androidx.compose.foundation.shape.CircleShape,
-                            color = colors.surfaceVariant, border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)) {}
-                    }
-                    Text(label, color = if (step == index) colors.primary else colors.onSurfaceVariant,
-                        fontWeight = if (step == index) FontWeight.Bold else FontWeight.Normal)
-                }
-            }
-            Text(message.ifBlank { "请保持 App 在前台。" }, style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant)
         }
     }
 }

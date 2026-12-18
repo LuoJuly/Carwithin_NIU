@@ -2766,6 +2766,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.addArrangedSubview(imageSection)
             return
         }
+        view.backgroundColor = .systemGroupedBackground
+        stack.spacing = 16
         stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
         stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
             localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
@@ -2804,6 +2806,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let titleLabel = UILabel()
         titleLabel.text = title
         titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.numberOfLines = 0
 
         let body = UIStackView(arrangedSubviews: views)
@@ -2813,6 +2816,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let section = UIStackView(arrangedSubviews: [titleLabel, body])
         section.axis = .vertical
         section.spacing = 8
+        if presentationMode == .diagnostics {
+            section.backgroundColor = .secondarySystemGroupedBackground
+            section.layer.cornerRadius = 16
+            section.layer.cornerCurve = .continuous
+            section.isLayoutMarginsRelativeArrangement = true
+            section.directionalLayoutMargins = .init(top: 16, leading: 16, bottom: 16, trailing: 16)
+        }
         return section
     }
 

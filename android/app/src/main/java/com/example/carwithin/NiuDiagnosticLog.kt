@@ -158,16 +158,6 @@ internal fun NiuDiagnosticLogActions(
     )
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("调试日志", Modifier.weight(1f))
-            androidx.compose.material3.Switch(checked = debug, onCheckedChange = {
-                debug = it
-                NiuDiagnosticArchive.debug = it
-                context.getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
-                    .edit().putBoolean("debug", it).apply()
-            })
-        }
-        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) { Text("清空本机日志") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
@@ -189,7 +179,7 @@ internal fun NiuDiagnosticLogActions(
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("复制本次")
+                Text("复制日志")
             }
             OutlinedButton(
                 onClick = {
@@ -225,12 +215,23 @@ internal fun NiuDiagnosticLogActions(
                 Text("导出完整日志")
             }
         }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("调试模式", Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = debug, onCheckedChange = {
+                debug = it
+                NiuDiagnosticArchive.debug = it
+                context.getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
+                    .edit().putBoolean("debug", it).apply()
+            })
+        }
+        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) { Text("清空本机日志") }
+        Text("默认导出目录", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { treePicker.launch(null) },
                 modifier = Modifier.weight(1f),
             ) {
-                Text(if (exportTree == null) "选择默认导出目录" else "更改默认导出目录")
+                Text(if (exportTree == null) "选择导出目录" else "更改导出目录")
             }
             if (exportTree != null) {
                 OutlinedButton(
@@ -241,13 +242,13 @@ internal fun NiuDiagnosticLogActions(
                     },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("清除默认目录")
+                    Text("停用默认目录")
                 }
             }
         }
         Text(
-            if (exportTree == null) "默认导出目录：未设置（默认关闭，仅手动导出时选择位置）"
-            else "默认导出目录：已设置（仅手动导出时写入脱敏日志；不自动导出、不上传）",
+            if (exportTree == null) "未设置（默认关闭，仅手动导出时选择位置）"
+            else "已设置（仅手动导出时写入脱敏日志；不自动导出、不上传）",
             modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

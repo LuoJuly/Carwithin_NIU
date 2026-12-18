@@ -78,7 +78,7 @@ internal fun NiuBleSettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                NiuBleSettingsGroup("连接控制（下次操作生效）")
+                NiuBleSettingsGroup("连接控制")
                 niuBleConnectionFields.forEach { field ->
                     NiuBleNumberField(field, values[field].orEmpty(), errors[field]) {
                         update(field, it)
@@ -90,7 +90,7 @@ internal fun NiuBleSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NiuBleSettingsGroup("蓝牙导航图片")
+                NiuBleSettingsGroup("蓝牙导航图片 · 仅离线预览")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NiuBleImageProfile.entries.forEach { candidate ->
                         FilterChip(
@@ -125,7 +125,7 @@ internal fun NiuBleSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NiuBleSettingsGroup("传输估算（仅预览）")
+                NiuBleSettingsGroup("传输估算")
                 Text(
                     "协议版本",
                     style = MaterialTheme.typography.bodyMedium,
@@ -161,7 +161,7 @@ internal fun NiuBleSettingsDialog(
                     profile = NiuBleImageProfile.LEGACY
                     errors = emptyMap()
                 }) {
-                    Text("恢复默认草稿")
+                    Text("恢复默认（草稿）")
                 }
             }
         },
