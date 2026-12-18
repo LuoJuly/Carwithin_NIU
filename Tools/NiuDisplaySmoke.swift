@@ -109,8 +109,8 @@ struct NiuDisplaySmoke {
         precondition(nxWindWiFi.preset == .niuOS800x480 && nxWindWiFi.preferredMode == .wifiDirectP2P)
         precondition(suggest("NX 2026 风速Pro", "800×336", direct).preset == nil)
         let nxHyper = suggest("NX Hyper", nil, wifi)
-        precondition(nxHyper.preset == .nxHyper2026 && nxHyper.preferredMode == .wifiDirectP2P &&
-                     nxHyper.title == CWL("Wi-Fi 直连（P2P）"))
+        precondition(nxHyper.preset == .nxHyper2026 && nxHyper.preferredMode == .instrumentWiFi &&
+                     nxHyper.title == CWL("仪表 Wi-Fi"))
         precondition(suggest("NX 赛道版", "800×480", wifi).preset == .nxHyper2026)
         precondition(suggest("NX 赛道版 2026", nil, direct).preset == .nxHyper2026)
         precondition(suggest("NX Hyper 5", nil, wifi).preset == nil)
@@ -190,7 +190,7 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
         for model in [NiuModelIdentity.nxWindPro2026, .nxHyper2026, .u3Pro2026] {
@@ -272,11 +272,7 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution.load(defaults: defaults) == .w480)
         NiuResolution.w192.save(defaults: defaults)
         precondition(NiuResolution.load(defaults: defaults) == .w192, "480×192 must persist")
-        NiuResolution.w568.save(defaults: defaults)
-        precondition(NiuResolution.load(defaults: defaults) == .w568, "568×320 must persist")
-        precondition(NiuResolution.u3ProOptions.map(\.title) == ["480×192", "568×320"])
-        precondition(NiuResolution.u3ProOptions.first == .w192, "U3 Pro default stays 480×192")
-        precondition(NiuResolution.w568.sourceCanvas == (568, 320), "568×320 needs no upscale")
+        precondition(NiuPreset.u3All2026.resolution == .w192)
         NiuResolution.w336.save(defaults: defaults)
         precondition(NiuResolution.load(defaults: defaults) == .w336, "800×336 must persist")
         NiuResolution.w260.save(defaults: defaults)
@@ -539,6 +535,9 @@ struct NiuDisplaySmoke {
         precondition(NiuModelIdentity.nxWindPro2026.requiresDirectP2P,
                      "legacy NX direct P2P strategy and BLE preflight stay available when manually selected")
         precondition(nxWind.modelTransportDefaults == nil)
+        precondition(NiuModelIdentity.nxWindPro2026.modelTransportDefaults?.keyframeIntervalSeconds == 1)
+        precondition(NiuPreset.nxtHyper260.defaultLinkMode == .instrumentWiFi)
+        precondition(NiuPreset.nxHyper2026.defaultLinkMode == .instrumentWiFi)
         precondition(nxWind.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
         let nxHyper = NiuPreset.nxHyper2026
         precondition(nxHyper.modelName == CWL("小牛 NX Hyper 2024 5 寸"))
@@ -642,13 +641,14 @@ struct NiuDisplaySmoke {
         precondition(customU3Load.preset == .u3All2026 && !customU3Load.migratedFromLegacyNX)
         precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
         precondition(NiuResolution.load(defaults: defaults) == NiuResolution(width: 640, height: 360))
-        // U3 Pro 568×320 optional size keeps the same model identity/preset and snapshot scope.
+        // An older saved custom size must still round-trip after removing the shortcut.
+        let legacyU3Size = NiuResolution(width: 568, height: 320)
         NiuPresetStore.save(.u3All2026, defaults: defaults)
-        NiuResolution.w568.save(defaults: defaults)
-        let wideU3Load = NiuPresetStore.loadResult(defaults: defaults, resolution: .w568)
+        legacyU3Size.save(defaults: defaults)
+        let wideU3Load = NiuPresetStore.loadResult(defaults: defaults, resolution: legacyU3Size)
         precondition(wideU3Load.preset == .u3All2026 && !wideU3Load.migratedFromLegacyNX)
         precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
-        precondition(NiuResolution.load(defaults: defaults) == .w568)
+        precondition(NiuResolution.load(defaults: defaults) == legacyU3Size)
 
         // Saved explicit NX Pro / FX Pro identities win over stale generic 800×336 or
         // NXT Ultra presets, while the stored previous/custom size is untouched.
@@ -1484,7 +1484,7 @@ struct NiuDisplaySmoke {
         precondition(!NiuP2PCompatibility.defaultEnabled(model: nil, preset: .niuOS800x480),
                      "legacy/plain 800×480 preset without a compatible model stays legacy by default")
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .wifiDirectP2P)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .wifiDirectP2P)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
@@ -5240,7 +5240,8 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        NiuWiFiJoin.bind("test-ap", to: .instrumentWiFi, defaults: defaults)
+        NiuWiFiJoin.bind("test-ap", to: .instrumentWiFi, localModel: "test-model", defaults: defaults)
+        precondition(NiuWiFiJoin.localModel(for: .instrumentWiFi, defaults: defaults) == "test-model")
         NiuWiFiJoin.bind("test-lan", to: .joinedNetwork, defaults: defaults)
         NiuWiFiJoin.bind("test-ap", to: .phoneHotspot, defaults: defaults)
         precondition(NiuWiFiJoin.name(.phoneHotspot, defaults: defaults) == nil)
@@ -5253,6 +5254,7 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.joinedNetwork.guidance.contains("手机预设"),
                      "joined-network hint must distinguish local phone presets from vehicle state")
         NiuWiFiJoin.forget("test-ap", defaults: defaults)
+        precondition(NiuWiFiJoin.localModel(for: .instrumentWiFi, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.instrumentWiFi, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.joinedNetwork, defaults: defaults) == "test-lan")
         NiuWiFiJoin.forget("test-lan", defaults: defaults)

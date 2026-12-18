@@ -55,7 +55,7 @@ internal data class NiuProjectionRecommendation(
                 }
             }
             val candidate = matchModel(label)
-            val dashboard = candidate == InstrumentModel.NIU_U3_2026
+            val dashboard = candidate == InstrumentModel.NIU_U3_2026 || candidate == InstrumentModel.NIU_NX_HYPER
             val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
             val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
             val defaults = candidate?.let { NiuSettings.defaultFor(it) }

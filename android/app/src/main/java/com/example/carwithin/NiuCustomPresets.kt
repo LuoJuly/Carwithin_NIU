@@ -596,23 +596,23 @@ internal class NiuPresetFileProvider : FileProvider()
 internal object NiuPresetShareFiles {
     private const val CACHE_SUBDIR = "niu_preset_files"
 
-    fun writeCacheJson(context: Context, json: String): File {
+    fun writeCacheProfile(context: Context, json: String): File {
         val dir = File(context.cacheDir, CACHE_SUBDIR)
         if (!dir.isDirectory && !dir.mkdirs()) throw IllegalStateException("无法创建配置缓存目录")
         val expired = System.currentTimeMillis() - 86_400_000L
         dir.listFiles()?.forEach { if (it.isFile && it.lastModified() < expired) it.delete() }
         // Random UUID file name; the user-provided preset name never becomes a path.
-        val file = File(dir, UUID.randomUUID().toString() + ".json")
+        val file = File(dir, UUID.randomUUID().toString() + ".cwprofile")
         file.writeText(json, Charsets.UTF_8)
         file.setReadOnly()
         return file
     }
 
     fun shareIntent(context: Context, file: File): Intent {
-        if (!file.isFile || !file.name.endsWith(".json")) throw IllegalStateException("配置文件不存在")
+        if (!file.isFile || !file.name.endsWith(".cwprofile")) throw IllegalStateException("配置文件不存在")
         val uri = FileProvider.getUriForFile(context, context.packageName + ".niu_presets", file)
         return Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
+            type = "application/octet-stream"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "CarWithin 小牛投屏配置")
             clipData = ClipData.newRawUri("CarWithin 小牛投屏配置", uri)
@@ -620,7 +620,15 @@ internal object NiuPresetShareFiles {
         }
     }
 
+    fun supportsFileName(name: String?) = name?.endsWith(".cwprofile", ignoreCase = true) == true
+
     fun readImport(context: Context, uri: Uri, maxBytes: Int = NIU_PRESET_SHARE_MAX_BYTES): String {
+        val column = android.provider.OpenableColumns.DISPLAY_NAME
+        val name = context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(column)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        } ?: uri.lastPathSegment
+        if (!supportsFileName(name)) throw NiuPresetFormatException("请选择 .cwprofile 配置文件")
         val input = context.contentResolver.openInputStream(uri)
             ?: throw NiuPresetFormatException("无法打开所选配置文件")
         val bytes = input.use { stream ->

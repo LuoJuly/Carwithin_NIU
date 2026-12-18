@@ -113,15 +113,6 @@ internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = 
     else -> model.profile?.let { it.width() to it.height() } ?: (800 to 480)
 }
 
-/**
- * Optional quick sizes shown only for a specific model. Selecting one keeps CUSTOM
- * dimensions while preserving the model identity and the standard reset default.
- */
-internal fun niuOptionalVideoSizes(model: InstrumentModel): List<Pair<Int, Int>> = when (model) {
-    InstrumentModel.NIU_U3_2026 -> listOf(568 to 320)
-    else -> emptyList()
-}
-
 internal object NiuResolutionRules {
     /** Returns null when the size is allowed; otherwise a short Chinese reason. */
     fun validationMessage(width: Int, height: Int): String? {

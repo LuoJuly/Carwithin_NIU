@@ -34,6 +34,7 @@ internal class NiuBleDiagnosticLog(
             history.dropped++
         }
         history.lines.addLast(time.format(Date(at)) + "  " + text)
+        if (this === processLog && history === live) NiuDiagnosticArchive.record("[蓝牙] $text", at)
     }
 
     private fun flush() {

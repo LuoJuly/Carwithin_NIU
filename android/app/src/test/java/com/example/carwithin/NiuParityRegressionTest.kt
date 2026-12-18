@@ -56,7 +56,7 @@ class NiuParityRegressionTest {
         assertEquals(1, invalid.sanitizedFor(nxHyper).gopSeconds)
     }
 
-    @Test fun u3ProKeepsDefaultAndAddsOptional568x320WithoutLosingIdentity() {
+    @Test fun u3ProKeepsDefaultAndRestoresPreviouslySavedCustomSize() {
         val defaults = NiuSettings.defaultFor(u3)
         assertEquals(480, defaults.width)
         assertEquals(192, defaults.height)
@@ -67,15 +67,6 @@ class NiuParityRegressionTest {
         assertEquals(60, defaults.fps)
         assertEquals(6_000_000, defaults.effectiveBitrate)
 
-        assertEquals(listOf(568 to 320), niuOptionalVideoSizes(u3))
-        for (model in listOf(
-            nxHyper, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_PRO_2025,
-            InstrumentModel.NIU_FX_PRO_2025, InstrumentModel.NIU_NXT_HYPER,
-            InstrumentModel.NIU_NXT_MASTER_2025,
-            InstrumentModel.NIU_FXT_ULTRA_2025,
-        )) {
-            assertTrue("${model.name} must not gain the U3 optional size", niuOptionalVideoSizes(model).isEmpty())
-        }
         assertTrue(NiuResolutionRules.valid(568, 320))
         assertTrue(NiuResolutionRules.valid(480, 192))
         assertNull(NiuResolutionRules.validationMessage(568, 320))
@@ -130,25 +121,9 @@ class NiuParityRegressionTest {
         assertEquals(listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600), niuOfficialSizes)
     }
 
-    @Test fun firstLaunchNoticeCoversRequiredTopicsAndWaitsForPermissionOrDialogs() {
-        val message = NiuFirstLaunchNotice.MESSAGE
-        for (topic in listOf("连接", "定位", "可选", "白圈", "U3", "568×320", "480×192", "默认关闭", "BMS")) {
-            assertTrue("notice should explain $topic", message.contains(topic))
-        }
-        // Do not copy the reference app's unverified field-test claims.
-        assertFalse(message.contains("几十名车友"))
-        assertFalse(message.contains("压力测试"))
-
-        assertTrue(NiuFirstLaunchNotice.shouldShow(
-            alreadyConfirmed = false, resumed = true, windowFocused = true,
-            serviceReady = true, permissionFlowActive = false, otherDialogOpen = false,
-        ))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(true, true, true, true, false, false))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(false, false, true, true, false, false))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(false, true, false, true, false, false))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(false, true, true, false, false, false))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(false, true, true, true, true, false))
-        assertFalse(NiuFirstLaunchNotice.shouldShow(false, true, true, true, false, true))
+    @Test fun usageGuideRemainsAvailableWithoutAStartupPrompt() {
+        assertTrue(niuUsageNotes.contains("480×192"))
+        assertFalse(niuUsageNotes.contains("568×320"))
     }
 
     @Test fun fullscreenExitFadePolicyHasRequiredTimingsAndAlpha() {

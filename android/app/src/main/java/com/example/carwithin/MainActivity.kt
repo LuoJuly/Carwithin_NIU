@@ -188,8 +188,6 @@ class MainActivity : ComponentActivity() {
     private var inspectOnly = false
     private var bound = false
     private var resumed by mutableStateOf(false)
-    private var windowFocused by mutableStateOf(false)
-    private var initialNetworkPermissionFlow by mutableStateOf(false)
     private var floatingPreview by mutableStateOf(false)
     private var widgetOpenRequest by mutableStateOf<Any?>(null)
     private var widgetSurface: java.lang.ref.WeakReference<PreviewView>? = null
@@ -218,7 +216,6 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val initialNetworkAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        initialNetworkPermissionFlow = false
         wifiPermissionDenied = !hasWifiPermission()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             android.widget.Toast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
@@ -236,7 +233,6 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && !hasWifiPermission()) missing += Manifest.permission.NEARBY_WIFI_DEVICES
         hostPreferences.edit().putBoolean(key, true).apply()
         if (missing.isNotEmpty()) {
-            initialNetworkPermissionFlow = true
             initialNetworkAccess.launch(missing.toTypedArray())
         }
     }
@@ -370,16 +366,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) requestInitialNetworkAccess()
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        windowFocused = hasFocus
-    }
-
     override fun onResume() {
         super.onResume()
         NiuKqiCredentialVault.refreshBoundVehicle(applicationContext)
         NiuMapSpeed.foreground(true)
         resumed = true
+        projection?.record("应用回到前台")
         projection?.resumeAntBattery()
         projection?.syncBackgroundLocationKeepAlive()
         projection?.let { service ->
@@ -478,8 +470,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        projection?.record("应用离开前台")
         resumed = false
-        windowFocused = false
         NiuMapSpeed.foreground(false)
         super.onPause()
     }
@@ -531,10 +523,6 @@ class MainActivity : ComponentActivity() {
         var loadingRelease by remember { mutableStateOf<AndroidUpdates.Release?>(null) }
         var releaseError by remember { mutableStateOf<String?>(null) }
         var showBackgroundKeepAliveRationale by remember { mutableStateOf(false) }
-        var firstLaunchConfirmed by remember {
-            mutableStateOf(hostPreferences.getBoolean(NIU_FIRST_LAUNCH_NOTICE_KEY, false))
-        }
-        var firstLaunchNoticeVisible by remember { mutableStateOf(false) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val autoProvisionRequest = service?.niuAutoProvisionRequest?.collectAsState()?.value
@@ -749,6 +737,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun back() {
+            if (page == Page.NIU_VIDEO && niuPageActions.advanced) {
+                niuPageActions.advanced = false
+                return
+            }
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
@@ -772,22 +764,6 @@ class MainActivity : ComponentActivity() {
         val previewVisible = inFullscreen ||
             (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
-        val firstLaunchOtherDialog = wifiManager || hasModal || editingArea || contactAuthor || presetPicker ||
-            bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale ||
-            firstLaunchNoticeVisible
-        val canShowFirstLaunchNotice = page == Page.HOME && NiuFirstLaunchNotice.shouldShow(
-            alreadyConfirmed = firstLaunchConfirmed,
-            resumed = resumed,
-            windowFocused = windowFocused,
-            serviceReady = service != null,
-            permissionFlowActive = initialNetworkPermissionFlow,
-            otherDialogOpen = firstLaunchOtherDialog,
-        )
-        LaunchedEffect(canShowFirstLaunchNotice, firstLaunchConfirmed) {
-            if (!canShowFirstLaunchNotice) return@LaunchedEffect
-            delay(350)
-            if (!firstLaunchConfirmed) firstLaunchNoticeVisible = true
-        }
         val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
         // Normal fullscreen stays focusable for Back even with the virtual IME; Home and fullscreen
         // use FLAG_ALT_FOCUSABLE_IM. PiP keeps the existing non-focusable overlay behavior.
@@ -893,7 +869,7 @@ class MainActivity : ComponentActivity() {
                             Page.SETTINGS -> "设置"
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
-                            Page.NIU_VIDEO -> "Wi-Fi 输出设置"
+                            Page.NIU_VIDEO -> if (niuPageActions.advanced) "高级投屏选项" else "Wi-Fi 输出设置"
                             Page.NIU_INDEPENDENT -> "小牛独立投屏"
                             Page.NIU_PRESETS -> "车型预设"
                             Page.VEHICLES -> "车辆配对"
@@ -956,9 +932,12 @@ class MainActivity : ComponentActivity() {
                             SupportContent(coffee = visiblePage == Page.COFFEE)
                             return@SaveableStateProvider
                         }
+                        val mainScroll = rememberScrollState()
+                        val advancedScroll = rememberScrollState()
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            Modifier.fillMaxSize().verticalScroll(
+                                if (visiblePage == Page.NIU_VIDEO && niuPageActions.advanced) advancedScroll else mainScroll
+                            ).padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             when (visiblePage) {
@@ -1064,6 +1043,7 @@ class MainActivity : ComponentActivity() {
                                     Group("连接与输出") {
                                         Setting(SettingsSymbols.Book, Orange, "使用说明") {
                                             result = UpdateResult("使用说明", if (state.model.usesNiu) {
+                                                niuUsageNotes + "\n\n" +
                                                 "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
                                                     "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表；网络页可保存或使用当前 Wi-Fi 的已存预设（不会读取系统密码）。\n\n" +
                                                     "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。\n\n" +
@@ -1365,6 +1345,7 @@ class MainActivity : ComponentActivity() {
                                     Group("连接日志") {
                                         NiuDiagnosticLogActions(
                                             logs = state.logs,
+                                            clearRecent = { service?.clearRecentLogs() },
                                             appVersion = BuildConfig.VERSION_NAME,
                                             bluetooth = NiuBleDiagnosticLog.shared(),
                                             settingsSummary = service?.let { current ->
@@ -1487,25 +1468,6 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = {
                     TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
-                },
-            )
-        }
-        if (firstLaunchNoticeVisible && !firstLaunchConfirmed) {
-            AlertDialog(
-                onDismissRequest = {},
-                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-                title = { Text(NiuFirstLaunchNotice.TITLE) },
-                text = {
-                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                        Text(NiuFirstLaunchNotice.MESSAGE)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        hostPreferences.edit().putBoolean(NIU_FIRST_LAUNCH_NOTICE_KEY, true).apply()
-                        firstLaunchConfirmed = true
-                        firstLaunchNoticeVisible = false
-                    }) { Text(NiuFirstLaunchNotice.CONFIRM) }
                 },
             )
         }
@@ -2106,22 +2068,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        fun sharePreset(item: NiuCustomPreset) {
+            runCatching {
+                val data = niuPresetShareFromLocal(item.name, item.model, item.settings).getOrThrow()
+                val file = NiuPresetShareFiles.writeCacheProfile(applicationContext, encodeNiuPresetShare(data))
+                val send = NiuPresetShareFiles.shareIntent(applicationContext, file)
+                startActivity(Intent.createChooser(send, "分享配置"))
+            }.onFailure { message(if (it is NiuPresetFormatException) it.message ?: "参数有误" else "无法分享配置文件") }
+        }
+        Group {
+            Setting(SettingsSymbols.Document, Blue, "从文件导入", enabled = canEdit) {
+                picker.launch(arrayOf("*/*"))
+            }
+        }
         Group("小牛投屏", headerIcon = R.drawable.niu_nxt_hyper) {
             NiuPresetRow(R.drawable.niu_nxt_hyper, "自定义", "复制当前小牛 Wi-Fi 参数并命名",
                 false, canEdit, onClick = { name = "" })
-            Rule()
-            NiuPresetRow(R.drawable.niu_nxt_hyper, "导入配置", "从 JSON 文件新增配置",
-                false, canEdit, onClick = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
             items.forEach { item ->
                 androidx.compose.runtime.key(item.id) {
                     Rule()
                     val video = item.settings
                     val rate = if (video.autoBitrate) "自动码率" else "${video.fixedMbps} Mbps"
-                    NiuPresetRow(R.drawable.niu_nxt_hyper, item.name,
-                        "${video.width}×${video.height} · ${video.fpsLabel} · $rate",
-                        item.id == state.niuActiveCustomPresetId, canEdit,
-                        onClick = { selected(service.selectNiuCustom(item.id)) },
-                        onLongClick = { menu = item })
+                    NiuSwipeActions(canEdit, edit = { editing = item; name = item.name },
+                        delete = { deleting = item }, share = { sharePreset(item) }) { modifier, close ->
+                        NiuPresetRow(R.drawable.niu_nxt_hyper, item.name,
+                            "${video.width}×${video.height} · ${video.fpsLabel} · $rate",
+                            item.id == state.niuActiveCustomPresetId, canEdit,
+                            onClick = { if (!close()) selected(service.selectNiuCustom(item.id)) },
+                            onLongClick = { close(); menu = item }, modifier = modifier)
+                    }
                 }
             }
         }
@@ -2131,12 +2106,7 @@ class MainActivity : ComponentActivity() {
                     Column {
                         TextButton(enabled = canEdit, onClick = {
                             menu = null
-                            runCatching {
-                                val data = niuPresetShareFromLocal(item.name, item.model, item.settings).getOrThrow()
-                                val file = NiuPresetShareFiles.writeCacheJson(applicationContext, encodeNiuPresetShare(data))
-                                val send = NiuPresetShareFiles.shareIntent(applicationContext, file)
-                                startActivity(Intent.createChooser(send, "分享配置"))
-                            }.onFailure { message(if (it is NiuPresetFormatException) it.message ?: "参数有误" else "无法分享配置文件") }
+                            sharePreset(item)
                         }) { Text("分享") }
                         TextButton(enabled = canEdit, onClick = {
                             menu = null
@@ -2226,9 +2196,10 @@ class MainActivity : ComponentActivity() {
                     enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
                         if (state.model.usesNiu && state.model != model) saveNiuWifiModel(service, state.model)
-                        service.selectModel(model)
-                        if (service.state.value.model == model) saveNiuWifiModel(service, model)
-                        onDone()
+                        if (service.selectNiuBuiltin(model)) {
+                            saveNiuWifiModel(service, model)
+                            onDone()
+                        }
                     },
                 )
             }
@@ -2280,17 +2251,17 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun NiuPresetRow(
         icon: Int, label: String, subtitle: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
-        onLongClick: (() -> Unit)? = null,
+        onLongClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
     ) {
         val colors = MaterialTheme.colorScheme
         Row(
-            Modifier.fillMaxWidth().combinedClickable(enabled = enabled, onClick = onClick,
+            modifier.fillMaxWidth().combinedClickable(enabled = enabled, onClick = onClick,
                 onLongClickLabel = if (onLongClick == null) null else "分享、编辑名称或删除", onLongClick = onLongClick)
                 .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painterResource(icon), null, Modifier.size(45.dp, 30.dp),
+            Icon(painterResource(icon), null, Modifier.size(32.dp, 22.dp),
                 tint = colors.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,

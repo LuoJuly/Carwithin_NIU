@@ -2,8 +2,19 @@ package com.example.carwithin
 
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.style.TextOverflow
@@ -11,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -63,7 +73,11 @@ internal fun NiuSharedNetworkEditorDialog(
 
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf<String?>(null) }
+    val hotspotNames = remember(version, model) { runCatching { service.niuJoinStore.hotspotNames() }.getOrDefault(emptySet()) }
+    val selected = remember(version, model, mode) {
+        if (hotspotNeedsWpa2) service.niuPhoneHotspotProfile(model)?.name
+        else niuJoinKey(model, mode)?.let { runCatching { service.niuJoinStore.read(it)?.name }.getOrNull() }
+    }
     val canUse = mode != NiuConnectionMode.WIFI_DIRECT_P2P
     DisposableEffect(service) {
         service.setNiuPresetEditing(true)
@@ -80,16 +94,6 @@ internal fun NiuSharedNetworkEditorDialog(
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    if (scanning) {
-        InstrumentQrDialog(onUseWifi = { qr ->
-            newName = qr.ssid
-            newPassword = qr.password
-            newOpen = false
-            newReveal = false
-            scanning = false
-        }) { scanning = false }
-        return
-    }
     fun fail(message: String) { status = message }
     fun saveNew() {
         if (lockedForEditor(service, model)) return
@@ -97,7 +101,7 @@ internal fun NiuSharedNetworkEditorDialog(
             fail("手机热点需要 WPA2 密码，开放网络不能用于手机热点。")
             return
         }
-        when (service.saveNiuSharedNetwork(newName, newPassword, newOpen)) {
+        when (service.saveNiuSharedNetwork(newName, newPassword, newOpen, createdAsHotspot = hotspotNeedsWpa2)) {
             NiuJoinStore.SharedSaveResult.SAVED -> {
                 version++
                 newName = ""; newPassword = ""; newOpen = false; newReveal = false
@@ -147,6 +151,28 @@ internal fun NiuSharedNetworkEditorDialog(
         } else fail("无法使用该网络，请检查当前模式与密码后重试。")
     }
 
+    if (scanning) {
+        InstrumentQrDialog(useLabel = if (canUse) "保存并选用" else "填入 Wi-Fi 预设", onUseWifi = { qr ->
+            scanning = false
+            val profile = NiuJoinProfile(qr.ssid, qr.password)
+            val existing = shared.firstOrNull { it.name == qr.ssid }
+            when {
+                lockedForEditor(service, model) -> fail("投屏期间不能修改网络。")
+                !canUse -> { newName = qr.ssid; newPassword = qr.password; newOpen = false; newReveal = false }
+                !profile.valid() || qr.password.isEmpty() -> fail("二维码缺少可用的 WPA2 密码，请手动填写。")
+                existing != null && existing.password != qr.password -> fail("同名网络密码不同，请长按已保存记录核对后修改。")
+                existing != null -> use(existing)
+                else -> {
+                    if (service.saveNiuSharedNetwork(qr.ssid, qr.password, false, createdAsHotspot = hotspotNeedsWpa2)
+                        == NiuJoinStore.SharedSaveResult.SAVED) {
+                        version++
+                        use(profile)
+                    } else fail("未能保存网络，请检查名称与密码。")
+                }
+            }
+        }) { scanning = false }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Wi-Fi 管理") },
@@ -155,33 +181,37 @@ internal fun NiuSharedNetworkEditorDialog(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (hotspotNeedsWpa2 && tempProfile != null) {
-                    Text("系统临时热点（只读）：${tempProfile.name} · 密码由系统提供，仅本次内存保留，不保存、不加入共用清单。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                if (editing == null) {
+                    TextButton(onClick = { scanning = true }, enabled = !lockedForEditor(service, model)) {
+                        Text("扫描 Wi-Fi 二维码")
+                    }
+                    if (hotspotNeedsWpa2 && tempProfile != null) {
+                        Text("系统临时热点（只读）：${tempProfile.name} · 密码由系统提供，仅本次内存保留，不保存、不加入共用清单。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    TextButton(onClick = { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) }) { Text("打开系统设置") }
+                    Text("新建网络", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(newName, { newName = it; status = "" }, Modifier.fillMaxWidth(),
+                        label = { Text("Wi-Fi 名称") }, singleLine = true)
+                    OutlinedTextField(newPassword, { newPassword = it; status = "" }, Modifier.fillMaxWidth(),
+                        label = { Text(if (newOpen) "密码（开放网络无需密码）" else "密码") }, singleLine = true,
+                        enabled = !newOpen, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = if (newReveal) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(onClick = { newReveal = !newReveal }, enabled = !newOpen) {
+                                Text(if (newReveal) "隐藏" else "显示")
+                            }
+                        })
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("开放网络", Modifier.weight(1f))
+                        Switch(checked = newOpen,
+                            enabled = !hotspotNeedsWpa2,
+                            onCheckedChange = { newOpen = it; if (it) newPassword = ""; status = "" })
+                    }
+                    if (hotspotNeedsWpa2) Text("手机热点需要 WPA2 密码，不支持开放网络。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { saveNew() }, enabled = !lockedForEditor(service, model)) { Text("新建") }
                 }
-                TextButton(onClick = { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) }) { Text("打开系统设置") }
-                TextButton(onClick = { scanning = true }) { Text("从 Wi-Fi 二维码填入") }
-                Text("新建网络", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(newName, { newName = it; status = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("Wi-Fi 名称") }, singleLine = true)
-                OutlinedTextField(newPassword, { newPassword = it; status = "" }, Modifier.fillMaxWidth(),
-                    label = { Text(if (newOpen) "密码（开放网络无需密码）" else "密码") }, singleLine = true,
-                    enabled = !newOpen, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = if (newReveal) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        TextButton(onClick = { newReveal = !newReveal }, enabled = !newOpen) {
-                            Text(if (newReveal) "隐藏" else "显示")
-                        }
-                    })
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("开放网络", Modifier.weight(1f))
-                    Switch(checked = newOpen,
-                        enabled = !hotspotNeedsWpa2,
-                        onCheckedChange = { newOpen = it; if (it) newPassword = ""; status = "" })
-                }
-                if (hotspotNeedsWpa2) Text("手机热点需要 WPA2 密码，不支持开放网络。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                OutlinedButton(onClick = { saveNew() }, enabled = !lockedForEditor(service, model)) { Text("新建") }
                 if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
 
@@ -211,26 +241,19 @@ internal fun NiuSharedNetworkEditorDialog(
                     }
                 }
 
-                Text("已保存（共用清单，各模式独立选择）", style = MaterialTheme.typography.titleSmall)
-                if (shared.isEmpty()) Text("暂无已保存网络", style = MaterialTheme.typography.bodySmall)
-                shared.forEach { profile ->
-                    val masked = if (profile.password.isEmpty()) "开放网络" else "••••••••"
-                    Box {
-                        Row(Modifier.fillMaxWidth().combinedClickable(
-                            enabled = !lockedForEditor(service, model),
-                            onClick = { beginEdit(profile) },
-                            onLongClick = { menu = profile.name },
-                        ), verticalAlignment = Alignment.CenterVertically) {
-                            Text(profile.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(masked, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (canUse) TextButton(onClick = { use(profile) }) { Text("使用") }
-                            else TextButton(onClick = { menu = profile.name }) { Text("更多") }
-                        }
-                        DropdownMenu(expanded = menu == profile.name, onDismissRequest = { menu = null }) {
-                            DropdownMenuItem(text = { Text("编辑") }, onClick = { menu = null; beginEdit(profile) })
-                            if (canUse) DropdownMenuItem(text = { Text("使用") }, onClick = { menu = null; use(profile) })
-                            DropdownMenuItem(text = { Text("删除") }, onClick = { menu = null; deleteTarget = profile.name })
+                if (editing == null) {
+                    Text("已保存", style = MaterialTheme.typography.titleSmall)
+                    if (shared.isEmpty()) Text("暂无已保存网络", style = MaterialTheme.typography.bodySmall)
+                    else Text(if (canUse) "轻点选中，长按编辑，左滑可编辑或删除。"
+                        else "直连请扫描仪表。长按编辑，左滑可编辑或删除。", style = MaterialTheme.typography.bodySmall)
+                    shared.forEach { profile ->
+                        key(profile.name) {
+                            SavedNetworkRow(
+                                profile, profile.name in hotspotNames, selected == profile.name,
+                                enabled = !lockedForEditor(service, model),
+                                select = { if (canUse) use(profile) else fail("Wi-Fi 直连请扫描并选择仪表。") },
+                                edit = { beginEdit(profile) }, delete = { deleteTarget = profile.name },
+                            )
                         }
                     }
                 }
@@ -261,4 +284,61 @@ private fun lockedForEditor(service: ProjectionService, model: InstrumentModel):
     val independent = service.niuIndependentState.value
     return state.model != model || state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SavedNetworkRow(
+    profile: NiuJoinProfile, hotspot: Boolean, selected: Boolean, enabled: Boolean,
+    select: () -> Unit, edit: () -> Unit, delete: () -> Unit,
+) {
+    NiuSwipeActions(enabled, edit, delete) { modifier, close ->
+        Row(modifier.combinedClickable(enabled = enabled, onLongClickLabel = "编辑", onLongClick = edit,
+                onClick = { if (!close()) select() })
+            .heightIn(min = 48.dp).padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NiuSettingIcon(if (hotspot) SettingsSymbols.PhoneHotspot else SettingsSymbols.Wifi, IconBlue, enabled)
+            Column(Modifier.weight(1f)) {
+                Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (profile.password.isEmpty()) "开放网络" else "•••••••• · WPA2",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (selected) Text("✓", color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+internal fun NiuSwipeActions(
+    enabled: Boolean, edit: () -> Unit, delete: () -> Unit, share: (() -> Unit)? = null,
+    content: @Composable (Modifier, () -> Boolean) -> Unit,
+) {
+    val width = with(LocalDensity.current) { (if (share == null) 128.dp else 192.dp).toPx() }
+    var shift by remember(width, enabled) { mutableStateOf(0f) }
+    fun close(): Boolean {
+        val open = shift != 0f
+        shift = 0f
+        return open
+    }
+    val drag = rememberDraggableState { delta -> shift = (shift + delta).coerceIn(-width, 0f) }
+    Box(Modifier.fillMaxWidth().clipToBounds()) {
+        if (shift < 0f) {
+            Row(Modifier.align(Alignment.CenterEnd)) {
+                TextButton(onClick = { close(); delete() }, modifier = Modifier.width(64.dp)) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = { close(); edit() }, modifier = Modifier.width(64.dp)) {
+                    Text(if (share == null) "编辑" else "改名")
+                }
+                if (share != null) TextButton(onClick = { close(); share() }, modifier = Modifier.width(64.dp)) {
+                    Text("分享")
+                }
+            }
+        }
+        content(Modifier.fillMaxWidth().offset { IntOffset(shift.roundToInt(), 0) }
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .draggable(drag, Orientation.Horizontal, enabled = enabled, onDragStopped = { velocity ->
+                shift = if (velocity < -500 || (velocity <= 500 && shift < -width / 3)) -width else 0f
+            }), ::close)
+    }
 }

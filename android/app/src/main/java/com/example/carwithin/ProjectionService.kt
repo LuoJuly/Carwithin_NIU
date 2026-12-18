@@ -794,6 +794,12 @@ class ProjectionService : Service() {
         }
 
     private fun handleNiuTempHotspotStatus(status: NiuTempHotspotStatus) {
+        when (status) {
+            is NiuTempHotspotStatus.Ready -> record("本机临时热点已就绪")
+            is NiuTempHotspotStatus.Starting -> record("正在启动本机临时热点")
+            is NiuTempHotspotStatus.Failed -> record("临时热点启动失败或已停止 · 系统停止=" + status.systemStopped)
+            else -> Unit
+        }
         val failed = status as? NiuTempHotspotStatus.Failed ?: return
         val current = state.value
         val active = current.model.usesNiu && (current.outputRunning || current.connecting ||
@@ -816,8 +822,9 @@ class ProjectionService : Service() {
     private var niuAutoProvisionSeq = 0L
 
     internal fun niuSharedNetworks(): List<NiuJoinProfile> = runCatching { niuJoinStore.sharedNetworks() }.getOrDefault(emptyList())
-    internal fun saveNiuSharedNetwork(name: String, password: String, isOpen: Boolean, updating: String? = null):
-        NiuJoinStore.SharedSaveResult = niuJoinStore.saveSharedNetwork(name, password, isOpen, updating)
+    internal fun saveNiuSharedNetwork(name: String, password: String, isOpen: Boolean, updating: String? = null,
+                                      createdAsHotspot: Boolean = false):
+        NiuJoinStore.SharedSaveResult = niuJoinStore.saveSharedNetwork(name, password, isOpen, updating, createdAsHotspot)
     internal fun deleteNiuSharedNetwork(ssid: String): Boolean = niuJoinStore.deleteSharedNetwork(ssid)
     /** Explicit use of a shared record in the current mode; never auto-joins or sends credentials. */
     internal fun useNiuSharedNetwork(model: InstrumentModel, mode: NiuConnectionMode, profile: NiuJoinProfile): Boolean {
@@ -924,6 +931,7 @@ class ProjectionService : Service() {
         if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return false
         val niu = niuSettings(model)
         if (niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) return false
+        record("手机热点配网预检 · " + model.title)
         val tempProfile = niuTempHotspotController?.profile()?.takeIf { it.valid() && it.password.isNotEmpty() }
         val manual = niuPhoneHotspotProfile(model)
         val autoSource = niuPhoneHotspotAutoSource(
@@ -1154,6 +1162,9 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NiuDiagnosticArchive.install(java.io.File(noBackupFilesDir, "Diagnostics"),
+            getSharedPreferences("niu_diagnostic_export", MODE_PRIVATE).getBoolean("debug", false))
+        NiuDiagnosticArchive.record("投屏服务启动 · " + BuildConfig.VERSION_NAME)
         NiuNavigationStore.purgeLegacyStoredKey(this)
         niuIndependentStateFlow.value = NiuIndependentState(
             mode = NiuWifiSourcePrefs.selected(this),
@@ -1378,6 +1389,7 @@ class ProjectionService : Service() {
     internal fun startIndependentNiuSource(mode: NiuWifiSourceMode, screenConsent: Intent? = null): Boolean {
         if (mode == NiuWifiSourceMode.CARLIFE) return false
         val model = state.value.model
+        if (model.usesNiu) record("启动独立投屏 · $mode · " + model.title + " · " + niuSettings(model).connectionMode.title)
         if (!niuIndependentModelEligible(model)) {
             reportNiuIndependentNotice("当前输出不是小牛 Wi-Fi 仪表，无法启动独立源")
             return false
@@ -1635,6 +1647,18 @@ class ProjectionService : Service() {
         val preset = NiuProjectionRecommendation.settingsFor(model, niuBuiltinSettings(model), advice.preferredMode)
         selectModel(model)
         return applyNiuSettings(model, preset, resetDisplayArea = false, manual = false)
+    }
+
+    // Only explicit taps on these stock profiles should reset their connection route.
+    internal fun selectNiuBuiltin(model: InstrumentModel): Boolean {
+        if (!canEditNiuPresets()) return false
+        selectModel(model)
+        if (state.value.model != model || activeNiuCustomPresetId != null) return false
+        if (model != InstrumentModel.NIU_NXT_HYPER && !niuDashboardHotspotCompatModel(model)) return true
+        val builtIn = niuBuiltinSettings(model)
+        if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) return true
+        return applyNiuSettings(model, builtIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI),
+            resetDisplayArea = false, manual = false)
     }
 
     internal fun selectModel(model: InstrumentModel) = switchModel(model, null)
@@ -3803,6 +3827,8 @@ class ProjectionService : Service() {
         canReconnect: Boolean = false,
         host: LocalCarLifeHost? = null,
     ): Boolean {
+        val startModel = state.value.model
+        if (startModel.usesNiu) record("启动 CarLife · " + startModel.title + " · " + niuSettings(startModel).connectionMode.title)
         if (independentBusy()) {
             record("小牛独立源正在启动或运行，请先停止后再启动 CarLife")
             mutableState.update { it.copy(output = "小牛独立源正在启动或运行，请先停止后再启动 CarLife") }
@@ -4589,25 +4615,16 @@ class ProjectionService : Service() {
 
     internal fun record(message: String) {
         if (message.isBlank()) return
-        android.util.Log.i("CarWithin", message)
-        val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT).format(java.util.Date())
-        val line = "$stamp $message"
+        val safe = NiuBleDiagnosticLog.sanitize(message)
+        val at = System.currentTimeMillis()
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT).format(java.util.Date(at))
+        val line = "$stamp $safe"
         mutableState.update { it.copy(logs = (listOf(line) + it.logs).take(200)) }
-        appendLogFile(line)
+        NiuDiagnosticArchive.record(safe, at)
     }
 
-    private val logFileLock = Any()
-    private fun appendLogFile(line: String) {
-        synchronized(logFileLock) {
-            runCatching {
-                val file = java.io.File(filesDir, "carwithin.log")
-                if (file.exists() && file.length() > 512 * 1024) {
-                    val tail = file.readLines().takeLast(500).joinToString("\n") + "\n"
-                    file.writeText(tail)
-                }
-                file.appendText(line + "\n")
-            }
-        }
+    internal fun clearRecentLogs() {
+        mutableState.update { it.copy(logs = emptyList()) }
     }
 
     private fun keepRunning() {

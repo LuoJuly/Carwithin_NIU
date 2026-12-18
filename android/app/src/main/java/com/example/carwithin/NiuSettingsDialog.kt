@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 
 internal class NiuSettingsPageActions {
+    var advanced by mutableStateOf(false)
     var canSave by mutableStateOf(false)
     var save: (() -> Unit)? = null
 }
@@ -95,7 +96,7 @@ internal fun NiuNetworkSettingsPage(
         mutableStateOf(if (service.niuPhoneHotspotTemporary(model)) NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE else "")
     }
     var tempAutoRequested by remember(model, draft.connectionMode) { mutableStateOf(false) }
-    var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
+    var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(draft.connectionMode) }
     var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
     val context = LocalContext.current
@@ -180,10 +181,10 @@ internal fun NiuNetworkSettingsPage(
         independent.running || independent.pending
     val dashboardJoinId = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
     val configuredJoinId = niuJoinKey(model, NiuConnectionMode.CONFIGURED_NETWORK)
-    val dashboardPresetName = remember(model, sharedNetworkVersion) {
+    val dashboardPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
         dashboardJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
     }
-    val configuredPresetName = remember(model, sharedNetworkVersion) {
+    val configuredPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
         configuredJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
     }
     val phoneDisplayName = remember(model, sharedNetworkVersion, tempProfile?.name, tempHotspot) {
@@ -347,12 +348,7 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    val dashboardJoinName = remember(model, state.model, state.connection, state.output, state.niuPresetRevision) {
-        niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)?.let { id ->
-            runCatching { service.niuJoinStore.read(id)?.name }.getOrNull()
-        }
-    }
-    val dashboardSubtitle = dashboardJoinName?.takeIf { it.isNotBlank() }?.let { "当前预设：$it" }
+    val dashboardSubtitle = dashboardPresetName?.takeIf { it.isNotBlank() }?.let { "当前预设：$it" }
         ?: "请在系统设置加入仪表 Wi-Fi 热点，或绑定本车热点预设。"
     val p2pSavedMode = initial.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
@@ -394,9 +390,6 @@ internal fun NiuNetworkSettingsPage(
                     enabled = !locked,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("发送热点名称/密码和蓝牙授权请到「连接设置 → 车辆 Wi-Fi 配网」；本页只配置连接模式与仪表 IPv4。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -848,7 +841,6 @@ internal fun NiuVideoSettingsPage(
     var aspectVerticalExpanded by remember { mutableStateOf(false) }
     var heartbeatExpanded by remember { mutableStateOf(false) }
     var timeoutExpanded by remember { mutableStateOf(false) }
-    var advancedExpanded by remember(model) { mutableStateOf(false) }
     var staticFlashExpanded by remember { mutableStateOf(false) }
     var staticStyleExpanded by remember { mutableStateOf(false) }
     var activeDelayExpanded by remember { mutableStateOf(false) }
@@ -967,6 +959,172 @@ internal fun NiuVideoSettingsPage(
     SideEffect {
         actions.canSave = !locked && validation == null
         actions.save = { if (commit()) onSaved() }
+    }
+
+    if (actions.advanced) {
+        Group("高级投屏选项") {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "当前方式：" +
+                        "主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · " +
+                        "自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · " +
+                        "静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· " +
+                        "白圈 ${if (preview.effectiveStaticGlow) "开" else "关"} · " +
+                        "编码策略 ${if (preview.effectiveEncodingStrategy) "开（SPS Level ${if (preview.effectiveSpsLevel == 22) "2.2" else "3.0"}）" else "关"} · " +
+                        "卡顿重连 ${if (preview.effectiveAutoReconnectOnStall) "开" else "关"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                NiuSwitchRow(
+                    "主动延迟",
+                    "默认关；延迟真实投屏画面 0.1–2.0 秒（初值 0.5 秒），导航提示会同步滞后；有界队列按时间保序，断连/停止清空。",
+                    icon = SettingsSymbols.Clock,
+                    accent = IconBlue,
+                    checked = draft.activeDelayEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(activeDelayEnabled = it)
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "延迟时间",
+                    value = niuActiveDelayLabel(draft.activeDelayTenths),
+                    icon = SettingsSymbols.Clock,
+                    accent = IconBlue,
+                    options = niuActiveDelayTenthsRange.map { niuActiveDelayLabel(it) },
+                    enabled = !locked && draft.activeDelayEnabled,
+                    expanded = activeDelayExpanded,
+                    setExpanded = { activeDelayExpanded = it },
+                ) { index ->
+                    draft = draft.copy(activeDelayTenths = niuActiveDelayTenthsRange.first + index)
+                    activeDelayExpanded = false
+                    touched()
+                }
+                NiuSwitchRow(
+                    "逐片自适应间隔",
+                    "适用于所有小牛 Wi-Fi 连接方式。按整帧体积分档调整间隔，用户逐片间隔为下限。",
+                    icon = SettingsSymbols.Layers,
+                    accent = IconTeal,
+                    checked = draft.adaptiveFragmentPacing,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(adaptiveFragmentPacing = it)
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "静止刷新间隔",
+                    value = niuStaticFlashIntervalLabel(draft.staticFlashSeconds),
+                    icon = SettingsSymbols.Wave,
+                    accent = IconPurple,
+                    options = niuStaticFlashIntervals.map { niuStaticFlashIntervalLabel(it) },
+                    enabled = !locked,
+                    expanded = staticFlashExpanded,
+                    setExpanded = { staticFlashExpanded = it },
+                ) { index ->
+                    draft = draft.copy(staticFlashSeconds = niuStaticFlashIntervals[index])
+                    staticFlashExpanded = false
+                    touched()
+                }
+                NiuDropdownRow(
+                    label = "静止刷新方式",
+                    value = draft.staticFlashStyle.title,
+                    icon = SettingsSymbols.Photo,
+                    accent = IconTeal,
+                    options = NiuStaticFlashStyle.entries.map { it.title },
+                    enabled = !locked,
+                    expanded = staticStyleExpanded,
+                    setExpanded = { staticStyleExpanded = it },
+                ) { index ->
+                    draft = draft.copy(staticFlashStyle = NiuStaticFlashStyle.entries[index])
+                    staticStyleExpanded = false
+                    touched()
+                }
+                NiuSwitchRow(
+                    "显示呼吸光圈（白圈）",
+                    "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
+                    icon = SettingsSymbols.Photo,
+                    accent = IconTeal,
+                    checked = draft.staticGlowEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(staticGlowEnabled = it)
+                    touched()
+                }
+                NiuSwitchRow(
+                    "1.5.44 编码策略",
+                    "默认关；开启后按分辨率与帧率匹配 SPS Level 2.2/3.0，静止动画期间使用 60 秒长 GOP 抑制大 IDR，恢复运动立即请求关键帧。",
+                    icon = SettingsSymbols.Film,
+                    accent = IconIndigo,
+                    checked = draft.encodingStrategyEnabled,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(encodingStrategyEnabled = it)
+                    touched()
+                }
+                NiuSwitchRow(
+                    "链路卡顿自动重连",
+                    "适用于所有小牛 Wi-Fi 连接方式。链路卡顿或发送积压时自动重连。",
+                    icon = SettingsSymbols.Refresh,
+                    accent = IconOrange,
+                    checked = draft.autoReconnectOnStall,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(autoReconnectOnStall = it)
+                    touched()
+                }
+                Text(
+                    "方式提示：呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                NiuSwitchRow(
+                    "后台定位保活（全局旧入口）",
+                    "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；默认关，不按车型或小牛 P2P 限制，仅主动开启并确认后才分步请求定位权限。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
+                    icon = SettingsSymbols.Wave,
+                    accent = IconBlue,
+                    checked = state.backgroundLocationKeepAlive,
+                    enabled = true,
+                ) { enabled ->
+                    if (enabled) {
+                        if (NiuRideTracker.hasPermission(snapshotContext)) {
+                            service.setBackgroundLocationKeepAlive(true)
+                            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
+                        } else {
+                            showBackgroundKeepAliveRationale = true
+                        }
+                    } else {
+                        service.setBackgroundLocationKeepAlive(false)
+                        backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE
+                    }
+                }
+                backgroundKeepAliveNotice?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        if (showBackgroundKeepAliveRationale) {
+            AlertDialog(
+                onDismissRequest = { showBackgroundKeepAliveRationale = false },
+                title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
+                text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showBackgroundKeepAliveRationale = false
+                        backgroundKeepAlivePermissions.launch(arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ))
+                    }) { Text("继续授权") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
+                },
+            )
+        }
+
+        return
     }
 
     if (niuIndependentModelEligible(state.model)) {
@@ -1149,21 +1307,6 @@ internal fun NiuVideoSettingsPage(
                 Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化刷新；已保存旧设置保留。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
-            }
-            if (model == InstrumentModel.NIU_U3_2026) {
-                Text("U3 Pro 默认仍为 480×192；可按实际 4.3 寸仪表尝试新增可选 568×320，保留 480×192 与通用手调；选择不会丢失 U3 Pro 车型身份或改为其它车型默认。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            niuOptionalVideoSizes(model).forEach { (width, height) ->
-                NiuChoiceRow(
-                    title = "${width}×${height}（4.3 寸 U3 Pro 可选）",
-                    subtitle = "仅 U3 Pro 2026 显示；使用自定义尺寸并保留车型身份、兼容会话与发送参数",
-                    selected = draft.preset == NiuPresetKind.CUSTOM &&
-                        draft.width == width && draft.height == height,
-                    enabled = !locked,
-                    onClick = { useSize(width, height) },
-                )
             }
             Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1557,172 +1700,10 @@ internal fun NiuVideoSettingsPage(
     }
 
     if (model.usesNiu) {
-        Group("高级投屏选项") {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "当前方式：" +
-                        "主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · " +
-                        "自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · " +
-                        "静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· " +
-                        "白圈 ${if (preview.effectiveStaticGlow) "开" else "关"} · " +
-                        "编码策略 ${if (preview.effectiveEncodingStrategy) "开（SPS Level ${if (preview.effectiveSpsLevel == 22) "2.2" else "3.0"}）" else "关"} · " +
-                        "卡顿重连 ${if (preview.effectiveAutoReconnectOnStall) "开" else "关"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                TextButton(
-                    onClick = { advancedExpanded = !advancedExpanded },
-                ) { Text(if (advancedExpanded) "收起高级投屏选项" else "展开高级投屏选项") }
-                if (advancedExpanded) {
-                    NiuSwitchRow(
-                        "主动延迟",
-                        "默认关；延迟真实投屏画面 0.1–2.0 秒（初值 0.5 秒），导航提示会同步滞后；有界队列按时间保序，断连/停止清空。",
-                        icon = SettingsSymbols.Clock,
-                        accent = IconBlue,
-                        checked = draft.activeDelayEnabled,
-                        enabled = !locked,
-                    ) {
-                        draft = draft.copy(activeDelayEnabled = it)
-                        touched()
-                    }
-                    NiuDropdownRow(
-                        label = "延迟时间",
-                        value = niuActiveDelayLabel(draft.activeDelayTenths),
-                        icon = SettingsSymbols.Clock,
-                        accent = IconBlue,
-                        options = niuActiveDelayTenthsRange.map { niuActiveDelayLabel(it) },
-                        enabled = !locked && draft.activeDelayEnabled,
-                        expanded = activeDelayExpanded,
-                        setExpanded = { activeDelayExpanded = it },
-                    ) { index ->
-                        draft = draft.copy(activeDelayTenths = niuActiveDelayTenthsRange.first + index)
-                        activeDelayExpanded = false
-                        touched()
-                    }
-                    NiuSwitchRow(
-                        "逐片自适应间隔",
-                        "适用于所有小牛 Wi-Fi 连接方式。按整帧体积分档调整间隔，用户逐片间隔为下限。",
-                        icon = SettingsSymbols.Layers,
-                        accent = IconTeal,
-                        checked = draft.adaptiveFragmentPacing,
-                        enabled = !locked,
-                    ) {
-                        draft = draft.copy(adaptiveFragmentPacing = it)
-                        touched()
-                    }
-                    NiuDropdownRow(
-                        label = "静止刷新间隔",
-                        value = niuStaticFlashIntervalLabel(draft.staticFlashSeconds),
-                        icon = SettingsSymbols.Wave,
-                        accent = IconPurple,
-                        options = niuStaticFlashIntervals.map { niuStaticFlashIntervalLabel(it) },
-                        enabled = !locked,
-                        expanded = staticFlashExpanded,
-                        setExpanded = { staticFlashExpanded = it },
-                    ) { index ->
-                        draft = draft.copy(staticFlashSeconds = niuStaticFlashIntervals[index])
-                        staticFlashExpanded = false
-                        touched()
-                    }
-                    NiuDropdownRow(
-                        label = "静止刷新方式",
-                        value = draft.staticFlashStyle.title,
-                        icon = SettingsSymbols.Photo,
-                        accent = IconTeal,
-                        options = NiuStaticFlashStyle.entries.map { it.title },
-                        enabled = !locked,
-                        expanded = staticStyleExpanded,
-                        setExpanded = { staticStyleExpanded = it },
-                    ) { index ->
-                        draft = draft.copy(staticFlashStyle = NiuStaticFlashStyle.entries[index])
-                        staticStyleExpanded = false
-                        touched()
-                    }
-                    NiuSwitchRow(
-                        "显示呼吸光圈（白圈）",
-                        "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
-                        icon = SettingsSymbols.Photo,
-                        accent = IconTeal,
-                        checked = draft.staticGlowEnabled,
-                        enabled = !locked,
-                    ) {
-                        draft = draft.copy(staticGlowEnabled = it)
-                        touched()
-                    }
-                    NiuSwitchRow(
-                        "1.5.44 编码策略",
-                        "默认关；开启后按分辨率与帧率匹配 SPS Level 2.2/3.0，静止动画期间使用 60 秒长 GOP 抑制大 IDR，恢复运动立即请求关键帧。",
-                        icon = SettingsSymbols.Film,
-                        accent = IconIndigo,
-                        checked = draft.encodingStrategyEnabled,
-                        enabled = !locked,
-                    ) {
-                        draft = draft.copy(encodingStrategyEnabled = it)
-                        touched()
-                    }
-                    NiuSwitchRow(
-                        "链路卡顿自动重连",
-                        "适用于所有小牛 Wi-Fi 连接方式。链路卡顿或发送积压时自动重连。",
-                        icon = SettingsSymbols.Refresh,
-                        accent = IconOrange,
-                        checked = draft.autoReconnectOnStall,
-                        enabled = !locked,
-                    ) {
-                        draft = draft.copy(autoReconnectOnStall = it)
-                        touched()
-                    }
-                    Text(
-                        "方式提示：呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    NiuSwitchRow(
-                        "后台定位保活（全局旧入口）",
-                        "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；默认关，不按车型或小牛 P2P 限制，仅主动开启并确认后才分步请求定位权限。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
-                        icon = SettingsSymbols.Wave,
-                        accent = IconBlue,
-                        checked = state.backgroundLocationKeepAlive,
-                        enabled = true,
-                    ) { enabled ->
-                        if (enabled) {
-                            if (NiuRideTracker.hasPermission(snapshotContext)) {
-                                service.setBackgroundLocationKeepAlive(true)
-                                backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
-                            } else {
-                                showBackgroundKeepAliveRationale = true
-                            }
-                        } else {
-                            service.setBackgroundLocationKeepAlive(false)
-                            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE
-                        }
-                    }
-                    backgroundKeepAliveNotice?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
+        Group {
+            Setting(SettingsSymbols.Sliders, IconBlue, "高级投屏选项",
+                subtitle = "主动延迟、静止刷新、编码与重连") { actions.advanced = true }
         }
-    }
-    if (showBackgroundKeepAliveRationale) {
-        AlertDialog(
-            onDismissRequest = { showBackgroundKeepAliveRationale = false },
-            title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
-            text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBackgroundKeepAliveRationale = false
-                    backgroundKeepAlivePermissions.launch(arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ))
-                }) { Text("继续授权") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
-            },
-        )
     }
 
     Group("会话与心跳") {
@@ -2068,7 +2049,7 @@ private fun NiuChoiceRow(
 }
 
 @Composable
-private fun NiuSettingIcon(icon: ImageVector, accent: Color, enabled: Boolean) {
+internal fun NiuSettingIcon(icon: ImageVector, accent: Color, enabled: Boolean) {
     val colors = MaterialTheme.colorScheme
     Box(
         Modifier.size(29.dp).background(

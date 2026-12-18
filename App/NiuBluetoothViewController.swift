@@ -2265,6 +2265,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     static func recordDiagnosticEvent(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
         let apply = {
             NiuBluetoothViewController.diagnosticLog.record(event, at: date)
+            // Persist connection milestones only. Raw frames and per-packet activity stay in memory.
+            switch event {
+            case .connected, .serviceMatched, .limits, .disconnected, .notificationRequest,
+                 .notificationConfirmed, .notificationFailed, .notificationTimedOut, .transmitFailure,
+                 .vehicleAuthorization(offline: false, state: _, attempt: _, reason: _):
+                let entry = NiuBLEDiagnosticLog.Entry(sequence: 0, timestamp: date, event: event)
+                let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
+                LocalDiagnosticLog.append("\(stamp)  [蓝牙] \(NiuBluetoothViewController.diagnosticLogLine(entry))")
+            default: break
+            }
             NotificationCenter.default.post(name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         }
         if Thread.isMainThread {
@@ -2279,7 +2289,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .current
-        formatter.dateFormat = "HH:mm:ss.SSS"
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return formatter
     }()
 
@@ -2541,7 +2551,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         logTextView.layer.cornerRadius = 8
         logTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         logTextView.heightAnchor.constraint(equalToConstant: 190).isActive = true
-        logTextView.text = CWL("日志仅保存在本机内存，不含原始字节、设备标识、名称或错误描述；不会自动上传。")
+        logTextView.text = CWL("本次蓝牙明细保留在内存，连接与授权摘要保存在本机，不会自动上传。")
 
         logStatusLabel.font = .preferredFont(forTextStyle: .caption1)
         logStatusLabel.textColor = .secondaryLabel
@@ -2549,7 +2559,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         logStatusLabel.text = CWL("诊断日志：记录连接、角色、写入上限、通知请求与结果、TX 写入字节与完成情况、RX 计数及已确认业务 ACK。")
 
         for (button, title) in [(copyLogButton, CWL("复制日志")),
-                                (clearLogButton, CWL("清空日志")),
+                                (clearLogButton, CWL("清空本次")),
                                 (exportLogButton, CWL("导出蓝牙日志"))] {
             button.setTitle(title, for: .normal)
             button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
@@ -2671,7 +2681,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         footer.font = .preferredFont(forTextStyle: .caption1)
         footer.textColor = .tertiaryLabel
         footer.numberOfLines = 0
-        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令；诊断日志仅保存在本机内存，只有手动导出时才会生成临时文本，且不会自动上传。")
+        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令；连接和授权摘要保存在本机，可在诊断页清空，且不会自动上传。")
         stack.addArrangedSubview(footer)
     }
 
@@ -7358,7 +7368,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func clearDiagnosticLog() {
         Self.clearSessionLog()
         refreshDiagnosticLogUI()
-        logStatusLabel.text = CWL("日志已清空。连接与通知不受影响，新的记录会继续追加。")
+        logStatusLabel.text = CWL("本次蓝牙明细已清空。连接与通知不受影响，新的记录会继续追加。")
     }
 
     private func exportDiagnosticLog() {

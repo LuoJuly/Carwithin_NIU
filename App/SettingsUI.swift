@@ -153,6 +153,20 @@ enum SettingsIcon {
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             color.setFill()
             UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 7).fill()
+            if symbol == "niu.phone-hotspot" {
+                UIColor.white.setStroke()
+                UIColor.white.setFill()
+                let center = CGPoint(x: 14.5, y: 14.5)
+                for radius: CGFloat in [4.7, 8.2, 11.7] {
+                    let ring = UIBezierPath(arcCenter: center, radius: radius,
+                                            startAngle: .pi * 2 / 3, endAngle: .pi * 7 / 3, clockwise: true)
+                    ring.lineWidth = 1.8
+                    ring.lineCap = .round
+                    ring.stroke()
+                }
+                UIBezierPath(ovalIn: CGRect(x: 12.7, y: 12.7, width: 3.6, height: 3.6)).fill()
+                return
+            }
             let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
             if let glyph = UIImage(systemName: symbol, withConfiguration: configuration)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
                 let fitted = glyph.size.width > 22 ? CGSize(width: 22, height: glyph.size.height * 22 / glyph.size.width) : glyph.size
@@ -187,6 +201,7 @@ struct SettingsRow {
     var onDelete: (() -> Void)?
     var onShare: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var editOnHold: (() -> Void)? = nil
     var subtitle: (() -> String?)?
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
@@ -280,7 +295,7 @@ struct SettingsSection {
 }
 
 /// One settings page. Sections are rebuilt each time the page appears, so details stay current.
-final class SettingsPageController: UITableViewController {
+final class SettingsPageController: UITableViewController, UIGestureRecognizerDelegate {
     private let build: () -> [SettingsSection]
     private var sections: [SettingsSection] = []
     private var cells: [IndexPath: UITableViewCell] = [:]
@@ -298,6 +313,9 @@ final class SettingsPageController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(editHeldRow(_:)))
+        hold.delegate = self
+        tableView.addGestureRecognizer(hold)
         tableView.keyboardDismissMode = .interactive
         navigationItem.largeTitleDisplayMode = .never
         NotificationCenter.default.addObserver(self, selector: #selector(statusChanged(_:)), name: StatusLabel.didChange, object: nil)
@@ -402,7 +420,7 @@ final class SettingsPageController: UITableViewController {
                 if icon.symbol.hasPrefix("niu_"), let vehicle = UIImage(named: icon.symbol) {
                     content.image = vehicle
                     content.imageProperties.tintColor = icon.color
-                    content.imageProperties.maximumSize = CGSize(width: 45, height: 30)
+                    content.imageProperties.maximumSize = CGSize(width: 32, height: 22)
                     content.imageToTextPadding = 12
                 } else {
                     content.image = SettingsIcon.image(icon.symbol, icon.color)
@@ -438,6 +456,23 @@ final class SettingsPageController: UITableViewController {
         return cell
     }
 
+    private func editAction(at point: CGPoint) -> (() -> Void)? {
+        guard let path = tableView.indexPathForRow(at: point),
+              sections.indices.contains(path.section),
+              sections[path.section].rows.indices.contains(path.row) else { return nil }
+        return sections[path.section].rows[path.row].editOnHold
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        editAction(at: touch.location(in: tableView)) != nil
+    }
+
+    @objc private func editHeldRow(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let edit = editAction(at: gesture.location(in: tableView)) else { return }
+        view.endEditing(true)
+        edit()
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let row = sections[indexPath.section].rows[indexPath.row]
@@ -469,21 +504,27 @@ final class SettingsPageController: UITableViewController {
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         let row = sections[indexPath.section].rows[indexPath.row]
         var actions: [UIContextualAction] = []
+        if let edit = row.editOnHold {
+            let action = UIContextualAction(style: .normal, title: CWL("编辑")) { _, _, done in
+                done(true)
+                DispatchQueue.main.async(execute: edit)
+            }
+            action.backgroundColor = .systemBlue
+            actions.append(action)
+        }
         if let share = row.onShare {
             let action = UIContextualAction(style: .normal, title: CWL("分享")) { _, _, done in
                 share()
                 done(true)
             }
-            action.image = UIImage(systemName: "square.and.arrow.up")
             action.backgroundColor = .systemBlue
             actions.append(action)
         }
         if let rename = row.onRename {
-            let action = UIContextualAction(style: .normal, title: CWL("编辑名称")) { _, _, done in
+            let action = UIContextualAction(style: .normal, title: CWL("改名")) { _, _, done in
                 rename()
                 done(true)
             }
-            action.image = UIImage(systemName: "pencil")
             action.backgroundColor = .systemOrange
             actions.append(action)
         }
@@ -503,6 +544,7 @@ final class SettingsPageController: UITableViewController {
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                             point: CGPoint) -> UIContextMenuConfiguration? {
         let row = sections[indexPath.section].rows[indexPath.row]
+        if row.editOnHold != nil { return nil }
         var children: [UIMenuElement] = []
         if let share = row.onShare {
             children.append(UIAction(title: CWL("分享"), image: UIImage(systemName: "square.and.arrow.up")) { _ in

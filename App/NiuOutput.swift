@@ -2611,7 +2611,7 @@ struct NiuVideoSettings: Equatable {
     var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
-    /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选三款新预设才默认开启。
+    /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选支持默认兼容的车型后生效。
     var p2pCompatibility = false
     /// 各小牛 Wi-Fi 模式共用的按车型高级投屏选项。
     var advanced = NiuAdvancedProjectionSettings()
@@ -2849,7 +2849,7 @@ struct NiuVideoSettings: Equatable {
         settings.advanced = NiuAdvancedProjectionStore.load(
             model: settings.model, preset: settings.preset, defaults: defaults)
         // 缺失键回退：标准四尺寸 60 FPS / 6 Mbps，试配车型按各自 modelTransportDefaults，
-        // NX 风速 Pro / NX Hyper / U3 Pro 的仪表 Wi-Fi 兼容默认为 60 / 源60 / 6 Mbps / GOP 2 秒；
+        // NX 风速 Pro 默认 GOP 1 秒，NX Hyper 和 U3 Pro 为 2 秒，均为 60 / 源 60 / 6 Mbps；
         // 已保存的显式选择随后覆盖。
         let effectiveModelDefaults = settings.model?.modelTransportDefaults
             ?? settings.preset.modelTransportDefaults

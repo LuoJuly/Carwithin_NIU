@@ -63,24 +63,28 @@ private fun writeDiagnosticToTree(context: Context, treeUri: Uri, name: String, 
     val document = DocumentsContract.createDocument(resolver, treeDoc, "text/plain", name)
         ?: error("无法在所选目录创建文件")
     resolver.openOutputStream(document)?.use { output ->
-        output.write(text.toByteArray(Charsets.UTF_8))
+        writeSnapshot(output, text)
     } ?: error("无法写入所选目录")
 }
 
-/**
- * Copy/export controls for the diagnostics page. Both actions snapshot the same capped,
- * chronological, redacted text at tap time; nothing is uploaded and the private
- * historical log file is never read.
- */
+private fun writeSnapshot(output: java.io.OutputStream, text: String) {
+    output.write(text.toByteArray(Charsets.UTF_8))
+    output.write("\n\n=== 本地历史（含本次） ===\n".toByteArray())
+    NiuDiagnosticArchive.writeTo(output)
+}
+
 @Composable
 internal fun NiuDiagnosticLogActions(
     logs: List<String>,
+    clearRecent: () -> Unit,
     appVersion: String,
     settingsSummary: String?,
     bluetooth: NiuBleDiagnosticLog = NiuBleDiagnosticLog.shared(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var confirmClear by remember { mutableStateOf(false) }
+    var debug by remember { mutableStateOf(NiuDiagnosticArchive.debug) }
     var status by remember { mutableStateOf<String?>(null) }
     var pendingText by remember { mutableStateOf<String?>(null) }
     var exportTree by remember { mutableStateOf(NiuLogExportPrefs.treeUri(context)) }
@@ -122,7 +126,7 @@ internal fun NiuDiagnosticLogActions(
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { output ->
-                            output.write(text.toByteArray(Charsets.UTF_8))
+                            writeSnapshot(output, text)
                         } ?: error("无法打开目标文件")
                     }
                 }
@@ -134,7 +138,36 @@ internal fun NiuDiagnosticLogActions(
         }
     }
 
+    if (confirmClear) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("清空本机日志？") },
+        text = { Text("将清空连接和蓝牙记录，保留已导出文件。") },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            confirmClear = false
+            pendingText = null
+            bluetooth.clear()
+            clearRecent()
+            scope.launch {
+                val cleared = withContext(Dispatchers.IO) {
+                    runCatching { NiuDiagnosticArchive.clear(java.io.File(context.filesDir, "carwithin.log")) }.isSuccess
+                }
+                status = if (cleared) "已清空本机日志" else "未能清空全部历史记录"
+            }
+        }) { Text("清空") } },
+    )
+
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("调试日志", Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = debug, onCheckedChange = {
+                debug = it
+                NiuDiagnosticArchive.debug = it
+                context.getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
+                    .edit().putBoolean("debug", it).apply()
+            })
+        }
+        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) { Text("清空本机日志") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
@@ -146,21 +179,22 @@ internal fun NiuDiagnosticLogActions(
                         if (clipboard == null) {
                             status = "剪贴板不可用"
                         } else {
-                            clipboard.setPrimaryClip(ClipData.newPlainText("CarWithin 连接日志", text))
-                            status = "已复制完整日志"
+                            runCatching {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("CarWithin 连接日志", text.takeLast(100_000)))
+                            }.onSuccess {
+                                status = if (text.length > 100_000) "已复制末尾 10 万字符，完整记录请导出" else "已复制本次日志"
+                            }.onFailure { status = "复制失败，请使用导出" }
                         }
                     }
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("复制日志")
+                Text("复制本次")
             }
             OutlinedButton(
                 onClick = {
-                    val text = snapshot()
-                    if (text == null) {
-                        status = "暂无日志可导出"
-                    } else {
+                    val text = snapshot() ?: "CarWithin $appVersion"
+                    run {
                         val fileName = niuDiagnosticExportFileName(System.currentTimeMillis())
                         val tree = exportTree
                         if (tree != null) {
@@ -227,7 +261,7 @@ internal fun NiuDiagnosticLogActions(
             )
         }
         Text(
-            "包含最近 $count 条连接日志和当前进程保留的全部蓝牙记录（实车通信、收发统计、业务回执、配网及本地测试）。已脱敏，重启 App 后清空，分享前请检查。",
+            "复制本次连接（最近 $count 条）和蓝牙日志。导出另含本机历史，切后台或重启后保留。普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。分享前请检查。",
             modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

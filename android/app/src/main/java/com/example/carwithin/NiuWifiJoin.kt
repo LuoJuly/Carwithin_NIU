@@ -428,6 +428,14 @@ internal fun niuSetupConfirmationEligible(
     replyClass == NiuReplyClass.ACCEPTED &&
     submittedProfilePresent && statusVerified
 
+internal fun niuUpdatedHotspotNames(names: Set<String>, old: String?, next: String?, createdAsHotspot: Boolean): Set<String> {
+    val tagged = if (old == null) createdAsHotspot else old in names
+    return names.toMutableSet().apply {
+        if (old != null) remove(old)
+        if (tagged && next != null) add(next)
+    }
+}
+
 internal class NiuJoinStore(private val prefs: SharedPreferences) {
     fun exampleHidden(id: String) = prefs.getBoolean("$id.hideExample", false)
     fun hideExample(id: String) { prefs.edit().putBoolean("$id.hideExample", true).apply() }
@@ -478,6 +486,12 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     fun read(id: String): NiuJoinProfile? = readLegacy(id)
 
     private val sharedKey = "niu.shared.networks.v1"
+    // Keep the origin tag separate from the credential format and encrypted like the SSIDs.
+    private val hotspotNamesKey = "niu.shared.hotspotNames.v1"
+    @Synchronized fun hotspotNames(): Set<String> =
+        prefs.getString(hotspotNamesKey, null)?.let { raw ->
+            decodeProfiles(decrypt(hotspotNamesKey, raw)).mapTo(mutableSetOf()) { it.name }
+        }.orEmpty()
     private fun bindingIds() = InstrumentModel.entries.filter { it.usesNiu }.flatMap { model ->
         NiuConnectionMode.entries.mapNotNull { niuJoinKey(model, it) } + niuPhoneHotspotKey(model)
     }
@@ -501,7 +515,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     internal enum class SharedSaveResult { SAVED, DUPLICATE, INVALID, FAILED }
 
     @Synchronized fun saveSharedNetwork(
-        name: String, password: String, isOpen: Boolean, updating: String? = null,
+        name: String, password: String, isOpen: Boolean, updating: String? = null, createdAsHotspot: Boolean = false,
     ): SharedSaveResult = runCatching {
         val profile = NiuJoinProfile(name.trim(), if (isOpen) "" else password)
         if (profile.name == NIU_SSID_EXAMPLE || !profile.valid() || (!isOpen && password.isEmpty()))
@@ -509,7 +523,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
         val current = sharedNetworks()
         if (profile.name != updating && current.any { it.name == profile.name }) return SharedSaveResult.DUPLICATE
         if (updating != null && current.none { it.name == updating }) return SharedSaveResult.FAILED
-        replaceShared(current, updating, profile)
+        replaceShared(current, updating, profile, createdAsHotspot)
         SharedSaveResult.SAVED
     }.getOrDefault(SharedSaveResult.FAILED)
 
@@ -521,10 +535,16 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     }.getOrDefault(false)
 
     // Stage all encrypted writes together. An unreadable record must not be treated as an empty list.
-    private fun replaceShared(current: List<NiuJoinProfile>, old: String?, next: NiuJoinProfile?) {
+    private fun replaceShared(current: List<NiuJoinProfile>, old: String?, next: NiuJoinProfile?,
+                              createdAsHotspot: Boolean = false) {
         val editor = prefs.edit()
         val updated = current.filterNot { it.name == old } + listOfNotNull(next)
         require(updated.size <= 512)
+        val origins = niuUpdatedHotspotNames(hotspotNames(), old, next?.name, createdAsHotspot)
+            .intersect(updated.map { it.name }.toSet())
+        if (origins.isEmpty()) editor.remove(hotspotNamesKey)
+        else editor.putString(hotspotNamesKey, encrypt(hotspotNamesKey,
+            encodeProfiles(origins.map { NiuJoinProfile(it, "") })))
         if (updated.isEmpty()) editor.remove(sharedKey)
         else editor.putString(sharedKey, encrypt(sharedKey, encodeProfiles(updated)))
         if (old != null) for (id in bindingIds()) {
@@ -2174,6 +2194,9 @@ internal fun NiuNetworkSetupDialog(
     var nearbyResults by remember(model, mode) { mutableStateOf<List<NiuWifiScanEntry>>(emptyList()) }
     var tempHotspotFilledSsid by remember(model, mode) { mutableStateOf<String?>(null) }
     var tempHotspotIssue by remember(model, mode) { mutableStateOf("") }
+    LaunchedEffect(tempHotspotIssue) {
+        if (tempHotspotIssue.isNotBlank()) service.record("临时热点 · $tempHotspotIssue")
+    }
     var blePhase by remember(model, mode) { mutableStateOf<NiuSetupBlePhase?>(null) }
     var bleMessage by remember(model, mode) { mutableStateOf("") }
     var bleLink by remember(model, mode) { mutableStateOf<NiuSetupBleLink?>(null) }
@@ -3135,6 +3158,7 @@ internal fun NiuNetworkSetupDialog(
         }
         if (!niuSetupAutoLinkModeSupported(mode)) return
         val readiness = niuSetupBleReadiness(appContext)
+        if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
         if (readiness is NiuSetupBleReadiness.NeedPermission) {
             val targetAddress = niuSetupBleTargetAddress(appContext)
             val targetDigest = targetAddress?.let(::niuBleDeviceDigest)
@@ -3456,6 +3480,7 @@ internal fun NiuNetworkSetupDialog(
                     Text("确认后仅提交一次，不保存密码。配网数据未做应用层加密，建议使用临时密码。")
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
+        if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
                         Text("当前没有已授权的蓝牙会话：可先填写并核对网络信息（仅本次界面内存，不保存、不写入日志）；点击下方确认按钮后才会连接精确匹配账户车辆的蓝牙设备并完成车辆授权。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3642,6 +3667,7 @@ internal fun NiuNetworkSetupDialog(
                     Text("停车后请求仪表开启热点（实验）。不发送密码。")
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
+        if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
                         Text("当前没有已授权的蓝牙会话：仍可先绑定仪表热点预设并选择仅请求/请求并加入；点击下方按钮后会连接精确匹配账户车辆的蓝牙设备并授权，按原有回执、新 TCP 与预设门槛执行，不向仪表发送密码。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3704,6 +3730,7 @@ internal fun NiuNetworkSetupDialog(
                     }
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
+        if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
                         if (readiness !is NiuSetupBleReadiness.Ready) {
                             Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error)

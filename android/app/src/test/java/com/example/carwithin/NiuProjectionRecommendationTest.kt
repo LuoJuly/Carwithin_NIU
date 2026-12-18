@@ -194,7 +194,9 @@ class NiuProjectionRecommendationTest {
             val advice = suggest(sku, "800×480", wifi)
             assertEquals(sku, InstrumentModel.NIU_NX_HYPER, advice.model)
             assertEquals("仪表 Wi-Fi", advice.title)
-            assertNull(advice.preferredMode)
+            assertEquals(NiuConnectionMode.DASHBOARD_WIFI, advice.preferredMode)
+            assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+                suggest(sku, "800×480", wifi + ("p2p_navigation" to true)).preferredMode)
             assertTrue(advice.preview!!.contains("800×480 · 60 FPS · 6 Mbps"))
         }
         assertEquals(InstrumentModel.NIU_NX_PRO_2025, suggest("NX Pro 2025", "800×480", wifi).model)

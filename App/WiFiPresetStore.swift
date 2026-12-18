@@ -4,6 +4,7 @@ struct WiFiPreset: Codable, Equatable {
     let ssid: String
     var channel: UInt8
     var isOpen: Bool
+    var createdAsHotspot: Bool? = nil // Missing in pre-existing records.
 }
 
 enum WiFiPresetStore {
@@ -44,7 +45,7 @@ enum WiFiPresetStore {
               old == new || !values.contains(where: { $0.ssid == new }) else { return false }
         let updated = values.map { preset -> WiFiPreset in
             guard preset.ssid == old else { return preset }
-            return WiFiPreset(ssid: new, channel: channel, isOpen: isOpen)
+            return WiFiPreset(ssid: new, channel: channel, isOpen: isOpen, createdAsHotspot: preset.createdAsHotspot)
         }
         persist(updated)
         let defaults = UserDefaults.standard
@@ -56,7 +57,7 @@ enum WiFiPresetStore {
             defaults.set(Int(channel), forKey: "wifiChannel")
         }
         for mode in NiuWifiLinkMode.allCases where NiuWiFiJoin.name(mode) == old {
-            NiuWiFiJoin.bind(new, to: mode)
+            NiuWiFiJoin.bind(new, to: mode, localModel: NiuWiFiJoin.localModel(for: mode))
         }
         return true
     }
@@ -74,12 +75,12 @@ enum WiFiPresetStore {
 
     /// `selectAfterSave: false` 只更新/新增预设，不切换普通 Wi-Fi 的全局选择，
     /// 也不改写旧 `wifiSSID`/`wifiChannel` 全局键；首次新增预设时保留“未选择”状态。
-    static func upsert(ssid: String, channel: UInt8, isOpen: Bool, selectAfterSave: Bool = true) {
+    static func upsert(ssid: String, channel: UInt8, isOpen: Bool, selectAfterSave: Bool = true, createdAsHotspot: Bool = false) {
         var values = presets()
         if let index = values.firstIndex(where: { $0.ssid == ssid }) {
             values[index].channel = channel; values[index].isOpen = isOpen
         } else {
-            values.append(WiFiPreset(ssid: ssid, channel: channel, isOpen: isOpen))
+            values.append(WiFiPreset(ssid: ssid, channel: channel, isOpen: isOpen, createdAsHotspot: createdAsHotspot ? true : nil))
         }
         persist(values)
         if selectAfterSave {
