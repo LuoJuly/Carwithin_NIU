@@ -1477,7 +1477,7 @@ private enum NiuAppleDisplayedMapKind: Equatable {
     case schematic
 }
 
-/// Last successful real Apple MapKit snapshot for the same route/style/size/provider.
+/// Raw MapKit cartography only. Routes and markers are drawn separately.
 /// Never populated from schematics or AMap; reused via the snapshot's own `point(for:)`.
 private struct NiuAppleRawSnapshotCache {
     let snapshot: MKMapSnapshotter.Snapshot
@@ -1490,6 +1490,8 @@ private struct NiuAppleRawSnapshotCache {
     let isDark: Bool
     let size: CGSize
     let isFollowing: Bool
+    let zoomStep: Int
+    let heading: Double
 }
 
 private func niuWeatherSymbolName(for condition: String) -> String {
@@ -1761,6 +1763,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var lastAppleSchematicSignature: NiuNavigationModelSignature?
     private var lastAppleSchematicRenderAt: TimeInterval = 0
     private var appleCachedRawSnapshot: NiuAppleRawSnapshotCache?
+    var onAppleMapDiagnostic: ((String) -> Void)?
     private var lastCachedBasemapRenderLocation: CLLocation?
     private var appInBackground = false
     private var pendingExplicitMapRefresh = false
@@ -2187,7 +2190,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
         lastSnapshotBuffer = nil
-        clearAppleRawSnapshotCache()
+        // Keep only the unannotated tile; age, bounds and authorization are checked on resume.
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastInfoBoxBaseImage = nil
@@ -2216,7 +2219,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 lastSnapshotLocation = nil
                 lastSnapshotBuffer = nil
                 lastInfoBoxBaseImage = nil
-                clearAppleRawSnapshotCache()
                 appleForegroundFreshSnapshotPending = true
                 appleDisplayedKind = .none
                 appleSchematicReason = nil
@@ -2828,7 +2830,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         lastNavigationHeadingDegrees = nil
-        clearAppleRawSnapshotCache()
+        // A fresh route can be reprojected onto an unannotated local Apple tile.
+        if geometry == nil { clearAppleRawSnapshotCache() }
         lastNavigationBaseImage = nil
         lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
@@ -3844,18 +3847,24 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if !isBackgroundExecution { onPreviewImage?(finalImage, status) }
     }
 
-    /// Static AMap base only: desaturate and dim at night; route, markers, HUD and embedded
-    /// attribution stay legible and are never covered by an app overlay.
+    /// Convert the source tile once, before rotation, route, markers and HUD.
     private func nightBasemapImage(for image: UIImage) -> UIImage {
         if let cached = amapBasemapNightImage { return cached }
-        guard let input = CIImage(image: image),
-              let filter = CIFilter(name: "CIColorControls") else { return image }
-        filter.setValue(input, forKey: kCIInputImageKey)
-        filter.setValue(0.35, forKey: kCIInputSaturationKey)
-        filter.setValue(-0.10, forKey: kCIInputBrightnessKey)
-        filter.setValue(0.95, forKey: kCIInputContrastKey)
-        guard let output = filter.outputImage,
-              let cg = activeCIContext().createCGImage(output, from: input.extent) else { return image }
+        guard let source = image.cgImage,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: source.width, height: source.height,
+                                  bitsPerComponent: 8, bytesPerRow: source.width * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
+              let data = ctx.data else { return image }
+        ctx.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        for i in stride(from: 0, to: ctx.bytesPerRow * source.height, by: 4) {
+            let rgb = NiuAmapNightPalette.rgb(Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2]))
+            bytes[i] = UInt8(truncatingIfNeeded: rgb >> 16)
+            bytes[i + 1] = UInt8(truncatingIfNeeded: rgb >> 8)
+            bytes[i + 2] = UInt8(truncatingIfNeeded: rgb)
+        }
+        guard let cg = ctx.makeImage() else { return image }
         let result = UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
         amapBasemapNightImage = result
         return result
@@ -3904,7 +3913,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return
         }
         if snapshotInFlight {
-            if NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt, now: now) {
+            if NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt, now: now,
+                                                     timeout: NiuAppleMapPolicy.foregroundFollowingRefreshTimeout) {
+                onAppleMapDiagnostic?("总览快照超时")
                 cancelMapSnapshot()
                 mapBackoff = NiuAppleMapPolicy.nextBackoff(current: mapBackoff)
                 nextMapAttemptAt = now + mapBackoff
@@ -4048,10 +4059,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         self.publishStatus("地图快照渲染失败。将在 \(Int(self.mapBackoff)) 秒后重试。")
                         return
                     }
-                    if self.hasSelectedRoute {
-                        self.storeAppleRawSnapshot(snap, requestLocation: location,
-                                                   capturedAt: self.clock(), following: false)
-                    }
+                    self.storeAppleRawSnapshot(snap, requestLocation: location,
+                                               capturedAt: self.clock(), following: false)
                     self.mapBackoff = 0
                     self.nextMapAttemptAt = 0
                     self.lastMapRenderAt = self.clock()
@@ -4087,6 +4096,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             // Reuse the already rendered image only while the marker is still nearby.
             // Never request or project MapKit snapshots from the background.
             if let cache = appleCachedRawSnapshot, cache.isFollowing,
+               cache.routeRevision == routeGeometryRevision, cache.selectedRouteIndex == selectedRouteIndex,
                appleSnapshotCacheMatchesCurrentConfiguration(cache),
                now >= cache.capturedAt, now - cache.capturedAt <= NiuAppleSnapshotCachePolicy.maximumAgeSeconds,
                let marker = lastCachedBasemapRenderLocation ?? lastSnapshotLocation,
@@ -4111,7 +4121,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt,
                                                                  now: now, timeout: activeTimeout) {
             cancelMapSnapshot()
-            applyAppleFollowingSnapshotFailureBackoff(now: now)
+            applyAppleFollowingSnapshotFailureBackoff(now: now, reason: "跟随快照超时")
         }
 
         let cachedReusable = isAppleRawSnapshotCacheReusable(at: location, now: now)
@@ -4129,7 +4139,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
         var hasDisplayedBasemap = (appleDisplayedKind == .basemap || appleDisplayedKind == .cachedBasemap) &&
             lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
-        if !hasDisplayedBasemap, applicationActive, !appleForegroundFreshSnapshotPending, cachedReusable {
+        if !hasDisplayedBasemap, applicationActive, cachedReusable {
             if renderAppleFollowingFromCachedSnapshot(token: token, location: location, snapshot: snapshot,
                                                       geometry: geometry, now: now) {
                 hasDisplayedBasemap = true
@@ -4238,8 +4248,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func appleSnapshotCacheMatchesCurrentConfiguration(_ cache: NiuAppleRawSnapshotCache) -> Bool {
         routeServiceProvider == .apple &&
             cache.provider == .apple &&
-            cache.routeRevision == routeGeometryRevision &&
-            cache.selectedRouteIndex == selectedRouteIndex &&
+            cache.zoomStep == mapZoomStep &&
             cache.size == targetSize &&
             cache.isDark == (mapInterfaceStyle == .dark)
     }
@@ -4247,6 +4256,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func isAppleRawSnapshotCacheReusable(at location: CLLocation, now: TimeInterval) -> Bool {
         guard let cache = appleCachedRawSnapshot else { return false }
         let foreground = !isBackgroundExecution && UIApplication.shared.applicationState == .active
+        guard foreground, locationAuthorized, appleSnapshotCacheMatchesCurrentConfiguration(cache) else { return false }
+        let point = cache.snapshot.point(for: location.coordinate)
+        guard CGRect(origin: .zero, size: targetSize).insetBy(dx: 10, dy: 10).contains(point) else { return false }
         let cachedLocation = CLLocation(latitude: cache.requestLatitude, longitude: cache.requestLongitude)
         return NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
             configMatches: appleSnapshotCacheMatchesCurrentConfiguration(cache),
@@ -4260,7 +4272,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func storeAppleRawSnapshot(_ snapshot: MKMapSnapshotter.Snapshot,
                                        requestLocation: CLLocation,
                                        capturedAt: TimeInterval,
-                                       following: Bool) {
+                                       following: Bool, heading: Double = 0) {
         guard routeServiceProvider == .apple else { return }
         appleCachedRawSnapshot = NiuAppleRawSnapshotCache(
             snapshot: snapshot,
@@ -4272,7 +4284,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             provider: .apple,
             isDark: mapInterfaceStyle == .dark,
             size: targetSize,
-            isFollowing: following
+            isFollowing: following,
+            zoomStep: mapZoomStep,
+            heading: heading
         )
     }
 
@@ -4301,6 +4315,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             destination: destinationWGS,
             following: true,
             provider: .apple,
+            markerRotation: navigationHeading(for: location, progress: currentRouteProgress(for: location)) - cache.heading,
             project: { point in
                 cache.snapshot.point(for: CLLocationCoordinate2D(latitude: point.latitude,
                                                                  longitude: point.longitude))
@@ -4343,11 +4358,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let heading = navigationHeading(for: location, progress: progress)
         let centerPoint = NiuNavigationGeometry.offsetCoordinate(from: point, headingDegrees: heading,
                                                                 distanceMeters: 55 / mapZoomFactor)
-        request.camera = MKMapCamera(
-            lookingAtCenter: CLLocationCoordinate2D(latitude: centerPoint.latitude,
-                                                     longitude: centerPoint.longitude),
-            fromDistance: 480 / mapZoomFactor, pitch: 0, heading: heading
-        )
+        // A plain region avoids a second identical camera request on a cold/failed map.
+        let useRegion = mapBackoff > 0
+        let center = CLLocationCoordinate2D(latitude: centerPoint.latitude, longitude: centerPoint.longitude)
+        if useRegion {
+            let height = NiuAppleMapPolicy.schematicVisibleMeters / mapZoomFactor
+            request.region = MKCoordinateRegion(center: center, latitudinalMeters: height,
+                                                longitudinalMeters: height * Double(targetSize.width / max(1, targetSize.height)))
+        } else {
+            request.camera = MKMapCamera(lookingAtCenter: center, fromDistance: 480 / mapZoomFactor,
+                                         pitch: 0, heading: heading)
+        }
+        let mapHeading = useRegion ? 0 : heading
+        if appleDisplayedKind != .basemap {
+            onAppleMapDiagnostic?(useRegion ? "重试区域快照" : "加载跟随快照")
+        }
         let liveBasemapDisplayed = appleDisplayedKind == .basemap &&
             lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
         let timeout = NiuAppleMapPolicy.followingSnapshotTimeout(hasDisplayedBasemap: liveBasemapDisplayed)
@@ -4395,17 +4420,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         startedAt: startedAt, now: finishedAt,
                         requestToLatestDistanceMeters: drift,
                         timeout: activeTimeout ?? NiuAppleMapPolicy.foregroundFollowingInitialTimeout) {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照过期或位置偏移")
                         self.requestImmediateMapRefresh()
                         return
                     }
-                    if error != nil {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
-                        self.requestImmediateMapRefresh()
-                        return
-                    }
-                    guard let snap else {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                    guard error == nil, let snap else {
+                        let code = error.map { "code=\(($0 as NSError).code)" } ?? "无结果"
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照失败 \(code)")
                         self.requestImmediateMapRefresh()
                         return
                     }
@@ -4426,6 +4447,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         destination: destinationPoint,
                         following: true,
                         provider: .apple,
+                        markerRotation: heading - mapHeading,
                         project: { point in
                             snap.point(for: CLLocationCoordinate2D(latitude: point.latitude,
                                                                    longitude: point.longitude))
@@ -4452,12 +4474,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                           let buffer = NiuPixelBufferRenderer.render(
                             image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
                     else {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照渲染失败")
                         self.requestImmediateMapRefresh()
                         return
                     }
                     self.storeAppleRawSnapshot(snap, requestLocation: location,
-                                               capturedAt: finishedAt, following: true)
+                                               capturedAt: finishedAt, following: true, heading: mapHeading)
+                    if self.appleDisplayedKind != .basemap {
+                        self.onAppleMapDiagnostic?(useRegion ? "区域快照已恢复" : "跟随快照已就绪")
+                    }
                     self.mapBackoff = 0
                     self.nextMapAttemptAt = 0
                     self.lastMapRenderAt = self.clock()
@@ -4487,7 +4512,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return true
     }
 
-    private func applyAppleFollowingSnapshotFailureBackoff(now: TimeInterval) {
+    private func applyAppleFollowingSnapshotFailureBackoff(now: TimeInterval, reason: String) {
+        onAppleMapDiagnostic?(reason)
         snapshotInFlight = false
         activeSnapshotter = nil
         appleSnapshotStartedAt = nil
@@ -4569,7 +4595,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         let isDark = mapInterfaceStyle == .dark
         let fallbackColor: UIColor = isDark
-            ? UIColor(red: 0.07, green: 0.075, blue: 0.09, alpha: 1)
+            ? niuDashColor("#20354B")
             : UIColor(red: 0.93, green: 0.94, blue: 0.95, alpha: 1)
         let mapImage = renderMapImage(
             baseImage: nil,
@@ -5101,6 +5127,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                 current: NiuGeoPoint, destination: NiuGeoPoint?,
                                 following: Bool,
                                 provider: NiuRouteProvider?,
+                                markerRotation: Double = 0,
                                 project: (NiuGeoPoint) -> CGPoint) -> UIImage {
         let size = targetSize
         let format = UIGraphicsImageRendererFormat()
@@ -5159,6 +5186,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
             let currentPoint = project(current)
             if following {
+                cg.saveGState()
+                defer { cg.restoreGState() }
+                cg.translateBy(x: currentPoint.x, y: currentPoint.y)
+                cg.rotate(by: CGFloat(markerRotation) * .pi / 180)
+                cg.translateBy(x: -currentPoint.x, y: -currentPoint.y)
                 let radius = max(10, size.width / 50)
                 let circle = CGRect(x: currentPoint.x - radius, y: currentPoint.y - radius,
                                     width: radius * 2, height: radius * 2)
@@ -5336,7 +5368,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let primaryText = niuDashColor(colors.text)
         let secondaryText = primaryText.withAlphaComponent(0.94)
         let accent = niuDashColor(colors.accent)
-        let trackMuted: UIColor = UIColor(white: 1, alpha: 0.26)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -5431,27 +5462,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if trackBottom > trackTop + 4 {
                 let fraction = CGFloat(min(1, max(0, model.progressFraction.isFinite ? model.progressFraction : 0)))
                 let positionY = trackBottom - fraction * (trackBottom - trackTop)
+                // Night mode can still have a light static map. Keep both edges opaque.
+                let rail = niuDashColor("#14212C")
                 cg.saveGState()
                 cg.setLineCap(.round)
-                cg.setLineWidth(6)
-                cg.setStrokeColor(trackMuted.cgColor)
-                cg.move(to: CGPoint(x: trackX, y: trackTop))
-                cg.addLine(to: CGPoint(x: trackX, y: trackBottom))
-                cg.strokePath()
-                if positionY < trackBottom - 0.5 {
-                    cg.setStrokeColor(accent.cgColor)
+                func strokeTrack(to endY: CGFloat, width: CGFloat, color: UIColor) {
+                    cg.setLineWidth(width)
+                    cg.setStrokeColor(color.cgColor)
                     cg.move(to: CGPoint(x: trackX, y: trackBottom))
-                    cg.addLine(to: CGPoint(x: trackX, y: positionY))
+                    cg.addLine(to: CGPoint(x: trackX, y: endY))
                     cg.strokePath()
                 }
-                cg.restoreGState()
-                cg.saveGState()
+                strokeTrack(to: trackTop, width: 10, color: .white)
+                strokeTrack(to: trackTop, width: 7, color: rail)
+                if positionY < trackBottom - 0.5 {
+                    strokeTrack(to: positionY, width: 4, color: niuDashColor("#40EBC5"))
+                }
                 cg.translateBy(x: trackX, y: positionY)
-                cg.setFillColor(UIColor.black.withAlphaComponent(0.33).cgColor)
+                cg.setFillColor(rail.cgColor)
                 cg.fillEllipse(in: CGRect(x: -10, y: -10, width: 20, height: 20))
                 cg.setFillColor(UIColor.white.cgColor)
-                cg.fillEllipse(in: CGRect(x: -9, y: -9, width: 18, height: 18))
-                cg.setFillColor(UIColor(red: 0.08, green: 0.13, blue: 0.17, alpha: 1).cgColor)
+                cg.fillEllipse(in: CGRect(x: -8, y: -8, width: 16, height: 16))
+                cg.setFillColor(rail.cgColor)
                 cg.move(to: CGPoint(x: 0, y: -5.8))
                 cg.addLine(to: CGPoint(x: 5.5, y: 4.5))
                 cg.addLine(to: CGPoint(x: 0, y: 2))

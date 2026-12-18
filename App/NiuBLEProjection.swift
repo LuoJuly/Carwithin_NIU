@@ -9623,6 +9623,15 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
         return "\(displayName) · SN …\(tail)"
     }
 
+    // Existing tickets store the same compact label used by the vehicle picker.
+    static func savedSummary(_ label: String) -> String {
+        guard let marker = label.range(of: " · SN …", options: .backwards) else { return label }
+        let display = label[..<marker.lowerBound]
+        let serial = "SN …\(label[marker.upperBound...])"
+        guard let separator = display.range(of: " · ") else { return "\(display)\n\(serial)" }
+        return "\(display[..<separator.lowerBound])\n\(display[separator.upperBound...])\n\(serial)"
+    }
+
     static func unique(_ vehicles: [Self]) -> [Self] {
         var seen = Set<String>()
         return vehicles.filter { !$0.sn.isEmpty && seen.insert($0.sn).inserted }

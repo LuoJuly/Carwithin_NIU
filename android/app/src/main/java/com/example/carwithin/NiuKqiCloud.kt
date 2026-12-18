@@ -45,6 +45,15 @@ internal data class NiuKqiBoundVehicle(
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
 }
 
+// Only the saved-vehicle card expands the existing compact selection label.
+internal fun niuSavedVehicleSummary(label: String): String {
+    val marker = " · SN …"
+    val index = label.lastIndexOf(marker)
+    if (index < 0) return label
+    val display = label.substring(0, index).replaceFirst(" · ", "\n")
+    return display + "\nSN …" + label.substring(index + marker.length)
+}
+
 /** Verified cloud battery/range snapshot. Fields are independent; zero and partial data are preserved. */
 internal data class NiuKqiBatteryInfo(
     val soc: Int? = null,

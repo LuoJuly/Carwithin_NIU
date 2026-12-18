@@ -2,7 +2,7 @@ import CoreImage
 import Foundation
 import VideoToolbox
 import CoreLocation
-import CoreImage
+import Darwin
 import UIKit
 
 /// Read only speed from an existing foreground grant. No coordinate history or permission prompt.
@@ -384,16 +384,26 @@ final class NiuOutput: @unchecked Sendable {
         let queue: DispatchQueue
         let localAddress: String
         private var targetAddress: String
+        private var primaryPhoneTarget: String
         var phoneStartup: NiuPhoneStartup?
         private var phonePeers = NiuPhoneHotspotPeers()
 
-        private func advancePhoneTarget(local: String, deadline: TimeInterval) -> Bool {
-            let candidate = phonePeers.next(local: local, history: phoneStartup?.history, previous: targetAddress,
-                                            deadline: deadline, active: { self.active })
-            guard active, let candidate else { return false }
-            targetAddress = candidate
-            onLog("手机热点：尝试历史或同网段仪表地址，等待 06/07 确认")
-            return true
+        // Use the retry gap for discovery. A failed alternate always yields
+        // the next attempt to the original address, within one shared budget.
+        private func retryPhoneTarget(local: String, deadline: TimeInterval, gap: TimeInterval) {
+            let now = ProcessInfo.processInfo.systemUptime
+            let retryAt = min(deadline, now + gap)
+            let next = phonePeers.retry(local: local, history: phoneStartup?.history,
+                                        primary: primaryPhoneTarget, current: targetAddress,
+                                        deadline: deadline, retryAt: retryAt, active: { self.active })
+            guard active else { return }
+            targetAddress = next
+            if targetAddress == primaryPhoneTarget {
+                onLog("手机热点：保留原仪表地址，继续等待 TCP 11119")
+                waitOnActive(retryAt - ProcessInfo.processInfo.systemUptime)
+            } else {
+                onLog("手机热点：尝试历史或同网段仪表地址，等待 06/07 确认")
+            }
         }
         /// 保存的连接方式；每次重连都按它重新选择本机地址，不会回退到其他方式。
         let linkMode: NiuWifiLinkMode
@@ -507,6 +517,7 @@ final class NiuOutput: @unchecked Sendable {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
+            self.primaryPhoneTarget = targetAddress
             self.linkMode = linkMode
             self.independentSource = independent
             let adaptedSettings = settings.adapted(for: linkMode)
@@ -692,6 +703,7 @@ final class NiuOutput: @unchecked Sendable {
                         break
                     } catch let phoneError as NiuPhoneHotspotConnectError {
                         finishNavigation()
+                        guard active else { return }
                         let message: String
                         switch phoneError {
                         case .timeout:
@@ -701,7 +713,7 @@ final class NiuOutput: @unchecked Sendable {
                         case .cancelled:
                             return
                         case .transientLocalChanged:
-                            message = NiuPhoneHotspotTcpWait.timeoutMessage
+                            message = "个人热点接口已变化，请确认仪表连接后重试。"
                         }
                         report(message)
                         onLog("小牛手机热点启动失败（未报告出画）：\(message)")
@@ -715,10 +727,9 @@ final class NiuOutput: @unchecked Sendable {
                            let deadline = phoneConnectDeadline, ProcessInfo.processInfo.systemUptime + 2 < deadline {
                             if phonePeers.attempts >= 4 {
                                 finishNavigation()
-                                if advancePhoneTarget(local: local, deadline: deadline) { continue }
-                                report("手机热点内未找到其他可确认的仪表，请确认仪表已入网。")
-                                emitDiagnostic(.firstFrameFailed)
-                                return
+                                report("未收到启动确认，继续核对手机热点内的仪表地址…")
+                                retryPhoneTarget(local: local, deadline: deadline, gap: 2)
+                                continue
                             }
                             finishNavigation()
                             report("未收到启动确认，2 秒后重新连接仪表（\(phonePeers.attempts + 1)/4）")
@@ -730,6 +741,7 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         if framesSent > previousFrames {
                             phoneConnectDeadline = nil
+                            primaryPhoneTarget = targetAddress
                             phonePeers = NiuPhoneHotspotPeers()
                         }
                         if (linkMode != .instrumentWiFi || refused != nil),
@@ -791,6 +803,20 @@ final class NiuOutput: @unchecked Sendable {
             case transientLocalChanged
         }
 
+        private func phoneConnectCode(_ error: Error) -> String {
+            if let socketError = error as? TailingError {
+                switch socketError {
+                case .timeout: return "CONNECT_TIMEOUT（本机等待到期）"
+                case .system(_, let code): return "errno=\(code)（\(String(cString: strerror(code)))）"
+                case .closed: return "SOCKET_CLOSED"
+                default: break
+                }
+            }
+            if case NiuPhoneHotspotConnectError.transientLocalChanged = error { return "LOCAL_ROUTE_CHANGED" }
+            let ns = error as NSError
+            return ns.domain == NSPOSIXErrorDomain ? "errno=\(ns.code)" : "code=\(ns.code)"
+        }
+
         private func isTransientConnectError(_ error: Error) -> Bool {
             if case NiuPhoneHotspotConnectError.transientLocalChanged = error { return true }
             if let t = error as? TailingError {
@@ -815,7 +841,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         /// Phone-hotspot first TCP stage: 90 s monotonic budget, remaining-time-limited
-        /// connect, 1/2/3/5 s retry gaps, transient-only retry and timely cancellation.
+        /// connect, 2/2/2/5 s retry gaps, transient-only retry and timely cancellation.
         private func openNiuSocket(local: String, deadline: inout TimeInterval?) throws -> TailingSocket? {
             if linkMode != .phoneHotspot {
                 let socket = try TailingSocket.create()
@@ -835,6 +861,10 @@ final class NiuOutput: @unchecked Sendable {
                 let now = ProcessInfo.processInfo.systemUptime
                 let remaining = budgetDeadline - now
                 if remaining <= 0 { throw NiuPhoneHotspotConnectError.timeout }
+                guard case .address(let bound) = resolveLocalAddress(), bound == local,
+                      sameSubnet(local, targetAddress) else {
+                    throw NiuPhoneHotspotConnectError.transientLocalChanged
+                }
                 attempt += 1
                 phonePeers.attempts += 1
                 let elapsed = now - budgetStart
@@ -887,14 +917,10 @@ final class NiuOutput: @unchecked Sendable {
                     } else {
                         transient = isTransientConnectError(error)
                     }
+                    let kind = targetAddress == primaryPhoneTarget ? "原地址" : "候选地址"
+                    onLog("小牛手机热点：TCP 11119 第 \(phonePeers.attempts) 次失败 · \(kind) · \(phoneConnectCode(error))")
                     if !transient {
                         throw NiuPhoneHotspotConnectError.nonTransient(error)
-                    }
-                    if phonePeers.attempts >= 4 {
-                        guard advancePhoneTarget(local: local, deadline: budgetDeadline) else {
-                            throw NiuPhoneHotspotConnectError.timeout
-                        }
-                        continue
                     }
                     let after = ProcessInfo.processInfo.systemUptime
                     let left = budgetDeadline - after
@@ -906,7 +932,11 @@ final class NiuOutput: @unchecked Sendable {
                                                          gap: gap, address: targetAddress))
                     onLog(NiuPhoneHotspotTcpWait.diagnostic(attempt: attempt, elapsed: after - budgetStart,
                                                             remaining: left, retrying: true, gap: gap))
-                    waitOnActive(gap)
+                    if phonePeers.attempts >= 4 {
+                        retryPhoneTarget(local: local, deadline: budgetDeadline, gap: gap)
+                    } else {
+                        waitOnActive(gap)
+                    }
                 }
             }
             throw NiuPhoneHotspotConnectError.cancelled

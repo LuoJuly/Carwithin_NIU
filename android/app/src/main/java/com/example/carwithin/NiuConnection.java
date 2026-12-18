@@ -87,38 +87,49 @@ final class NiuConnection implements AutoCloseable {
             for (int attempt = 1; ; attempt++) {
                 NiuConnection link = current;
                 link.phoneStartDeadlineNanos = deadline;
+                link.phoneAttemptOffset = attempt - 1;
                 link.singlePhoneAttempt = phonePeers != null;
                 try {
                     link.start();
                     return;
                 } catch (IOException error) {
                     link.close();
-                    if (stopped || link.ackReceived || link.startRejected || link.startupConnectFailed ||
-                            Thread.currentThread().isInterrupted())
-                        throw error;
+                    if (stopped || Thread.currentThread().isInterrupted()) throw new IOException("投屏已停止");
+                    if (link.ackReceived || link.startRejected || link.startupConnectFailed) throw error;
+                    if (!link.startSent && !link.singlePhoneAttempt) throw error;
+                    long now = System.nanoTime();
+                    long gapMs = NiuPhoneHotspotTcpWait.INSTANCE.gapAfterFailure(attempt - 1);
+                    long retryAt = Math.min(deadline, now + TimeUnit.MILLISECONDS.toNanos(gapMs));
                     P2pController.Route nextRoute = first.route;
                     if (fallback || attempt >= 4) {
                         if (phonePeers == null) throw error;
-                        java.net.Inet4Address host = phonePeers.next(link.route.remote(), deadline, () -> stopped);
-                        if (host == null || stopped) throw error;
-                        fallback = true;
-                        nextRoute = new P2pController.Route(null, first.route.iface(), first.route.local(), host, first.route.network());
-                        if (first.replyLogger != null) first.replyLogger.accept("手机热点：尝试历史或同网段仪表地址，等待 06/07 确认");
-                    } else {
-                        if (!link.startSent && !link.singlePhoneAttempt) throw error;
-                        long retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                        if (retryAt >= deadline) throw error;
-                        if (first.replyLogger != null)
-                            first.replyLogger.accept("手机热点：TCP 或启动确认未就绪，2 秒后重试 " + (attempt + 1) + "/4");
+                        // Use only the retry interval to look for alternates. After an alternate
+                        // fails, retry the original address even if discovery marked it tried.
+                        long until = NiuPhoneHotspotTcpWait.INSTANCE.discoveryUntil(now, deadline);
+                        if (until > now && first.route.remote().equals(link.route.remote())) {
+                            java.net.Inet4Address host = phonePeers.next(link.route.remote(), until, () -> stopped);
+                            if (host != null) {
+                                nextRoute = new P2pController.Route(null, first.route.iface(), first.route.local(), host, first.route.network());
+                                if (first.replyLogger != null) first.replyLogger.accept("手机热点：尝试候选地址，等待 06/07 确认");
+                            }
+                        }
+                    }
+                    if (nextRoute == first.route) {
+                        if (first.replyLogger != null) first.replyLogger.accept("手机热点：保留原仪表地址，继续等待 TCP 或启动确认");
                         while (!stopped && System.nanoTime() < retryAt) {
                             try { Thread.sleep(50); }
                             catch (InterruptedException interrupted) {
                                 Thread.currentThread().interrupt();
-                                throw error;
+                                throw new IOException("投屏已停止");
                             }
                         }
                     }
-                    if (stopped) throw error;
+                    if (stopped || Thread.currentThread().isInterrupted()) throw new IOException("投屏已停止");
+                    if (System.nanoTime() >= deadline) {
+                        if (link.startSent) throw error;
+                        link.startupConnectFailed = true;
+                        throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.timeoutMessage(), error);
+                    }
                     NiuConnection next = new NiuConnection(nextRoute, first.format, options, first.port, first.ackTimeoutMillis);
                     next.setReplyLogger(first.replyLogger);
                     next.setLinkObserver(first.linkObserver);
@@ -234,6 +245,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile long lastStartSentNanos;
     private boolean singlePhoneAttempt;
     private long phoneStartDeadlineNanos;
+    private int phoneAttemptOffset;
     private volatile long ackDeadlineNanos;
     private volatile boolean firstOutboundHeartbeatLogged;
     private volatile int runtimeHeartbeatsSent;
@@ -564,8 +576,8 @@ final class NiuConnection implements AutoCloseable {
                 throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.timeoutMessage());
             }
             attempt++;
-            long elapsedMs = (now - startedNanos) / 1_000_000L;
-            notifyConnectProgress(attempt, elapsedMs, remainingMs, false, 0L);
+            long elapsedMs = Math.max(0L, NiuPhoneHotspotTcpWait.BUDGET_MS - remainingMs);
+            notifyConnectProgress(phoneAttemptOffset + attempt, elapsedMs, remainingMs, false, 0L);
             int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs);
             Socket candidate = new Socket();
             synchronized (socketLock) {
@@ -602,6 +614,13 @@ final class NiuConnection implements AutoCloseable {
                     if (connectingSocket == candidate) connectingSocket = null;
                 }
                 if (closed || cancelled) throw new IOException("小牛投屏会话已停止", error);
+                LinkObserver observer = linkObserver;
+                if (observer != null) {
+                    try {
+                        observer.tcpConnectProgress("正在等待仪表投屏服务…", "手机热点：TCP 11119 第 " +
+                            (phoneAttemptOffset + attempt) + " 次失败 · " + NiuPhoneHotspotTcpWait.INSTANCE.connectCode(error));
+                    } catch (RuntimeException ignored) { }
+                }
                 if (!NiuPhoneHotspotTcpWait.INSTANCE.isTransientConnectError(error)) {
                     startupConnectFailed = true;
                     throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.nonTransientMessage(error), error);

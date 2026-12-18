@@ -5,6 +5,23 @@ import CryptoKit
 import Darwin
 import Foundation
 
+/// Static AMap pixels only. Invert neutral tones, keeping near-white streets
+/// brighter than the warm land fill. Preserve hue cues for water, parks and roads.
+enum NiuAmapNightPalette {
+    static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Int {
+        let y = (54 * r + 183 * g + 19 * b) >> 8
+        let spread = max(r, g, b) - min(r, g, b)
+        if spread >= 18 {
+            if b > r && b >= g { return 0x103B59 }
+            if g > r && g > b { return 0x163C3B }
+            if r > b && r >= g { return 0x826A4C }
+        }
+        let street = max(0, min(r, g, b) - 247) * 9
+        let light = max(street, max(0, 240 - y) * 4 / 5)
+        return ((23 + light) << 16) | ((35 + light) << 8) | (50 + light)
+    }
+}
+
 // MARK: - 来源选择（CarPlay 默认 + 三个本机独立来源）
 
 /// 小牛 Wi-Fi / 蓝牙投屏共用的画面来源。`.carPlay` 保持原有行为不变。
@@ -2449,6 +2466,7 @@ struct NiuPhoneStartup: Codable, Equatable, Sendable {
 struct NiuPhoneHotspotPeers {
     var attempts = 0
     private var tried = Set<String>()
+    private var cursor = 0
 
     static func addresses(local: String, prefix: Int) -> [String] {
         var ip = in_addr()
@@ -2483,6 +2501,17 @@ struct NiuPhoneHotspotPeers {
         return nil
     }
 
+    mutating func retry(local: String, history: String?, primary: String, current: String,
+                        deadline: TimeInterval, retryAt: TimeInterval, active: () -> Bool) -> String {
+        let now = ProcessInfo.processInfo.systemUptime
+        let until = min(retryAt, NiuPhoneHotspotTcpWait.searchUntil(now: now, deadline: deadline))
+        var alternate: String?
+        if current == primary, until > now {
+            alternate = next(local: local, history: history, previous: current, deadline: until, active: active)
+        }
+        return NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: current, alternate: alternate)
+    }
+
     mutating func next(local: String, history: String?, previous: String?, deadline: TimeInterval,
                        active: () -> Bool) -> String? {
         if let previous { tried.insert(previous) }
@@ -2492,9 +2521,13 @@ struct NiuPhoneHotspotPeers {
         if let history, hosts.contains(history), tried.insert(history).inserted { return history }
         guard !hosts.isEmpty else { return nil }
         while active(), ProcessInfo.processInfo.systemUptime < deadline {
-            for host in hosts where !tried.contains(host) {
+            for _ in hosts {
                 let left = deadline - ProcessInfo.processInfo.systemUptime
-                guard active(), left > 0, Self.hotspotPrefix(local) == prefix else { return nil }
+                guard active(), left > 0 else { return nil }
+                let host = hosts[cursor % hosts.count]
+                cursor = (cursor + 1) % hosts.count
+                if tried.contains(host) { continue }
+                guard Self.hotspotPrefix(local) == prefix else { return nil }
                 if Self.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
                     tried.insert(host)
                     return host
@@ -2542,6 +2575,14 @@ enum NiuPhoneHotspotTcpWait {
     static let budget: TimeInterval = 90
     static let connectTimeout: TimeInterval = 1.5
     static let phaseGaps: [TimeInterval] = [2, 2, 2, 5]
+
+    static func searchUntil(now: TimeInterval, deadline: TimeInterval) -> TimeInterval {
+        min(now + 3, deadline - connectTimeout)
+    }
+
+    static func retryTarget(primary: String, current: String, alternate: String?) -> String {
+        current == primary ? (alternate ?? primary) : primary
+    }
 
     static func gap(afterFailure failureIndex: Int) -> TimeInterval {
         phaseGaps[min(max(0, failureIndex), phaseGaps.count - 1)]

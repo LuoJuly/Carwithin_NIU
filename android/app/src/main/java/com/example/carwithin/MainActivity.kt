@@ -899,7 +899,7 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
-                            Page.NIU_ACCOUNT -> "小牛账户登录"
+                            Page.NIU_ACCOUNT -> "小牛账号"
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
                             Page.NIU_VIDEO -> if (niuPageActions.advanced) "高级投屏选项" else "Wi-Fi 输出设置"
@@ -1911,7 +1911,7 @@ class MainActivity : ComponentActivity() {
                         when {
                             state.connecting -> "连接期间请保持仪表在投屏页面。"
                             state.connected -> state.output
-                            else -> "可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接，再到连接设置使用当前 Wi-Fi 热点（AP）。"
+                            else -> homeNiu?.connectionMode?.summary.orEmpty()
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -3496,6 +3496,6 @@ private fun NiuAccountSetting(open: () -> Unit) {
         refresh()
         ready = true
     }
-    Setting(SettingsSymbols.Account, Blue, "小牛账户登录", if (ready) null else "读取中…",
+    Setting(SettingsSymbols.Account, Blue, "小牛账号", if (ready) null else "读取中…",
         enabled = ready, subtitle = selected) { open() }
 }

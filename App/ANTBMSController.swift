@@ -839,7 +839,7 @@ final class ANTBMSController: NSObject {
 
 // MARK: - 骑行仪表数据层
 
-let NiuDashCloudLoginNote = "请先在小牛账户登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
+let NiuDashCloudLoginNote = "请先在「小牛账号」中登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
 
 /// Dashboard values selected from fresh BMS data and verified cloud data.
 /// Every nullable field stays nil when its source is absent, stale or unsupported.

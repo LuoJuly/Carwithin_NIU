@@ -587,6 +587,11 @@ struct NiuBLEProjectionSmoke {
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
         precondition(carB.selectionLabel.contains("0002") && !carB.selectionLabel.contains("TEST"))
+        let summaryCar = NiuKqiBoundVehicle(sn: "TEST1234", name: "U MAX", model: "U MAX 动力版 哑光珍珠白")
+        precondition(NiuKqiBoundVehicle.savedSummary(summaryCar.selectionLabel) == "U MAX\nU MAX 动力版 哑光珍珠白\nSN …1234")
+        precondition(NiuKqiBoundVehicle.savedSummary("通勤 · NX · 蓝 · SN …****") == "通勤\nNX · 蓝\nSN …****")
+        precondition(NiuKqiBoundVehicle.savedSummary("通勤 · SN …0001") == "通勤\nSN …0001")
+        precondition(NiuKqiBoundVehicle.savedSummary("NIU Link · AB12") == "NIU Link · AB12")
         let savedPeer = UUID()
         let savedCredential = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test-value",
             bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)

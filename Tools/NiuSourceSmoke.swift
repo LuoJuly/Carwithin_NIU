@@ -40,6 +40,20 @@ struct NiuSourceSmoke {
         precondition(NiuPhoneHotspotTcpWait.budget == 90 && NiuPhoneHotspotTcpWait.connectTimeout(remaining: 90) == 1.5)
         precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [2, 2, 2, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
+        expect(NiuPhoneHotspotTcpWait.searchUntil(now: 10, deadline: 90) == 13 &&
+               NiuPhoneHotspotTcpWait.searchUntil(now: 88, deadline: 90) == 88.5,
+               "候选搜索留出原地址重试时间")
+        let primary = "172.20.10.3", other = "172.20.10.4"
+        expect(NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: primary, alternate: nil) == primary &&
+               NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: primary, alternate: other) == other &&
+               NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: other, alternate: nil) == primary,
+               "候选失败后重新尝试原地址")
+        expect(NiuAmapNightPalette.rgb(249, 247, 242) == 0x172332 &&
+               NiuAmapNightPalette.rgb(255, 255, 255) == 0x5F6B7A &&
+               NiuAmapNightPalette.rgb(0, 0, 0) == 0xD7E3F2 &&
+               NiuAmapNightPalette.rgb(161, 202, 248) == 0x103B59 &&
+               NiuAmapNightPalette.rgb(178, 215, 160) == 0x163C3B,
+               "高德夜间反色保留道路、水域和绿地层次")
         var hotspot = NiuPhoneHotspotAdaptivePolicy(enabled: true, userFps: 60, userBitrate: 6_000_000)
         precondition(hotspot.targetFps == 15 && hotspot.bitrate == 1_000_000)
         for tick in 0...12 { hotspot.recordWrite(writeMillis: 5, pendingBytes: 32768, now: Double(tick) / 2) }

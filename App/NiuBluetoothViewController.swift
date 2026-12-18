@@ -41,7 +41,7 @@ final class NiuAccountController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("小牛账户登录")
+        title = CWL("小牛账号")
         view.backgroundColor = .systemGroupedBackground
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .interactive
@@ -272,7 +272,7 @@ final class NiuAccountController: UIViewController {
     private func refresh() {
         updateKeepLoginNotice()
         let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
-        saved.text = vehicle?.label
+        saved.text = vehicle.map { NiuKqiBoundVehicle.savedSummary($0.label) }
         summary.isHidden = vehicle == nil
         updateCard.isHidden = vehicle == nil
         removeCard.isHidden = vehicle == nil

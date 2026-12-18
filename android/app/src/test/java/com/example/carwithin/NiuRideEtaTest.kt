@@ -8,6 +8,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuRideEtaTest {
+    @Test fun nightMapKeepsLandRoadsTextWaterAndParksDistinct() {
+        assertEquals(0xFF172332.toInt(), niuAmapNightPixel(0xFFF9F7F2.toInt()))
+        assertEquals(0xFF5F6B7A.toInt(), niuAmapNightPixel(0xFFFFFFFF.toInt()))
+        assertEquals(0xFFD7E3F2.toInt(), niuAmapNightPixel(0xFF000000.toInt()))
+        assertEquals(0xFF103B59.toInt(), niuAmapNightPixel(0xFFA1CAF8.toInt()))
+        assertEquals(0xFF163C3B.toInt(), niuAmapNightPixel(0xFFB2D7A0.toInt()))
+    }
+
     @Test fun hidingMapSpeedMovesTurnCardToBadgeInsetWithoutResizingIt() {
         assertTrue(NiuNavigationState().showMapSpeed)
         for ((w, h) in listOf(345 to 255, 480 to 192, 800 to 260, 800 to 368, 800 to 448)) {

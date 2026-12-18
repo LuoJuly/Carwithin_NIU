@@ -753,15 +753,14 @@ private final class NiuBroadcastWifiSender {
     private var phonePeers = NiuPhoneHotspotPeers()
     private var phoneTarget: String?
 
-    private func advancePhoneTarget(deadline: TimeInterval) -> Bool {
-        let candidate = phonePeers.next(local: configuration.localAddress, history: configuration.phoneStartup?.history,
-                                        previous: phoneTarget ?? configuration.targetAddress,
-                                        deadline: deadline, active: { self.runningNow })
-        guard runningNow, let candidate else { return false }
-        phoneTarget = candidate
-        nextConnectAt = 0
-        onStatus?("waiting", "尝试历史或同网段仪表地址，等待启动确认…")
-        return true
+    private func retryPhoneTarget(deadline: TimeInterval, retryAt: TimeInterval) {
+        let primary = configuration.targetAddress
+        let next = phonePeers.retry(local: configuration.localAddress, history: configuration.phoneStartup?.history,
+                                    primary: primary, current: phoneTarget ?? primary,
+                                    deadline: deadline, retryAt: retryAt, active: { self.runningNow })
+        guard runningNow else { return }
+        phoneTarget = next
+        nextConnectAt = next == primary ? retryAt : 0
     }
     private var startAcknowledged = false
     private var startRefused: UInt8?
@@ -871,10 +870,7 @@ private final class NiuBroadcastWifiSender {
                 if phoneHotspotRuntime, let deadline = phoneConnectDeadline, now + 2 < deadline {
                     closeConnection(sendStop: false)
                     if phonePeers.attempts >= 4 {
-                        if !advancePhoneTarget(deadline: deadline) {
-                            terminalFailure = true
-                            onStatus?("error", "手机热点内未找到其他可确认的仪表。")
-                        }
+                        retryPhoneTarget(deadline: deadline, retryAt: now + 2)
                         return
                     }
                     nextConnectAt = now + 2
@@ -1010,19 +1006,13 @@ private final class NiuBroadcastWifiSender {
         }
     }
 
-    private func retryPhoneConnect(now: TimeInterval) -> Bool {
-        guard let deadline = phoneConnectDeadline else { return false }
+    private func retryPhoneConnect(code: Int32) -> Bool {
+        guard runningNow, let deadline = phoneConnectDeadline else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
         let left = deadline - now
         if left <= 0 {
             terminalFailure = true
             onStatus?("error", NiuPhoneHotspotTcpWait.timeoutMessage)
-            return false
-        }
-        if phonePeers.attempts >= 4 {
-            if !advancePhoneTarget(deadline: deadline) {
-                terminalFailure = true
-                onStatus?("error", "手机热点内未找到其他可确认的仪表。")
-            }
             return false
         }
         let gap = min(NiuPhoneHotspotTcpWait.gap(afterFailure: phoneConnectFailedAttempts), left)
@@ -1031,7 +1021,10 @@ private final class NiuBroadcastWifiSender {
         let elapsed = NiuPhoneHotspotTcpWait.budget - left
         onStatus?("waiting", NiuPhoneHotspotTcpWait.status(attempt: phoneConnectAttempt, elapsed: elapsed,
                                                           remaining: left, retrying: true,
-                                                          gap: gap, address: nil))
+                                                          gap: gap, address: nil) + " · errno=\(code)")
+        if phonePeers.attempts >= 4 {
+            retryPhoneTarget(deadline: deadline, retryAt: nextConnectAt)
+        }
         return false
     }
 
@@ -1044,7 +1037,7 @@ private final class NiuBroadcastWifiSender {
 
     private func ensureConnection(now: TimeInterval) -> Bool {
         if descriptor >= 0 { return true }
-        if terminalFailure { return false }
+        if terminalFailure || !runningNow { return false }
         guard now >= nextConnectAt else { return false }
         let destination = phoneTarget ?? configuration.targetAddress
         let phone = phoneHotspotRuntime
@@ -1107,7 +1100,7 @@ private final class NiuBroadcastWifiSender {
                 let code = errno
                 Darwin.close(fd)
                 if phone {
-                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(now: now) }
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(code: code) }
                     return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(code)))
                 }
                 onStatus?("error", "扩展 Wi-Fi 无法绑定本机地址 \(configuration.localAddress)；请保持该网络可用。")
@@ -1136,27 +1129,29 @@ private final class NiuBroadcastWifiSender {
                 let code = errno
                 Darwin.close(fd)
                 if phone {
-                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(now: now) }
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(code: code) }
                     return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(code)))
                 }
                 onStatus?("error", "扩展 Wi-Fi 无法连接仪表 \(destination):\(NiuBroadcastWire.port)")
                 return false
             }
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            let timeoutMs = Int32(max(250, min(60_000, connectTimeoutSeconds * 1000)))
-            guard poll(&pfd, 1, timeoutMs) > 0 else {
+            let timeoutMs = Int32(max(1, min(60_000, connectTimeoutSeconds * 1000)))
+            let result = poll(&pfd, 1, timeoutMs)
+            guard result > 0 else {
+                let code = result == 0 ? ETIMEDOUT : errno
                 Darwin.close(fd)
-                if phone { return retryPhoneConnect(now: now) }
+                if phone { return retryPhoneConnect(code: code) }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表超时 \(destination):\(NiuBroadcastWire.port)")
                 return false
             }
             var socketError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length)
+            if getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) != 0 { socketError = errno }
             if socketError != 0 {
                 Darwin.close(fd)
                 if phone {
-                    if NiuPhoneHotspotTcpWait.isTransientErrno(socketError) { return retryPhoneConnect(now: now) }
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(socketError) { return retryPhoneConnect(code: socketError) }
                     return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(socketError)))
                 }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表失败（errno \(socketError)）")

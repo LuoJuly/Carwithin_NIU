@@ -17,7 +17,7 @@ internal const val NIU_DASH_PERSIST_INTERVAL_MS = 15_000L
 internal const val NIU_CLOUD_MIN_INTERVAL_MS = 30_000L
 internal const val NIU_CLOUD_MAX_AGE_MS = 180_000L
 
-internal const val NIU_CLOUD_LOGIN_NOTE = "请先在小牛账户登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
+internal const val NIU_CLOUD_LOGIN_NOTE = "请先在「小牛账号」中登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
 internal const val NIU_CLOUD_LOADING_NOTE = "正在获取云端数据…"
 internal const val NIU_CLOUD_UNAVAILABLE_NOTE = "云端数据暂不可用"
 internal const val NIU_CLOUD_EXPIRED_NOTE = "云端数据已过期"

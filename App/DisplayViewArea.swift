@@ -4397,7 +4397,7 @@ enum NiuProvisioningHelpState: Equatable, Sendable {
     var message: String {
         switch self {
         case .notSignedIn:
-            return CWL("尚未登录小牛账户或未选择车辆。请先打开「设置 › 小牛账户登录」选择车辆，再返回配网；不会连接蓝牙或发送密码。")
+            return CWL("尚未登录小牛账户或未选择车辆。请先打开「设置 › 小牛账号」选择车辆，再返回配网；不会连接蓝牙或发送密码。")
         case .noBluetoothSelected:
             return CWL("尚未在「蓝牙预设」中明确选择车辆蓝牙。请先保存并选择自己的仪表，只会在你确认后连接所选设备；不会连接附近其他设备。")
         case .bluetoothUnavailable:
@@ -6776,6 +6776,7 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
     private var mode: NiuWifiLinkMode = .phoneHotspot
     private var localAddresses: [String] = []
     private var snapshot: NiuProjectionStatusSnapshot?
+    private(set) var phoneStatusSummary: String?
 
     var projectionConnectionGeneration: UInt32 {
         refreshLiveness()
@@ -6875,7 +6876,18 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         let adapter = provider as? NiuHotspotAdapter
         let allowProbe = mode == .phoneHotspot && adapter?.isPhoneHotspotCompatibilityAttempt == true &&
             adapter?.allowMissingPhoneTCP == true
-        switch NiuProjectionStatusDecoder.decode(field, allowMissingPhoneTCP: allowProbe, onProgress: { progress = $0 }) {
+        var tcp: UInt8?
+        let result = NiuProjectionStatusDecoder.decode(field, onTCPStatus: { tcp = $0 },
+            allowMissingPhoneTCP: allowProbe, onProgress: { progress = $0 })
+        if mode == .phoneHotspot {
+            let ip: String
+            switch result {
+            case .success: ip = "已返回"
+            case .failure: ip = "无可用地址"
+            }
+            phoneStatusSummary = "热点=\(progress.rawValue)，TCP=\(tcp.map { String($0) } ?? "未上报")，IPv4=\(ip)"
+        }
+        switch result {
         case .success(let decoded):
             lastDecodeError = nil
             snapshot = decoded

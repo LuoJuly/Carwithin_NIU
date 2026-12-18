@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuHotspotParityTest {
+    @Test fun candidateSearchLeavesTimeForOriginalAddressAndKeepsErrorsPrivate() {
+        val wait = NiuPhoneHotspotTcpWait
+        assertEquals(13_000_000_000L, wait.discoveryUntil(10_000_000_000L, 90_000_000_000L))
+        assertEquals(88_500_000_000L, wait.discoveryUntil(88_000_000_000L, 90_000_000_000L))
+        val e = java.net.ConnectException("172.20.10.3:11119 ECONNREFUSED (Connection refused)")
+        assertEquals("ECONNREFUSED", wait.connectCode(java.io.IOException("wrapped", e)))
+        assertEquals("CONNECT_TIMEOUT", wait.connectCode(java.net.SocketTimeoutException("172.20.10.3")))
+        assertEquals("ConnectException", wait.connectCode(java.net.ConnectException("172.20.10.3")))
+    }
+
     @Test fun absentTcpMayOnlyBeProbedAfterAcceptedHotspotSetup() {
         val field = byteArrayOf(78, 87, 0, 1, 10, 0, 0, 5, 3, 3).copyOf(40)
         assertTrue(niuDecodeProjectionStatus(field) is NiuProjectionStatusDecode.Invalid)

@@ -730,6 +730,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lastNiuRuntimeUIReloadAt: TimeInterval = 0
     private var activeNiuLocalAddress: String?
     private let niuCardStatus = UILabel()
+    private var niuCardHelp: UILabel?
     private let niuAddressField = UITextField()
     private let niuPhoneHotspotNameField = UITextField()
     private let niuPhoneHotspotPasswordField = NiuPhoneHotspotPasswordField()
@@ -2343,8 +2344,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         tailingCard.addArrangedSubview(tailingSettings)
         stack.addArrangedSubview(tailingCard)
 
-        configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("仪表 Wi-Fi 请先在系统设置连接仪表热点。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。请在 iPhone 上操作。"),
+        niuCardHelp = configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
+            instructions: niuConnectionInstructions(NiuWifiLinkSettings.load().mode),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
         niuSettings.configuration = .tinted()
@@ -3770,7 +3771,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigation.pushViewController(controller, animated: true)
     }
 
+    private func niuConnectionInstructions(_ mode: NiuWifiLinkMode) -> String {
+        switch mode {
+        case .phoneHotspot:
+            return CWL("手机热点模式下，请保持个人热点开启。获取仪表地址后会连接 TCP 11119，等待仪表确认投屏。")
+        case .instrumentWiFi:
+            return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。")
+        case .joinedNetwork:
+            return CWL("请让 iPhone 和仪表加入同一网络，再连接仪表 TCP 11119。")
+        case .wifiDirectP2P:
+            return CWL("请先确认仪表和手机支持直连，并在连接设置中核对当前网络。")
+        }
+    }
+
     private func refreshNetworkSummary() {
+        niuCardHelp?.text = niuConnectionInstructions(NiuWifiLinkSettings.load().mode)
         refreshNiuBLECard()
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
@@ -6352,6 +6367,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     var interruptionStartedAt: TimeInterval?
                     var loggedCompatibilityPoll = false
+                    var lastPhoneStatus: String?
                     @MainActor func poll(_ owner: ReceiverViewController, requestAt: DispatchTime) {
                         guard owner.niuSetup === attempt else { return }
                         // Observe asynchronous replies between reads, including the last
@@ -6644,6 +6660,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             let coordinator = source as? NiuProjectionSessionCoordinator
                             coordinator?.updateContext(mode: mode, localAddresses: owner.niuLocalCandidates(for: mode).map(\.address))
                             if setup.networkStatusRevision != previousRevision, let coordinator {
+                                if mode == .phoneHotspot, let summary = coordinator.phoneStatusSummary,
+                                   summary != lastPhoneStatus {
+                                    owner.log("手机热点状态 · \(summary)")
+                                    lastPhoneStatus = summary
+                                }
                                 switch coordinator.state {
                                 case .networkFailed:
                                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：失败（车辆网络失败）")
@@ -7423,7 +7444,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let alert = UIAlertController(title: CWL("车辆 Wi-Fi 配网"), message: state.message, preferredStyle: .alert)
         switch state {
         case .notSignedIn:
-            alert.addAction(UIAlertAction(title: CWL("打开小牛账户登录"), style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: CWL("打开小牛账号"), style: .default) { [weak self] _ in
                 guard let self else { return }
                 let page = NiuAccountController()
                 page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
@@ -8852,6 +8873,7 @@ extension ReceiverViewController {
 
     private func updateNiuLinkGuidance() {
         let mode = selectedNiuLinkMode
+        niuCardHelp?.text = niuConnectionInstructions(mode)
         let settings = NiuVideoSettings.load()
         let model = settings.model
         let compatibility = NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)
@@ -9863,8 +9885,8 @@ extension ReceiverViewController {
             var connection: [SettingsRow] = [
                 .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() }
             ]
-            connection.append(.page(CWL("小牛账户登录"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
-                NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("小牛账号")
+            connection.append(.page(CWL("小牛账号"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
+                NiuKqiCredentialVault.shared.selectedVehicle()
             }) { [weak self] in
                 let page = NiuAccountController()
                 page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
@@ -12585,6 +12607,10 @@ extension ReceiverViewController {
     }
 
     private func configureIndependentPanel() {
+        independentCoordinator.producer.onAppleMapDiagnostic = { [weak self] event in
+            guard let self else { return }
+            self.log("Apple 地图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
+        }
         bindIndependentPanelPreviewCallback()
         independentPanel.onModeChange = { [weak self] mode in
             guard let self, !self.running, !self.waitingForNetwork else { return }

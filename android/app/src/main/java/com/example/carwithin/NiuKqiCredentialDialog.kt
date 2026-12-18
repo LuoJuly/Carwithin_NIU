@@ -375,7 +375,10 @@ internal fun NiuKqiCredentialScreen(
                             Icon(Icons.Outlined.CheckCircle, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             Text("本机已保存", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
-                        Text(vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac(), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            niuSavedVehicleSummary(vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         NiuRecommendationCard(vehicle, busy, onApplyRecommendation)
                         Text("账号车辆配置", style = MaterialTheme.typography.labelMedium)
                         Text("仪表分辨率 · " + (vehicle.panelSize ?: "未知"), style = MaterialTheme.typography.bodyMedium)

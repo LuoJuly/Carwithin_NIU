@@ -11,6 +11,21 @@ internal object NiuPhoneHotspotTcpWait {
     const val BUDGET_MS = 90_000L
     const val CONNECT_TIMEOUT_MS = 1_500L
 
+    fun discoveryUntil(now: Long, deadline: Long): Long =
+        minOf(now + 3_000_000_000L, deadline - CONNECT_TIMEOUT_MS * 1_000_000L)
+
+    // Whitelist symbolic errno values only. Exception messages may contain network addresses.
+    private val errorName = Regex("""\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ENETDOWN|EADDRNOTAVAIL|EAGAIN|EINTR|EACCES|EPERM)\b""")
+    fun connectCode(error: Throwable): String {
+        var current: Throwable? = error
+        repeat(6) {
+            val cause = current ?: return@repeat
+            errorName.find(cause.message.orEmpty())?.let { return it.value }
+            current = cause.cause
+        }
+        return if (error is SocketTimeoutException) "CONNECT_TIMEOUT" else error.javaClass.simpleName
+    }
+
     fun gapAfterFailure(failedAttempts: Int): Long = when (failedAttempts) {
         0, 1, 2 -> 2_000L
         else -> 5_000L

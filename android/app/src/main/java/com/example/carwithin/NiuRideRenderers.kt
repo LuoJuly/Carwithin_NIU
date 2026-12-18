@@ -2,8 +2,6 @@ package com.example.carwithin
 
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -229,7 +227,7 @@ internal object NiuNavRenderer {
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
             infoCardAlpha, if (lowerWeather) 0f else weatherRect?.bottom ?: 0f)
-        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, follow, palette)
+        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, follow)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
         drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
@@ -303,15 +301,7 @@ internal object NiuNavRenderer {
         return false
     }
 
-    private fun basemapPaint(night: Boolean): Paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        if (night) {
-            // Night mode only desaturates/dims the static base bitmap; markers and attribution stay intact.
-            val desaturate = ColorMatrix().apply { setSaturation(0.35f) }
-            val dim = ColorMatrix().apply { setScale(0.78f, 0.78f, 0.82f, 1f) }
-            desaturate.postConcat(dim)
-            colorFilter = ColorMatrixColorFilter(desaturate)
-        }
-    }
+    private val basemapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private fun drawPreRouteBasemap(
         canvas: Canvas,
@@ -354,7 +344,7 @@ internal object NiuNavRenderer {
             ((dxWorld + tile.widthPx / 2.0) * k).toFloat(),
             ((dyWorld + tile.heightPx / 2.0) * k).toFloat(),
         )
-        canvas.drawBitmap(tile.bitmap, null, imageRect, basemapPaint(night))
+        canvas.drawBitmap(tile.image(night), null, imageRect, basemapPaint)
         canvas.restore()
         drawRider(canvas, centerX, centerY, s, palette)
     }
@@ -377,7 +367,7 @@ internal object NiuNavRenderer {
         val baseLeft = (w - tile.widthPx * scale) / 2f
         val baseTop = (h - tile.heightPx * scale) / 2f
         val dest = RectF(baseLeft, baseTop, baseLeft + tile.widthPx * scale, baseTop + tile.heightPx * scale)
-        canvas.drawBitmap(tile.bitmap, null, dest, basemapPaint(night))
+        canvas.drawBitmap(tile.image(night), null, dest, basemapPaint)
         val worldLeft = worldCenter.x - tile.widthPx / 2.0
         val worldTop = worldCenter.y - tile.heightPx / 2.0
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
@@ -441,7 +431,7 @@ internal object NiuNavRenderer {
             ((dxWorld + tile.widthPx / 2.0) * k).toFloat(),
             ((dyWorld + tile.heightPx / 2.0) * k).toFloat(),
         )
-        canvas.drawBitmap(tile.bitmap, null, imageRect, basemapPaint(night))
+        canvas.drawBitmap(tile.image(night), null, imageRect, basemapPaint)
         fun project(p: NiuGeoPoint): Pair<Float, Float> {
             val wp = niuProjectMercator(niuWgs84ToGcj02(p), tile.zoom)
             return Pair(
@@ -929,28 +919,35 @@ internal object NiuNavRenderer {
         s: Float,
         route: NiuRoute?,
         follow: NiuRouteFollow?,
-        palette: NiuNavPalette,
     ) {
         if (route == null) return
         val x = SPEED_CENTER * s
         val topY = (12f + TOP_CARD_HEIGHT + 22f) * s
-        val progress = follow?.progressFraction?.coerceIn(0f, 1f) ?: 0f
+        if (bottomY <= topY + 4f * s) return
+        val progress = follow?.progressFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
+        // Night mode can still have a light static map. Keep both edges opaque.
+        val rail = 0xFF14212C.toInt()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textSecondary
-            strokeWidth = max(3f, 6f * s)
+            color = Color.WHITE
+            strokeWidth = 10f * s
             strokeCap = Paint.Cap.ROUND
-            alpha = 120
         }
         canvas.drawLine(x, topY, x, bottomY, paint)
-        paint.color = palette.accentTeal
-        if (currentY < bottomY) canvas.drawLine(x, bottomY, x, currentY, paint)
+        paint.color = rail
+        paint.strokeWidth = 7f * s
+        canvas.drawLine(x, topY, x, bottomY, paint)
+        if (currentY < bottomY - 0.5f * s) {
+            paint.color = 0xFF40EBC5.toInt()
+            paint.strokeWidth = 4f * s
+            canvas.drawLine(x, bottomY, x, currentY, paint)
+        }
 
         // Centre the chevron on the route progress, including at both endpoints.
-        paint.color = 0x55000000
+        paint.color = rail
         canvas.drawCircle(x, currentY, 10f * s, paint)
         paint.color = Color.WHITE
-        canvas.drawCircle(x, currentY, 9f * s, paint)
+        canvas.drawCircle(x, currentY, 8f * s, paint)
         val arrow = Path().apply {
             moveTo(x, currentY - 5.8f * s)
             lineTo(x + 5.5f * s, currentY + 4.5f * s)
@@ -958,7 +955,7 @@ internal object NiuNavRenderer {
             lineTo(x - 5.5f * s, currentY + 4.5f * s)
             close()
         }
-        paint.color = 0xFF14212C.toInt()
+        paint.color = rail
         canvas.drawPath(arrow, paint)
     }
 
