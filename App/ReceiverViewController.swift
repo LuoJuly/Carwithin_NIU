@@ -2345,7 +2345,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(tailingCard)
 
         configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: CWL("小牛 NX 风速 Pro 2026 新选默认 Wi-Fi Direct（P2P）兼容连接。NXT Hyper、NX Hyper 和 U3 Pro 默认使用仪表 Wi-Fi（手机连仪表热点），也可在 Wi-Fi 预设切回旧方式。iOS 不创建 P2P 组；可手动加入仪表网络，或编辑 P2P 分组中的 SSID 预设。IP 手填优先，兼容连接留空优先当前网关、无可用网关才用 192.168.1.1，TCP 11119。此输出只推送画面，请在 iPhone 上操作。"),
+            instructions: CWL("iOS 不创建 P2P 组；可手动加入仪表网络，或编辑 P2P 分组中的 SSID 预设。IP 手填优先，兼容连接留空优先当前网关、无可用网关才用 192.168.1.1，TCP 11119。此输出只推送画面，请在 iPhone 上操作。"),
             status: niuCardStatus)
         let niuSettings = UIButton(type: .system)
         niuSettings.configuration = .tinted()
@@ -11354,7 +11354,7 @@ extension ReceiverViewController {
         let customSection = SettingsSection(
             CWL("小牛投屏"),
             headerImage: "niu_nxt_hyper",
-            footer: CWL("「自定义」复制当前有效的小牛 Wi-Fi 投屏设置并命名，创建后立即选中，后续调参写回当前自定义；选择内置车型后首次实际修改并保存也会自动新建一条自定义（原车型名+自定义，去重），原车型内置配置不被覆盖。左滑或长按可分享、编辑名称、删除；分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
+            footer: CWL("左滑或长按可分享、编辑名称、删除；分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
             var row = SettingsRow.action(preset.modelName ?? preset.title,
