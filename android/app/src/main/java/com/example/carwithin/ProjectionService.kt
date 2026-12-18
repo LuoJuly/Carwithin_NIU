@@ -1570,6 +1570,8 @@ class ProjectionService : Service() {
             autoMatchNiuCurrentWifiNow(model)
         }
         val niu = niuSettings(model)
+        val cacheScope = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+            phoneRouteScope(model) else null
         lateinit var session: NiuIndependentSession
         session = NiuIndependentSession(
             applicationContext,
@@ -1579,6 +1581,13 @@ class ProjectionService : Service() {
             mode,
             consent,
             initialArea = displayArea(model),
+            phonePeers = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+                phonePeers(model, target.local()) else null,
+            onPhoneConfirmed = { host ->
+                main.post {
+                    if (niuIndependent === session) rememberPhoneHost(model, cacheScope, target, host)
+                }
+            },
             onState = { running, connected, status, detail ->
                 main.post {
                     if (niuIndependent === session) {
@@ -2011,6 +2020,18 @@ class ProjectionService : Service() {
         val history = if (scope != null && phoneRouteCache.getString("scope", null) == scope)
             NiuIpv4.parse(phoneRouteCache.getString("ip", null).orEmpty()) else null
         return NiuPhonePeers(link, history)
+    }
+
+    private fun rememberPhoneHost(
+        model: InstrumentModel, scope: String?, target: P2pController.Route, host: Inet4Address,
+    ) {
+        if (scope == null || model != state.value.model || scope != phoneRouteScope(model) ||
+            niuSettings(model).connectionMode != NiuConnectionMode.PHONE_HOTSPOT ||
+            niuHotspotRoute(host.hostAddress.orEmpty()).route?.local() != target.local()) return
+        phoneRouteCache.edit().putString("scope", scope)
+            .putString("ip", host.hostAddress)
+            .putString("local", target.local().hostAddress)
+            .putLong("time", System.currentTimeMillis()).apply()
     }
 
     private fun cachedPhoneCandidate(niu: NiuSettings): String {
@@ -4379,14 +4400,7 @@ class ProjectionService : Service() {
             onLinkReady = {
                 main.post {
                     if (output === session) {
-                        val actualHost = session.connectedPhoneHost()
-                        if (actualHost != null && cacheScope != null && cacheScope == phoneRouteScope(model) &&
-                            niuHotspotRoute(actualHost.hostAddress.orEmpty()).route?.local() == target.local()) {
-                            phoneRouteCache.edit().putString("scope", cacheScope)
-                                .putString("ip", actualHost.hostAddress)
-                                .putString("local", target.local().hostAddress)
-                                .putLong("time", System.currentTimeMillis()).apply()
-                        }
+                        session.connectedPhoneHost()?.let { rememberPhoneHost(model, cacheScope, target, it) }
                         // A short connect/drop loop must not refill the retry budget.
                         if (model.usesNiu) main.postDelayed({
                             if (output === session) niuReconnectAttempts = 0

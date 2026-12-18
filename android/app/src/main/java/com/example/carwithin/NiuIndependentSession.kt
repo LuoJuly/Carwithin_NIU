@@ -36,6 +36,8 @@ internal class NiuIndependentSession(
     private val onState: (running: Boolean, connected: Boolean, status: String, detail: String) -> Unit,
     private val onLog: (String) -> Unit = {},
     private val gateNotice: String = "",
+    private val phonePeers: NiuPhonePeers? = null,
+    private val onPhoneConfirmed: (java.net.Inet4Address) -> Unit = {},
 ) {
     @Volatile private var displayArea = initialArea.bounded(settings.width, settings.height)
 
@@ -173,6 +175,7 @@ internal class NiuIndependentSession(
             }
             val conn = NiuConnection.Session(route, niuFormat, options,
                 settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
+            conn.setPhonePeers(phonePeers)
             localConnection = conn
             connection = conn
             conn.current().setReplyLogger { message ->
@@ -249,6 +252,7 @@ internal class NiuIndependentSession(
                         SystemClock.elapsedRealtime(),
                     )
                     firstSent = true
+                    conn.connectedPhoneHost()?.let(onPhoneConfirmed)
                     connected = true
                     nextBeat = if (NiuIdleHeartbeatPolicy.periodicModeActive(beatEnabled, idleBeatEnabled)) {
                         nowMs + beatMs

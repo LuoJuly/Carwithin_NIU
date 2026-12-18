@@ -3313,7 +3313,7 @@ internal fun NiuNetworkSetupDialog(
             }
         }
     }
-    fun confirmSend(joinPreset: Boolean) {
+    fun confirmSend(joinPreset: Boolean, retried: Boolean = false) {
         if (busy || sent) return
         val setup = attempt
         if (setup != null) {
@@ -3365,7 +3365,7 @@ internal fun NiuNetworkSetupDialog(
         pendingJoinPreset = joinPreset
         pendingDraft = NiuSetupDraft(name, password, presetOrigin, startAfterSetup, joinPreset,
             readiness.address, readiness.digest)
-        val diag = beginWifiDiag()
+        val diag = if (retried) currentWifiDiag() else beginWifiDiag()
         diag.stage(
             NiuWifiDiagnosticStage.BLUETOOTH,
             "开始连接当前账户精确绑定的蓝牙设备（名称不参与身份判断）",
@@ -3403,6 +3403,44 @@ internal fun NiuNetworkSetupDialog(
             }
             if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED) {
                 if (!sent) busy = false
+            }
+        }
+        if (mode == NiuConnectionMode.PHONE_HOTSPOT && !retried) {
+            val credentials = NiuKqiCredentialVault.current()
+            val preset = NiuBlePresets.selected(appContext)?.digest
+            val tempId = service.niuTempHotspotProfile()?.let { service.niuTempHotspotIdentity(it) }
+            link.onTemporaryAuthFailure = retry@{ phase, auth ->
+                if (!niuPhoneSetupRetryAllowed(mode, phase, auth, retried, sent) || bleLink !== link ||
+                    !lifecycleResumed || credentials == null) return@retry false
+                status = "车辆授权暂未完成，2 秒后自动重连一次，尚未发送热点资料…"
+                bleMessage = status
+                diag.detail(status)
+                scope.launch {
+                    delay(2_000L)
+                    if (bleLink !== link || !pageActive) return@launch
+                    bleLink = null
+                    busy = false
+                    val valid = !sent && attempt == null && service.state.value.model == model &&
+                        service.niuSettings(model).connectionMode == mode &&
+                        credentials === NiuKqiCredentialVault.current() &&
+                        preset == NiuBlePresets.selected(appContext)?.digest &&
+                        tempId == service.niuTempHotspotProfile()?.let { service.niuTempHotspotIdentity(it) } &&
+                        niuSetupDraftStillConfirmed(
+                            pendingDraft, name, password, presetOrigin, startAfterSetup, joinPreset,
+                            pageActive, lifecycleResumed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                            niuSetupBleReadiness(appContext), readiness.address, readiness.digest,
+                        )
+                    if (!valid) {
+                        status = "配网条件已变化，已取消重连，未发送热点资料。"
+                        bleMessage = status
+                        blePhase = NiuSetupBlePhase.CANCELLED
+                        diag.cancel(status)
+                        pendingDraft = null
+                        return@launch
+                    }
+                    confirmSend(joinPreset, retried = true)
+                }
+                true
             }
         }
         link.onReady = {

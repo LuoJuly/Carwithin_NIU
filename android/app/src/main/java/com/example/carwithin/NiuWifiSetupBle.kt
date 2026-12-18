@@ -337,6 +337,13 @@ internal fun niuSetupDraftStillConfirmed(
     readiness is NiuSetupBleReadiness.Ready &&
     readiness.address == expectedAddress && readiness.digest == expectedDigest
 
+/** One fresh GATT connection only before the phone profile has been submitted. */
+internal fun niuPhoneSetupRetryAllowed(
+    mode: NiuConnectionMode, phase: NiuSetupBlePhase, status: NiuLiveAuthorizationStatus,
+    retried: Boolean, sent: Boolean,
+): Boolean = mode == NiuConnectionMode.PHONE_HOTSPOT && phase == NiuSetupBlePhase.AUTHORIZING &&
+    status == NiuLiveAuthorizationStatus.RETRY_EXHAUSTED && !retried && !sent
+
 internal fun niuSetupBleBluetoothEnabled(context: Context): Boolean = runCatching {
     (context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
         ?.adapter?.isEnabled == true
@@ -542,6 +549,7 @@ internal class NiuSetupBleLink(
         phoneHotspotSetup = phoneHotspotSetup,
     )
     var onReady: (() -> Unit)? = null
+    var onTemporaryAuthFailure: ((NiuSetupBlePhase, NiuLiveAuthorizationStatus) -> Boolean)? = null
     private var uiValid: (() -> Boolean)? = stillValid
     private var uiPhase: ((NiuSetupBlePhase, String) -> Unit)? = onPhase
     private var serviceGuard: (() -> Boolean)? = null
@@ -567,6 +575,7 @@ internal class NiuSetupBleLink(
         if (released) return
         uiValid = null
         uiPhase = null
+        onTemporaryAuthFailure = null
         onReady = null
         this.serviceGuard = serviceGuard
         detached = true
@@ -657,6 +666,7 @@ internal class NiuSetupBleLink(
     }
 
     private fun releaseResources() {
+        onTemporaryAuthFailure = null
         onReady = null
         liveHost.onStateChanged = null
         liveHost.dispose()
@@ -706,6 +716,14 @@ internal class NiuSetupBleLink(
             (baseline == null || liveContext.sameAs(baseline))
         val authAuthorized = authNow.authorized && authContextMatches
         val authFatal = authNow.status in fatalStatuses || !stillSelected
+        if (!detached && stillSelected && connected && current.notify.listening && authStartIssue == null &&
+            authNow.status == NiuLiveAuthorizationStatus.RETRY_EXHAUSTED &&
+            onTemporaryAuthFailure?.invoke(active.phase, authNow.status) == true) {
+            released = true
+            main.removeCallbacks(ticker)
+            releaseResources()
+            return
+        }
         val next = active.poll(
             now = now,
             stillSelected = stillSelected && contextStillValidNow(),
@@ -729,6 +747,7 @@ internal class NiuSetupBleLink(
             },
             onReady = {
                 val callback = onReady
+                onTemporaryAuthFailure = null
                 onReady = null
                 readyContext = liveContext
                 if (!released && !detached && uiValid?.invoke() == true) {

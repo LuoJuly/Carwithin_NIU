@@ -6,6 +6,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiSetupBleTest {
+    @Test fun temporaryAuthorizationFailureOnlyReconnectsOnceBeforeHotspotSubmission() {
+        fun allowed(mode: NiuConnectionMode = NiuConnectionMode.PHONE_HOTSPOT,
+                    phase: NiuSetupBlePhase = NiuSetupBlePhase.AUTHORIZING,
+                    status: NiuLiveAuthorizationStatus = NiuLiveAuthorizationStatus.RETRY_EXHAUSTED,
+                    retried: Boolean = false, sent: Boolean = false) =
+            niuPhoneSetupRetryAllowed(mode, phase, status, retried, sent)
+        assertTrue(allowed())
+        assertFalse(allowed(retried = true))
+        assertFalse(allowed(sent = true))
+        assertFalse(allowed(phase = NiuSetupBlePhase.READY))
+        assertFalse(allowed(status = NiuLiveAuthorizationStatus.DENIED))
+        assertFalse(allowed(status = NiuLiveAuthorizationStatus.CANCELLED))
+        assertFalse(allowed(mode = NiuConnectionMode.DASHBOARD_WIFI))
+    }
+
     @Test fun imageAuthorizationRequiresExactPresetAndVehicle() {
         assertTrue(niuPresetImageAuthorizationAllowed("a", "a", "a", true))
         assertFalse(niuPresetImageAuthorizationAllowed(null, null, null, true))
