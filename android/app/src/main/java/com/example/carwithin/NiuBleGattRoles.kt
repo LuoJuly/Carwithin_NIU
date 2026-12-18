@@ -149,7 +149,7 @@ internal fun niuBleResolveGattRoles(services: List<NiuBleService>): NiuBleGattRo
 }
 
 internal enum class NiuBleNotifyPhase(val text: String) {
-    OFF("已关闭（默认）"),
+    OFF("未开启"),
     ENABLING("正在开启…"),
     LISTENING("正在监听"),
     STOPPING("正在停止…"),

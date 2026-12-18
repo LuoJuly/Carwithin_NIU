@@ -2672,15 +2672,6 @@ class MainActivity : ComponentActivity() {
                 onStartProjection = { startLocalCarLife(service, resumeExisting = true) },
                 onOpenBle = onOpenBle)
         }
-        var editJoin by remember(joinId) { mutableStateOf(false) }
-        if (editJoin && joinId != null && !state.connected && !state.connecting && !independentActive) {
-            DisposableEffect(service) {
-                service.setNiuPresetEditing(true)
-                onDispose { service.setNiuPresetEditing(false) }
-            }
-            NiuSharedNetworkEditorDialog(service, state.model, niu.connectionMode,
-                onDismiss = { editJoin = false }, onUsed = { editJoin = false })
-        }
         LaunchedEffect(state.model, resumed, state.connected, state.connecting) {
             if (resumed && !state.connected && !state.connecting) service.inspectConnections()
         }
@@ -2708,11 +2699,6 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!state.connected && !state.connecting && !niuP2p && !independentActive &&
                     niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) {
-                    if (joinId != null && Build.VERSION.SDK_INT >= 29) {
-                        Rule()
-                        Setting(SettingsSymbols.Wifi, IconGreen, "启动时加入 Wi-Fi",
-                            if (service.hasNiuJoinProfile(joinId)) "已启用 · 点击修改或移除" else "仅使用当前网络") { editJoin = true }
-                    }
                     if (joinId == null || Build.VERSION.SDK_INT >= 29) {
                         Rule()
                         Setting(SettingsSymbols.Router, IconTeal, "车辆 Wi-Fi 配网",

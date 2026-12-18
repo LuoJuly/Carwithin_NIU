@@ -1117,6 +1117,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var currentLinkModeProvider: (() -> NiuWifiLinkMode?)?
     private let presetList = UIStackView()
     private var scanTarget: NiuBLEPreset?
+    private var presetImageAuthorizationEpoch: Int?
     private var startedHomeScan = false
 
     private func presetGroup() -> UIStackView {
@@ -4440,6 +4441,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             recordConnection("蓝牙投屏：匹配预设，正在连接")
             connect(peripheral)
+            if presentationMode == .projectionExperiment, connectingPeripheral === peripheral,
+               NiuKqiCredentialVault.shared.current(for: id) != nil {
+                presetImageAuthorizationEpoch = connectionEpoch
+            }
             return
         }
         if presentationMode == .singleImageTest { return }
@@ -4945,7 +4950,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         switch notificationPhase {
         case .off:
             if roleResolution.roles != nil {
-                return CWL("通知未开启（默认关闭）。可手动开启接收；不写入。")
+                return CWL("通知尚未开启。可手动开启接收。")
                     + authorizedBusinessSessionText
             }
             if case .unavailable(let failure) = roleResolution {
@@ -8848,13 +8853,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 startNotifications()
                 return
             }
+            if presentationMode == .projectionExperiment {
+                guard !liveReconnectActive, notificationPhase == .off,
+                      roleResolution.roles != nil, notifyCharacteristic != nil else { return }
+                recordConnection("蓝牙图片：已识别仪表服务，正在自动订阅通知")
+                startNotifications()
+                return
+            }
             if presentationMode == .singleImageTest {
                 guard roleResolution.roles != nil, notifyCharacteristic != nil,
-                      NiuBLEPreset.selected?.digest == NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString) else {
+                      NiuBLEPreset.selected?.digest == NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString),
+                      NiuKqiCredentialVault.shared.current(for: peripheral.identifier) != nil else {
                     setStatus(CWL("仪表未匹配或通知不可用，请检查蓝牙预设。"))
                     return
                 }
-                guard notificationPhase != .listening, notificationPhase != .subscribing else { return }
+                guard notificationPhase == .off else { return }
+                recordConnection("蓝牙图片：已匹配当前车辆，正在订阅仪表通知")
                 startNotifications()
                 return
             }
@@ -8905,10 +8919,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             notificationPhase = .listening
             refreshAuthorizedSessionBinding()
             updateWheelStatus()
-            if presentationMode == .singleImageTest {
+            if presentationMode == .singleImageTest || presetImageAuthorizationEpoch == connectionEpoch {
+                presetImageAuthorizationEpoch = nil
                 guard NiuBLEPreset.selected?.digest == NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString),
                       NiuKqiCredentialVault.shared.current(for: peripheral.identifier) != nil else {
-                    setStatus(CWL("车辆或预设已变化，请重新打开测试。"))
+                    setStatus(CWL("车辆或预设已变化，请重新连接仪表。"))
                     return
                 }
                 setStatus(CWL("预设仪表已连接"))

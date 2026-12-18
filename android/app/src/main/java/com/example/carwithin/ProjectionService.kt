@@ -861,6 +861,7 @@ class ProjectionService : Service() {
         return runCatching {
             niuJoinStore.save(id, profile)
             if (niuHistorySaveAllowed(id)) niuJoinStore.rememberProfile(id, profile)
+            notifyNiuPresetSelectionChanged()
             true
         }.getOrDefault(false)
     }
@@ -1136,7 +1137,6 @@ class ProjectionService : Service() {
         val id = niuJoinKey(model, mode) ?: return false
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
-            autoSelectNiuCurrentWifi(model)
         }
         val profile = try {
             niuJoinStore.read(id) ?: return false
@@ -1556,7 +1556,6 @@ class ProjectionService : Service() {
         val model = state.value.model
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
-            autoSelectNiuCurrentWifi(model)
         }
         val niu = niuSettings(model)
         lateinit var session: NiuIndependentSession
@@ -2637,7 +2636,6 @@ class ProjectionService : Service() {
             return false
         }
         autoMatchNiuCurrentWifiNow(state.value.model)
-        autoSelectNiuCurrentWifi(state.value.model)
         val niu = niuSettings(state.value.model)
         val mode = niu.connectionMode
         val setupActive = (mode == NiuConnectionMode.PHONE_HOTSPOT ||
@@ -3203,8 +3201,6 @@ class ProjectionService : Service() {
         it[NiuPhotoField.WIDTH] to it[NiuPhotoField.HEIGHT]
     }
 
-    internal fun niuCurrentWifiAutoEnabled(): Boolean = NiuCurrentWifiPrefs.autoEnabled(this)
-
     internal fun niuGlobalCurrentWifiAutoMatchEnabled(): Boolean =
         NiuGlobalCurrentWifiPrefs.autoMatchEnabled(this)
 
@@ -3212,11 +3208,6 @@ class ProjectionService : Service() {
 
     internal fun notifyNiuPresetSelectionChanged() {
         mutableState.update { it.copy(niuPresetRevision = it.niuPresetRevision + 1) }
-    }
-
-    internal fun setNiuCurrentWifiAutoEnabled(enabled: Boolean) {
-        NiuCurrentWifiPrefs.setAutoEnabled(this, enabled)
-        if (enabled) autoSelectNiuCurrentWifi(state.value.model)
     }
 
     /** New single global boolean; matching never requests permissions or connects networks. */
@@ -3295,23 +3286,6 @@ class ProjectionService : Service() {
         }
     }
 
-    /** Legacy per-model auto selection retained unchanged in behavior. */
-    internal fun autoSelectNiuCurrentWifi(model: InstrumentModel): Boolean {
-        if (!NiuCurrentWifiPrefs.autoEnabled(this) || !model.usesNiu) return false
-        if (!niuWifiSsidReadPermission(this)) return false
-        val niu = niuSettings(model)
-        val mode = niu.connectionMode
-        if (mode != NiuConnectionMode.DASHBOARD_WIFI && mode != NiuConnectionMode.CONFIGURED_NETWORK) return false
-        val id = niuJoinKey(model, mode) ?: return false
-        val ssid = niuReadCurrentWifiSsid(this) ?: return false
-        val primary = runCatching { niuJoinStore.read(id) }.getOrNull()
-        val saved = runCatching { niuJoinStore.savedProfilesForSelection(id) }.getOrDefault(emptyList())
-        val match = niuCurrentWifiPresetFor(true, true, mode, ssid, saved, primary) ?: return false
-        val savedOk = runCatching { niuJoinStore.save(id, match) }.isSuccess
-        if (savedOk) notifyNiuPresetSelectionChanged()
-        return savedOk
-    }
-
     /**
      * Async global exact-SSID matching for page appearance, foreground resume and toggle-on.
      * Every request captures model/mode/current selection and drops stale results (including
@@ -3331,6 +3305,7 @@ class ProjectionService : Service() {
         val id = niuJoinKey(model, mode) ?: return false
         if (niuAutoMatchPending) return false
         val before = runCatching { niuJoinStore.read(id) }.getOrNull()
+        if (mode == NiuConnectionMode.DASHBOARD_WIFI && before != null) return false
         val snapshot = niuAutoMatchSnapshot(model, mode, before)
         val generation = ++niuAutoMatchGeneration
         niuAutoMatchPending = true
@@ -3414,6 +3389,7 @@ class ProjectionService : Service() {
         val id = niuJoinKey(model, mode) ?: return false
         val ssid = niuReadCurrentWifiSsid(this) ?: return false
         val before = runCatching { niuJoinStore.read(id) }.getOrNull()
+        if (mode == NiuConnectionMode.DASHBOARD_WIFI && before != null) return false
         val profiles = runCatching { niuJoinStore.allSavedWifiProfiles(id) }.getOrDefault(emptyList())
         val match = niuGlobalCurrentWifiMatch(true, true, ssid, profiles) ?: return false
         if (before?.name == match.name && before.password == match.password) return true
@@ -4196,7 +4172,6 @@ class ProjectionService : Service() {
         val preset = model.profile ?: return
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
-            autoSelectNiuCurrentWifi(model)
         }
         val niu = if (model.usesNiu) niuSettings(model) else null
         if (!skipBleGate && niu != null && niu.p2pTransmitActive) {

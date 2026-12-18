@@ -61,19 +61,6 @@ internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean, co
         NiuJoinProfile(it, "").valid() } ?: NIU_SSID_EXAMPLE
 }
 
-internal object NiuCurrentWifiPrefs {
-    private const val PREFS = "niu_wifi_current"
-    private const val KEY_AUTO = "auto_use_current_wifi"
-
-    fun autoEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO, false)
-
-    fun setAutoEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_AUTO, enabled).apply()
-    }
-}
-
 internal const val NIU_GLOBAL_CURRENT_WIFI_AUTO_KEY = "auto_match_current_wifi"
 internal const val NIU_GLOBAL_CURRENT_WIFI_AUTO_DEFAULT = false
 
@@ -1450,7 +1437,7 @@ internal fun NiuWifiJoinDialog(
         return
     }
     NiuPresetDialog(
-        title = "启动时加入 Wi-Fi",
+        title = "仪表 Wi-Fi 设置",
         onDismissRequest = dismiss,
         confirmText = "保存并启用",
         onConfirm = {
@@ -2255,7 +2242,7 @@ internal fun NiuNetworkSetupDialog(
     }
     if (mode == NiuConnectionMode.WIFI_DIRECT_P2P) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
-            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可用「启动时加入 Wi-Fi」。已配置网络可查找或手填仪表 IP。未发送网络信息。") },
+            text = { Text("当前会话不提供此方式的车辆配网。仪表热点可在「Wi-Fi 管理」中选用。已配置网络可查找或手填仪表 IP。未发送网络信息。") },
             confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
         return
     }
@@ -3054,7 +3041,7 @@ internal fun NiuNetworkSetupDialog(
                                     }
                                     ready == true -> {
                                         diag.finish("TCP 已就绪，未请求自动加入热点")
-                                        status = "仪表报告 TCP 已就绪。请用「启动时加入 Wi-Fi」扫码或选择仪表热点，再启动投屏。"
+                                        status = "仪表报告 TCP 已就绪。请在「Wi-Fi 管理」中扫码或选用仪表热点，再启动投屏。"
                                     }
                                     else -> {
                                         diag.fail("未确认 TCP 就绪，未自动重发")
@@ -3960,7 +3947,7 @@ internal fun NiuNetworkSetupDialog(
                     val setupNow = attempt
                     if (id == null || setupNow == null || !setupNow.live(service.setupSession(setupNow)) ||
                         service.hasNiuJoinProfile(id)) {
-                        status = "会话已变化或存在预设，请先核对「启动时加入 Wi-Fi」。"
+                        status = "会话已变化或存在预设，请在「Wi-Fi 管理」中核对已选网络。"
                     } else if (runCatching { service.niuJoinStore.save(id, network) }.isSuccess) {
                         ap = null
                         permissions.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)

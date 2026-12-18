@@ -66,6 +66,10 @@ private data class NiuBlePermissionRequest(
 
 internal data class NiuBlePreset(val digest: String, val name: String)
 
+internal fun niuPresetImageAuthorizationAllowed(
+    matched: String?, selected: String?, connected: String?, vehicleMatches: Boolean,
+): Boolean = !matched.isNullOrBlank() && matched == selected && matched == connected && vehicleMatches
+
 internal object NiuBlePresets {
     private fun prefs(context: android.content.Context) =
         context.getSharedPreferences("niu_ble_presets", android.content.Context.MODE_PRIVATE)
@@ -531,8 +535,16 @@ internal fun NiuBleSection(
             homeDismiss()
         }
         var testIssue by remember { mutableStateOf<String?>(null) }
+        var matchedPreset by remember { mutableStateOf<String?>(null) }
         var notifyRequested by remember { mutableStateOf(false) }
         var authRequested by remember { mutableStateOf(false) }
+        fun connectImageDevice(address: String, preset: String?) {
+            matchedPreset = preset
+            notifyRequested = false
+            authRequested = false
+            testIssue = null
+            requestConnect(address)
+        }
         LaunchedEffect(controller) {
             if (singleTest) {
                 if (selected == null) {
@@ -547,23 +559,29 @@ internal fun NiuBleSection(
             }
             if (!selectingPreset) requestScan()
         }
-        if (singleTest) {
-            LaunchedEffect(state.connectedAddress, state.gattRoles, state.notify.phase) {
+        if (singleTest || homeStream != null) {
+            LaunchedEffect(state.connectedAddress, state.gattRoles, state.notify.phase, currentVehicle, matchedPreset) {
                 val address = state.connectedAddress ?: return@LaunchedEffect
                 if (state.gattRoles == null || testIssue != null) return@LaunchedEffect
-                if (NiuBlePresets.selected(context)?.digest != connectedDigest ||
-                    NiuKqiCredentialVault.current()?.matchesPeer(address) != true) {
+                // Subscribe once on both manual and preset connections. Recovery owns its own subscription.
+                if (!notifyRequested && state.notify.phase == NiuBleNotifyPhase.OFF) {
+                    notifyRequested = true
+                    logLive("蓝牙图片：已识别仪表服务，正在自动订阅通知")
+                    requestNotifications()
+                    return@LaunchedEffect
+                }
+                if (!state.notify.listening || authRequested || liveHost.state.active || matchedPreset == null) return@LaunchedEffect
+                val vehicle = NiuKqiCredentialVault.current()
+                if (!singleTest && (currentVehicle == null || currentVehicle !== vehicle)) return@LaunchedEffect
+                if (!niuPresetImageAuthorizationAllowed(matchedPreset, NiuBlePresets.selected(context)?.digest,
+                        connectedDigest, vehicle?.matchesPeer(address) == true)) {
                     testIssue = "预设仪表与账户车辆不匹配，请检查后重试。"
                     return@LaunchedEffect
                 }
-                if (!notifyRequested && state.notify.phase == NiuBleNotifyPhase.OFF) {
-                    notifyRequested = true
-                    requestNotifications()
-                } else if (state.notify.listening && !authRequested && !liveHost.state.active) {
-                    val binding = controller.liveConnectionContext()
-                    authRequested = true
-                    if (binding == null || !liveHost.start(binding)) testIssue = "车辆授权未启动，请检查连接和账户。"
-                }
+                val binding = controller.liveConnectionContext()
+                authRequested = true
+                logLive("蓝牙图片：通知已就绪，正在请求车辆授权")
+                if (binding == null || !liveHost.start(binding)) testIssue = "车辆授权未启动，请检查连接和账户。"
             }
         }
         LaunchedEffect(state.scanning, state.phase, state.notify.phase) {
@@ -591,11 +609,15 @@ internal fun NiuBleSection(
             target = null
             sawScan = false
             logLive("蓝牙投屏：已匹配预设仪表，正在连接")
-            requestConnect(match.address)
+            connectImageDevice(match.address, saved.digest)
         }
         var expanded by remember { mutableStateOf(true) }
         val ready = liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND
+        LaunchedEffect(ready, matchedPreset) {
+            if (ready && homeStream != null && matchedPreset != null && authRequested) expanded = false
+        }
         if (!selectingPreset && !singleTest) {
+            if (!ready && testIssue != null) Text(testIssue.orEmpty(), color = MaterialTheme.colorScheme.error)
             val noPreset = NiuBlePresets.selected(context) == null
             Row(
                 Modifier.fillMaxWidth().clickable { expanded = true }.padding(vertical = 6.dp),
@@ -788,7 +810,7 @@ internal fun NiuBleSection(
                         .forEach { device ->
                             TextButton(onClick = {
                                 target = null
-                                requestConnect(device.address)
+                                connectImageDevice(device.address, null)
                             }, modifier = Modifier.fillMaxWidth()) {
                                 Text(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
                             }

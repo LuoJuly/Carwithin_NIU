@@ -5486,6 +5486,16 @@ final class NiuProvisioningAssistGate {
         return true
     }
 
+    enum PageReturn { case wait, proceed, cancel }
+
+    /// UIKit can update the navigation stack before attaching the destination view.
+    /// Only the page may be awaited, never a replacement authorization or session.
+    func pageReturn(sessionCurrent: Bool, pageVisible: Bool, remainingChecks: Int) -> PageReturn {
+        guard continuationConsumed, canSubmit, state == .ready, sessionCurrent else { return .cancel }
+        if pageVisible { return .proceed }
+        return remainingChecks > 0 ? .wait : .cancel
+    }
+
     func markWaitingForNetwork() {
         guard isActive, state == .ready else { return }
         state = .waitingForNetwork
@@ -7340,7 +7350,7 @@ struct NiuActiveDelayQueue<Element> {
 }
 
 /// Wi-Fi 预设页底部的全局“自动匹配当前 Wi-Fi”开关与纯匹配/状态规则。
-/// 独立于车型、P2P 和旧的按车开关；只更新全局预设选择与显示，不连接网络、
+/// 独立于车型和连接方式；只更新全局预设选择与显示，不连接网络、
 /// 不创建网络、不改连接方式，也不改写任何按车/按方式绑定或系统密码。
 enum NiuGlobalWiFiAutoMatch {
     static let defaultsKey = "wifi.autoMatchCurrentWiFi"
@@ -7368,7 +7378,7 @@ enum NiuGlobalWiFiAutoMatch {
     }
 }
 
-/// 全局“后台定位保活”开关（设置 → 后台与画中画）与旧的按车 P2P 局部选项互相兼容。
+/// 后台定位保活仅由全局设置控制。
 /// 全车型默认开启，显式关闭优先。仅会话运行且已授权“始终”时启动。
 enum NiuGlobalBackgroundLocationPolicy {
     static let defaultsKey = "backgroundLocationKeepAlive"
@@ -7382,9 +7392,9 @@ enum NiuGlobalBackgroundLocationPolicy {
         defaults.set(enabled, forKey: defaultsKey)
     }
 
-    static func shouldKeepAlive(globalEnabled: Bool, legacyLocalEnabled: Bool,
+    static func shouldKeepAlive(globalEnabled: Bool,
                                 running: Bool, hasAlwaysAuthorization: Bool) -> Bool {
-        running && hasAlwaysAuthorization && (globalEnabled || legacyLocalEnabled)
+        running && hasAlwaysAuthorization && globalEnabled
     }
 }
 

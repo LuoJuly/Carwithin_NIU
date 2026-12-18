@@ -87,7 +87,7 @@ enum WiFiPresetStore {
         presets().first { $0.ssid.utf8.elementsEqual(ssid.utf8) }
     }
 
-    /// 全局“自动匹配当前 Wi-Fi”开关（与旧按车 P2P 绑定开关分离），默认关闭。
+    /// 全局“自动匹配当前 Wi-Fi”开关（所有车型共用），默认关闭。
     static var autoMatchCurrentWiFi: Bool {
         get { NiuGlobalWiFiAutoMatch.isEnabled() }
         set { NiuGlobalWiFiAutoMatch.setEnabled(newValue) }

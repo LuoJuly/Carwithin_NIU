@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiSetupBleTest {
+    @Test fun imageAuthorizationRequiresExactPresetAndVehicle() {
+        assertTrue(niuPresetImageAuthorizationAllowed("a", "a", "a", true))
+        assertFalse(niuPresetImageAuthorizationAllowed(null, null, null, true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "b", "a", true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "a", "b", true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "a", "a", false))
+    }
+
     private val credentials = NiuKqiCredentials(
         bleMac = "aa:bb:cc:dd:ee:ff",
         blePassword = "test-only",

@@ -101,8 +101,6 @@ internal fun NiuNetworkSettingsPage(
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
     val context = LocalContext.current
     val lifecycleView = LocalView.current
-    var currentWifiAuto by remember(model) { mutableStateOf(service.niuCurrentWifiAutoEnabled()) }
-    var currentWifiStatus by remember(model) { mutableStateOf("") }
     var currentGlobalAuto by remember(model) {
         mutableStateOf(service.niuGlobalCurrentWifiAutoMatchEnabled())
     }
@@ -266,9 +264,6 @@ internal fun NiuNetworkSettingsPage(
     }
     DisposableEffect(service) {
         onDispose { service.setNiuPresetEditing(false) }
-    }
-    LaunchedEffect(model, currentWifiAuto, locked) {
-        if (!locked && currentWifiAuto) service.autoSelectNiuCurrentWifi(model)
     }
     LaunchedEffect(model, draft.connectionMode, locked, tempProfile != null, tempProfile?.name) {
         showPhonePassword = false
@@ -661,47 +656,6 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    Group("按车型自动使用当前 Wi-Fi（旧逻辑）") {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "旧的按车开关：只匹配此车型、当前连接方式下已保存的同名预设，不读取系统密码、不跨车型绑定，不影响手机热点和 P2P。默认关闭，且不会自动弹窗请求权限；与页面最底部的全局「自动匹配当前 Wi-Fi」互相独立，请勿混淆。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val savedMode = initial.connectionMode
-            val currentWifiModeSupported = niuGlobalCurrentWifiModeSupported(savedMode)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("按车型自动使用当前 Wi-Fi（旧）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                Switch(
-                    checked = currentWifiAuto,
-                    enabled = !locked && currentWifiModeSupported,
-                    onCheckedChange = { enabled ->
-                        currentWifiAuto = enabled
-                        service.setNiuCurrentWifiAutoEnabled(enabled)
-                        currentWifiStatus = if (!enabled) {
-                            "已关闭旧的按车型自动使用当前 Wi-Fi。"
-                        } else if (!service.niuWifiReadPermissionGranted()) {
-                            "已开启旧的按车型自动模式，但尚未授权读取当前 Wi-Fi；不会自动弹窗请求权限。"
-                        } else {
-                            val applied = service.autoSelectNiuCurrentWifi(model)
-                            if (applied) "旧逻辑已选用当前 Wi-Fi 的此车型已保存同名预设。"
-                            else "当前 Wi-Fi 没有此车型已保存的同名预设，未更改。"
-                        }
-                    },
-                )
-            }
-            if (!currentWifiModeSupported) {
-                Text("当前连接方式为${savedMode.title}，旧逻辑不使用此功能。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (currentWifiStatus.isNotEmpty()) {
-                Text(currentWifiStatus, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-
     Group("魔术轮（实验）") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -776,7 +730,7 @@ internal fun NiuNetworkSettingsPage(
             }
             NiuSwitchRow(
                 "自动匹配当前 Wi-Fi",
-                "唯一全局开关，默认关闭，独立于车型、P2P 和上方旧的按车开关。开启后在本页出现、回到前台、开启开关时及合适的启动前，按当前真实 Wi-Fi 名称精确匹配本应用已有 Wi-Fi 预设（普通预设/仪表 Wi-Fi，不限小牛 P2P），更新当前选择与显示供启动使用；密码仅从本应用已有安全存储取。不会自动连接、创建网络、读取系统密码、自动请求权限或改连接方式，也不覆盖手机热点、P2P 独立绑定与其他车型手工绑定；匹配不到、无权限、运行/编辑/切换中保留原选择，异步结果失效后丢弃。",
+                "全局设置，适用于所有车型的仪表 Wi-Fi 和已配置网络。开启后按当前 Wi-Fi 名称匹配已保存的预设，保留明确指定的仪表网络。不会切换连接方式或更改手机热点和直连组。",
                 icon = SettingsSymbols.Wifi,
                 accent = IconGreen,
                 checked = currentGlobalAuto,
@@ -845,19 +799,6 @@ internal fun NiuVideoSettingsPage(
     var staticStyleExpanded by remember { mutableStateOf(false) }
     var activeDelayExpanded by remember { mutableStateOf(false) }
     val snapshotContext = LocalContext.current
-    var backgroundKeepAliveNotice by remember(model) { mutableStateOf<String?>(null) }
-    var showBackgroundKeepAliveRationale by remember(model) { mutableStateOf(false) }
-    val backgroundKeepAlivePermissions = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        if (NiuRideTracker.hasPermission(snapshotContext)) {
-            service.setBackgroundLocationKeepAlive(true)
-            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
-        } else {
-            service.setBackgroundLocationKeepAlive(false)
-            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_DENIED_NOTICE
-        }
-    }
     val snapshotPrefs = remember(snapshotContext) { NiuProfileSnapshotCodec.prefs(snapshotContext) }
     var snapshotGeneration by remember(model) { mutableStateOf(0) }
     var snapshotNotice by remember(model) { mutableStateOf<String?>(null) }
@@ -1070,52 +1011,8 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                NiuSwitchRow(
-                    "后台定位保活（全局旧入口）",
-                    "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；所有车型默认开启，获得定位权限后生效。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
-                    icon = SettingsSymbols.Wave,
-                    accent = IconBlue,
-                    checked = state.backgroundLocationKeepAlive,
-                    enabled = true,
-                ) { enabled ->
-                    if (enabled) {
-                        if (NiuRideTracker.hasPermission(snapshotContext)) {
-                            service.setBackgroundLocationKeepAlive(true)
-                            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
-                        } else {
-                            showBackgroundKeepAliveRationale = true
-                        }
-                    } else {
-                        service.setBackgroundLocationKeepAlive(false)
-                        backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE
-                    }
-                }
-                backgroundKeepAliveNotice?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
-                }
             }
         }
-        if (showBackgroundKeepAliveRationale) {
-            AlertDialog(
-                onDismissRequest = { showBackgroundKeepAliveRationale = false },
-                title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
-                text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showBackgroundKeepAliveRationale = false
-                        backgroundKeepAlivePermissions.launch(arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ))
-                    }) { Text("继续授权") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
-                },
-            )
-        }
-
         return
     }
 

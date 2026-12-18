@@ -1848,22 +1848,20 @@ struct NiuDisplaySmoke {
             ] {
                 precondition(!blocked)
             }
-            // 全局“后台定位保活”：默认开、持久化独立、兼容旧按车局部选项、仅运行且始终授权时启动。
+            // 全局“后台定位保活”：默认开、持久化独立、仅运行且始终授权时启动。
             precondition(NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
             NiuGlobalBackgroundLocationPolicy.setEnabled(true, defaults: globalDefaults)
             precondition(NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
             NiuGlobalBackgroundLocationPolicy.setEnabled(false, defaults: globalDefaults)
             precondition(!NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
             precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-                globalEnabled: false, legacyLocalEnabled: false, running: true, hasAlwaysAuthorization: true))
+                globalEnabled: false, running: true, hasAlwaysAuthorization: true))
             precondition(NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-                globalEnabled: true, legacyLocalEnabled: false, running: true, hasAlwaysAuthorization: true))
-            precondition(NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-                globalEnabled: false, legacyLocalEnabled: true, running: true, hasAlwaysAuthorization: true))
+                globalEnabled: true, running: true, hasAlwaysAuthorization: true))
             precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-                globalEnabled: true, legacyLocalEnabled: true, running: false, hasAlwaysAuthorization: true))
+                globalEnabled: true, running: false, hasAlwaysAuthorization: true))
             precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-                globalEnabled: true, legacyLocalEnabled: true, running: true, hasAlwaysAuthorization: false))
+                globalEnabled: true, running: true, hasAlwaysAuthorization: false))
         } else {
             preconditionFailure("global option defaults")
         }
@@ -4043,11 +4041,17 @@ struct NiuDisplaySmoke {
         ready.expire()
         precondition(ready.state == .ready && ready.canSubmit,
                      "late connection timeout must not cut an authorized session")
+        precondition(ready.pageReturn(sessionCurrent: true, pageVisible: true, remainingChecks: 30) == .cancel)
         precondition(ready.consumeContinuation(environmentCurrent: true),
                      "first authorization continuation proceeds")
+        precondition(ready.pageReturn(sessionCurrent: true, pageVisible: false, remainingChecks: 30) == .wait)
+        precondition(ready.pageReturn(sessionCurrent: true, pageVisible: false, remainingChecks: 0) == .cancel)
+        precondition(ready.pageReturn(sessionCurrent: false, pageVisible: true, remainingChecks: 29) == .cancel)
+        precondition(ready.pageReturn(sessionCurrent: true, pageVisible: true, remainingChecks: 29) == .proceed)
         precondition(!ready.consumeContinuation(environmentCurrent: true),
                      "duplicate authorization callback cannot submit again")
         ready.markWaitingForNetwork()
+        precondition(ready.pageReturn(sessionCurrent: true, pageVisible: true, remainingChecks: 28) == .cancel)
         precondition(ready.state == .waitingForNetwork && ready.canSubmit,
                      "progress to waiting-for-network keeps the already-authorized path alive")
         precondition(!ready.isAwaitingConnection && ready.isActive)
