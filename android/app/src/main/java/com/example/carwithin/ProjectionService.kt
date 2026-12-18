@@ -3192,11 +3192,14 @@ class ProjectionService : Service() {
         )
     }
 
-    private fun niuBlePhotoSize(): Pair<Int, Int> {
+    private fun niuBlePhotoOptions(): NiuPhotoOptions {
         val prefs = getSharedPreferences("niu_photo", MODE_PRIVATE)
         val photoModel = NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND
-        val options = loadPhotoOptions(prefs, photoModel)
-        return options[NiuPhotoField.WIDTH] to options[NiuPhotoField.HEIGHT]
+        return loadPhotoOptions(prefs, photoModel)
+    }
+
+    private fun niuBlePhotoSize() = niuBlePhotoOptions().let {
+        it[NiuPhotoField.WIDTH] to it[NiuPhotoField.HEIGHT]
     }
 
     internal fun niuCurrentWifiAutoEnabled(): Boolean = NiuCurrentWifiPrefs.autoEnabled(this)
@@ -4982,8 +4985,14 @@ class ProjectionService : Service() {
                     }
                         if (requested != (width to height)) record("宿主调整画布，实际使用 ${width}×${height}")
                         if (current.model == InstrumentModel.NIU_BLE) {
-                            val (w, h) = niuBlePhotoSize()
-                            val ratio = if (width * h == height * w) "比例一致" else "宿主比例不同，整帧铺满"
+                            val options = niuBlePhotoOptions()
+                            val w = options[NiuPhotoField.WIDTH]
+                            val h = options[NiuPhotoField.HEIGHT]
+                            val ratio = when {
+                                width * h == height * w -> "比例一致"
+                                options.stretchVideo -> "宿主比例不同，拉伸铺满"
+                                else -> "宿主比例不同，等比显示并模糊填边"
+                            }
                             record("蓝牙图片：源 $width×$height → 仪表 $w×$h，$ratio")
                         }
                         wantedCanvas?.let { scheduleCanvas(it, firstFrame = true) }

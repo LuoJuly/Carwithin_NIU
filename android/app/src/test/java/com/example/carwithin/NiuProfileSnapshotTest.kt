@@ -128,6 +128,7 @@ class NiuProfileSnapshotTest {
             adaptive = true,
             adaptiveTransfer = true,
             autoReconnect = false,
+            stretchVideo = false,
         )
         val raw = NiuProfileSnapshotCodec.encodePhoto(wind)
         assertNotNull(raw)
@@ -162,6 +163,7 @@ class NiuProfileSnapshotTest {
             remove("adaptive")
             remove("adaptiveTransfer")
             remove("autoReconnect")
+            remove("stretchVideo")
         }.toString()
         assertFalse(legacy.contains("adaptive"))
         val decoded = NiuProfileSnapshotCodec.decodePhoto(legacy, NiuPhotoModel.WIND)
@@ -169,6 +171,7 @@ class NiuProfileSnapshotTest {
         assertEquals("adaptive", false, decoded!!.adaptive)
         assertEquals("adaptiveTransfer", false, decoded.adaptiveTransfer)
         assertEquals("autoReconnect", false, decoded.autoReconnect)
+        assertEquals(true, decoded.stretchVideo)
         assertEquals(current[NiuPhotoField.INTERVAL], decoded[NiuPhotoField.INTERVAL])
     }
 

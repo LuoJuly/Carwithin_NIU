@@ -6801,7 +6801,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         var profile = imageProfile
-        let fillVideoFrame = !usesIndependentProjectionSource
+        let videoFit: NiuBLEVideoFit? = usesIndependentProjectionSource ? nil : NiuPhotoField.videoFit
         liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
         liveAdaptive.updateUpperBytes(NiuPhotoField.limit.read())
         let configuredQuality = (lastPhoto == nil ? NiuPhotoField.first : .next).read()
@@ -6821,7 +6821,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let photo = autoreleasepool { () -> NiuBLEPreparedNavigationImage? in
                 guard let image = NiuContinuousNavigationTestViewController.image(from: frame) else { return nil }
                 return try? NiuAdaptiveNavigationImagePreparer.prepare(
-                    image: image, profile: profile, initialQuality: quality, fillVideoFrame: fillVideoFrame
+                    image: image, profile: profile, initialQuality: quality, videoFit: videoFit
                 )
             }
             DispatchQueue.main.async {
@@ -10332,14 +10332,14 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
             : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image: UIImage?
-            let fillVideoFrame: Bool
+            let videoFit: NiuBLEVideoFit?
             switch payload {
             case .image(let value):
                 image = value
-                fillVideoFrame = false
+                videoFit = nil
             case .pixelBuffer(let value):
                 image = Self.image(from: value)
-                fillVideoFrame = true
+                videoFit = NiuPhotoField.videoFit
             }
             var success = false
             var jpeg: Data?
@@ -10349,7 +10349,7 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
                         image: image,
                         profile: profile,
                         initialQuality: quality,
-                        fillVideoFrame: fillVideoFrame
+                        videoFit: videoFit
                     )
                     let result = NiuBLEProjectionLoopback.run(profile: profile,
                                                               image: prepared,

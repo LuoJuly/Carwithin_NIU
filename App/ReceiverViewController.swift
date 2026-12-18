@@ -1459,7 +1459,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let autoReconnect = (defaults.object(forKey: prefix + "autoReconnect") as? Bool) ?? false
         let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? (model == .play))
         return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
-                              autoReconnect: autoReconnect, skipSame: skipSame)
+                              autoReconnect: autoReconnect, skipSame: skipSame,
+                              stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true)
     }
 
     private func saveNiuBleMeasuredSnapshot(_ model: NiuPhotoModel) {
@@ -1518,6 +1519,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             defaults.set(snap.adaptive, forKey: prefix + "adaptive")
             defaults.set(snap.adaptiveTransfer, forKey: prefix + "adaptiveTransfer")
             defaults.set(snap.autoReconnect, forKey: prefix + "autoReconnect")
+            defaults.set(snap.stretchVideo, forKey: prefix + "stretchVideo")
             defaults.set(!snap.skipSame, forKey: prefix + "repeat")
             self.log("小牛投屏：已恢复当前车型与设备的蓝牙实测参数")
             self.reloadVisibleSettings()
@@ -14207,6 +14209,12 @@ extension ReceiverViewController {
         case .niuBLE:
             let fields = NiuPhotoField.allCases
             let model = NiuPhotoModel.current
+            let stretch = UISwitch()
+            stretch.isOn = NiuPhotoField.stretchVideo
+            stretch.addAction(UIAction { [weak stretch] _ in
+                guard let stretch else { return }
+                NiuPhotoField.stretchVideo = stretch.isOn
+            }, for: .valueChanged)
             let rows = fields.map { field in
                 SettingsRow.action(CWL(field.spec.title), icon: (field.spec.icon, .systemBlue), detail: {
                     field == .limit ? NiuPhotoField.sizeLabel(field.read()) : "\(field.read()) \(field.spec.unit)"
@@ -14214,10 +14222,11 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model == .play ? CWL("参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。"), [
+                    footer: (model == .play ? CWL("参数待实车验证。") : CWL("普通版，非 Pro 版。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("仅在 CarPlay 比例与仪表不同时生效。关闭拉伸铺满后等比显示，边缘用模糊背景填充。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },
+                    .control(CWL("拉伸铺满"), icon: ("arrow.up.left.and.arrow.down.right", .systemBlue), stretch),
                     .action(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen), detail: {
                         NiuPhotoField.adaptive ? CWL("开") : CWL("关")
                     }) { [weak self] in

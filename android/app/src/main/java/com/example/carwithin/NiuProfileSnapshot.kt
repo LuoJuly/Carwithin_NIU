@@ -290,6 +290,7 @@ internal object NiuProfileSnapshotCodec {
             put("adaptive", options.adaptive)
             put("adaptiveTransfer", options.adaptiveTransfer)
             put("autoReconnect", options.autoReconnect)
+            put("stretchVideo", options.stretchVideo)
         }.toString()
     }
 
@@ -316,6 +317,7 @@ internal object NiuProfileSnapshotCodec {
             adaptive = optionalBool(json, "adaptive", false) ?: return null,
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
             autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
+            stretchVideo = optionalBool(json, "stretchVideo", true) ?: return null,
         )
     }
 

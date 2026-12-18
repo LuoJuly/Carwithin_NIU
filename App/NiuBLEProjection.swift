@@ -4536,6 +4536,10 @@ public enum NiuNavigationAssembler {
     }
 }
 
+public enum NiuBLEVideoFit: Equatable, Sendable {
+    case stretch, blurEdges
+}
+
 #if canImport(UIKit)
 public enum NiuBLEProjectionImageRenderer {
     public static let canvasWidth = 345
@@ -4549,7 +4553,7 @@ public enum NiuBLEProjectionImageRenderer {
     }
 
     /// Imported images keep the matte. CarPlay requests the dashboard aspect first.
-    public static func render(_ image: UIImage, width: Int, height: Int, fillVideoFrame: Bool = false) -> UIImage? {
+    public static func render(_ image: UIImage, width: Int, height: Int, videoFit: NiuBLEVideoFit? = nil) -> UIImage? {
         let target = CGSize(width: width, height: height)
         let size = image.size
         guard width > 0, height > 0, size.width > 0, size.height > 0 else { return nil }
@@ -4562,10 +4566,23 @@ public enum NiuBLEProjectionImageRenderer {
             context.cgContext.setFillColor(UIColor.black.cgColor)
             context.cgContext.fill(CGRect(origin: .zero, size: target))
 
-            if fillVideoFrame && size.width * target.height != size.height * target.width {
-                // A host override must not crop any turn prompts or introduce black bars.
-                image.draw(in: CGRect(origin: .zero, size: target))
-                return
+            if let videoFit, size.width * target.height != size.height * target.width {
+                let bounds = CGRect(origin: .zero, size: target)
+                switch videoFit {
+                case .stretch:
+                    image.draw(in: bounds)
+                    return
+                case .blurEdges:
+                    // Only the backdrop is reduced to a soft wash of colour. The foreground
+                    // uses the same aspect-fit geometry as an ordinary imported photo.
+                    let tiny = CGSize(width: 8, height: 8)
+                    let backdrop = UIGraphicsImageRenderer(size: tiny, format: format).image { ctx in
+                        ctx.cgContext.interpolationQuality = .high
+                        image.draw(in: CGRect(origin: .zero, size: tiny))
+                    }
+                    context.cgContext.interpolationQuality = .high
+                    backdrop.draw(in: bounds)
+                }
             }
             let scale = min(target.width / size.width, target.height / size.height)
             let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
@@ -4659,10 +4676,10 @@ public enum NiuAdaptiveNavigationImagePreparer {
     public static func prepare(image: UIImage,
                                profile: NiuAdaptiveNavigationImageProfile,
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
-                               fillVideoFrame: Bool = false) throws -> NiuBLEPreparedNavigationImage {
+                               videoFit: NiuBLEVideoFit? = nil) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         let rendered: UIImage?
-        if profile.centerCrop && !fillVideoFrame {
+        if profile.centerCrop && videoFit == nil {
             rendered = NiuBLEProjectionImageRenderer.renderCenterCropped(image,
                                                                          width: profile.width,
                                                                          height: profile.height)
@@ -4670,7 +4687,7 @@ public enum NiuAdaptiveNavigationImagePreparer {
             rendered = NiuBLEProjectionImageRenderer.render(image,
                                                            width: profile.width,
                                                            height: profile.height,
-                                                           fillVideoFrame: fillVideoFrame)
+                                                           videoFit: videoFit)
         }
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed
@@ -10582,6 +10599,11 @@ enum NiuPhotoField: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptive") }
     }
+    static var stretchVideo: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "stretchVideo") as? Bool) ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "stretchVideo") }
+    }
+    static var videoFit: NiuBLEVideoFit { stretchVideo ? .stretch : .blurEdges }
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
@@ -10615,6 +10637,7 @@ enum NiuPhotoField: String, CaseIterable {
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
+        defaults.removeObject(forKey: prefix + "stretchVideo")
         defaults.removeObject(forKey: prefix + "autoReconnect")
         defaults.removeObject(forKey: prefix + "repeat")
     }

@@ -35,7 +35,7 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → 车型预设. You can also switch Bluetooth models in 蓝牙输出设置. The standard NX Wind uses Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
-Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. Only a different source aspect ratio requires stretching the full frame to preserve all four edges. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
+Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. The per-model “拉伸铺满” (Stretch to fill) switch in Bluetooth output settings defaults to on and only affects mismatched ratios. Turn it off to keep the original proportions with a blurred backdrop. Both modes keep all four edges. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
 
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality |
 | --- | --- | --- | --- | --- |

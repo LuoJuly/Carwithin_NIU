@@ -2063,6 +2063,7 @@ struct NiuBleSnapshot: Equatable, Sendable {
     var adaptiveTransfer: Bool
     var autoReconnect: Bool
     var skipSame: Bool
+    var stretchVideo: Bool = true
 }
 
 enum NiuSnapshotError: Error, Equatable, Sendable {
@@ -2190,7 +2191,8 @@ enum NiuSnapshotCodec {
             "v": version, "kind": "ble", "model": model,
             "fields": snapshot.fields,
             "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer,
-            "autoReconnect": snapshot.autoReconnect, "skipSame": snapshot.skipSame
+            "autoReconnect": snapshot.autoReconnect, "skipSame": snapshot.skipSame,
+            "stretchVideo": snapshot.stretchVideo
         ]
         if let scope = deviceScopeHash(deviceScope) { payload["deviceScope"] = scope }
         return try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -2211,6 +2213,7 @@ enum NiuSnapshotCodec {
               let adaptive = bool(object["adaptive"]),
               let adaptiveTransfer = bool(object["adaptiveTransfer"]),
               let autoReconnect = bool(object["autoReconnect"]),
+              let stretchVideo = bool(object["stretchVideo"] ?? true),
               let skipSame = bool(object["skipSame"]) else {
             throw NiuSnapshotError.corruptData
         }
@@ -2222,7 +2225,7 @@ enum NiuSnapshotCodec {
         }
         let snapshot = NiuBleSnapshot(fields: fields, adaptive: adaptive,
                                       adaptiveTransfer: adaptiveTransfer,
-                                      autoReconnect: autoReconnect, skipSame: skipSame)
+                                      autoReconnect: autoReconnect, skipSame: skipSame, stretchVideo: stretchVideo)
         guard validateBle(snapshot) else { throw NiuSnapshotError.outOfRange }
         return snapshot
     }

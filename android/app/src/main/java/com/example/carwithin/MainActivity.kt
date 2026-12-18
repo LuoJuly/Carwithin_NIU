@@ -179,7 +179,8 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
     return NiuPhotoOptions(model, values, prefs.getBoolean(prefix + "skipSame", model != NiuPhotoModel.PLAY),
         prefs.getBoolean(prefix + "adaptive", false),
         prefs.getBoolean(prefix + "adaptiveTransfer", false),
-        prefs.getBoolean(prefix + "autoReconnect", false))
+        prefs.getBoolean(prefix + "autoReconnect", false),
+        prefs.getBoolean(prefix + "stretchVideo", true))
 }
 
 class MainActivity : ComponentActivity() {
@@ -2390,6 +2391,15 @@ class MainActivity : ComponentActivity() {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
                     subtitle = if (model == NiuPhotoModel.PLAY) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
+                Setting(SettingsSymbols.Photo, Blue, "拉伸铺满", chevron = false,
+                    subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。",
+                    trailing = {
+                        Switch(options.stretchVideo, onCheckedChange = { enabled ->
+                            options = options.copy(stretchVideo = enabled)
+                            prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
+                        })
+                    })
+                Rule()
                 Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
                     subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
                     options = options.copy(adaptive = !options.adaptive)
@@ -2436,6 +2446,7 @@ class MainActivity : ComponentActivity() {
                     options = NiuPhotoOptions(model)
                     val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
                         .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
+                        .remove(prefix + "stretchVideo")
                     if (model == NiuPhotoModel.WIND) edit.remove("fast")
                     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
                     edit.apply()
@@ -2495,6 +2506,7 @@ class MainActivity : ComponentActivity() {
                                             .putBoolean(prefix + "adaptive", restored.adaptive)
                                             .putBoolean(prefix + "adaptiveTransfer", restored.adaptiveTransfer)
                                             .putBoolean(prefix + "autoReconnect", restored.autoReconnect)
+                                            .putBoolean(prefix + "stretchVideo", restored.stretchVideo)
                                             .apply()
                                         snapshotNotice = "已恢复当前车型的蓝牙实测参数，保留当前连接与设备"
                                     }

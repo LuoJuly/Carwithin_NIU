@@ -6395,11 +6395,16 @@ struct NiuDisplaySmoke {
         // Measured BLE snapshot: per model, rejects invalid fields and cross-model decode.
         let ble = NiuBleSnapshot(fields: ["width": 345, "height": 255, "limit": 9216, "first": 40,
                                           "next": 30, "interval": 300, "payload": 501, "group": 30],
-                                 adaptive: true, adaptiveTransfer: true, autoReconnect: false, skipSame: true)
+                                 adaptive: true, adaptiveTransfer: true, autoReconnect: false, skipSame: true, stretchVideo: false)
         guard let bleData = NiuSnapshotCodec.encodeBle(ble, model: "wind") else {
             preconditionFailure("valid ble snapshot must encode")
         }
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "wind")) == ble)
+        if var legacy = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any] {
+            legacy.removeValue(forKey: "stretchVideo")
+            let oldData = try! JSONSerialization.data(withJSONObject: legacy)
+            precondition((try? NiuSnapshotCodec.decodeBle(oldData, model: "wind"))?.stretchVideo == true)
+        }
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "play")) == nil)
         let badBle = NiuBleSnapshot(fields: ["width": 1], adaptive: false, adaptiveTransfer: false,
                                     autoReconnect: false, skipSame: false)

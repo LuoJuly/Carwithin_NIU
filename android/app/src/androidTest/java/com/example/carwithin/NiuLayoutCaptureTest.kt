@@ -62,6 +62,27 @@ class NiuLayoutCaptureTest {
                 check(Color.red(pixel) > 180 && Color.green(pixel) < 80)
             }
             jpeg.recycle()
+
+            val noStretch = NiuPhotoOptions(stretchVideo = false).applyTo(settings)
+            val fit = niuBlePrepareNavigationImage(raw, noStretch, fitEntireFrame = true)
+            check(fit is NiuBleImagePreparation.Ready)
+            val fittedBytes = fit.image.jpeg
+            if (width == 736) check(bytes.contentEquals(fittedBytes))
+            File(dir, "ble-$width-fit.jpg").writeBytes(fittedBytes)
+            val fitted = android.graphics.BitmapFactory.decodeByteArray(fittedBytes, 0, fittedBytes.size)
+            val scale = minOf(scaleX, scaleY)
+            val diameterX = (0 until fitted.width).count { Color.red(fitted.getPixel(it, cy)) < 90 }
+            val diameterY = (0 until fitted.height).count { Color.red(fitted.getPixel(cx, it)) < 90 }
+            check(kotlin.math.abs(diameterX - diameterY) <= 2 && diameterX > 50)
+            for (sx in listOf(-1, 1)) for (sy in listOf(-1, 1)) {
+                val pixel = fitted.getPixel(cx + sx * ((width / 2 - 32) * scale).toInt(),
+                                            cy + sy * ((height / 2 - 32) * scale).toInt())
+                check(Color.red(pixel) > 180 && Color.green(pixel) < 80)
+            }
+            for ((x, y) in listOf(cx to 0, cx to 254, 0 to cy, 344 to cy)) {
+                check(Color.blue(fitted.getPixel(x, y)) > 120)
+            }
+            fitted.recycle()
         }
     }
 
@@ -164,6 +185,24 @@ class NiuLayoutCaptureTest {
         )
         val weather = NiuWeather("武昌区", "小雨", "12", "16", "8")
         val edgeDir = File(context.filesDir, "margins").apply { mkdirs() }
+        // Feed a real navigation layout through the same JPEG path as a host video frame.
+        for ((w, h) in listOf(736 to 544, 768 to 432)) {
+            val nav = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            NiuNavRenderer.render(Canvas(nav), w, h, route, stats, 0.0, "定位正常",
+                NiuRideVehicleMode.ELECTRIC_BICYCLE, true, false, weather = weather)
+            val raw = java.io.ByteArrayOutputStream().use {
+                check(nav.compress(Bitmap.CompressFormat.PNG, 100, it))
+                it.toByteArray()
+            }
+            nav.recycle()
+            for (stretch in listOf(true, false)) {
+                val settings = NiuPhotoOptions(stretchVideo = stretch).applyTo(NiuBleSettings())
+                val encoded = niuBlePrepareNavigationImage(raw, settings, fitEntireFrame = true)
+                check(encoded is NiuBleImagePreparation.Ready)
+                check(encoded.image.jpeg.size <= settings.photoMaxBytes)
+                File(edgeDir, "nav-ble-$w-$stretch.jpg").writeBytes(encoded.image.jpeg)
+            }
+        }
         val frame = Bitmap.createBitmap(800, 480, Bitmap.Config.ARGB_8888)
         val surface = Canvas(frame)
         val defaultArea = niuDefaultDisplayArea(InstrumentModel.NIU_OS_FIVE, 800, 480)

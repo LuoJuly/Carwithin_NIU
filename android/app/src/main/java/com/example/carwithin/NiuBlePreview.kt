@@ -268,6 +268,22 @@ internal fun niuBlePrepareNavigationImage(
             val y = targetHeight / 2f - scale * .59f
             canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        } else if (fitEntireFrame && settings.photoOptions?.stretchVideo == false &&
+            decoded.width * targetHeight != decoded.height * targetWidth
+        ) {
+            val canvas = Canvas(output)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            // Downsample twice, then bilinearly enlarge only the backdrop. This keeps the
+            // filler soft and cheap to encode without requiring RenderEffect / Android 12.
+            val small = Bitmap.createScaledBitmap(decoded, 32, 32, true)
+            val blur = Bitmap.createScaledBitmap(small, 8, 8, true)
+            if (small !== decoded) small.recycle()
+            canvas.drawBitmap(blur, null, Rect(0, 0, targetWidth, targetHeight), paint)
+            blur.recycle()
+            val bounds = niuAspectFitRect(decoded.width, decoded.height, targetWidth, targetHeight,
+                NiuAspectCompensation.NONE)
+            val content = android.graphics.RectF(bounds[0], bounds[1], bounds[2], bounds[3])
+            canvas.drawBitmap(decoded, null, content, paint)
         } else {
             val sourceRatio = decoded.width.toFloat() / decoded.height
             val targetRatio = targetWidth.toFloat() / targetHeight
