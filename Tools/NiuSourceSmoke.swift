@@ -480,6 +480,16 @@ struct NiuSourceSmoke {
            electroQuery["strategy"] == nil, "电动自行车路线 URL 应使用 alternative_route=3")
     let motorURL = NiuAmapWeb.directionURL(mode: .motor, key: "k", originWgs84: searchOrigin,
                                            destinationWgs84: searchDestination)!
+    for mode in NiuAmapVehicleMode.allCases {
+        for consent in [true, false] {
+            let request = NiuAmapWeb.directionURL(mode: mode, key: "k", originWgs84: searchOrigin,
+                destinationWgs84: searchDestination, plate: " 测A12345 ", plateConsent: consent)!
+            let items = URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let plate = items.first { $0.name == "plate" }?.value
+            expect(plate == (mode == .motor && consent ? "测A12345" : nil), "仅获单独授权的摩托车算路可发号牌")
+        }
+    }
+    expect(NiuAmapWeb.motorPlate(" ", mode: .motor, consent: true) == nil, "空号牌不得发送")
     let motorQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: motorURL, resolvingAgainstBaseURL: false)!.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     expect(motorURL.path == "/v5/direction/motor" && motorQuery["alternative_route"] == "1" &&
            motorQuery["plate"] == nil, "摩托车路线 URL 应使用 alternative_route=1 且不发送号牌")
@@ -488,6 +498,14 @@ struct NiuSourceSmoke {
     {"status":"1","pois":[{"name":"天安门","address":"东城区","location":"116.397000,39.908000"}]}
     """
     let parsedPois = try NiuAmapWeb.parsePois(data: Data(poiJSON.utf8))
+    let duplicateNames = """
+    {"status":"1","pois":[{"name":"中心","cityname":"甲市","adname":"北区","address":"一街","location":"116.3,39.9"},
+    {"name":"中心","cityname":"甲市","adname":"南区","address":[],"location":"116.4,39.8"}]}
+    """
+    let choices = try NiuAmapWeb.parsePois(data: Data(duplicateNames.utf8))
+    expect(choices.count == 2 && choices[0].area == "甲市 北区 一街" && choices[1].area == "甲市 南区" &&
+           choices[0].coordinate != choices[1].coordinate, "同名地点应按区县和坐标保留供选择")
+
     expect(parsedPois.count == 1 && parsedPois[0].name == "天安门" && parsedPois[0].area == "东城区" &&
            abs(parsedPois[0].coordinate.latitude - 39.908) < 0.01, "高德 POI 解析应保留名称/区域并转回 WGS84")
     do {
@@ -530,6 +548,8 @@ struct NiuSourceSmoke {
     ]}}
     """
     let motorRoutes = try NiuAmapWeb.parseRoutes(data: Data(motorJSON.utf8), mode: .motor)
+    let withPlate = try NiuAmapWeb.parseRoutes(data: Data(motorJSON.utf8), mode: .motor, plateSubmitted: true)
+    expect(withPlate.first?.notes?.contains("已提交号牌") == true, "使用号牌后应正确提示且不显示号牌内容")
     expect(motorRoutes.count == 1 && motorRoutes[0].geometry.steps.first?.instruction == "合法摩托路线" &&
            motorRoutes[0].notes?.contains("未提交号牌") == true, "摩托车应跳过 restriction=1 并提示未提交号牌")
     let allRestrictedJSON = """
@@ -1239,12 +1259,22 @@ struct NiuSourceSmoke {
     expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults),
            "地图显示模式不得改写仪表天气开关（默认开启）")
 
+    for width in [480.0, 568.0, 800.0, 1024.0] {
+        let route = NiuAlternativeRouteStyle(night: false, viewportWidth: width)
+        expect(route.gap - route.outerWidth >= 3 && route.width >= 2.5 &&
+               route.outerWidth - route.width >= 2, "圆头描边后备用路线仍需保持可见间隔")
+    }
+    let dayBox = NiuMapInfoBoxColors.palette(night: false)
+    let nightBox = NiuMapInfoBoxColors.palette(night: true)
+    expect(dayBox.background == "#FFFFFF" && dayBox.text == "#091321" &&
+           nightBox.background == dayBox.text && nightBox.text == dayBox.background &&
+           nightBox.accent != dayBox.accent && nightBox.warning != dayBox.warning, "信息框应按地图昼夜模式切换配色")
     // Independent map info-box transparency: default 34% transparent (alpha 0.66), clamp, persist.
     let infoBoxDefaults = UserDefaults(suiteName: "NiuMapInfoBoxSmoke-\(UUID().uuidString)")!
     expect(NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 34,
-           "信息框透明度默认 34%（黑底 alpha 0.66）")
+           "信息框透明度默认 34%（底色 alpha 0.66）")
     expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 34) - 0.66) < 0.000001,
-           "34% 透明应换算为黑底不透明度 0.66")
+           "34% 透明应换算为底色不透明度 0.66")
     expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 0) - 1.0) < 0.000001 &&
            abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 100)) < 0.000001,
            "0% 透明为完全不透明，100% 透明为完全透明")

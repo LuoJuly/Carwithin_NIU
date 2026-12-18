@@ -10,7 +10,7 @@ Under Vehicle presets → NIU projection, choose Custom to name a copy of the cu
 
 Long-press a custom profile to share a JSON file, rename it or delete it. Use Import configuration to review the model and settings before adding a copy. Duplicate names receive a numeric suffix. Files omit network addresses, passwords, Bluetooth bindings, accounts and location. Use local network settings on the receiving phone. Platform-specific features still depend on the receiving device.
 
-The information panel transparency slider above Map weather adjusts the black background in the preview and projected map. The default is 34% transparent. Text and route colors stay unchanged.
+Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The information panel transparency slider above Map weather adjusts the panel background opacity in the preview and projected map. The default is 34% transparent. Text and route colors stay unchanged.
 
 ## Download and install
 

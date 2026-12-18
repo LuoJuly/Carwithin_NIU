@@ -465,12 +465,6 @@ internal fun niuShareCompatibilityNotice(share: NiuPresetShare): String? {
     if (share.compatibility && !compatActive) {
         notes += "compatibility 标记会随配置保留和再次分享，但 Android 当前车型/连接方式按原有协议逻辑运行，不会切换兼容链"
     }
-    val advancedRequested = share.staticSeconds > 0 || share.encoding || share.delayEnabled
-    val advancedActive = niuDashboardHotspotCompatModel(model) &&
-        mode == NiuConnectionMode.DASHBOARD_WIFI && share.compatibility
-    if (advancedRequested && !advancedActive) {
-        notes += "静止刷新/编码策略/主动延迟等高级项已保留用于分享，但在 Android 当前车型/连接方式不生效"
-    }
     return notes.takeIf { it.isNotEmpty() }?.joinToString("；")
 }
 

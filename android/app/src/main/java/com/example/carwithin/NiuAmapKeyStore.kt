@@ -97,19 +97,18 @@ internal class NiuAmapAtomicBlobStore(directory: File, fileName: String) {
 }
 
 /** AndroidKeyStore AES-256-GCM cipher; only IV + ciphertext/tag leaves the cipher. */
-internal object AndroidNiuAmapKeyCrypto {
-    private const val KEYSTORE = "AndroidKeyStore"
-    private const val ALIAS = "carwithin_niu_amap_key_v1"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val IV_BYTES = 12
-    private const val TAG_BITS = 128
+private class AndroidNiuAmapKeyCrypto(private val alias: String) {
+    private val KEYSTORE = "AndroidKeyStore"
+    private val TRANSFORMATION = "AES/GCM/NoPadding"
+    private val IV_BYTES = 12
+    private val TAG_BITS = 128
 
     private fun secretKey(): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
-            ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -170,22 +169,25 @@ internal class NiuAmapKeyAsyncStore<T>(
     }
 }
 
-internal object NiuAmapKeyStore {
-    private const val FILE_NAME = "niu_amap_key_v1.enc"
+internal val NiuAmapKeyStore = NiuMapSecretStore("niu_amap_key_v1.enc", "carwithin_niu_amap_key_v1")
+internal val NiuMotorPlateStore = NiuMapSecretStore("niu_motor_plate_v1.enc", "carwithin_niu_motor_plate_v1")
+
+internal class NiuMapSecretStore(private val fileName: String, alias: String) {
+    private val crypto = AndroidNiuAmapKeyCrypto(alias)
     private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "NiuAmapKeyStore").apply { isDaemon = true }
+        Thread(task, fileName).apply { isDaemon = true }
     }
 
     private fun persistence(context: Context): NiuAmapKeyPersistence {
         val app = context.applicationContext
-        val blobs = NiuAmapAtomicBlobStore(app.noBackupFilesDir, FILE_NAME)
+        val blobs = NiuAmapAtomicBlobStore(app.noBackupFilesDir, fileName)
         return NiuAmapKeyPersistence(
             hasStoredBlob = blobs::hasStoredBlob,
             readBlob = blobs::read,
             writeBlob = blobs::write,
             deleteBlob = blobs::delete,
-            encrypt = AndroidNiuAmapKeyCrypto::encrypt,
-            decrypt = AndroidNiuAmapKeyCrypto::decrypt,
+            encrypt = crypto::encrypt,
+            decrypt = crypto::decrypt,
         )
     }
 
@@ -198,7 +200,7 @@ internal object NiuAmapKeyStore {
     fun load(context: Context): NiuAmapKeyLoadResult {
         val app = context.applicationContext
         return runCatching {
-            if (Thread.currentThread().name == "NiuAmapKeyStore") {
+            if (Thread.currentThread().name == fileName) {
                 persistence(app).load()
             } else {
                 executor.submit(java.util.concurrent.Callable { persistence(app).load() }).get()

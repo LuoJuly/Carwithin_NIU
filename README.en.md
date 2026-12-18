@@ -148,7 +148,7 @@ NX Pro 2025, FX Pro 2025 and NXT Ultra 2025 now default to **60 FPS and fixed 6 
 
 Apple Maps can keep a recent, matching route preview visible as a labeled fallback while loading the first navigation snapshot. The initial request has up to 10 seconds. Failed requests retry automatically. A stale position is labeled and pauses live guidance. A route diagram remains available when no map is usable.
 
-The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
+Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
 
 ### NIU custom projection profiles and cross-platform config files
 

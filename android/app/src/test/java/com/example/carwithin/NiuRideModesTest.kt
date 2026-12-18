@@ -10,6 +10,13 @@ import java.net.URLDecoder
 import java.util.Locale
 
 class NiuRideModesTest {
+    @Test fun sameNamePlacesRemainDistinctAndIncludeDistrict() {
+        val places = NiuAmap.parsePoiSearch("""{"status":"1","pois":[
+            {"name":"中心","cityname":"甲市","adname":"北区","address":"一街","location":"116.3,39.9"},
+            {"name":"中心","cityname":"甲市","adname":"南区","address":[],"location":"116.4,39.8"}]}""")
+        assertEquals(listOf("甲市 北区 一街", "甲市 南区"), places.map { it.address })
+    }
+
     private fun queryParam(url: String, name: String): String? {
         val query = url.substringAfter('?', "")
         return query.split('&').firstOrNull { it.startsWith("$name=") }

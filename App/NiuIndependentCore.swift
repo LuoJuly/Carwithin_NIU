@@ -1059,7 +1059,38 @@ enum NiuMapAppearanceSettings {
 }
 
 /// Persisted transparency for independent map info boxes (navigation + preview, Apple/AMap).
-/// 0...100 percent transparent; default 34% transparent => black background alpha 0.66.
+struct NiuAlternativeRouteStyle {
+    let core: String
+    let edge: String
+    let width: Double
+    let outerWidth: Double
+    let dash: Double
+    let gap: Double
+
+    init(night: Bool, viewportWidth: Double) {
+        let scale = min(2, max(0.6, viewportWidth / 800))
+        core = night ? "#8EE5FF" : "#66D6FF"
+        edge = night ? "#113459" : "#103C69"
+        width = max(2.5, 3.8 * scale)
+        outerWidth = width + max(2, 2.5 * scale)
+        dash = max(8, 12 * scale)
+        gap = max(8, 11 * scale)
+    }
+}
+
+struct NiuMapInfoBoxColors {
+    let background: String
+    let text: String
+    let accent: String
+    let warning: String
+
+    static func palette(night: Bool) -> Self {
+        night ? Self(background: "#091321", text: "#FFFFFF", accent: "#76FFDE", warning: "#FFD166")
+              : Self(background: "#FFFFFF", text: "#091321", accent: "#004C50", warning: "#702400")
+    }
+}
+
+/// 0...100 percent transparent; default 34% transparent => background alpha 0.66.
 enum NiuMapInfoBoxSettings {
     static let key = "niu.map.infoBoxTransparency.v1"
     static let defaultTransparencyPercent: Double = 34.0
@@ -1672,8 +1703,15 @@ enum NiuAmapWeb {
         return components.url
     }
 
+    static func motorPlate(_ raw: String?, mode: NiuAmapVehicleMode, consent: Bool) -> String? {
+        guard mode == .motor, consent, let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value.count <= 32 else { return nil }
+        return value
+    }
+
     static func directionURL(mode: NiuAmapVehicleMode, key: String,
-                             originWgs84: NiuGeoPoint, destinationWgs84: NiuGeoPoint) -> URL? {
+                             originWgs84: NiuGeoPoint, destinationWgs84: NiuGeoPoint,
+                             plate: String? = nil, plateConsent: Bool = false) -> URL? {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return nil }
         guard originWgs84.latitude.isFinite, originWgs84.longitude.isFinite,
@@ -1691,6 +1729,9 @@ enum NiuAmapWeb {
             URLQueryItem(name: "show_fields", value: "polyline,cost,navi")
         ]
         if mode == .bicycle { items.append(URLQueryItem(name: "strategy", value: "0")) }
+        if let value = motorPlate(plate, mode: mode, consent: plateConsent) {
+            items.append(URLQueryItem(name: "plate", value: value))
+        }
         if let alternative = mode.alternativeRouteValue {
             items.append(URLQueryItem(name: "alternative_route", value: String(alternative)))
         }
@@ -1776,8 +1817,13 @@ enum NiuAmapWeb {
             guard let locationText = item["location"] as? String,
                   let coordinate = parseLonLat(locationText) else { continue }
             let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawAddress = (item["address"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let area = rawAddress == nil || rawAddress == "[]" || rawAddress?.isEmpty == true ? nil : rawAddress
+            var parts: [String] = []
+            for key in ["pname", "cityname", "adname", "address"] {
+                guard let value = (item[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty, value != "[]", !parts.contains(value) else { continue }
+                parts.append(value)
+            }
+            let area = parts.isEmpty ? nil : parts.joined(separator: " ")
             result.append(NiuAmapPoi(name: name.isEmpty ? "未命名地点" : name, area: area, coordinate: coordinate))
         }
         guard !result.isEmpty else { throw NiuAmapWebError.noResult }
@@ -1792,7 +1838,7 @@ enum NiuAmapWeb {
         return TimeInterval(raw.rounded())
     }
 
-    static func parseRoutes(data: Data, mode: NiuAmapVehicleMode) throws -> [NiuRouteOption] {
+    static func parseRoutes(data: Data, mode: NiuAmapVehicleMode, plateSubmitted: Bool = false) throws -> [NiuRouteOption] {
         guard data.count <= maximumResponseBytes,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw NiuAmapWebError.invalidResponse
@@ -1820,7 +1866,7 @@ enum NiuAmapWeb {
             }
             var notes: [String] = []
             if mode == .motor {
-                notes.append("未提交号牌，未校验限行/通行权限")
+                notes.append(plateSubmitted ? "已提交号牌，请核对实际限行和通行规定" : "未提交号牌，未校验限行/通行权限")
                 if restriction == nil { notes.append("限行信息未知，请自行确认") }
             } else if restriction == 1 {
                 notes.append("路线含受限路段，请自行确认")

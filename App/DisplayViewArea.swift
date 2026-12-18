@@ -2730,7 +2730,7 @@ struct NiuProjectionRecommendation: Equatable {
             .replacingOccurrences(of: #"[\s_-]+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "^小牛", with: "", options: .regularExpression)
         let models: [(String, NiuPreset)] = [
-            ("NX(202[46]款?)?(HYPER|赛道版)(202[46]款?)?", .nxHyper2026),
+            ("NX(202[46]款?)?(HYPER|赛道版)(202[46]款?)?(?:5寸)?", .nxHyper2026),
             ("NX(2026款?风速PRO|风速PRO2026款?)", .niuOS800x480),
             ("FX(2025款?)?(顶配版|PRO)(2025款?)?", .fxPro2025),
             ("NX(2025款?PRO|PRO2025款?)", .nxPro2025),
@@ -2837,12 +2837,12 @@ enum NiuPhoneHotspotCompatibility {
         mode == .phoneHotspot
     }
 
-    /// Only NX Pro 2025 / FX Pro 2025 keep phone hotspot as a fresh-selection default.
+    /// NX Pro, FX Pro and NXT Ultra 2025 default to phone hotspot.
     static func defaultMode(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
         model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
     }
 
-    /// Fresh model selection defaults to phone hotspot for NX Pro 2025 and FX Pro 2025;
+    /// Fresh model selection defaults to phone hotspot for NX Pro, FX Pro and NXT Ultra 2025;
     /// an explicit preferred mode still wins as a manual override. Other models keep
     /// their existing default while still supporting an active phone-hotspot attempt.
     static func selectedMode(model: NiuModelIdentity?,
@@ -6995,7 +6995,7 @@ enum NiuP2PCompatibilityStore {
     }
 }
 
-/// 1.5.44 高级投屏选项（仅 iOS P2P 兼容会话生效）。所有新功能默认关闭。
+/// 按车型保存的高级投屏选项。静止刷新、编码策略和主动延迟适用于所有小牛 Wi-Fi 模式。
 enum NiuStaticRefreshInterval: Int, CaseIterable, Sendable {
     case off = 0
     case seconds5 = 5

@@ -92,15 +92,17 @@ enum NiuAmapKeyStore {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static var baseQuery: [String: Any] {
+    static let plateAccount = "amapMotorPlate"
+
+    private static func baseQuery(_ slot: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
-         kSecAttrAccount as String: account,
+         kSecAttrAccount as String: slot,
          kSecAttrSynchronizable as String: kCFBooleanFalse]
     }
 
-    static func load() -> String? {
-        var query = baseQuery
+    static func load(slot: String = account) -> String? {
+        var query = baseQuery(slot)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -112,11 +114,11 @@ enum NiuAmapKeyStore {
     }
 
     @discardableResult
-    static func save(_ raw: String) -> Bool {
+    static func save(_ raw: String, slot: String = account) -> Bool {
         let trimmed = normalized(raw)
-        guard !trimmed.isEmpty else { return delete() }
+        guard !trimmed.isEmpty else { return delete(slot: slot) }
         let value = [kSecValueData as String: Data(trimmed.utf8)]
-        let query = baseQuery
+        let query = baseQuery(slot)
         let updateStatus = SecItemUpdate(query as CFDictionary, value as CFDictionary)
         if updateStatus == errSecSuccess { return true }
         guard updateStatus == errSecItemNotFound else { return false }
@@ -128,8 +130,8 @@ enum NiuAmapKeyStore {
     }
 
     @discardableResult
-    static func delete() -> Bool {
-        let status = SecItemDelete(baseQuery as CFDictionary)
+    static func delete(slot: String = account) -> Bool {
+        let status = SecItemDelete(baseQuery(slot) as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
 }
@@ -1742,6 +1744,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var routeNavigationGeometry: NiuRouteGeometry?
     private var routeGeometryRevision = 0
     private var routeServiceProvider = NiuRouteProviderSettings.provider()
+    private var authorizedMotorPlate: String?
+    var hasAuthorizedMotorPlate: Bool { authorizedMotorPlate != nil }
+
+    func authorizeMotorPlate(_ raw: String?, consent: Bool) {
+        let next = NiuAmapWeb.motorPlate(raw, mode: amapVehicleMode,
+            consent: consent && routeServiceProvider == .amap && amapConsent)
+        guard next != authorizedMotorPlate else { return }
+        authorizedMotorPlate = next
+        routingConfigGeneration += 1
+        if destination != nil || routeInFlight {
+            clearDestination()
+            publishStatus("号牌授权已更改，请重新选择目的地。")
+        } else {
+            _ = cancelDestinationRequests()
+        }
+    }
+
     private var amapVehicleMode = NiuRouteProviderSettings.amapVehicle()
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
     private var mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
@@ -1797,7 +1816,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
     private var mapInterfaceStyle: UIUserInterfaceStyle = .light
     private var destination: MKMapItem?
-    private var destinationRequestGeneration = 0
+    private(set) var destinationRequestGeneration = 0
+    struct DestinationChoice {
+        let title: String
+        let detail: String
+        let select: () -> Void
+    }
     private var routeAttempted = false
     private var routeInFlight = false
     private var activeSearch: MKLocalSearch?
@@ -3059,6 +3083,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let consentChanged = consent != amapConsent
         let keyChanged = trimmedKey != amapKey
         guard providerChanged || vehicleChanged || consentChanged || keyChanged else { return }
+        if vehicleChanged || consentChanged || providerChanged { authorizedMotorPlate = nil }
         routeServiceProvider = provider
         NiuRouteProviderSettings.setProvider(provider)
         amapVehicleMode = vehicle
@@ -4521,10 +4546,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if !isBackgroundExecution { onPreviewImage?(image, statusText) }
     }
 
-    private var mapInfoBoxBackgroundColor: UIColor {
-        UIColor.black.withAlphaComponent(
-            CGFloat(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: mapInfoBoxTransparencyPercent))
-        )
+    private var mapInfoBoxColors: NiuMapInfoBoxColors {
+        .palette(night: mapInterfaceStyle == .dark)
+    }
+
+    private func drawInfoBox(_ path: UIBezierPath, in cg: CGContext, colors: NiuMapInfoBoxColors) {
+        let alpha = CGFloat(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: mapInfoBoxTransparencyPercent))
+        guard alpha > 0 else { return }
+        cg.saveGState()
+        niuDashColor(colors.background, alpha: alpha).setFill()
+        path.fill()
+        niuDashColor(colors.text, alpha: min(0.22, alpha)).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        cg.restoreGState()
     }
 
     /// Instant local redraw on transparency changes: no snapshot requests, backoff reset, navigation stop or cache loss.
@@ -4865,18 +4900,24 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
             let selectedOption = options.indices.contains(selectedIndex) ? options[selectedIndex] : options.first
             let routeLineWidth = max(3, size.width / 150)
-            let alternativeColor = UIColor(red: 0.45, green: 0.53, blue: 0.62, alpha: 0.92)
             if !following {
-                // 先画未选中的备选路线：灰蓝色虚线（真实 dash/gap），再画选中路线。
+                let style = NiuAlternativeRouteStyle(night: self.mapInterfaceStyle == .dark, viewportWidth: Double(size.width))
+                let edge = niuDashColor(style.edge)
+                let core = niuDashColor(style.core)
                 for (index, option) in options.enumerated() where index != selectedIndex {
                     guard let path = routePath(option.geometry.points) else { continue }
                     cg.saveGState()
                     cg.setLineCap(.round)
                     cg.setLineJoin(.round)
-                    cg.setLineWidth(max(2.5, size.width / 190))
-                    cg.setStrokeColor(alternativeColor.cgColor)
-                    cg.setLineDash(phase: 0, lengths: [max(7, size.width / 90), max(5, size.width / 120)])
-                    cg.addPath(path.cgPath)
+                    // Reuse the same dashed path for the outline and core so gaps stay open on bends.
+                    let segments = path.cgPath.copy(dashingWithPhase: 0, lengths: [CGFloat(style.dash), CGFloat(style.gap)])
+                    cg.setLineWidth(CGFloat(style.outerWidth))
+                    cg.setStrokeColor(edge.cgColor)
+                    cg.addPath(segments)
+                    cg.strokePath()
+                    cg.setLineWidth(CGFloat(style.width))
+                    cg.setStrokeColor(core.cgColor)
+                    cg.addPath(segments)
                     cg.strokePath()
                     cg.restoreGState()
                 }
@@ -4991,21 +5032,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let cardWidth = min(maxWidth, max(titleWidth, detailWidth) + padding * 2)
         let cardRect = CGRect(x: 10, y: 10, width: cardWidth, height: lineHeight + padding * 2)
         let path = UIBezierPath(roundedRect: cardRect, cornerRadius: compact ? 8 : 10)
-        cg.saveGState()
-        cg.setFillColor(mapInfoBoxBackgroundColor.cgColor)
-        path.fill()
-        cg.restoreGState()
+        drawInfoBox(path, in: cg, colors: mapInfoBoxColors)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         (firstLine as NSString).draw(in: CGRect(x: cardRect.minX + padding, y: cardRect.minY + padding,
                                                 width: cardRect.width - padding * 2, height: titleFont.lineHeight),
                                      withAttributes: [.font: titleFont,
-                                                      .foregroundColor: UIColor(white: 1, alpha: 0.88),
+                                                      .foregroundColor: niuDashColor(mapInfoBoxColors.text, alpha: 0.94),
                                                       .paragraphStyle: paragraph])
         (secondLine as NSString).draw(in: CGRect(x: cardRect.minX + padding,
                                                  y: cardRect.minY + padding + titleFont.lineHeight + spacing,
                                                  width: cardRect.width - padding * 2, height: detailFont.lineHeight),
-                                      withAttributes: [.font: detailFont, .foregroundColor: UIColor.white,
+                                      withAttributes: [.font: detailFont, .foregroundColor: niuDashColor(mapInfoBoxColors.text),
                                                        .paragraphStyle: paragraph])
         return cardRect
     }
@@ -5020,7 +5058,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let tempSize = (temperature as NSString).size(withAttributes: [.font: font])
         let config = UIImage.SymbolConfiguration(pointSize: compact ? 26 : 30, weight: .semibold)
         let icon = UIImage(systemName: symbol, withConfiguration: config)?
-            .withTintColor(.white, renderingMode: .alwaysOriginal)
+            .withTintColor(niuDashColor(mapInfoBoxColors.text), renderingMode: .alwaysOriginal)
         let iconSize = icon?.size ?? CGSize(width: compact ? 26 : 30, height: compact ? 26 : 30)
         let padding: CGFloat = compact ? 16 : 20
         let spacing: CGFloat = 8
@@ -5040,10 +5078,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         let rect = CGRect(x: preferredRect.minX, y: y, width: width, height: height)
         let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
-        cg.saveGState()
-        cg.setFillColor(mapInfoBoxBackgroundColor.cgColor)
-        path.fill()
-        cg.restoreGState()
+        drawInfoBox(path, in: cg, colors: mapInfoBoxColors)
         if let icon {
             icon.draw(in: CGRect(x: rect.minX + padding, y: rect.midY - icon.size.height / 2,
                                  width: icon.size.width, height: icon.size.height))
@@ -5053,18 +5088,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                   y: rect.midY - tempSize.height / 2,
                                                   width: max(0, rect.maxX - padding - tempX),
                                                   height: tempSize.height),
-                                       withAttributes: [.font: font, .foregroundColor: UIColor.white])
+                                       withAttributes: [.font: font, .foregroundColor: niuDashColor(mapInfoBoxColors.text)])
     }
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
         let size = targetSize
         let layout = NiuNavigationHUDLayout.make(in: size)
-        let cardColor = mapInfoBoxBackgroundColor
-        let primaryText: UIColor = .white
-        let secondaryText: UIColor = UIColor.white.withAlphaComponent(0.88)
-        let accent: UIColor = UIColor(red: 0.45, green: 1.0, blue: 0.82, alpha: 1.0)
+        let colors = mapInfoBoxColors
+        let primaryText = niuDashColor(colors.text)
+        let secondaryText = primaryText.withAlphaComponent(0.94)
+        let accent = niuDashColor(colors.accent)
         let trackMuted: UIColor = UIColor(white: 1, alpha: 0.26)
-        let warningColor: UIColor = UIColor(red: 1.0, green: 0.74, blue: 0.36, alpha: 1.0)
+        let warningColor = niuDashColor(colors.warning)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -5072,10 +5107,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             baseImage.draw(in: CGRect(origin: .zero, size: size))
             let cg = context.cgContext
             func fillInfoBox(_ path: UIBezierPath) {
-                cg.saveGState()
-                cg.setFillColor(cardColor.cgColor)
-                path.fill()
-                cg.restoreGState()
+                self.drawInfoBox(path, in: cg, colors: colors)
             }
             func drawLine(_ text: String, in rect: CGRect, font: UIFont, color: UIColor,
                           alignment: NSTextAlignment, lineBreak: NSLineBreakMode) {
@@ -5204,7 +5236,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let iconPointSize: CGFloat = layout.compact ? 26 : 30
                 let iconConfiguration = UIImage.SymbolConfiguration(pointSize: iconPointSize, weight: .semibold)
                 let rawIcon = UIImage(systemName: weatherSymbol, withConfiguration: iconConfiguration)
-                let iconImage = rawIcon?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                let iconImage = rawIcon?.withTintColor(primaryText, renderingMode: .alwaysOriginal)
                 let iconSize = iconImage?.size ?? CGSize(width: iconPointSize, height: iconPointSize)
                 let weatherHeight: CGFloat = layout.compact ? 52 : 56
                 let edgePadding: CGFloat = layout.compact ? 16 : 20
@@ -5238,7 +5270,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                          font: tempFont, color: primaryText, alignment: .left, lineBreak: .byClipping)
             }
 
-            // 右下 ETA 胶囊最后绘制，与预览信息框共用黑底透明度与白色文字层级。
+            // 右下 ETA 胶囊最后绘制，与预览信息框共用昼夜配色和透明度。
             let maxPillWidth = max(80, size.width - layout.inset * 2)
             if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
@@ -5396,7 +5428,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         applyAcceptedDestination(item)
     }
 
-    func searchDestination(query: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func cancelPlaceSearch() {
+        guard activeSearch != nil || activeAmapSearchTask != nil else { return }
+        _ = cancelDestinationRequests()
+    }
+
+    func searchDestination(query: String, choose: @escaping ([DestinationChoice]) -> Void,
+                           completion: @escaping (Result<String, Error>) -> Void) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isRunning, !previewSuspended, mode == .liveMap else {
             completion(.failure(NSError(domain: "NiuMap", code: 16,
@@ -5410,6 +5448,34 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let requestID = cancelDestinationRequests()
         let provider = routeServiceProvider
         let configGeneration = routingConfigGeneration
+        let offer: ([(MKMapItem, String?)]) -> Void = { [weak self] items in
+            guard let self, !items.isEmpty else { return }
+            let choices = items.map { item, area -> DestinationChoice in
+                let point = item.placemark.coordinate
+                let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
+                let distance = self.latestLocation.map { $0.distance(from: location) }
+                var details: [String] = []
+                if let meters = distance, meters.isFinite {
+                    details.append(meters < 1000 ? String(format: "直线 %.0f 米", meters)
+                                                : String(format: "直线 %.1f 公里", meters / 1000))
+                }
+                if let area, !area.isEmpty { details.append(area) }
+                else { details.append(String(format: "%.5f, %.5f", point.latitude, point.longitude)) }
+                let title = item.name ?? "未命名地点"
+                return DestinationChoice(title: title, detail: details.joined(separator: " · ")) { [weak self] in
+                    guard let self, self.destinationRequestGeneration == requestID,
+                          self.routingConfigGeneration == configGeneration,
+                          self.isRunning, !self.previewSuspended, self.mode == .liveMap else { return }
+                    self.destinationArea = area
+                    self.applyAcceptedDestination(item) { completion(.success(title)) }
+                }
+            }
+            if choices.count == 1 { choices[0].select() }
+            else {
+                self.publishStatus("找到 \(choices.count) 个地点，请选择目的地。")
+                choose(choices)
+            }
+        }
         publishStatus("正在使用\(provider.title)搜索终点…")
         switch provider {
         case .apple:
@@ -5432,18 +5498,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         self.publishStatus("地点搜索失败（可能离线）：\(error.localizedDescription)")
                         return
                     }
-                    guard let item = response?.mapItems.first else {
+                    guard let items = response?.mapItems, !items.isEmpty else {
                         completion(.failure(NSError(domain: "NiuMap", code: 2, userInfo: [NSLocalizedDescriptionKey: "未找到匹配地点"])))
                         self.publishStatus("未找到匹配地点，请换关键词重试。")
                         return
                     }
-                    let placemark = item.placemark
-                    self.destinationArea = [placemark.subLocality, placemark.locality, placemark.thoroughfare, placemark.name]
-                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .first { !$0.isEmpty }
-                    self.applyAcceptedDestination(item) {
-                        completion(.success(item.name ?? "已选终点"))
-                    }
+                    offer(items.prefix(10).map { item in
+                        let place = item.placemark
+                        return (item, place.title ?? place.locality ?? place.subLocality)
+                    })
                 }
             }
         case .amap:
@@ -5482,15 +5545,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 case .success(let data):
                     do {
                         let pois = try NiuAmapWeb.parsePois(data: data)
-                        guard let poi = pois.first else { throw NiuAmapWebError.noResult }
-                        let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: poi.coordinate.latitude,
-                                                                                       longitude: poi.coordinate.longitude))
-                        let item = MKMapItem(placemark: placemark)
-                        item.name = poi.name
-                        self.destinationArea = poi.area
-                        self.applyAcceptedDestination(item) {
-                            completion(.success(poi.name))
-                        }
+                        offer(pois.prefix(10).map { poi in
+                            let point = CLLocationCoordinate2D(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude)
+                            let item = MKMapItem(placemark: MKPlacemark(coordinate: point))
+                            item.name = poi.name
+                            return (item, poi.area)
+                        })
                     } catch {
                         let error = NSError(domain: "NiuMap", code: 15,
                                             userInfo: [NSLocalizedDescriptionKey: "高德未找到匹配地点或响应无效。"])
@@ -5618,7 +5678,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                longitude: destination.placemark.coordinate.longitude)
             let originPoint = NiuGeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
             guard let url = NiuAmapWeb.directionURL(mode: amapVehicleMode, key: amapKey,
-                                                    originWgs84: originPoint, destinationWgs84: destinationPoint) else {
+                                                    originWgs84: originPoint, destinationWgs84: destinationPoint,
+                                                    plate: authorizedMotorPlate, plateConsent: hasAuthorizedMotorPlate) else {
                 failInitialRoutePlanning("高德路线规划参数无效，请检查位置、终点与 Key。")
                 return
             }
@@ -5634,7 +5695,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.failInitialRoutePlanning("高德路线规划失败，请检查网络、Key、配额或服务状态后重试。")
                 case .success(let data):
                     do {
-                        let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode)
+                        let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode, plateSubmitted: self.hasAuthorizedMotorPlate)
                         self.routeSummaryText = "高德地图路线 · \(options.count) 条备选"
                         self.lastRouteStatus = self.routeSummaryText
                         self.routeFailureMessage = nil
@@ -5711,7 +5772,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .amap:
             guard amapConsent, !amapKey.isEmpty,
                   let url = NiuAmapWeb.directionURL(mode: amapVehicleMode, key: amapKey,
-                                                    originWgs84: originPoint, destinationWgs84: destinationPoint) else {
+                                                    originWgs84: originPoint, destinationWgs84: destinationPoint,
+                                                    plate: authorizedMotorPlate, plateConsent: hasAuthorizedMotorPlate) else {
                 handleRerouteFailure("高德设置未就绪，请检查 Key 与同意选项")
                 return
             }
@@ -5731,7 +5793,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.handleRerouteFailure("高德路线服务不可用")
                 case .success(let data):
                     do {
-                        let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode)
+                        let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode, plateSubmitted: self.hasAuthorizedMotorPlate)
                         guard !options.isEmpty else {
                             self.handleRerouteFailure("未找到可用路线")
                             return
@@ -6038,6 +6100,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let destinationStack = UIStackView()
     private let destinationMyLocationRow = UIStackView()
     private let destinationInputRow = UIStackView()
+    private let destinationChoices = UIStackView()
+    private var choiceGeneration: Int?
     private let destinationReadyRow = UIStackView()
     private let destinationNameLabel = UILabel()
     private let changeDestinationButton = UIButton(type: .system)
@@ -6063,6 +6127,11 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let amapKeyField = UITextField()
     private let amapVehicleControl = UISegmentedControl(items: NiuAmapVehicleMode.allCases.map(\.title))
     private let amapConsentSwitch = UISwitch()
+    private let motorPlateStack = UIStackView()
+    private let motorPlateField = UITextField()
+    private let motorPlateConsentRow = UIStackView()
+    private let motorPlateConsent = UISwitch()
+    private let motorPlateStorageStatus = UILabel()
     private let amapHowToButton = UIButton(type: .system)
     private let mapWeatherSwitch = UISwitch()
     private let mapWeatherRow = UIStackView()
@@ -6792,6 +6861,14 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         destinationStack.addArrangedSubview(destinationMyLocationRow)
         destinationStack.addArrangedSubview(makeHairline())
         destinationStack.addArrangedSubview(destinationInputRow)
+        destinationChoices.axis = .vertical
+        destinationChoices.isHidden = true
+        destinationStack.addArrangedSubview(destinationChoices)
+        searchField.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.clearDestinationChoices()
+            self.coordinator.producer.cancelPlaceSearch()
+        }, for: .editingChanged)
         destinationStack.addArrangedSubview(destinationReadyRow)
     }
 
@@ -6947,7 +7024,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
-        // 信息框透明度：仅影响独立地图预览/导航（Apple 与高德）的信息框黑底透明度，默认 34% 透明。
+        // 信息框透明度：仅影响独立地图预览/导航（Apple 与高德）的信息框底色透明度，默认 34% 透明。
         mapInfoBoxTransparencyRow.axis = .horizontal
         mapInfoBoxTransparencyRow.spacing = 8
         mapInfoBoxTransparencyRow.alignment = .center
@@ -7046,6 +7123,51 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapVehicleControl.selectedSegmentIndex = NiuAmapVehicleMode.allCases.firstIndex(of: coordinator.producer.currentAmapVehicleMode) ?? 1
         amapVehicleControl.addAction(UIAction { [weak self] _ in self?.syncRoutingSettingsFromUI() }, for: .valueChanged)
         amapSettingsStack.addArrangedSubview(amapVehicleControl)
+        motorPlateStack.axis = .vertical
+        motorPlateStack.spacing = 4
+        let plateLabel = UILabel()
+        plateLabel.text = "号牌"
+        plateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let plateRow = UIStackView(arrangedSubviews: [plateLabel, motorPlateField])
+        plateRow.spacing = 12
+        plateRow.alignment = .center
+        motorPlateField.placeholder = "可选，本机加密保存"
+        motorPlateField.accessibilityLabel = "摩托车号牌"
+        motorPlateField.textAlignment = .right
+        motorPlateField.clearButtonMode = .always
+        motorPlateField.autocapitalizationType = .allCharacters
+        motorPlateField.autocorrectionType = .no
+        motorPlateField.spellCheckingType = .no
+        motorPlateField.inputAccessoryView = makeKeyboardToolbar()
+        motorPlateField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        motorPlateField.text = NiuAmapKeyStore.load(slot: NiuAmapKeyStore.plateAccount)
+        motorPlateField.addAction(UIAction { [weak self] _ in self?.motorPlateEdited() }, for: .editingChanged)
+        motorPlateField.addAction(UIAction { [weak self] _ in self?.persistMotorPlate() }, for: .editingDidEnd)
+        motorPlateStack.addArrangedSubview(plateRow)
+        motorPlateStorageStatus.font = .preferredFont(forTextStyle: .caption1)
+        motorPlateStorageStatus.numberOfLines = 0
+        motorPlateStorageStatus.textColor = .systemOrange
+        motorPlateStorageStatus.isHidden = true
+        motorPlateStack.addArrangedSubview(motorPlateStorageStatus)
+        let plateConsentLabel = UILabel()
+        plateConsentLabel.text = "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。"
+        plateConsentLabel.numberOfLines = 0
+        plateConsentLabel.font = .preferredFont(forTextStyle: .footnote)
+        plateConsentLabel.textColor = .secondaryLabel
+        motorPlateConsentRow.spacing = 10
+        motorPlateConsentRow.alignment = .center
+        motorPlateConsentRow.addArrangedSubview(plateConsentLabel)
+        motorPlateConsent.accessibilityLabel = plateConsentLabel.text
+        motorPlateConsent.setContentCompressionResistancePriority(.required, for: .horizontal)
+        motorPlateConsent.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.motorPlateField.resignFirstResponder()
+            self.coordinator.producer.authorizeMotorPlate(self.motorPlateField.text, consent: self.motorPlateConsent.isOn)
+            self.updateRoutingSettingsUI()
+        }, for: .valueChanged)
+        motorPlateConsentRow.addArrangedSubview(motorPlateConsent)
+        motorPlateStack.addArrangedSubview(motorPlateConsentRow)
+        amapSettingsStack.addArrangedSubview(motorPlateStack)
         amapConsentRow.axis = .horizontal
         amapConsentRow.spacing = 8
         amapConsentRow.alignment = .center
@@ -7075,7 +7197,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。摩托车不提交号牌，无法校验限行或通行权限，请自行确认。"
+        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。"
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -7181,6 +7303,20 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         content.addArrangedSubview(replanControl)
     }
 
+    private func motorPlateEdited() {
+        motorPlateConsent.isOn = false
+        coordinator.producer.authorizeMotorPlate(nil, consent: false)
+        motorPlateConsentRow.isHidden = (motorPlateField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if motorPlateField.markedTextRange == nil { persistMotorPlate() }
+    }
+
+    private func persistMotorPlate() {
+        let value = (motorPlateField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ok = value.count <= 32 && NiuAmapKeyStore.save(value, slot: NiuAmapKeyStore.plateAccount)
+        motorPlateStorageStatus.text = value.count > 32 ? "号牌过长，请检查。" : "无法更新钥匙串中的号牌，请重试。"
+        motorPlateStorageStatus.isHidden = ok
+    }
+
     private func syncRoutingSettingsFromUI() {
         keyPersistenceWorkItem?.cancel()
         keyPersistenceWorkItem = nil
@@ -7240,6 +7376,11 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             replanControl.selectedSegmentIndex = index
         }
         let routeControlsHidden = provider != .amap
+        motorPlateStack.isHidden = routeControlsHidden || producer.currentAmapVehicleMode != .motor
+        let plate = (motorPlateField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        motorPlateConsentRow.isHidden = plate.isEmpty || plate.count > 32
+        motorPlateConsent.isEnabled = producer.isAmapConsentEnabled
+        motorPlateConsent.isOn = producer.hasAuthorizedMotorPlate
         if amapVehicleLabel.isHidden != routeControlsHidden {
             amapVehicleLabel.isHidden = routeControlsHidden
         }
@@ -7283,7 +7424,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：\(bundleID)（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
-        6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车不提交号牌，未校验限行/通行权限。
+        6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
         """
         let alert = UIAlertController(title: "如何获取高德 Web 服务 Key", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "复制 Bundle ID", style: .default) { _ in
@@ -7558,7 +7699,10 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             currentRecents = NiuRecentDestinationsStore.load()
             rebuildRecentsRows()
         }
-        let showRecents = running && !routeReady && !producer.hasPendingOrActiveDestination && !currentRecents.isEmpty
+        if let generation = choiceGeneration, generation != producer.destinationRequestGeneration || !running {
+            clearDestinationChoices()
+        }
+        let showRecents = destinationChoices.isHidden && running && !routeReady && !producer.hasPendingOrActiveDestination && !currentRecents.isEmpty
         recentsSection.isHidden = !showRecents
         let following = running && producer.isNavigationFollowing
         let cards = (running && !following && routeReady) ? producer.routeOptionCards() : []
@@ -7666,6 +7810,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         let dismissed = navigationController?.isBeingDismissed == true || isMovingFromParent ||
             navigationController?.viewIfLoaded?.window == nil
         if dismissed {
+            coordinator.producer.authorizeMotorPlate(nil, consent: false)
             persistAmapKeyValue(applyToProducer: true, showFailure: false)
             coordinator.stopPreviewIfActive()
         }
@@ -7924,11 +8069,51 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         return true
     }
 
+    private func clearDestinationChoices() {
+        destinationChoices.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        destinationChoices.isHidden = true
+        choiceGeneration = nil
+    }
+
+    private func showDestinationChoices(_ choices: [NiuIndependentSourceProducer.DestinationChoice]) {
+        clearDestinationChoices()
+        choiceGeneration = coordinator.producer.destinationRequestGeneration
+        for choice in choices {
+            destinationChoices.addArrangedSubview(makeHairline())
+            var config = UIButton.Configuration.plain()
+            config.title = choice.title
+            config.subtitle = choice.detail
+            config.titleAlignment = .leading
+            config.subtitleLineBreakMode = .byWordWrapping
+            config.image = UIImage(systemName: "mappin.circle")
+            config.imagePadding = 10
+            config.titlePadding = 3
+            config.baseForegroundColor = .label
+            config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes
+                result.foregroundColor = .secondaryLabel
+                return result
+            }
+            let row = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                self?.clearDestinationChoices()
+                choice.select()
+            })
+            row.contentHorizontalAlignment = .leading
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+            destinationChoices.addArrangedSubview(row)
+        }
+        destinationChoices.isHidden = false
+        recentsSection.isHidden = true
+    }
+
     private func searchDestination() {
+        clearDestinationChoices()
         flushAmapKeyPersistence(applyToProducer: true)
         searchField.resignFirstResponder()
         statusLabel.text = "正在搜索终点…"
-        coordinator.producer.searchDestination(query: searchField.text ?? "") { [weak self] result in
+        coordinator.producer.searchDestination(query: searchField.text ?? "", choose: { [weak self] choices in
+            self?.showDestinationChoices(choices)
+        }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let name):

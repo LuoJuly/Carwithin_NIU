@@ -114,6 +114,7 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX 赛道版", "800×480", wifi).preset == .nxHyper2026)
         precondition(suggest("NX 赛道版 2026", nil, direct).preset == .nxHyper2026)
         precondition(suggest("NX Hyper 5", nil, wifi).preset == nil)
+        precondition(suggest("小牛 NX Hyper 2024 5 寸", "800×480", wifi).preset == .nxHyper2026)
         precondition(suggest("NXT Hyper", nil, wifi).preset == .nxtHyper260,
                      "NXT Hyper must never be recognized as NX Hyper")
         precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025,
@@ -225,7 +226,7 @@ struct NiuDisplaySmoke {
         precondition(suggest("NXT Hyper 2027", nil, wifi).preset == nil)
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
         let ultra = suggest("NXT Ultra", "800×336", wifi)
-        precondition(ultra.preset == .nxtMaster2025 &&
+        precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .phoneHotspot &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         let u3 = suggest("U3 Pro 2026", "480×192", wifi)
         precondition(u3.preset == .u3All2026 && u3.preferredMode == .wifiDirectP2P &&
@@ -4901,6 +4902,12 @@ struct NiuDisplaySmoke {
         precondition(NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
                         .first { $0.ssid == "Keep" }?.confirmedSuccess == false,
                      "preset change must invalidate confirmed success")
+        NiuWLANHistory.recordConfirmedSuccess(ssid: "Keep", isOpen: false, scope: scopeA, at: 100,
+                                              defaults: historyDefaults)
+        NiuWLANHistory.rename("Keep", to: "Renamed", isOpen: true, defaults: historyDefaults)
+        let renamedEntries = NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults)
+        precondition(!renamedEntries.contains { $0.ssid == "Keep" })
+        precondition(renamedEntries.contains { $0.ssid == "Renamed" && $0.isOpen && !$0.confirmedSuccess })
         NiuWLANHistory.clear(scope: scopeA, defaults: historyDefaults)
         precondition(NiuWLANHistory.entries(scope: scopeA, defaults: historyDefaults).isEmpty)
         precondition(NiuWLANHistory.entries(scope: scopeB, defaults: historyDefaults).isEmpty)

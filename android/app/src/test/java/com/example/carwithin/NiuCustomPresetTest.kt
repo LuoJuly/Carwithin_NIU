@@ -22,6 +22,18 @@ class NiuCustomPresetTest {
         assertFalse(json.contains("replyLogging"))
     }
 
+    @Test fun advancedOptionsAreAvailableWithoutSwitchingTheHotspotProtocol() {
+        val file = decodeNiuPresetShare(sample).copy(mode = "hotspot", compatibility = false,
+            encoding = true, delayEnabled = true)
+        assertTrue(niuShareCompatibilityNotice(file) == null)
+        val imported = niuLocalSettingsFromShare(file, model, builtin)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, imported.connectionMode)
+        assertTrue(imported.effectiveEncodingStrategy)
+        assertEquals(500, imported.effectiveActiveDelayMillis)
+        assertEquals(15, imported.effectiveStaticFlashSeconds)
+        assertFalse(imported.dashboardHotspotCompatActive)
+    }
+
     @Test fun untrustedFilesAreRejected() {
         val invalid = listOf(
             "", sample + " junk", " ".repeat(65537),

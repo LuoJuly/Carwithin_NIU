@@ -190,10 +190,6 @@ internal object NiuVoicePrefs {
 }
 
 internal const val NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT = 34
-internal const val NIU_INFO_BOX_TEXT_PRIMARY = 0xFFFFFFFF.toInt()
-/** Secondary white at 0.88 opacity. */
-internal const val NIU_INFO_BOX_TEXT_SECONDARY_ALPHA = 224
-
 internal fun niuNormalizeInfoBoxTransparencyPercent(percent: Int): Int =
     percent.coerceIn(0, 100)
 
@@ -202,10 +198,6 @@ internal fun niuInfoBoxBackgroundAlpha(percent: Int): Int {
     val transparency = niuNormalizeInfoBoxTransparencyPercent(percent)
     return ((100 - transparency) * 255 + 50) / 100
 }
-
-/** Pure black with the converted alpha, used by all navigation info-box backgrounds. */
-internal fun niuInfoBoxBackgroundColor(percent: Int): Int =
-    niuInfoBoxBackgroundAlpha(percent) shl 24
 
 /** Separate persisted independent-map display mode; day/night never changes other modes. */
 internal object NiuMapAppearancePrefs {

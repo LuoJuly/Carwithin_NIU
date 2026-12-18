@@ -21,6 +21,14 @@ internal object NiuDashboardRenderer {
     }
 }
 
+internal class NiuAlternativeRouteStyle(viewportWidth: Float) {
+    private val scale = (viewportWidth / 800f).coerceIn(0.6f, 2f)
+    val width = max(2.5f, 3.8f * scale)
+    val outerWidth = width + max(2f, 2.5f * scale)
+    val dash = max(8f, 12f * scale)
+    val gap = max(8f, 11f * scale)
+}
+
 internal data class NiuNavPalette(
     val mapBackground: Int,
     val card: Int,
@@ -40,7 +48,23 @@ internal data class NiuNavPalette(
     val dangerBackground: Int,
     val dangerText: Int,
     val routeAlternative: Int,
+    val routeAlternativeEdge: Int,
 )
+
+/** Keep route geometry and basemap colors independent from navigation cards. */
+internal fun NiuNavPalette.infoBoxes(night: Boolean, transparency: Int): NiuNavPalette {
+    val alpha = niuInfoBoxBackgroundAlpha(transparency)
+    val ink = if (night) 0xFFFFFF else 0x091321
+    val surface = if (night) 0x091321 else 0xFFFFFF
+    return copy(
+        card = (alpha shl 24) or surface,
+        cardBorder = (minOf(56, alpha) shl 24) or ink,
+        cardShadow = 0,
+        textPrimary = 0xFF000000.toInt() or ink,
+        textSecondary = 0xF0000000.toInt() or ink,
+        accentTeal = if (night) 0xFF76FFDE.toInt() else 0xFF004C50.toInt(),
+    )
+}
 
 internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
     NiuNavPalette(
@@ -61,7 +85,8 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         warningText = 0xFFFFD166.toInt(),
         dangerBackground = 0xFF451A1A.toInt(),
         dangerText = 0xFFFF8A8A.toInt(),
-        routeAlternative = 0xFF8FA3B8.toInt(),
+        routeAlternative = 0xFF8EE5FF.toInt(),
+        routeAlternativeEdge = 0xFF113459.toInt(),
     )
 } else {
     NiuNavPalette(
@@ -82,7 +107,8 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         warningText = 0xFF7A4B00.toInt(),
         dangerBackground = 0xFFFEE2E2.toInt(),
         dangerText = 0xFFB91C1C.toInt(),
-        routeAlternative = 0xFF7F93A8.toInt(),
+        routeAlternative = 0xFF66D6FF.toInt(),
+        routeAlternativeEdge = 0xFF103C69.toInt(),
     )
 }
 
@@ -132,14 +158,7 @@ internal object NiuNavRenderer {
         val s = max(w / 800f, h / 260f).coerceIn(0.5f, 3f)
         val palette = niuNavPalette(darkTheme)
         val infoCardAlpha = niuInfoBoxBackgroundAlpha(infoBoxTransparencyPercent)
-        val infoPalette = palette.copy(
-            card = niuInfoBoxBackgroundColor(infoBoxTransparencyPercent),
-            cardBorder = if (infoCardAlpha == 0) Color.TRANSPARENT else Color.argb(minOf(0x33, infoCardAlpha), 255, 255, 255),
-            cardShadow = Color.TRANSPARENT,
-            textPrimary = NIU_INFO_BOX_TEXT_PRIMARY,
-            textSecondary = Color.argb(NIU_INFO_BOX_TEXT_SECONDARY_ALPHA, 255, 255, 255),
-            accentTeal = NIU_INFO_BOX_TEXT_PRIMARY,
-        )
+        val infoPalette = palette.infoBoxes(darkTheme, infoBoxTransparencyPercent)
         val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
         val follow = niuFollowRoute(route, position)
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
@@ -318,7 +337,7 @@ internal object NiuNavRenderer {
             )
         }
         alternatives.forEach { alt ->
-            if (alt !== route) drawRouteGeometryDashed(canvas, s, alt.points.map { project(it) }, palette)
+            if (alt !== route) drawRouteGeometryDashed(canvas, w, alt.points.map { project(it) }, palette)
         }
         val selectedPoints = route.points.map { project(it) }
         drawRouteGeometry(canvas, s, selectedPoints, palette)
@@ -426,9 +445,9 @@ internal object NiuNavRenderer {
                 (offsetY + ((maxN - local.north) * scale)).toFloat(),
             )
         }
-        // Fit the union of ALL alternatives; dashed muted paths first, selected blue on top.
+        // Fit the union of ALL alternatives; outlined sky-blue dashes first, selected blue on top.
         alternatives.forEach { alt ->
-            if (alt !== route) drawRouteGeometryDashed(canvas, s, alt.points.map { project(it) }, palette)
+            if (alt !== route) drawRouteGeometryDashed(canvas, w, alt.points.map { project(it) }, palette)
         }
         drawRouteGeometry(canvas, s, route.points.map { project(it) }, palette)
         val start = project(route.points.first())
@@ -443,7 +462,7 @@ internal object NiuNavRenderer {
 
     private fun drawRouteGeometryDashed(
         canvas: Canvas,
-        s: Float,
+        viewportWidth: Float,
         points: List<Pair<Float, Float>>,
         palette: NiuNavPalette,
     ) {
@@ -452,14 +471,18 @@ internal object NiuNavRenderer {
         points.forEachIndexed { index, pair ->
             if (index == 0) path.moveTo(pair.first, pair.second) else path.lineTo(pair.first, pair.second)
         }
+        val dashStyle = NiuAlternativeRouteStyle(viewportWidth)
         val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.BUTT
+            this.style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            color = palette.routeAlternative
-            strokeWidth = max(3f, 5.5f * s)
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(11f * s, 8f * s), 0f)
+            color = palette.routeAlternativeEdge
+            strokeWidth = dashStyle.outerWidth
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(dashStyle.dash, dashStyle.gap), 0f)
         }
+        canvas.drawPath(path, dash)
+        dash.color = palette.routeAlternative
+        dash.strokeWidth = dashStyle.width
         canvas.drawPath(path, dash)
     }
 

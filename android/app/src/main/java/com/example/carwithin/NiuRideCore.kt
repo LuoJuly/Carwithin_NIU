@@ -791,7 +791,9 @@ internal object NiuAmap {
             result.add(NiuPoi(
                 id = item.optString("id"),
                 name = item.optString("name").ifBlank { "未命名地点" },
-                address = item.optString("address").takeIf { it != "[]" }.orEmpty(),
+                address = listOf("pname", "cityname", "adname", "address")
+                    .mapNotNull { field -> (item.opt(field) as? String)?.trim()?.takeIf { it.isNotBlank() && it != "[]" } }
+                    .distinct().joinToString(" "),
                 location = location,
             ))
         }

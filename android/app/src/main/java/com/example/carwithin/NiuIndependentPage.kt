@@ -1412,15 +1412,15 @@ private fun NiuNavigationSections(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (poi.address.isNotBlank()) {
-                                Text(
-                                    poi.address,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            val distance = stats.position?.takeIf { stats.hasRecentFix && it.isValid }?.let {
+                                "直线 " + niuFormatDistance(niuDistanceMeters(it, poi.location))
                             }
+                            val detail = listOfNotNull(distance, poi.address.takeIf { it.isNotBlank() })
+                                .joinToString(" · ").ifEmpty {
+                                    String.format(java.util.Locale.ROOT, "%.5f, %.5f", poi.location.latitude, poi.location.longitude)
+                                }
+                            Text(detail, style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1699,18 +1699,34 @@ private fun NiuNavigationSections(
                     NiuRideModePrefs.select(context, candidate)
                 }
             }
-            Text(
-                "电轻摩、电摩请选择摩托车。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
             if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+                var plateWarning by remember { mutableStateOf(false) }
+                var edited by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    val restored = withContext(Dispatchers.IO) { NiuMotorPlateStore.load(context) }
+                    if (!edited && NiuNavigationStore.state.value.motorcyclePlate.isBlank()) {
+                        when (restored) {
+                            is NiuAmapKeyLoadResult.Restored -> NiuNavigationStore.updateMotorcyclePlate(restored.key)
+                            NiuAmapKeyLoadResult.Failed -> plateWarning = true
+                            NiuAmapKeyLoadResult.Missing -> Unit
+                        }
+                    }
+                }
+                fun editPlate(raw: String) {
+                    edited = true
+                    val value = raw.trim().take(32)
+                    NiuNavigationStore.updateMotorcyclePlate(value)
+                    NiuMotorPlateStore.saveAsync(context, value) { saved ->
+                        scope.launch { plateWarning = !saved }
+                    }
+                }
                 NiuCompactTextField(
                     value = nav.motorcyclePlate,
-                    onValueChange = { NiuNavigationStore.updateMotorcyclePlate(it) },
-                    placeholder = "摩托车号牌（可选，仅本次使用）",
+                    onValueChange = { editPlate(it) },
+                    placeholder = "号牌（可选，本机加密保存）",
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (plateWarning) Text("无法读写本机加密号牌，请检查后重试。", color = colors.error)
                 if (nav.motorcyclePlate.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1718,7 +1734,7 @@ private fun NiuNavigationSections(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "我同意规划摩托车路线时将号牌发送给高德地图，仅用于限行校验。",
+                            "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurface,
@@ -1735,9 +1751,14 @@ private fun NiuNavigationSections(
                             color = colors.onSurfaceVariant,
                         )
                     }
-                    TextButton(onClick = { NiuNavigationStore.clearMotorcyclePlate() }) { Text("清除号牌") }
+                    TextButton(onClick = { editPlate("") }) { Text("清除号牌") }
                 }
             }
+            Text(
+                "电轻摩、电摩请选择摩托车。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
             NiuCompactTextField(
                 value = control.key,
                 onValueChange = { control.updateKey(it) },

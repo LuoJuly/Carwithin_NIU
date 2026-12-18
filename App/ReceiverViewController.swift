@@ -3493,6 +3493,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNetworkSummary()
     }
     @objc private func loadWiFiPassword() {
+        guard activeWiFiForm == nil else { return }
         let ssid = ssidField.text ?? ""
         // Merely revisiting the name field must not overwrite an edited password with Keychain.
         guard passwordLoadedForSSID != ssid else { return }
@@ -12680,7 +12681,7 @@ extension ReceiverViewController {
         }
     }
 
-    private func confirmDeleteSharedWiFi(_ preset: WiFiPreset) {
+    private func confirmDeleteSharedWiFi(_ preset: WiFiPreset, fromEditor: Bool = false) {
         guard !homePresetShortcutsLocked else { return }
         let alert = UIAlertController(
             title: CWL("删除已保存网络？"),
@@ -12688,7 +12689,9 @@ extension ReceiverViewController {
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { [weak self] _ in
-            self?.deleteSharedWiFi(preset)
+            guard let self, !self.homePresetShortcutsLocked else { return }
+            self.deleteSharedWiFi(preset)
+            if fromEditor { self.settingsNavigation?.popViewController(animated: true) }
         })
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
     }
@@ -12706,49 +12709,47 @@ extension ReceiverViewController {
         refreshWiFiPresetMenu()
         refreshNetworkSummary()
         reloadVisibleSettings()
-        log("已删除共用网络「\(preset.ssid)」及对应模式绑定；未影响其他网络。")
+        log("已删除共用网络及对应模式绑定；未影响其他网络。")
     }
 
-    private func useSharedWiFi(_ preset: WiFiPreset, password: String, mode: NiuWifiLinkMode?) {
-        guard !homePresetShortcutsLocked else { return }
+    private func useSharedWiFi(_ preset: WiFiPreset, password: String, mode: NiuWifiLinkMode?) -> Bool {
+        guard !homePresetShortcutsLocked else { return false }
         if let mode {
             switch mode {
             case .phoneHotspot:
                 guard !preset.isOpen, (8...63).contains(password.utf8.count) else {
                     alert(CWL("无法用于手机热点"), CWL("手机热点需要 WPA2 密码；开放网络或缺少有效密码的记录不能使用，请先编辑该记录。"))
-                    return
+                    return false
                 }
                 let profile = NiuPhoneHotspotProfile(name: preset.ssid, password: password)
                 guard profile.valid else {
                     alert(CWL("无法用于手机热点"), CWL("热点名称需 1–32 字节，WPA2 密码需 8–63 个可打印 ASCII 字符。"))
-                    return
+                    return false
                 }
                 let result = NiuPhoneHotspotStore.save(scope: niuPhoneHotspotScope, profile: profile)
                 guard result == .saved || result == .memoryOnly else {
                     alert(CWL("保存失败"), CWL("无法保存手机热点配置，未更改当前选择。"))
-                    return
+                    return false
                 }
                 NiuPhoneHotspotStore.syncNamed(preset.ssid, to: profile, isOpen: false)
                 log(result == .memoryOnly
-                    ? CWL("已选用「\(preset.ssid)」到手机热点；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
-                    : CWL("已选用「\(preset.ssid)」到手机热点；仅保存选择，未发送配网信息。"))
+                    ? CWL("已选用保存的网络到手机热点；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
+                    : CWL("已选用保存的网络到手机热点；仅保存选择，未发送配网信息。"))
             case .wifiDirectP2P:
                 NiuWiFiJoin.bind(preset.ssid, to: .wifiDirectP2P)
-                WiFiPresetStore.select(preset.ssid)
-                log("已选用「\(preset.ssid)」到 Wi-Fi 直连绑定；未发送配网信息。")
+                log("已选用保存的网络到 Wi-Fi 直连绑定；未发送配网信息。")
             case .instrumentWiFi:
-                WiFiPresetStore.select(preset.ssid)
                 NiuWiFiJoin.bind(preset.ssid, to: .instrumentWiFi)
                 if let scope = niuWLANScope(for: .instrumentWiFi) {
                     NiuWLANHistory.recordSaved(ssid: preset.ssid, isOpen: preset.isOpen, scope: scope)
                 }
-                log("已选用「\(preset.ssid)」到仪表 Wi-Fi；未发送配网信息。")
+                log("已选用保存的网络到仪表 Wi-Fi；未发送配网信息。")
             case .joinedNetwork:
                 NiuWiFiJoin.bind(preset.ssid, to: .joinedNetwork)
                 if let scope = niuWLANScope(for: .joinedNetwork) {
                     NiuWLANHistory.recordSaved(ssid: preset.ssid, isOpen: preset.isOpen, scope: scope)
                 }
-                log("已选用「\(preset.ssid)」到已配置网络；未发送配网信息。")
+                log("已选用保存的网络到已配置网络；未发送配网信息。")
             }
         } else {
             WiFiPresetStore.select(preset.ssid)
@@ -12756,6 +12757,7 @@ extension ReceiverViewController {
         refreshWiFiPresetMenu()
         refreshNetworkSummary()
         reloadVisibleSettings()
+        return true
     }
 
     private func niuSavedWiFiEditPage(preset: WiFiPreset, contextMode: NiuWifiLinkMode?) -> SettingsPageController {
@@ -12788,7 +12790,7 @@ extension ReceiverViewController {
                         self.alert(CWL("无法使用"), CWL("该已保存网络已被删除，请返回清单重新选择。")); return
                     }
                     let password = (try? WiFiCredentials.password(for: current.ssid)) ?? ""
-                    self.useSharedWiFi(current, password: password, mode: contextMode)
+                    guard self.useSharedWiFi(current, password: password, mode: contextMode) else { return }
                     self.settingsNavigation?.popViewController(animated: true)
                 })
             }
@@ -12797,7 +12799,7 @@ extension ReceiverViewController {
                 self.settingsNavigation?.popViewController(animated: true)
             })
             rows.append(.action(CWL("删除"), icon: ("trash", .systemRed)) { [unowned self] in
-                self.confirmDeleteSharedWiFi(preset)
+                self.confirmDeleteSharedWiFi(preset, fromEditor: true)
             })
             return [SettingsSection(footer: CWL("编辑页使用独立草稿；未点保存离开不会改写已保存记录或上方新建表单。保存修改仅更新此共用记录，其它模式读取最新密码。"),
                                     rows)]
@@ -12878,7 +12880,7 @@ extension ReceiverViewController {
             NiuWLANHistory.invalidateConfirmed(ssid: ssid)
             refreshWiFiPresetMenu()
             refreshNetworkSummary()
-            log("已新建共用网络「\(ssid)」；未自动绑定或发送配网信息。")
+            log("已新建共用网络；未自动绑定或发送配网信息。")
             if WiFiCredentials.isTemporary(for: ssid) { alert(CWL("密码仅本次有效"), WiFiCredentials.temporaryNotice) }
             return true
         } catch {
@@ -12890,6 +12892,7 @@ extension ReceiverViewController {
     private func wifiForm(adding: Bool, p2pBinding: Bool = false, initialSSID: String? = nil, mode: NiuWifiLinkMode? = nil) -> SettingsPageController {
         let editable = !homePresetShortcutsLocked
         let form = UUID()
+        let selectedAtEntry = WiFiPresetStore.selected()?.ssid
         let previous = (ssidField.text, passwordField.text, channelField.text, openNetworkSwitch.isOn, passwordLoadedForSSID, passwordStatus.text)
         let suggestName = outputMode == .niu && selectedNiuLinkMode == .instrumentWiFi
             && !UserDefaults.standard.bool(forKey: niuSSIDHiddenKey)
@@ -12986,6 +12989,21 @@ extension ReceiverViewController {
             self.settingsReturnWiFiForm = nil
             self.awaitingNetworkPermission = false
             if p2pBinding { self.autoCurrentWiFiRequestToken = nil }
+            // Restore the active configuration only after leaving the new-network form.
+            if let selected = WiFiPresetStore.selected() {
+                self.applyWiFiPreset(selected)
+                return
+            }
+            if selectedAtEntry != nil {
+                self.ssidField.text = ""
+                self.passwordField.text = ""
+                self.channelField.text = "36"
+                self.openNetworkSwitch.isOn = false
+                self.passwordLoadedForSSID = nil
+                self.passwordStatus.text = nil
+                self.refreshNetworkSummary()
+                return
+            }
             self.ssidField.text = previous.0
             self.passwordField.text = previous.1
             self.channelField.text = previous.2
