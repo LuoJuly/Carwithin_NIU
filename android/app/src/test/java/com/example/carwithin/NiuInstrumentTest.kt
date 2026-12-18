@@ -63,7 +63,7 @@ class NiuInstrumentTest {
     fun bothPacketFormatsAreAvailableOnEveryLegacyStandardModel() {
         for (model in standardModels) {
             val countdown = NiuSettings.defaultFor(model).copy(
-                connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+                connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             )
             assertEquals(NiuPacketFormat.COUNTDOWN, countdown.packetFormat)
             assertEquals(60, countdown.fps)
@@ -100,8 +100,8 @@ class NiuInstrumentTest {
     }
 
     @Test
-    fun nxProDefaultsToP2pTimestampCountdownAndCompatibleStartupKeepingManualChoiceOutsideP2p() {
-        val p2p = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
+    fun nxProSupportsExplicitP2pTimestampCountdownAndCompatibleStartupKeepingManualChoiceOutsideP2p() {
+        val p2p = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, p2p.connectionMode)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, p2p.packetFormat)
         assertTrue(p2p.strictNavigation)
@@ -109,9 +109,9 @@ class NiuInstrumentTest {
         assertTrue(p2p.p2pTransmitActive)
         assertEquals(NiuNxStartupStrategy.COMPATIBLE, p2p.nxStartupStrategy)
         assertTrue(p2p.nxCompatibleStartupActive)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, p2p.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, p2p.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
         val options = p2p.toStreamOptions()
-        assertTrue(options.checksum())
+        assertFalse(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
@@ -130,7 +130,7 @@ class NiuInstrumentTest {
         assertEquals(StreamProfile.Transport.NIU_TCP, dashboard.toStreamProfile(InstrumentModel.NIU_OS_FIVE).transport())
         assertFalse(dashboard.toStreamOptions().checksum())
         assertFalse(dashboard.toStreamOptions().strictNavigation())
-        assertTrue(dashboard.toStreamOptions().heartbeatEnabled())
+        assertFalse(dashboard.toStreamOptions().heartbeatEnabled())
     }
 
     @Test

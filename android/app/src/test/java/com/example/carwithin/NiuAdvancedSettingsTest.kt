@@ -80,7 +80,7 @@ class NiuAdvancedSettingsTest {
 
         for (mode in NiuConnectionMode.entries) {
             val other = settings.copy(connectionMode = mode, dashboardHotspotCompatEnabled = false)
-            assertFalse(other.dashboardHotspotCompatActive)
+            assertEquals(mode == NiuConnectionMode.DASHBOARD_WIFI, other.dashboardHotspotCompatActive)
             assertEquals(15, other.effectiveStaticFlashSeconds)
             assertEquals(NiuStaticFlashStyle.WATER, other.effectiveStaticFlashStyle)
             assertTrue(other.effectiveStaticGlow)
@@ -115,7 +115,7 @@ class NiuAdvancedSettingsTest {
     }
 
     @Test fun windPro2026KeepsOriginalStreamOptions() {
-        val settings = NiuSettings.defaultFor(wind).copy(
+        val settings = NiuSettings.defaultFor(wind).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P,
             staticFlashSeconds = 15,
             staticFlashStyle = NiuStaticFlashStyle.WATER,
             staticGlowEnabled = true,
@@ -130,7 +130,7 @@ class NiuAdvancedSettingsTest {
         assertTrue(options.staticFlashGlow())
         assertTrue(options.encodingStrategy())
         // Existing NX direct defaults and strict/heartbeat behavior are untouched.
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
+        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
         assertEquals(1, settings.gopSeconds)
         assertFalse(settings.dashboardHotspotCompatActive)
     }

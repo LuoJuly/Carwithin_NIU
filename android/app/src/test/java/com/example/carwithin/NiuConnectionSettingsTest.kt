@@ -9,9 +9,39 @@ import org.junit.Test
 class NiuConnectionSettingsTest {
     private val model = InstrumentModel.NIU_OS_FIVE
 
-    @Test fun nxDefaultConnectionIsP2pAndWheelOff() {
+    @Test fun allDashboardRoutesIgnoreOldHandshakeAndOtherNetworkOptions() {
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val saved = NiuSettings.defaultFor(vehicle).copy(
+                connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
+                strictNavigation = true, heartbeatEnabled = true, checksum = true,
+                packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN, configuredIpOverride = "192.168.8.1",
+            )
+            val direct = saved.withSupportedConnectionMode()
+            assertEquals(saved.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI), direct)
+            assertFalse(direct.effectiveStrictNavigation)
+            assertFalse(direct.effectiveHeartbeatEnabled)
+            assertFalse(direct.effectiveChecksum)
+            assertEquals(NiuPacketFormat.COUNTDOWN, direct.effectivePacketFormat)
+        }
+    }
+
+    @Test fun nxProSharesVideoSettingsButNotConnectionPolicy() {
+        val wifi = NiuSettings.defaultFor(model)
+        val p2p = wifi.copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
+        assertTrue(p2p.wifiDirect)
+        assertFalse(wifi.wifiDirect)
+        assertEquals(wifi.toStreamProfile(model).transport(), p2p.toStreamProfile(model).transport())
+        assertEquals(wifi.effectiveChecksum, p2p.effectiveChecksum)
+        assertEquals(wifi.effectiveSpsLevel, p2p.effectiveSpsLevel)
+        assertEquals(wifi.effectiveFps(), p2p.effectiveFps())
+        assertEquals(wifi.effectiveBitrate, p2p.effectiveBitrate)
+        assertFalse(wifi.effectiveHeartbeatEnabled)
+        assertTrue(p2p.effectiveHeartbeatEnabled)
+    }
+
+    @Test fun nxDefaultConnectionIsDashboardAndWheelOff() {
         val settings = NiuSettings.defaultFor(model)
-        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
         assertEquals("", settings.targetOverride())
         assertEquals("", settings.hotspotIpOverride)
         assertEquals("", settings.configuredIpOverride)
@@ -69,7 +99,7 @@ class NiuConnectionSettingsTest {
             NiuSettings.defaultFor(model),
             model,
         )
-        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, decoded.connectionMode)
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, decoded.connectionMode)
         assertEquals("192.168.1.1", decoded.ipOverride)
     }
 
@@ -90,7 +120,7 @@ class NiuConnectionSettingsTest {
         assertFalse(decoded.p2pTransmitActive)
         assertFalse(decoded.toStreamOptions().checksum())
         assertFalse(decoded.toStreamOptions().strictNavigation())
-        assertTrue(decoded.toStreamOptions().heartbeatEnabled())
+        assertFalse(decoded.toStreamOptions().heartbeatEnabled())
     }
 
     @Test fun invalidTargetsAreRejectedAndSanitizedPerMode() {

@@ -317,11 +317,7 @@ internal data class NiuSettings(
     /** Never zero: dynamic mode asks the CarLife source for its resolved 30/60 rate. */
     fun effectiveFps(): Int = if (dynamicFps) resolvedSourceFps() else fps
 
-    /**
-     * NX 风速 Pro 2026 over Wi-Fi Direct uses timestamp + countdown framing and CRC16.
-     * Its startup strategy is chosen independently (compatible default, strict opt-in);
-     * other models and ordinary routes keep their saved choices untouched.
-     */
+    /** NX uses the same video framing on both routes. Only P2P negotiates a group and monitors replies. */
     val p2pTransmitActive: Boolean
         get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
@@ -333,11 +329,9 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateActive: Boolean
         get() = connectionMode == NiuConnectionMode.PHONE_HOTSPOT && phoneHotspotLowBitrateAdaptive
 
-    /** True only for NX Hyper / U3 Pro with the dashboard Wi-Fi route and compatibility enabled. */
+    /** Direct dashboard connections always use 05/09 → 05/07 and countdown video. */
     val dashboardHotspotCompatActive: Boolean
-        get() = (nxHyper || u3Pro2026) &&
-            connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
-            dashboardHotspotCompatEnabled
+        get() = connectionMode == NiuConnectionMode.DASHBOARD_WIFI
 
     val effectiveAdaptiveFragmentPacing: Boolean
         get() = adaptiveFragmentPacing
@@ -371,28 +365,25 @@ internal data class NiuSettings(
 
     val effectivePacketFormat: NiuPacketFormat
         get() = when {
-            p2pTransmitActive -> NiuPacketFormat.TIMESTAMP_COUNTDOWN
-            dashboardHotspotCompatActive -> NiuPacketFormat.COUNTDOWN
+            p2pTransmitActive || dashboardHotspotCompatActive -> NiuPacketFormat.COUNTDOWN
             else -> packetFormat
         }
 
     val effectiveChecksum: Boolean get() = when {
-        p2pTransmitActive -> true
-        dashboardHotspotCompatActive -> false
+        p2pTransmitActive || dashboardHotspotCompatActive -> false
         else -> checksum
     }
 
     val effectiveStrictNavigation: Boolean get() = when {
         p2pTransmitActive -> nxStartupStrategy == NiuNxStartupStrategy.STRICT
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
-        fxPro2025 && connectionMode == NiuConnectionMode.DASHBOARD_WIFI -> fxDashboardStrict
         dashboardHotspotCompatActive -> false
         else -> strictNavigation
     }
 
     /**
      * All Wi-Fi Direct streams use a 2s periodic heartbeat and 30s reply timeout after the first frame.
-     * NX Hyper / U3 dashboard-hotspot compat also disables active heartbeats.
+     * All dashboard Wi-Fi sessions disable active heartbeats.
      * Other models/routes keep their configured heartbeat switch.
      */
     val effectiveHeartbeatEnabled: Boolean get() = when {
@@ -485,7 +476,7 @@ internal data class NiuSettings(
         }
         val startupStrategy = when {
             p2pTransmitActive -> " · 启动策略 ${nxStartupStrategy.title}"
-            dashboardHotspotCompatActive -> " · 仪表热点兼容"
+            dashboardHotspotCompatActive -> " · 仪表直连"
             else -> ""
         }
         return "${shortSummary(model)} · 源 $sourceFps FPS · $transport 11119 · $checksumLabel$startupStrategy · 4096 字节分片"
@@ -726,7 +717,6 @@ internal data class NiuSettings(
                 },
                 connectionMode = when {
                     shared2025 || u3Reference -> NiuConnectionMode.PHONE_HOTSPOT
-                    nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
                 strictNavigation = strict,
@@ -1045,6 +1035,7 @@ internal object NiuSettingsStore {
     ): NiuSettings {
         val fallback = NiuSettings.defaultFor(model)
         return NiuSettingsCodec.decode(preferences.getString(key(model), null), fallback, model, legacySourceFps)
+            .withSupportedConnectionMode()
     }
 
     fun save(preferences: SharedPreferences, model: InstrumentModel, settings: NiuSettings) {
@@ -1178,3 +1169,9 @@ internal fun niuChooseSubnetInterface(
         else -> NiuSubnetChoice.Ambiguous
     }
 }
+
+// Keep legacy network data for backups, but do not activate a retired route.
+internal fun NiuSettings.withSupportedConnectionMode(): NiuSettings =
+    if (connectionMode == NiuConnectionMode.CONFIGURED_NETWORK)
+        copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+    else this

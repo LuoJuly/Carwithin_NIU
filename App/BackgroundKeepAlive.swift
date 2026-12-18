@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreLocation
+import UIKit
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -168,16 +169,37 @@ final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate 
         manager.pausesLocationUpdatesAutomatically = false
     }
 
-    /// 初次投屏和手动开启共用分步授权，实际权限以系统回调为准。
+    /// Do not consume the upgrade attempt while iOS is displaying the foreground prompt.
+    func requestIfNeeded() {
+        guard !isRequesting, NiuGlobalBackgroundLocationPolicy.isEnabled() else { return }
+        switch authorizationStatus {
+        case .notDetermined:
+            UserDefaults.standard.removeObject(forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey)
+        case .authorizedWhenInUse:
+            guard !UserDefaults.standard.bool(forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey) else { return }
+        default: return
+        }
+        requestAuthorization()
+    }
+
+    func resumeAuthorizationIfNeeded() {
+        guard isRequesting, !didEscalateToAlways, NiuGlobalBackgroundLocationPolicy.isEnabled(),
+              manager.authorizationStatus == .authorizedWhenInUse,
+              UIApplication.shared.applicationState == .active else { return }
+        didEscalateToAlways = true
+        UserDefaults.standard.set(true, forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey)
+        manager.requestAlwaysAuthorization()
+    }
+
     func requestAuthorization() {
+        guard !isRequesting else { return }
         isRequesting = true
         didEscalateToAlways = false
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse:
-            didEscalateToAlways = true
-            manager.requestAlwaysAuthorization()
+            resumeAuthorizationIfNeeded()
         case .authorizedAlways:
             isRequesting = false
             didEscalateToAlways = false
@@ -219,10 +241,7 @@ final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate 
             stop()
         case .authorizedWhenInUse:
             if isRequesting && !didEscalateToAlways {
-                // 按系统允许分步从“使用期间”申请一次“始终”，
-                // 若仍停留在使用期间则不再自动二次申请。
-                didEscalateToAlways = true
-                manager.requestAlwaysAuthorization()
+                DispatchQueue.main.async { [weak self] in self?.resumeAuthorizationIfNeeded() }
             } else {
                 // 运行中从“始终”降级、或主动申请“始终”未获允许：立即停止，不自动二次申请。
                 let wasRequesting = isRequesting

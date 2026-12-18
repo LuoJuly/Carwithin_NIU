@@ -37,14 +37,9 @@ final class NiuConnection implements AutoCloseable {
     private static final long STOP_LINGER_MS = 1_500L;
     static final long ACK_TIMEOUT_MS = 10_000;
 
-    /**
-     * One writer, one active socket. On dashboard Wi-Fi only, retry an unsuccessful
-     * startup once using the iOS NX wire profile on the exact same Network and IP.
-     * A fresh connection isolates the ACK latch, reader, watchdog and SPS/PPS state.
-     */
+    /** The route fixes the handshake for the entire session, including retries. */
     static final class Session implements AutoCloseable {
         private final NiuStreamOptions options;
-        private final boolean dashboardWifi;
         private volatile NiuConnection current;
         private volatile boolean stopped;
 
@@ -56,48 +51,37 @@ final class NiuConnection implements AutoCloseable {
                 int port, long ackTimeoutMillis) {
             this.options = options;
             // Native Wi-Fi Direct routes carry a peer target and must stay on their own path.
-            this.dashboardWifi = dashboardWifi && route != null && route.target() == null;
-            current = new NiuConnection(route, format, options, port, ackTimeoutMillis);
+            boolean instrument = dashboardWifi && route != null && route.target() == null
+                && (options == null || (!options.phoneHotspot() && !options.wifiDirect()));
+            current = new NiuConnection(route, format, options, port, ackTimeoutMillis, -1, instrument);
         }
 
         NiuConnection current() { return current; }
 
-        boolean startWithFirstFrame(byte[] frame) throws IOException {
+        void prepareNetwork() throws IOException {
             NiuConnection first = current;
-            if (first.phoneHotspot) return startPhoneHotspot(frame, first);
-            try {
-                return first.startWithFirstFrame(frame);
-            } catch (IOException error) {
-                if (!dashboardWifi || first.hotspotCompatibility ||
-                    first.phoneHotspot || first.wifiDirect || first.runtimeStarted ||
-                    first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
-                first.close();
-                if (first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
-                NiuConnection retry = new NiuConnection(first.route, NiuProtocol.FORMAT_COUNTDOWN,
-                    options, first.port, first.ackTimeoutMillis, -1, true);
-                retry.setReplyLogger(first.replyLogger);
-                retry.setLinkObserver(first.linkObserver);
-                current = retry;
-                // cancel() either sees retry, or we see stopped after publishing retry.
-                if (stopped) {
-                    retry.close();
-                    throw error;
-                }
-                if (retry.replyLogger != null)
-                    retry.replyLogger.accept("小牛仪表 Wi-Fi：首次启动未完成，使用 P2P 兼容握手重试（仅本次连接）");
-                return retry.startWithFirstFrame(frame);
-            }
+            if (stopped) throw new IOException("投屏已停止");
+            if (first.navigationRequested()) return;
+            if (first.phoneHotspot) startPhoneHotspot(first);
+            else if (first.hotspotCompatibility) first.start();
+        }
+
+        boolean startWithFirstFrame(byte[] frame) throws IOException {
+            if (!isFirstPicture(frame)) return false;
+            prepareNetwork();
+            return current.startWithFirstFrame(frame);
         }
 
         // Each missed 06/07 needs a fresh socket, reader and ACK latch. All share
         // the original TCP deadline. BLE setup is never repeated.
-        private boolean startPhoneHotspot(byte[] frame, NiuConnection first) throws IOException {
+        private void startPhoneHotspot(NiuConnection first) throws IOException {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(NiuPhoneHotspotTcpWait.BUDGET_MS);
             for (int attempt = 1; ; attempt++) {
                 NiuConnection link = current;
                 link.phoneStartDeadlineNanos = deadline;
                 try {
-                    return link.startWithFirstFrame(frame);
+                    link.start();
+                    return;
                 } catch (IOException error) {
                     link.close();
                     if (stopped || link.ackReceived || link.startRejected || !link.startSent ||
@@ -278,10 +262,10 @@ final class NiuConnection implements AutoCloseable {
 
     private NiuConnection(P2pController.Route route, int format, NiuStreamOptions options,
                           int port, long ackTimeoutMillis, long heartbeatTimeoutOverrideMillis,
-                          boolean dashboardFallback) {
+                          boolean instrumentWifi) {
         NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
-        this.hotspotCompatibility = dashboardFallback || settings.dashboardHotspotCompat();
+        this.hotspotCompatibility = instrumentWifi || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
         // Compatibility mode always uses the standard countdown framing and zero checksum;
         // it must never be overridden by a forced timestamp format or CRC option.
@@ -415,11 +399,14 @@ final class NiuConnection implements AutoCloseable {
         return keyframeMergeEnabled;
     }
 
-    // Delay even the TCP handshake until the encoder has produced a self-contained picture.
+    private static boolean isFirstPicture(byte[] frame) {
+        return Avc.hasNal(frame, 5) && Avc.hasNal(frame, 7) && Avc.hasNal(frame, 8);
+    }
+
     boolean startWithFirstFrame(byte[] frame) throws IOException {
         checkHealth();
-        if (!Avc.hasNal(frame, 5) || !Avc.hasNal(frame, 7) || !Avc.hasNal(frame, 8)) return false;
-        start();
+        if (!isFirstPicture(frame)) return false;
+        if (!startSent) start();
         send(frame);
         if (replyLogger != null && replyLogging) {
             replyLogger.accept("小牛关键阶段：首帧成功写入（" + frame.length + " 字节） · 启动确认=" + ackReceived

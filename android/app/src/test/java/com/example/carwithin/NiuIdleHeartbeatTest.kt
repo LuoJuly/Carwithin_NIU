@@ -28,7 +28,7 @@ class NiuIdleHeartbeatTest {
     }
 
     @Test fun nxDirectSendsPeriodicHeartbeatsEvenWhenVideoIsContinuous() {
-        val options = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).toStreamOptions()
+        val options = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P).toStreamOptions()
         val interval = options.heartbeatIntervalMillis()
         val timeout = options.heartbeatTimeoutMillis() * 1_000_000L
         assertEquals(2_000L, interval)
@@ -74,16 +74,11 @@ class NiuIdleHeartbeatTest {
             val defaults = NiuSettings.defaultFor(model)
             assertFalse("$model idle must default off", defaults.idleHeartbeatEnabled)
             val options = defaults.toStreamOptions()
-            if (model == InstrumentModel.NIU_OS_FIVE) {
-                // NX direct defaults to compatible launch with 2s periodic heartbeat and 30s reply timeout,
-                // while its ordinary saved switches remain independent.
-                assertTrue(defaults.p2pTransmitActive)
-                assertTrue(defaults.nxCompatibleStartupActive)
+            if (defaults.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) {
+                assertFalse(options.heartbeatEnabled())
                 assertFalse(options.idleHeartbeatEnabled())
-                assertTrue(options.heartbeatEnabled())
-                assertTrue(options.nxCompatibleStartup())
-                assertEquals(2, options.heartbeatIntervalSeconds())
-                assertEquals(30, options.heartbeatTimeoutSeconds())
+                assertFalse(options.nxCompatibleStartup())
+                assertEquals(0, options.heartbeatTimeoutSeconds())
             } else if (defaults.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
                 assertEquals(options.heartbeatEnabled(), options.idleHeartbeatEnabled())
                 assertEquals(3, options.heartbeatIntervalSeconds())
@@ -163,7 +158,7 @@ class NiuIdleHeartbeatTest {
 
     @Test fun fourHeartbeatCombinationsUseRealConfiguredOptions() {
         fun options(heartbeat: Boolean, idle: Boolean) = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER)
-            .copy(heartbeatEnabled = heartbeat, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
+            .copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK, heartbeatEnabled = heartbeat, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
                 idleHeartbeatEnabled = idle)
             .toStreamOptions()
         // 1) main off + idle off: no periodic, no idle, original configured timeout only.

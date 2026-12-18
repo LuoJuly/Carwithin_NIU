@@ -389,12 +389,6 @@ final class NiuOutput: @unchecked Sendable {
         let geometry: NiuAspectGeometry
         let independentArea: DisplayViewArea
         let independentSource: Bool
-        /// True only for NX 风速 Pro 2026 + Wi-Fi 直连 + 兼容启动策略。
-        let nxDirectCompatibility: Bool
-        // The connection loop owns wire settings. Publish the switch under lock for
-        // status/reader callbacks. Encoder and saved preferences keep the original settings.
-        private var wireSettings: NiuVideoSettings
-        private var p2pCompatibilityActive: Bool
         let adaptivePacingActive: Bool
         let linkWatchdogActive: Bool
         let advanceDelayActive: Bool
@@ -505,15 +499,10 @@ final class NiuOutput: @unchecked Sendable {
             self.independentSource = independent
             let adaptedSettings = settings.adapted(for: linkMode)
             self.settings = adaptedSettings
-            self.wireSettings = adaptedSettings
             self.adaptivePolicy = NiuPhoneHotspotAdaptivePolicy(
                 enabled: linkMode == .phoneHotspot && adaptedSettings.phoneHotspotLowBitrateAdaptive,
                 userFps: adaptedSettings.effectiveFrameRate,
                 userBitrate: adaptedSettings.bitrate)
-            self.nxDirectCompatibility = adaptedSettings.usesNXDirectP2PProfile(for: linkMode) &&
-                adaptedSettings.transport.nxDirectStartupPolicy == .compatible
-            let p2pActive = adaptedSettings.usesP2PCompatibility(for: linkMode)
-            self.p2pCompatibilityActive = p2pActive
             self.advanced = adaptedSettings.advanced
             self.adaptivePacingActive = adaptedSettings.advanced.adaptiveFragmentPacing
             self.linkWatchdogActive = adaptedSettings.advanced.linkWatchdogReconnect
@@ -546,10 +535,8 @@ final class NiuOutput: @unchecked Sendable {
                 let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
                                                           isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
-                if p2pCompatibilityActive && linkMode == .instrumentWiFi {
+                if linkMode == .instrumentWiFi {
                     heartbeatSummary = CWL("心跳：主动心跳关闭")
-                } else if linkMode == .wifiDirectP2P {
-                    heartbeatSummary = CWL("心跳：直连首帧后每 2 秒发送，30 秒无有效回包断开")
                 } else if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
                         heartbeatSummary = CWL("手机热点心跳（写空闲>3s / 读空闲8s）")
@@ -620,6 +607,7 @@ final class NiuOutput: @unchecked Sendable {
                     case .failure(let message):
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)"); lastProblem = message }
+                        if linkMode == .instrumentWiFi { waitRetryDelay(1.5); continue }
                         guard let delay = nextRetryDelay(&retry) else {
                             let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
                             report(reason)
@@ -632,30 +620,13 @@ final class NiuOutput: @unchecked Sendable {
                         continue
                     }
                     guard sameSubnet(local, targetAddress) else {
-                        // Legacy dashboard matching assumes /24. A valid Wi-Fi prefix
-                        // can still reach this target without switching networks.
-                        if case .address(let matched) = resolveLocalAddress(for: .wifiDirectP2P),
-                           matched == local, tryDashboardCompatibility() { continue }
                         let message = mismatchMessage(local: local)
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)；仪表 \(targetAddress):\(NiuProtocol.port)"); lastProblem = message }
-                        guard let delay = nextRetryDelay(&retry) else {
-                            let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
-                            report(reason)
-                            onLog("小牛投屏：已停止自动重连")
-                            emitDiagnostic(.stoppedWithoutRecovery)
-                            return
-                        }
-                        onLog("小牛投屏：当前网络与仪表不在同一网段，\(delay) 秒后重试")
-                        waitRetryDelay(delay)
+                        waitRetryDelay(2)
                         continue
                     }
-                    // Never switch the dashboard to an empty source. Keep the exact
-                    // prepared IDR through the optional START acknowledgement.
-                    guard let first = prepareFirstPicture() else {
-                        if active { emitDiagnostic(.firstFrameFailed) }
-                        return
-                    }
+                // Start the selected route before encoding so an ACK timeout never waits on the source.
                     guard active else { return }
                     guard case .address(let verified) = resolveLocalAddress(), verified == local else { continue }
                     let began = ProcessInfo.processInfo.systemUptime
@@ -672,27 +643,23 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         report("TCP 已连接，等待导航启动与首帧写入…")
                         emitDiagnostic(.tcpConnected)
-                        if wireSettings.strictStart {
+                        if settings.strictStart {
                             // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
                             try socket.write(NiuProtocol.start)
                             if settings.responseLogging {
                                 onLog("小牛启动阶段：已发送启动包 05/07（严格确认，等待有效 06/07 后才放行首帧）")
                             }
                         } else {
-                            // 旧握手/NX 兼容启动保持原样：05/09 → 350 ms → 05/07。
+                            // 仪表 Wi-Fi 启动保持原样：05/09 → 350 ms → 05/07。
                             try socket.write(NiuProtocol.handshake)
                             if settings.responseLogging {
-                                onLog(nxDirectCompatibility
-                                    ? "小牛启动阶段：已发送首次心跳 05/09（NX 兼容启动，首帧后每 2 秒主动心跳；明确有效拒绝仍停发）"
-                                    : "小牛启动阶段：已发送首次心跳 05/09（旧握手，350 ms 后发送启动包）")
+                                onLog("小牛启动阶段：已发送 05/09，350 ms 后发送 05/07")
                             }
-                            Thread.sleep(forTimeInterval: NiuP2PCompatibility.handshakeDelay)
+                            Thread.sleep(forTimeInterval: 0.35)
                             guard active else { socket.close(); return }
                             try socket.write(NiuProtocol.start)
                             if settings.responseLogging {
-                                onLog(nxDirectCompatibility
-                                    ? "小牛启动阶段：已发送启动包 05/07（NX 兼容启动，不等待 06/07 即放行首帧；明确有效拒绝仍停发）"
-                                    : "小牛启动阶段：已发送启动包 05/07（旧握手完成）")
+                                onLog("小牛启动阶段：已发送 05/07，准备发送画面")
                             }
                         }
                         navigationRequested = true
@@ -705,7 +672,12 @@ final class NiuOutput: @unchecked Sendable {
                         lock.withLock { refreshing = false }
                         onLog("小牛投屏：已连接 \(local) → \(targetAddress):\(NiuProtocol.port)")
                         startReader(socket, generation: activeLink.generation)
-                        report(wireSettings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "TCP 已连接，正在发送首帧…")
+                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "TCP 已连接，正在发送首帧…")
+                        guard let first = try prepareFirstPicture(on: activeLink) else {
+                            finishNavigation()
+                            if active { emitDiagnostic(.firstFrameFailed) }
+                            return
+                        }
                         try pump(activeLink, first: first)
                         break
                     } catch let phoneError as NiuPhoneHotspotConnectError {
@@ -726,9 +698,6 @@ final class NiuOutput: @unchecked Sendable {
                         emitDiagnostic(.firstFrameFailed)
                         return
                     } catch {
-                        if linkMode == .instrumentWiFi, !p2pCompatibilityActive, framesSent == 0,
-                           case .address(let matched) = resolveLocalAddress(for: .wifiDirectP2P),
-                           matched == local, tryDashboardCompatibility() { continue }
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
                         if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
                            refused == nil, framesSent == previousFrames,
@@ -747,7 +716,8 @@ final class NiuOutput: @unchecked Sendable {
                             phoneConnectDeadline = nil
                             phoneAckRetries = 0
                         }
-                        if NiuOutputRetryPolicy.shouldStop(active: active, refreshing: isRefreshing,
+                        if (linkMode != .instrumentWiFi || refused != nil),
+                           NiuOutputRetryPolicy.shouldStop(active: active, refreshing: isRefreshing,
                                                            navigationRequested: navigationRequested,
                                                            sentAnyFrame: framesSent > previousFrames,
                                                            refused: refused != nil) {
@@ -774,6 +744,10 @@ final class NiuOutput: @unchecked Sendable {
                         }
                     }
                     finishNavigation()
+                    if linkMode == .instrumentWiFi && active {
+                        waitRetryDelay(1.5)
+                        continue
+                    }
                     if framesSent > previousFrames && ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
                     if active {
                         guard retry < 5 else {
@@ -920,33 +894,13 @@ final class NiuOutput: @unchecked Sendable {
             case failure(String)
         }
 
-        /// Retire the reader under the same lock that records explicit refusals.
-        /// The old socket finishes outside the lock before the next TCP attempt.
-        private func tryDashboardCompatibility() -> Bool {
-            let (retry, oldLink) = lock.withLock {
-                let retry = NiuDashboardStartup.shouldTryCompatibility(
-                    dashboardWiFi: linkMode == .instrumentWiFi,
-                    alreadyCompatible: p2pCompatibilityActive, sentFrame: framesSent > 0,
-                    refused: startGate.refusedStatus != nil, stopping: cancelled || refreshing)
-                let old = retry ? detachLinkLocked(graceful: false) : nil
-                if retry {
-                    wireSettings = settings.p2pCompatibleWireSettings(dashboardRetry: true)
-                    p2pCompatibilityActive = true
-                }
-                return (retry, old)
-            }
-            if let oldLink { dispatchFinish(oldLink, asynchronously: false) }
-            if retry { onLog("小牛仪表 Wi-Fi：首次启动未完成，使用 P2P 兼容握手重试（仅本次连接）") }
-            return retry
-        }
-
-        private func resolveLocalAddress(for requestedMode: NiuWifiLinkMode? = nil) -> LocalAddressResolution {
+        private func resolveLocalAddress() -> LocalAddressResolution {
             let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
                 NiuLocalLinkCandidate(interface: $0.name,
                                       address: $0.address,
                                       prefixLength: $0.prefixLength)
             }
-            let mode = requestedMode ?? (p2pCompatibilityActive ? .wifiDirectP2P : linkMode)
+            let mode = linkMode
             let selection = NiuLocalLinkPolicy.select(candidates, for: mode, target: targetAddress)
             if let address = selection.address {
                 if ReceiverConfiguration.isBindable(address) { return .address(address) }
@@ -961,7 +915,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 原有模式只对 192.168.x 做网段检查；其他方式已在选择本机接口时按实际前缀匹配。
         private func sameSubnet(_ local: String, _ target: String) -> Bool {
-            guard linkMode == .instrumentWiFi, !p2pCompatibilityActive else { return true }
+            guard linkMode == .instrumentWiFi else { return true }
             let localParts = local.split(separator: ".")
             let targetParts = target.split(separator: ".")
             guard local.hasPrefix("192.168."), target.hasPrefix("192.168."),
@@ -970,10 +924,6 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func mismatchMessage(local: String) -> String {
-            if linkMode == .wifiDirectP2P {
-                return NiuLocalAddressSelection.subnetMismatch(linkMode, target: targetAddress,
-                                                               local: [local]).message
-            }
             switch linkMode {
             case .phoneHotspot:
                 return CWL("手机热点（{1}）与仪表 {2} 不在同一网段；请确认仪表已加入手机热点。", [local, targetAddress])
@@ -1033,7 +983,7 @@ final class NiuOutput: @unchecked Sendable {
                 closedGeneration = -1
                 readerFailure = nil
                 connectionStartedAt = now
-                let settings = wireSettings
+                let settings = self.settings
                 startGate.begin(at: now, enabled: settings.strictStart)
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
@@ -1260,7 +1210,7 @@ final class NiuOutput: @unchecked Sendable {
                     telemetry.record(kind, at: now)
                 }
                 startGate.record(kind, at: now,
-                                 deadline: (nxDirectCompatibility || p2pCompatibilityActive) ? .infinity
+                                 deadline: linkMode == .instrumentWiFi ? .infinity
                                      : startAckWindow)
                 if startGate.refusedStatus != nil {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
@@ -1308,7 +1258,7 @@ final class NiuOutput: @unchecked Sendable {
                     allowed = false
                     return
                 }
-                let settings = wireSettings
+                let settings = self.settings
                 if settings.strictStart || startGate.refusedStatus != nil {
                     let outcome = startGate.outcome(at: now, deadline: startAckWindow)
                     switch outcome {
@@ -1338,11 +1288,7 @@ final class NiuOutput: @unchecked Sendable {
                         ? NiuHeartbeatState.idleReadTimeout : (linkMode == .phoneHotspot ? 8 : settings.heartbeatTimeout.seconds)
                     failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
                                   [String(Int(timeoutSeconds))])
-                    timeoutDescription = nxDirectCompatibility
-                        ? CWL("{1} 超时（{2} 秒未收到有效回包；启动等待与运行保护分开记录）",
-                              [firstFrameWritten ? CWL("运行期读保护") : CWL("启动等待读保护"),
-                               String(Int(timeoutSeconds))])
-                        : CWL("{1} 秒未收到有效回包", [String(Int(timeoutSeconds))])
+                    timeoutDescription = CWL("{1} 秒未收到有效回包", [String(Int(timeoutSeconds))])
                     if linkMode == .phoneHotspot {
                         telemetryDiagnostic = telemetry.diagnostic(
                             .timeout(seconds: timeoutSeconds), at: now)
@@ -1370,15 +1316,13 @@ final class NiuOutput: @unchecked Sendable {
                 try link.writeHeartbeat(timeout: 2)
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 if logFirstRuntimeBeat {
-                    onLog(nxDirectCompatibility
-                        ? "小牛心跳阶段：首次周期发送 05/09（每 2 秒发送）"
-                        : "小牛投屏：已发送周期心跳 05/09")
+                    onLog("小牛投屏：已发送周期心跳 05/09")
                 }
             }
             return allowed
         }
 
-        /// P2P 兼容连接的链路看门狗：只读查询内核发送队列，
+        /// Wi-Fi的链路看门狗：只读查询内核发送队列，
         /// 不写入、不插入整帧；停止/拒绝/换会话自动失效，关闭后不评估。
         private func serviceCompatibilityWatchdog(_ link: NiuOutboundLink, at now: TimeInterval,
                                                   timeoutAllowance: TimeInterval) throws {
@@ -1407,14 +1351,14 @@ final class NiuOutput: @unchecked Sendable {
             guard let trigger else { return }
             switch trigger {
             case .noResponse:
-                onLog("小牛投屏：P2P 兼容连接 20 秒未收到仪表数据，准备安全重连")
+                onLog("小牛投屏：Wi-Fi 20 秒未收到仪表数据，准备安全重连")
             case .sourceWriteStall:
-                onLog("小牛投屏：P2P 兼容连接近 2 秒有新画面源但超过 4 秒未成功写入，准备安全重连")
+                onLog("小牛投屏：Wi-Fi近 2 秒有新画面源但超过 4 秒未成功写入，准备安全重连")
             case .outputBacklog(let bytes):
-                onLog("小牛投屏：P2P 兼容连接 TCP 待发送持续超过 96 KiB（\(bytes / 1024) KB）超过 3 秒，准备安全重连")
+                onLog("小牛投屏：Wi-Fi TCP 待发送持续超过 96 KiB（\(bytes / 1024) KB）超过 3 秒，准备安全重连")
             }
-            report("P2P 兼容连接链路卡顿，正在重连仪表…")
-            throw TailingError.timeout(CWL("P2P 兼容连接链路重连"))
+            report("Wi-Fi链路卡顿，正在重连仪表…")
+            throw TailingError.timeout(CWL("Wi-Fi链路重连"))
         }
 
         private func finishNavigation(asynchronously: Bool = false) {
@@ -1523,8 +1467,8 @@ final class NiuOutput: @unchecked Sendable {
             link.close()
         }
 
-        private func prepareFirstPicture() -> H264EncodedFrame? {
-            report("正在准备小牛投屏首帧，尚未启动仪表投屏…")
+        private func prepareFirstPicture(on link: NiuOutboundLink) throws -> H264EncodedFrame? {
+            report("正在准备小牛投屏首帧…")
             let startedAt = ProcessInfo.processInfo.systemUptime
             queue.sync { [self] in
                 encoder?.invalidate()
@@ -1543,6 +1487,11 @@ final class NiuOutput: @unchecked Sendable {
                                                   now: ProcessInfo.processInfo.systemUptime,
                                                   startedAt: startedAt,
                                                   independentSource: independentSource) {
+                if isClosed(link.generation) { throw TailingError.closed }
+                guard try serviceTransport(link, at: ProcessInfo.processInfo.systemUptime) else {
+                    Thread.sleep(forTimeInterval: 0.02)
+                    continue
+                }
                 let first: H264EncodedFrame? = queue.sync { [self] in
                     guard active, !waitingForIDR, latest != nil,
                           let frame = encode(at: ProcessInfo.processInfo.systemUptime),
@@ -1576,7 +1525,7 @@ final class NiuOutput: @unchecked Sendable {
             lock.withLock { sentConfiguration.reset() }
             lastBacklogProbe = -.infinity
             let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
-                                                             format: wireSettings.format,
+                                                             format: settings.format,
                                                              mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
             var pending: H264EncodedFrame? = first
             var firstFrameQueued = false
@@ -1782,7 +1731,7 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             let packets: [Data]
-            switch wireSettings.format {
+            switch settings.format {
             case .timestampOffset:
                 let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
                 packets = NiuPacketBuilder.timestampOffsetPackets(for: units[0],
@@ -1794,7 +1743,7 @@ final class NiuOutput: @unchecked Sendable {
                     NiuPacketBuilder.timestampCountdownPackets(for: $0, timestampSeconds: timestamp)
                 }
             case .countdown:
-                packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: wireSettings.checksum == .crc16)
+                packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
             }
             if isFirstFrame && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
             guard !packets.isEmpty else { return false }
@@ -2700,7 +2649,7 @@ struct NiuVideoSettings: Equatable {
     // A local route preference. Do not rewrite the shared NX/FX preset or imported profiles.
     static let fxDashboardStrictKey = "niuVideo.fxPro2025.dashboardStrict"
     var fxDashboardStrict = false
-    /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选支持默认兼容的车型后生效。
+    /// Wi-Fi开关：按车型独立保存；旧存档缺键默认关闭，显式点选支持默认兼容的车型后生效。
     var p2pCompatibility = false
     /// 各小牛 Wi-Fi 模式共用的按车型高级投屏选项。
     var advanced = NiuAdvancedProjectionSettings()
@@ -2816,55 +2765,24 @@ struct NiuVideoSettings: Equatable {
             verticalPercent: record.aspectVerticalPercent)
     }
 
-    /// 手动 P2P 兼容与仪表 Wi-Fi 启动失败后的兼容重试共用同一套临时参数。
-    func p2pCompatibleWireSettings(dashboardRetry: Bool = false) -> NiuVideoSettings {
+    func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
         var copy = self
-        if dashboardRetry {
-            // An instrument Wi-Fi retry borrows only the handshake and framing.
-            copy.strictStart = false
-            copy.periodicHeartbeat = false
-            copy.idleHeartbeatCompat = false
-            copy.transport.idleHeartbeatWriteIntervalOverride = nil
-        } else {
-            copy.transport = transport.adapted(for: .wifiDirectP2P, model: model, p2pCompatibility: true)
+        copy.transport = transport.adapted(for: linkMode, model: model)
+        if linkMode == .instrumentWiFi {
+            copy.format = .countdown
+            copy.checksum = .zero
         }
-        copy.format = NiuP2PCompatibility.effectiveFormat
-        copy.checksum = NiuP2PCompatibility.effectiveChecksum
         return copy
     }
 
-    /// P2P 兼容连接的会话临时策略：
-    /// - 直连首帧后每 2 秒主动心跳，旧握手 05/09→350ms→05/07 不等待 ACK，明确有效拒绝仍立即停发；
-    /// - 强制标准倒计数 `03 05` + 6B 保留 + 3B 整帧大小 + 2B 倒计数 + 数据 + 00 00 96；
-    /// - 自适应分片、链路看门狗、静止动效、主动延迟与编码策略按高级选项独立开关；
-    /// - 其它连接方式（含旧仪表 Wi-Fi、手机热点）保持各自原行为。
-    func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
-        if usesP2PCompatibility(for: linkMode) {
-            return p2pCompatibleWireSettings()
-        }
-        if usesNXDirectP2PProfile(for: linkMode) {
-            var copy = self
-            copy.transport = transport.adapted(for: linkMode, model: model, p2pCompatibility: false)
-            copy.format = .timestampCountdown
-            copy.checksum = .crc16
-            return copy
-        }
-        if linkMode == .wifiDirectP2P || linkMode == .phoneHotspot || (linkMode == .instrumentWiFi && model == .fxPro2025) {
-            var copy = self
-            copy.transport = transport.adapted(for: linkMode, model: model, fxDashboardStrict: fxDashboardStrict)
-            return copy
-        }
-        return self
-    }
-
-    /// 当前会话是否启用 P2P 兼容连接（仅 Wi-Fi 直连 P2P 且该车型范围显式开启）。
+    /// 当前会话是否启用 Wi-Fi（仅 Wi-Fi 直连 P2P 且该车型范围显式开启）。
     func usesP2PCompatibility(for linkMode: NiuWifiLinkMode) -> Bool {
         p2pCompatibility &&
             NiuP2PCompatibility.applies(model: model, linkMode: linkMode)
     }
 
     /// 设置摘要用它判断当前会话是否被 NX 旧直连策略覆盖（不写回存档）；
-    /// P2P 兼容连接优先，不能再被 NX 时间戳/CRC 或旧策略覆盖。
+    /// Wi-Fi优先，不能再被 NX 时间戳/CRC 或旧策略覆盖。
     func usesNXDirectP2PProfile(for linkMode: NiuWifiLinkMode) -> Bool {
         !usesP2PCompatibility(for: linkMode) &&
             NiuTransportSettings.usesNXDirectP2PProfile(for: linkMode, model: model)

@@ -178,12 +178,8 @@ internal fun NiuNetworkSettingsPage(
     val locked = state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
     val dashboardJoinId = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
-    val configuredJoinId = niuJoinKey(model, NiuConnectionMode.CONFIGURED_NETWORK)
     val dashboardPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
         dashboardJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
-    }
-    val configuredPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
-        configuredJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
     }
     val phoneDisplayName = remember(model, sharedNetworkVersion, tempProfile?.name, tempHotspot) {
         tempProfile?.name ?: service.niuPhoneHotspotProfile(model)?.name
@@ -596,66 +592,6 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    Group("其他配置方式") {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val mode = NiuConnectionMode.CONFIGURED_NETWORK
-            NiuNetworkModeRow(
-                icon = SettingsSymbols.Router,
-                title = mode.title,
-                subtitle = if (expandedNetworkMode == mode) mode.summary else "",
-                selected = draft.connectionMode == mode,
-                enabled = !locked,
-                onClick = {
-                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
-                    draft = draft.copy(connectionMode = mode)
-                    touched()
-                },
-            )
-            if (expandedNetworkMode == mode) {
-                NiuSharedNetworkRow(
-                    label = "SSID", value = configuredPresetName ?: "未设置",
-                    enabled = !locked,
-                ) { networkEditorMode = mode }
-                OutlinedTextField(
-                    value = configuredText,
-                    onValueChange = { value ->
-                        configuredText = value.filter { it.isDigit() || it == '.' }.take(15)
-                        touched()
-                    },
-                    label = { Text("已连接网络中的仪表 IPv4（留空自动发现）") },
-                    placeholder = { Text("例如 192.168.1.23") },
-                    singleLine = true,
-                    enabled = !locked,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(
-                    onClick = { service.requestNiuVehicleAddressForUi() },
-                    enabled = !locked && !addressStatus.busy &&
-                        draft.connectionMode == initial.connectionMode &&
-                        configuredText.trim().isEmpty(),
-                ) { Text(if (addressStatus.busy) "正在查找…" else "查找仪表 IP") }
-                if (draft.connectionMode != initial.connectionMode) {
-                    Text("请先保存连接方式，再查找仪表 IP。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                } else if (configuredText.trim().isNotEmpty()) {
-                    Text("手动 IPv4 优先；清除手动值并保存后可自动发现。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (addressStatus.message.isNotEmpty()) {
-                    Text(addressStatus.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (addressStatus.busy) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text("三种手动目标分别保存，切换模式不会覆盖其他模式；目标需与本机对应接口同网段。拒绝 0.0.0.0、回环、组播、广播和本机地址。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-
     Group("魔术轮（实验）") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,7 +666,7 @@ internal fun NiuNetworkSettingsPage(
             }
             NiuSwitchRow(
                 "自动匹配当前 Wi-Fi",
-                "全局设置，适用于所有车型的仪表 Wi-Fi 和已配置网络。开启后按当前 Wi-Fi 名称匹配已保存的预设，保留明确指定的仪表网络。不会切换连接方式或更改手机热点和直连组。",
+                "按当前 Wi-Fi 名称匹配保存的预设，不切换连接方式或更改手机热点和直连组。",
                 icon = SettingsSymbols.Wifi,
                 accent = IconGreen,
                 checked = currentGlobalAuto,
@@ -1470,7 +1406,7 @@ internal fun NiuVideoSettingsPage(
                 formatExpanded = false
                 touched()
             }
-            Text("倒计数（标准）使用官方 CRC16 分片；时间戳＋字节偏移使用独立时间戳格式，无校验字段；时间戳＋倒计数使用 Unix 秒、整帧长度、分片索引和倒计数，并始终带 CRC16。切换格式不会改变尺寸、边距、校验或编码参数。",
+            Text("标准倒计数可用零校验或 CRC16。时间戳＋字节偏移无校验字段，时间戳＋倒计数固定使用 CRC16。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             NiuDropdownRow(
@@ -1499,7 +1435,7 @@ internal fun NiuVideoSettingsPage(
             }
             Text(
                 when {
-                    draft.dashboardHotspotCompatActive -> "仪表热点兼容模式固定使用标准倒计数零校验。"
+                    draft.dashboardHotspotCompatActive || draft.p2pTransmitActive -> "当前连接固定使用标准倒计数零校验。"
                     timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
                     timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
                     else -> "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。"
@@ -1567,41 +1503,6 @@ internal fun NiuVideoSettingsPage(
         }
     }
 
-    if (niuDashboardHotspotCompatModel(model)) {
-        Group("仪表热点兼容（NX Hyper / U3 Pro）") {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "手机先连接 NIU Link+ 仪表热点即可投屏，详细参数与限制见 README。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                NiuSwitchRow(
-                    "仪表热点兼容模式",
-                    "仅仪表 Wi-Fi 生效，默认开启；手填 IP 优先，留空使用网关。",
-                    icon = SettingsSymbols.Wifi,
-                    accent = IconBlue,
-                    checked = draft.dashboardHotspotCompatEnabled,
-                    enabled = !locked,
-                ) {
-                    draft = draft.copy(dashboardHotspotCompatEnabled = it)
-                    touched()
-                }
-                Text(
-                    "当前生效：" + if (draft.dashboardHotspotCompatActive)
-                        "仪表热点兼容已开启（自适应分片 ${if (draft.effectiveAdaptiveFragmentPacing) "开" else "关"} · 卡顿重连 ${if (draft.effectiveAutoReconnectOnStall) "开" else "关"}）"
-                    else if (draft.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
-                        "首次连接使用已保存的参数，启动失败时自动尝试兼容连接"
-                    else
-                        "仅仪表 Wi-Fi 生效，当前连接方式未启用",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (draft.dashboardHotspotCompatActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-
     if (model.usesNiu) {
         Group {
             Setting(SettingsSymbols.Sliders, IconBlue, "高级投屏选项",
@@ -1614,7 +1515,7 @@ internal fun NiuVideoSettingsPage(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (draft.dashboardHotspotCompatActive) {
                 Text(
-                    "仪表热点兼容模式已生效：关闭主动心跳；明确拒绝/占用仍立即停发不重连。",
+                    "先在系统设置连接仪表 Wi-Fi。直连使用标准握手，无需蓝牙配网，不主动发送心跳。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -1821,9 +1722,7 @@ internal fun NiuVideoSettingsPage(
                             }
                         }
                     }) { Text("打开系统 Wi-Fi 设置") }
-                    if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ||
-                        draft.connectionMode == NiuConnectionMode.CONFIGURED_NETWORK
-                    ) {
+                if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
                         OutlinedButton(
                             enabled = !repairLocked && !addressStatus.busy,
                             onClick = { service.requestNiuVehicleAddressForUi() },
@@ -1851,7 +1750,6 @@ internal fun NiuVideoSettingsPage(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("传输：TCP 11119 · 4096 字节分片 · ${
                 when {
-                    draft.p2pTransmitActive -> "时间戳＋倒计数（CRC16 固定）"
                     timestampOffsetFormat -> "时间戳＋字节偏移（无校验字段）"
                     timestampCountdownFormat -> "时间戳＋倒计数（CRC16 固定）"
                     draft.effectiveChecksum -> "倒计数（CRC16）"

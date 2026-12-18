@@ -56,13 +56,14 @@ internal data class NiuProjectionRecommendation(
             }
             val candidate = matchModel(label)
             val dashboard = candidate == InstrumentModel.NIU_U3_2026 || candidate == InstrumentModel.NIU_NX_HYPER
-            val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
-            val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
+                || candidate == InstrumentModel.NIU_OS_FIVE
+            val title = "仪表 Wi-Fi"
+            val hint = "请先让手机加入仪表热点。"
             val defaults = candidate?.let { NiuSettings.defaultFor(it) }
             val reason = when {
                 candidate == null || defaults == null -> "未匹配到车型，请保留或手动选择仪表预设。"
                 wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
-                !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
+                !dashboard && direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
                         candidate in niuNewSessionModels -> setOf("800×336")
@@ -87,9 +88,7 @@ internal data class NiuProjectionRecommendation(
                     candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {
-                return NiuProjectionRecommendation("已配置网络",
-                    "手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。",
-                    candidate, NiuConnectionMode.CONFIGURED_NETWORK)
+                return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.DASHBOARD_WIFI)
             }
             val route = if (candidate == InstrumentModel.NIU_OS_FIVE && !direct) "手动选择" else title
             return NiuProjectionRecommendation(route, reason ?: hint, candidate.takeIf { reason == null })

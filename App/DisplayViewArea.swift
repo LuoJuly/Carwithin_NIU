@@ -522,7 +522,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260: return CWL("小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图")
         case .nxtHyper336: return CWL("官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 1 秒 · 关闭兼容后保留旧直连时间戳＋倒计数＋CRC16 · 未实车验证")
+        case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 1 秒")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
@@ -1485,9 +1485,14 @@ struct NiuTransportSettings: Equatable, Sendable {
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?,
                  p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false) -> NiuTransportSettings {
-        if linkMode == .instrumentWiFi && model == .fxPro2025 {
+        if linkMode == .instrumentWiFi {
             var copy = self
-            copy.strictStart = fxDashboardStrict
+            copy.strictStart = false
+            copy.periodicHeartbeat = false
+            copy.idleHeartbeatCompat = false
+            copy.phoneHotspotIdleHeartbeat = false
+            copy.idleHeartbeatWriteIntervalOverride = nil
+            copy.heartbeatTimeout = .off
             return copy
         }
         if linkMode == .phoneHotspot {
@@ -2708,16 +2713,15 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: CWL("手动选择"), guidance: reason, preset: nil)
         }
         let matched = matchModel(label)
-        let dashboard = matched == .u3All2026 || matched == .nxHyper2026
-        let title = direct && !dashboard ? CWL("Wi-Fi 直连（P2P）") : CWL("仪表 Wi-Fi")
+        let dashboard = matched == .u3All2026 || matched == .nxHyper2026 || matched == .niuOS800x480
+        let title = CWL("仪表 Wi-Fi")
         guard let candidate = matched else {
             return Self(title: title, guidance: CWL("未匹配到车型，请保留或手动选择仪表预设。"), preset: nil)
         }
         guard wifi == true else {
             return Self(title: title, guidance: CWL("Wi-Fi 导航能力待确认，请手动选择预设。"), preset: nil)
         }
-        let compatible = candidate.modelIdentity?.supportsP2PCompatibility == true
-        if !dashboard, !compatible, (candidate.modelIdentity?.requiresDirectP2P == true) != direct {
+        if !dashboard, direct {
             return Self(title: direct ? title : CWL("手动选择"),
                         guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
         }
@@ -2737,20 +2741,14 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: title, guidance: CWL("请先让手机加入对应车型的仪表热点。"),
                         preset: candidate, preferredMode: .instrumentWiFi)
         }
-        if compatible {
-            return Self(title: CWL("Wi-Fi 直连（P2P）"),
-                        guidance: CWL("新选默认 P2P 兼容连接：iOS 不创建 P2P 组；可编辑 SSID 预设或手动加入仪表网络，IP 手填优先，留空优先当前网关、无可用网关才用 192.168.1.1。"),
-                        preset: candidate, preferredMode: .wifiDirectP2P)
-        }
         if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
             return Self(title: CWL("手机热点（兼容模式）"),
                         guidance: NiuPhoneHotspotCompatibility.guidance,
                         preset: candidate, preferredMode: .phoneHotspot)
         }
         if !direct, flags["sup_conf_network"] == true {
-            return Self(title: CWL("已配置网络"),
-                        guidance: CWL("手机和仪表可共用 Wi-Fi。授权后可尝试车辆配网，已有连接可直接查找仪表 IP。"),
-                        preset: candidate, preferredMode: .joinedNetwork)
+            return Self(title: title, guidance: CWL("请先在系统设置连接仪表 Wi-Fi。"),
+                        preset: candidate, preferredMode: .instrumentWiFi)
         }
         let hint = direct ? CWL("iPhone 需在系统设置中手动加入仪表已开放的直连网络。") : CWL("请先让手机加入仪表热点。")
         return Self(title: title, guidance: hint, preset: candidate)
@@ -2782,11 +2780,16 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     case instrumentWiFi = 0
     case phoneHotspot = 1
     case joinedNetwork = 2
+    // Raw value 3 remains readable only for migrating old backups.
     case wifiDirectP2P = 3
+
+    static let allCases: [Self] = [.instrumentWiFi, .phoneHotspot]
+
+    var currentMode: Self { self == .phoneHotspot ? .phoneHotspot : .instrumentWiFi }
 
     var title: String {
         switch self {
-        case .instrumentWiFi: return CWL("仪表 Wi-Fi（原有）")
+        case .instrumentWiFi: return CWL("仪表 Wi-Fi")
         case .phoneHotspot: return CWL("手机热点")
         case .joinedNetwork: return CWL("已配置网络")
         case .wifiDirectP2P: return CWL("Wi-Fi 直连（P2P）")
@@ -2821,7 +2824,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var guidance: String {
         switch self {
         case .instrumentWiFi:
-            return CWL("仪表 Wi-Fi：首次请扫码或手填热点预设，按「车辆 Wi-Fi 配网」提示加入；IP 留空时尝试网关。")
+            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时尝试当前网关。")
         case .phoneHotspot:
             return CWL("手机热点：iOS 不能自动开启个人热点，请在系统设置手动开启并让仪表加入；不强制蓝牙配网，IP 手填优先。")
         case .joinedNetwork:
@@ -2840,11 +2843,11 @@ extension NiuPreset {
 
 extension NiuWifiLinkMode {
     /// Mode applied when explicitly selecting a model preset; nil keeps the current choice.
-    /// Only NX Wind Pro defaults to Wi-Fi Direct.
+    /// Dashboard models use the current Wi-Fi interface on iOS.
     /// NX Pro / FX Pro 2025 keep phone hotspot; other models keep their current mode.
     static func modelSelectionDefault(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
         if model == .u3Pro2026 || model == .nxHyper2026 { return .instrumentWiFi }
-        if model?.supportsP2PCompatibility == true { return .wifiDirectP2P }
+        if model == .nxWindPro2026 { return .instrumentWiFi }
         return model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
     }
 
@@ -2871,7 +2874,7 @@ enum NiuPhoneHotspotCompatibility {
 
     static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
     static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需已授权的蓝牙 v21 通道、有效 IPv4 与匹配的热点路由。仪表已接受但缺少 TCP 状态时，以实际连接 11119 为准；超时不会视为成功，也不会自动重发密码。")
-    static let guidance = CWL("开启 iPhone 个人热点，在「车辆 Wi-Fi 配网」里确认发送热点信息，等待仪表加入。")
+    static let guidance = CWL("开启 iPhone 个人热点，在「Wi-Fi 预设」核对热点名称和密码。启动投屏时自动配网。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
     /// has no bound model identity. Other Wi-Fi modes and BLE images are untouched.
@@ -2953,7 +2956,7 @@ enum NiuWiFiJoin {
     }
 
     static func forget(_ ssid: String, defaults: UserDefaults = .standard) {
-        for mode in NiuWifiLinkMode.allCases where name(mode, defaults: defaults) == ssid {
+        for mode in [NiuWifiLinkMode.instrumentWiFi, .joinedNetwork, .wifiDirectP2P] where name(mode, defaults: defaults) == ssid {
             bind(nil, to: mode, defaults: defaults)
         }
     }
@@ -2994,11 +2997,6 @@ enum NiuWiFiJoin {
               boundSSID.utf8.elementsEqual(requestedSSID.utf8),
               presetExists, !isOpen, passwordValid else { return false }
         return true
-    }
-
-    static func canConfirmCurrent(mode: NiuWifiLinkMode, network: String?, local: String?, previous: String?) -> Bool {
-        guard mode == .instrumentWiFi, network == nil, let local, local == previous else { return false }
-        return NiuIPv4.isValid(local)
     }
 
     struct Confirmation {
@@ -3365,9 +3363,9 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
         case .missingAuthorizedBluetooth:
             return CWL("未检测到已授权的仪表蓝牙连接。手机热点需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
         case .missingVehicleAddressOrPairing:
-            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「车辆 Wi-Fi 配网」完成配网或读取仪表地址，也可手动填写手机热点中的仪表 IPv4 后重试。")
+            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对手机热点后重新启动投屏。")
         case .vehicleNetworkFailed:
-            return CWL("车辆加入手机热点失败；请确认手机个人热点已开启且仪表已加入，并核对「车辆 Wi-Fi 配网」中的热点名称与密码。")
+            return CWL("车辆加入手机热点失败。请确认个人热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
         case .tcpNotReady:
             return CWL("车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
         case .noHotspotNetwork:
@@ -3432,7 +3430,7 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
 
     init(mode: NiuWifiLinkMode = .instrumentWiFi,
          targets: [NiuWifiLinkMode: String] = [:]) {
-        self.mode = mode
+        self.mode = mode.currentMode
         self.targets = targets
     }
 
@@ -3446,12 +3444,23 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
     }
 
     mutating func select(mode: NiuWifiLinkMode) {
-        self.mode = mode
+        self.mode = mode.currentMode
     }
 
     static func load(defaults: UserDefaults = .standard) -> NiuWifiLinkSettings {
         let raw = (defaults.object(forKey: modeKey) as? NSNumber)?.intValue
-        let mode = raw.flatMap(NiuWifiLinkMode.init(rawValue:)) ?? .instrumentWiFi
+        let saved = raw.flatMap(NiuWifiLinkMode.init(rawValue:)) ?? .instrumentWiFi
+        let mode = saved.currentMode
+        if saved != mode {
+            // Preserve manual dashboard settings. Do not copy a group owner IP or
+            // unscoped SSID into a different vehicle's dashboard binding.
+            if saved == .wifiDirectP2P {
+                defaults.set(true, forKey: NiuModelStore.legacyDirectSelectionKey)
+            }
+            defaults.set(mode.rawValue, forKey: modeKey)
+            defaults.removeObject(forKey: NiuModelStore.autoP2PKey)
+            defaults.removeObject(forKey: NiuModelStore.previousLinkModeKey)
+        }
         var settings = NiuWifiLinkSettings(mode: mode)
         for linkMode in NiuWifiLinkMode.allCases {
             if let stored = defaults.string(forKey: targetKey(for: linkMode)) {
@@ -4810,6 +4819,11 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
 
     private func indexOf(_ stage: NiuWiFiSetupDiagnosticStage) -> Int? {
         entries.firstIndex { $0.stage == stage }
+    }
+
+    mutating func awaitingLocalAddress(at now: TimeInterval) {
+        guard !entries.contains(where: { $0.stage == .networkJoin && $0.status == .confirmed }) else { return }
+        pending(.networkJoin, detail: "等待本机地址", at: now)
     }
 
     /// Records only stages that actually occurred. Re-beginning a completed stage
@@ -7382,7 +7396,7 @@ enum NiuGlobalWiFiAutoMatch {
 /// 全车型默认开启，显式关闭优先。仅会话运行且已授权“始终”时启动。
 enum NiuGlobalBackgroundLocationPolicy {
     static let defaultsKey = "backgroundLocationKeepAlive"
-    static let permissionPromptKey = "backgroundLocationKeepAlive.prompted.v1"
+    static let permissionPromptKey = "backgroundLocationKeepAlive.alwaysRequested.v2"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: defaultsKey) as? Bool ?? true
@@ -7839,9 +7853,9 @@ enum NiuCustomPresetModelMapping {
 
     static func mode(for key: String) -> NiuWifiLinkMode {
         switch key {
-        case "p2p": return .wifiDirectP2P
+        case "p2p": return .instrumentWiFi
         case "hotspot": return .phoneHotspot
-        case "joined": return .joinedNetwork
+        case "joined": return .instrumentWiFi
         default: return .instrumentWiFi
         }
     }
@@ -8114,6 +8128,7 @@ enum NiuModelStore {
     static let migrationKey = "niuVideo.model.migration.1"
     /// 车型自动切到 P2P 时记录的恢复信息；用户手动改过连接方式后立即清除。
     static let autoP2PKey = "niuVideo.link.nxAutoP2P"
+    static let legacyDirectSelectionKey = "niuVideo.link.migratedFromDirect"
     static let previousLinkModeKey = "niuVideo.link.nxPreviousMode"
 
     static func load(defaults: UserDefaults = .standard) -> NiuModelIdentity? {
@@ -8139,6 +8154,7 @@ enum NiuModelStore {
     static func resolve(defaults: UserDefaults = .standard,
                         preset: NiuPreset,
                         linkMode: NiuWifiLinkMode) -> NiuModelIdentity? {
+        defer { defaults.removeObject(forKey: legacyDirectSelectionKey) }
         if let stored = load(defaults: defaults) {
             markMigrationComplete(defaults: defaults)
             return stored
@@ -8161,7 +8177,8 @@ enum NiuModelStore {
         guard !defaults.bool(forKey: migrationKey) else { return nil }
         // 首次运行新版本时只判断一次；之后再选尺寸/P2P 都按用户的新选择处理。
         markMigrationComplete(defaults: defaults)
-        guard preset == .niuOS800x480, linkMode == .wifiDirectP2P else { return nil }
+        guard preset == .niuOS800x480,
+              linkMode == .wifiDirectP2P || defaults.bool(forKey: legacyDirectSelectionKey) else { return nil }
         save(.nxWindPro2026, defaults: defaults)
         return .nxWindPro2026
     }

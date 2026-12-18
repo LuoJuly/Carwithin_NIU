@@ -902,15 +902,8 @@ public class NiuConnectionTest {
         assertTrue(logs.stream().noneMatch(line -> line.contains("SSID") || line.contains("password")));
     }
 
-    @Test public void dashboardWifiRetriesStrictTimeoutOnFreshSocketWithIosNxProfile() throws Exception {
-        Handler original = (socket, in, out) -> {
-            socket.setSoTimeout(3000);
-            assertFrame(in, NiuProtocol.START);
-            // Ignore START. The first socket must finish before the compatibility handshake.
-            assertFrame(in, NiuProtocol.stop());
-            assertEquals(-1, in.read());
-        };
-        Handler compatibility = (socket, in, out) -> {
+    @Test public void dashboardWifiStartsOnFirstSocketWithoutAckOrProfileSwitch() throws Exception {
+        Handler dashboard = (socket, in, out) -> {
             socket.setSoTimeout(3000);
             assertFrame(in, NiuProtocol.HANDSHAKE);
             assertFrame(in, NiuProtocol.START);
@@ -925,19 +918,21 @@ public class NiuConnectionTest {
                 originalLink.setLinkObserver(new NiuConnection.LinkObserver() {
                     @Override public void tcpConnected() { connected[0]++; }
                 });
+                session.prepareNetwork();
+                assertTrue(originalLink.navigationRequested());
                 assertFalse(session.startWithFirstFrame(new byte[]{0,0,0,1,0x65,3}));
                 assertTrue(session.startWithFirstFrame(PICTURE));
-                assertEquals(2, connected[0]);
-                assertTrue(originalLink != session.current());
+                assertEquals(1, connected[0]);
+                assertTrue(originalLink == session.current());
                 assertTrue(session.current().dashboardHotspotCompatConfigured());
                 assertFalse(session.current().checksumConfiguredForTest());
                 session.current().heartbeat();
                 assertFalse(session.current().heartbeatIfIdleDue());
             }
-        }, original, compatibility);
+        }, dashboard);
     }
 
-    @Test public void dashboardWifiKeepsSuccessfulOriginalConnection() throws Exception {
+    @Test public void configuredNetworkKeepsSuccessfulOriginalConnection() throws Exception {
         runPeer((socket, in, out) -> {
             socket.setSoTimeout(3000);
             assertFrame(in, NiuProtocol.START);
@@ -947,7 +942,7 @@ public class NiuConnectionTest {
             assertFrame(in, NiuProtocol.stop());
         }, (route, port) -> {
             try (NiuConnection.Session session = new NiuConnection.Session(
-                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, true, port, 2000)) {
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, false, port, 2000)) {
                 NiuConnection first = session.current();
                 assertTrue(session.startWithFirstFrame(PICTURE));
                 assertTrue(first == session.current());
@@ -956,33 +951,33 @@ public class NiuConnectionTest {
         });
     }
 
-    @Test public void dashboardRefusalAndOtherRoutesNeverSwitchProfiles() throws Exception {
-        for (boolean dashboard : new boolean[]{true, false}) {
+    @Test public void strictRefusalAndTimeoutNeverSwitchProfiles() throws Exception {
+        for (boolean refuse : new boolean[]{true, false}) {
             runPeer((socket, in, out) -> {
                 socket.setSoTimeout(3000);
                 assertFrame(in, NiuProtocol.START);
-                if (dashboard) {
+                if (refuse) {
                     out.write(reply(0x06, 0x07, 0, new byte[]{2}, true));
                     out.flush();
                 }
                 assertFrame(in, NiuProtocol.stop());
             }, (route, port) -> {
                 try (NiuConnection.Session session = new NiuConnection.Session(
-                    route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, dashboard, port, dashboard ? 2000 : 300)) {
+                    route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, false, port, refuse ? 2000 : 300)) {
                     NiuConnection first = session.current();
                     try {
                         session.startWithFirstFrame(PICTURE);
                         fail("unexpected startup");
                     } catch (IOException expected) {
                         assertTrue(first == session.current());
-                        assertEquals(dashboard, first.startRejected());
+                        assertEquals(refuse, first.startRejected());
                     }
                 }
             });
         }
     }
 
-    @Test public void dashboardCancelDuringAckWaitDoesNotOpenFallbackSocket() throws Exception {
+    @Test public void configuredCancelDuringAckWaitDoesNotOpenFallbackSocket() throws Exception {
         AtomicReference<NiuConnection.Session> active = new AtomicReference<>();
         runPeer((socket, in, out) -> {
             socket.setSoTimeout(3000);
@@ -991,7 +986,7 @@ public class NiuConnectionTest {
             assertFrame(in, NiuProtocol.stop());
         }, (route, port) -> {
             try (NiuConnection.Session session = new NiuConnection.Session(
-                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, true, port, 2000)) {
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, false, port, 2000)) {
                 active.set(session);
                 NiuConnection first = session.current();
                 try {

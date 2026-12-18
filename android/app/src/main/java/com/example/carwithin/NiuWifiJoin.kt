@@ -1046,9 +1046,9 @@ internal sealed interface NiuHotspotStartupProblem {
         MissingAuthorizedBluetooth ->
             "未检测到已授权的仪表蓝牙连接；请打开「小牛蓝牙连接」连接并授权仪表，或手动填写手机热点中的仪表 IPv4 后重试。"
         MissingVehicleAddressOrPairing ->
-            "仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「车辆 Wi-Fi 配网」完成配网或读取仪表地址，也可手动填写手机热点中的仪表 IPv4 后重试。"
+            "仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「Wi-Fi 预设」核对手机热点后重新启动投屏，也可手动填写手机热点中的仪表 IPv4 后重试。"
         VehicleNetworkFailed ->
-            "车辆加入手机热点失败；请确认手机个人热点已开启且仪表已加入，并核对「车辆 Wi-Fi 配网」中的热点名称与密码。"
+            "车辆加入手机热点失败；请确认手机个人热点已开启且仪表已加入，并核对「Wi-Fi 预设」中的热点名称与密码。"
         TcpNotReady ->
             "车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。"
         NoHotspotNetwork ->

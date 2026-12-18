@@ -184,7 +184,7 @@ internal class NiuIndependentSession(
                     state(false, status, diagnostic)
                 }
             })
-
+            conn.prepareNetwork()
             val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap = frameBitmap
             val canvas = Canvas(frameBitmap)

@@ -15,15 +15,15 @@ class NiuSettingsTest {
         assertFalse(niuHomeLinkStatus(true, false).contains("有回包"))
     }
 
-    @Test fun fxDashboardUsesLegacyHandshakeUnlessExplicitlyEnabled() {
+    @Test fun fxDashboardUsesLegacyHandshakeEvenWithOldStrictSetting() {
         val fx = InstrumentModel.NIU_FX_PRO_2025
         val stock = NiuSettings.defaultFor(fx)
         val wifi = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
         assertFalse(wifi.toStreamOptions().strictNavigation())
         assertTrue(stock.copy(strictNavigation = false).effectiveStrictNavigation)
         val saved = NiuSettingsCodec.encode(wifi.copy(fxDashboardStrict = true))
-        assertTrue(NiuSettingsCodec.decode(saved, stock, fx).effectiveStrictNavigation)
-        assertTrue(NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        assertFalse(NiuSettingsCodec.decode(saved, stock, fx).effectiveStrictNavigation)
+        assertFalse(NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
             .copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).effectiveStrictNavigation)
     }
 
@@ -349,8 +349,8 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun nxProDefaultsUseP2pCompatibleStartupTimestampCountdownAndTwoSecondIdleHeartbeat() {
-        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
+    fun nxProExplicitlyUsesP2pCompatibleStartupCountdownAndTwoSecondHeartbeat() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
         assertTrue(settings.nxPro2026)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals(800, settings.width)
@@ -367,17 +367,17 @@ class NiuSettingsTest {
         assertTrue(settings.p2pTransmitActive)
         assertEquals(NiuNxStartupStrategy.COMPATIBLE, settings.nxStartupStrategy)
         assertTrue(settings.nxCompatibleStartupActive)
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
-        assertTrue(settings.effectiveChecksum)
+        assertEquals(NiuPacketFormat.COUNTDOWN, settings.effectivePacketFormat)
+        assertFalse(settings.effectiveChecksum)
         assertFalse(settings.effectiveStrictNavigation)
         assertTrue(settings.effectiveHeartbeatEnabled)
         assertFalse(settings.effectiveIdleHeartbeatEnabled)
         assertEquals(2, settings.effectiveHeartbeatIntervalSeconds)
         assertEquals(30, settings.effectiveHeartbeatTimeoutSeconds)
         val profile = settings.toStreamProfile(InstrumentModel.NIU_OS_FIVE)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
         val options = settings.toStreamOptions()
-        assertTrue(options.checksum())
+        assertFalse(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
@@ -390,7 +390,7 @@ class NiuSettingsTest {
     fun nxStrictStrategyPreservesOldStrictPathAndRoundTripsWithoutTouchingNormalRoute() {
         val nx = InstrumentModel.NIU_OS_FIVE
         val defaults = NiuSettings.defaultFor(nx)
-        val strict = defaults.copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
+        val strict = defaults.copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P, nxStartupStrategy = NiuNxStartupStrategy.STRICT)
         assertTrue(strict.p2pTransmitActive)
         assertTrue(strict.effectiveStrictNavigation)
         assertTrue(strict.effectiveHeartbeatEnabled)
@@ -412,7 +412,7 @@ class NiuSettingsTest {
         assertTrue(legacy.nxCompatibleStartupActive)
         // Normal NX route is not polluted by direct strategy or its forced policy.
         val normal = strict.copy(
-            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             strictNavigation = false,
             heartbeatEnabled = true,
             heartbeatIntervalSeconds = 5,
@@ -552,10 +552,10 @@ class NiuSettingsTest {
         assertEquals(192, oldSaved.height)
         assertEquals(15, oldSaved.fps)
         assertEquals(1, oldSaved.fixedMbps)
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, oldSaved.effectivePacketFormat)
-        assertTrue(oldSaved.effectiveStrictNavigation)
-        assertTrue(oldSaved.effectiveHeartbeatEnabled)
-        assertFalse(oldSaved.dashboardHotspotCompatActive)
+        assertEquals(NiuPacketFormat.COUNTDOWN, oldSaved.effectivePacketFormat)
+        assertFalse(oldSaved.effectiveStrictNavigation)
+        assertFalse(oldSaved.effectiveHeartbeatEnabled)
+        assertTrue(oldSaved.dashboardHotspotCompatActive)
         // Reselect/reset restores the new 480×192 compatibility preset.
         val reset = NiuSettings.standardFor(candidate, oldSaved)
         assertEquals(NiuPresetKind.STANDARD, reset.preset)
@@ -582,7 +582,7 @@ class NiuSettingsTest {
     @Test
     fun thirdFormatAlwaysMapsToTimestampCountdownTransport() {
         val settings = NiuSettings.defaultFor(model).copy(
-            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
             checksum = false,
         )
@@ -672,7 +672,7 @@ class NiuSettingsTest {
 
     @Test
     fun everySendingControlCanChangeWithoutTouchingTheOthers() {
-        val base = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        val base = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK)
         val changed = base.copy(
             fps = 30,
             autoBitrate = true,
@@ -713,7 +713,7 @@ class NiuSettingsTest {
     @Test
     fun changingFormatPreservesChecksumAndMarginsAreNotPartOfSettings() {
         val base = NiuSettings.defaultFor(model).copy(
-            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             checksum = false,
             fragmentDelayMs = 3,
         )
@@ -927,7 +927,7 @@ class NiuSettingsTest {
     @Test
     fun checksumChoiceIsIndependentAndDefaultsToCrc16() {
         val base = NiuSettings.defaultFor(model).copy(
-            connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+            connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             packetFormat = NiuPacketFormat.COUNTDOWN,
         )
         assertTrue(base.checksum)
@@ -960,8 +960,8 @@ class NiuSettingsTest {
         assertFalse(stale.strictNavigation)
         assertTrue(stale.heartbeatEnabled)
         assertTrue(stale.p2pTransmitActive)
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, stale.effectivePacketFormat)
-        assertTrue(stale.effectiveChecksum)
+        assertEquals(NiuPacketFormat.COUNTDOWN, stale.effectivePacketFormat)
+        assertFalse(stale.effectiveChecksum)
         // Default compatible strategy: no forced strict wait; 2s periodic heartbeat and 30s reply timeout.
         assertFalse(stale.effectiveStrictNavigation)
         assertTrue(stale.effectiveHeartbeatEnabled)
@@ -970,9 +970,9 @@ class NiuSettingsTest {
         assertEquals(30, stale.effectiveHeartbeatTimeoutSeconds)
 
         val profile = stale.toStreamProfile(model)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, profile.transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, profile.transport())
         val options = stale.toStreamOptions()
-        assertTrue(options.checksum())
+        assertFalse(options.checksum())
         assertFalse(options.strictNavigation())
         assertTrue(options.heartbeatEnabled())
         assertFalse(options.idleHeartbeatEnabled())
@@ -982,10 +982,10 @@ class NiuSettingsTest {
         assertTrue(options.replyLogging())
         assertEquals(12, options.fragmentDelayMs())
         assertEquals(31, options.spsLevel())
-        assertEquals("时间戳＋倒计数", stale.packetFormatLabel)
+        assertEquals("倒计数（标准）", stale.packetFormatLabel)
         val summary = stale.detailSummary(model, stale.resolvedSourceFps())
-        assertTrue(summary.contains("时间戳＋倒计数 TCP"))
-        assertTrue(summary.contains("CRC16（固定）"))
+        assertTrue(summary.contains("TCP 11119"))
+        assertTrue(summary.contains("00 00"))
         assertTrue(summary.contains("启动策略 兼容启动"))
 
         // Switching to strict strategy keeps strict ACK gate and starts periodic heartbeats only after video.
@@ -1015,7 +1015,7 @@ class NiuSettingsTest {
         assertTrue(decoded.heartbeatEnabled)
         assertEquals(NiuNxStartupStrategy.COMPATIBLE, decoded.nxStartupStrategy)
 
-        val back = decoded.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        val back = decoded.copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK)
         assertFalse(back.p2pTransmitActive)
         assertFalse(back.nxCompatibleStartupActive)
         assertEquals(NiuPacketFormat.COUNTDOWN, back.effectivePacketFormat)
@@ -1267,7 +1267,7 @@ class NiuSettingsTest {
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxLegacy.connectionMode)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
-        assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
+        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).connectionMode)
@@ -1280,7 +1280,7 @@ class NiuSettingsTest {
         for (candidate in models) {
             val settings = NiuSettings.defaultFor(candidate)
             val timestamp = settings.copy(
-                connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+                connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
                 packetFormat = NiuPacketFormat.TIMESTAMP,
                 dashboardHotspotCompatEnabled = false,
             )

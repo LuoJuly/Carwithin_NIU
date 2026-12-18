@@ -2664,15 +2664,7 @@ class MainActivity : ComponentActivity() {
         val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
         val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
-        var configureVehicle by remember(state.model, niu?.connectionMode) { mutableStateOf(false) }
         val independentActive = independent.running || independent.pending
-        if (configureVehicle && niu != null && niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT &&
-            !state.connected && !state.connecting && !independentActive) {
-            NiuNetworkSetupDialog(service, state.model, niu.connectionMode,
-                dismiss = { configureVehicle = false },
-                onStartProjection = { startLocalCarLife(service, resumeExisting = true) },
-                onOpenBle = onOpenBle)
-        }
         LaunchedEffect(state.model, resumed, state.connected, state.connecting) {
             if (resumed && !state.connected && !state.connecting) service.inspectConnections()
         }
@@ -2698,15 +2690,6 @@ class MainActivity : ComponentActivity() {
                     enabled = !state.connecting && !independentActive) {
                     openNiuNetwork()
                 }
-                if (!state.connected && !state.connecting && !niuP2p && !independentActive &&
-                    niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) {
-                    if (joinId == null || Build.VERSION.SDK_INT >= 29) {
-                        Rule()
-                        Setting(SettingsSymbols.Router, IconTeal, "车辆 Wi-Fi 配网",
-                            if (niu.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) "请求开启热点（实验）或扫码设置"
-                            else "可先预填，确认后自动连接并授权") { configureVehicle = true }
-                    }
-                }
                 Rule()
                 Setting(SettingsSymbols.Qr, IconIndigo, "仪表二维码") { readingInstrumentQr = true }
                 if (!state.connected && !state.connecting) {
@@ -2714,10 +2697,8 @@ class MainActivity : ComponentActivity() {
                         val modeHint = when (niu.connectionMode) {
                             NiuConnectionMode.PHONE_HOTSPOT ->
                                 "进入 Wi-Fi 预设填写热点名称和密码；Android 会自动创建临时热点。开始投屏时通过已授权蓝牙自动配网，无需手动确认或进入系统设置。"
-                            NiuConnectionMode.CONFIGURED_NETWORK ->
-                                "手机先加入目标 Wi-Fi。无蓝牙会话也可预填并确认后自动连接已选蓝牙设备授权。已授权时可查询车辆当前网络状态（只读）；本机历史仅保存在手机，无法读取车端列表。已入网仪表可直接查找 IP。"
                             else ->
-                                "仪表 Wi-Fi（原有）：可保存预设请求加入仪表网络，或先在系统 Wi-Fi 中连接；留空目标时使用当前网关。"
+                                "请在系统设置中连接仪表 Wi-Fi。仪表 IP 留空时使用当前网关，无需蓝牙配网。"
                         }
                         Text(modeHint,
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

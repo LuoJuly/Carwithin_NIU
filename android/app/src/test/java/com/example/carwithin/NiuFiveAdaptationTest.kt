@@ -170,18 +170,18 @@ class NiuFiveAdaptationTest {
             heartbeatIntervalSeconds = 5,
             heartbeatTimeoutSeconds = 30,
         )
-        assertFalse(off.dashboardHotspotCompatActive)
+        assertTrue(off.dashboardHotspotCompatActive)
         assertTrue(off.effectiveAdaptiveFragmentPacing)
         assertTrue(off.effectiveAutoReconnectOnStall)
-        assertEquals(NiuPacketFormat.TIMESTAMP, off.effectivePacketFormat)
-        assertTrue(off.effectiveChecksum)
-        assertTrue(off.effectiveStrictNavigation)
-        assertTrue(off.effectiveHeartbeatEnabled)
+        assertEquals(NiuPacketFormat.COUNTDOWN, off.effectivePacketFormat)
+        assertFalse(off.effectiveChecksum)
+        assertFalse(off.effectiveStrictNavigation)
+        assertFalse(off.effectiveHeartbeatEnabled)
         assertEquals(5, off.effectiveHeartbeatIntervalSeconds)
-        assertEquals(30, off.effectiveHeartbeatTimeoutSeconds)
+        assertEquals(0, off.effectiveHeartbeatTimeoutSeconds)
         val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(off), defaults, model)
         assertEquals(off, decoded)
-        assertFalse(decoded.dashboardHotspotCompatActive)
+        assertTrue(decoded.dashboardHotspotCompatActive)
         // Enabling compat again overrides the saved timestamp/CRC/strict/heartbeat choices.
         val on = decoded.copy(dashboardHotspotCompatEnabled = true)
         assertEquals(NiuPacketFormat.COUNTDOWN, on.effectivePacketFormat)
@@ -209,7 +209,7 @@ class NiuFiveAdaptationTest {
     @Test
     fun nxWindPro2026IsNeverChangedByNewCompatSettingsOrFlags() {
         val model = InstrumentModel.NIU_OS_FIVE
-        val defaults = NiuSettings.defaultFor(model)
+        val defaults = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P)
         assertTrue(defaults.nxPro2026)
         assertFalse(defaults.nxHyper)
         assertFalse(defaults.u3Pro2026)
@@ -224,11 +224,11 @@ class NiuFiveAdaptationTest {
         assertEquals(6_000_000, defaults.effectiveBitrate)
         assertEquals(1, defaults.gopSeconds)
         assertEquals(NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
-        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
-        assertTrue(defaults.effectiveChecksum)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, defaults.toStreamProfile(model).transport())
+        assertEquals(NiuPacketFormat.COUNTDOWN, defaults.effectivePacketFormat)
+        assertFalse(defaults.effectiveChecksum)
+        assertEquals(StreamProfile.Transport.NIU_TCP, defaults.toStreamProfile(model).transport())
         val options = defaults.toStreamOptions()
-        assertTrue(options.checksum())
+        assertFalse(options.checksum())
         assertTrue(options.nxCompatibleStartup())
         assertFalse(options.idleHeartbeatEnabled())
         assertEquals(2, options.heartbeatIntervalSeconds())
@@ -251,8 +251,8 @@ class NiuFiveAdaptationTest {
         assertTrue(sanitized.toStreamOptions().nxCompatibleStartup())
         val normal = defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).sanitizedFor(model)
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, normal.packetFormat)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, normal.toStreamProfile(model).transport())
-        assertFalse(normal.toStreamOptions().dashboardHotspotCompat())
+        assertEquals(StreamProfile.Transport.NIU_TCP, normal.toStreamProfile(model).transport())
+        assertTrue(normal.toStreamOptions().dashboardHotspotCompat())
     }
 
     @Test
@@ -319,16 +319,16 @@ class NiuFiveAdaptationTest {
         assertFalse(legacy.adaptiveFragmentPacing)
         assertFalse(legacy.autoReconnectOnStall)
         val legacyRestored = requireNotNull(NiuProfileSnapshotCodec.applyWifi(legacy, defaults))
-        assertFalse(legacyRestored.dashboardHotspotCompatActive)
+        assertTrue(legacyRestored.dashboardHotspotCompatActive)
 
         // Snapshot restore never injects compat into Android NX 风速 Pro and preserves its identity.
         val wind = InstrumentModel.NIU_OS_FIVE
         val windBase = NiuSettings.defaultFor(wind)
         val injected = requireNotNull(NiuProfileSnapshotCodec.applyWifi(decoded, windBase))
         assertFalse(injected.dashboardHotspotCompatEnabled)
-        assertFalse(injected.dashboardHotspotCompatActive)
+        assertTrue(injected.dashboardHotspotCompatActive)
         assertTrue(injected.nxPro2026)
-        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, injected.toStreamProfile(wind).transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, injected.toStreamProfile(wind).transport())
     }
 
     @Test

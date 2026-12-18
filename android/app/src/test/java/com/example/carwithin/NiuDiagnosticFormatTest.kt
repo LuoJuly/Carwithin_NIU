@@ -55,7 +55,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun settingsSummaryHasEffectiveValuesAndNeverTheOverrideAddress() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 800,
             height = 480,
             fps = 60,
@@ -85,7 +85,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun timestampCountdownSummaryReportsFixedCrcAndSessionControls() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 480,
             height = 192,
             fps = 15,
@@ -112,7 +112,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun nxP2pSummaryShowsStartupAndPeriodicHeartbeatForBothStrategies() {
-        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P,
             packetFormat = NiuPacketFormat.COUNTDOWN,
             checksum = false,
             strictNavigation = false,
@@ -122,8 +122,8 @@ class NiuDiagnosticFormatTest {
         )
         val profile = settings.toStreamProfile(InstrumentModel.NIU_OS_FIVE)
         val summary = requireNotNull(niuDiagnosticSettingsSummary(settings, profile))
-        assertTrue(summary.contains("时间戳＋倒计数"))
-        assertTrue(summary.contains("CRC16"))
+        assertTrue(summary.contains("倒计数"))
+        assertTrue(summary.contains("00 00"))
         assertTrue(summary.contains("NX 直连 · 兼容启动"))
         assertTrue(summary.contains("主动心跳 2s"))
         assertTrue(summary.contains("无有效回包>30s 保护"))
@@ -139,7 +139,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun timestampFormatReportsNoChecksumField() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 800,
             height = 480,
             fragmentDelayMs = 3,

@@ -2643,11 +2643,12 @@ class ProjectionService : Service() {
         val dashboardSetupActive = mode == NiuConnectionMode.DASHBOARD_WIFI &&
             niuSetupMode == NiuConnectionMode.DASHBOARD_WIFI
         // A confirmed one-shot setup launch must use this session's target, never re-join an old preset.
-        if (startTestPattern == null && !setupActive && !dashboardSetupActive &&
+        if (mode == NiuConnectionMode.CONFIGURED_NETWORK && startTestPattern == null && !setupActive &&
             requestNiuWifi(state.value.model, mode)) return true
         if (niuJoin.pending) return true
         val binding = niuJoinKey(state.value.model, mode)
-        if (binding != null && settings.contains(binding) && niuJoin.network == null && !setupActive) {
+        if ((mode == NiuConnectionMode.CONFIGURED_NETWORK || dashboardSetupActive) &&
+            binding != null && settings.contains(binding) && niuJoin.network == null && !setupActive) {
             val message = if (dashboardSetupActive) "已加入的仪表热点已断开，未启动投屏；请重新配网或手动加入。"
             else "已保存的仪表 Wi-Fi 未连接，未启动独立源；请检查仪表 Wi-Fi 或重新配网。"
             if (dashboardSetupActive) {
@@ -2754,7 +2755,7 @@ class ProjectionService : Service() {
         ) as Inet4Address
         var failure: String? = null
         val networks = if (setupRoute) listOfNotNull(niuJoin.network).toTypedArray()
-            else niuJoin.network?.let { arrayOf(it) } ?: connectivity.allNetworks
+            else connectivity.allNetworks
         val candidates = networks.mapNotNull { network ->
             if (connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true)
                 return@mapNotNull null
@@ -2834,7 +2835,7 @@ class ProjectionService : Service() {
         if (targetText.isBlank()) {
             return NiuRouteAttempt(
                 null,
-                "手机热点模式：请先让仪表加入手机热点。支持蓝牙配网的仪表可在授权后使用「车辆 Wi-Fi 配网」。已入网可查找或填写仪表 IPv4。",
+                "手机热点模式：请先让仪表加入手机热点。启动投屏时会通过已授权蓝牙配网。已入网可查找或填写仪表 IPv4。",
             )
         }
         val parsed = NiuIpv4.parse(targetText)
@@ -3450,7 +3451,7 @@ class ProjectionService : Service() {
     }
 
     internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings =
-        currentActiveNiuCustomPreset()?.takeIf { it.model == model }?.settings ?: niuBuiltinSettings(model)
+        currentActiveNiuCustomPreset()?.takeIf { it.model == model }?.settings?.withSupportedConnectionMode() ?: niuBuiltinSettings(model)
 
     internal fun niuBuiltinSettings(model: InstrumentModel): NiuSettings {
         require(model.usesNiu) { "当前输出不是小牛仪表" }
