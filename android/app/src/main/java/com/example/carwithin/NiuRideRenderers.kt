@@ -125,11 +125,21 @@ internal object NiuNavRenderer {
         basemap: NiuBasemapTile? = null,
         etaAverageSpeedKmh: Double? = null,
         navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
+        infoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
         val s = max(w / 800f, h / 260f).coerceIn(0.5f, 3f)
         val palette = niuNavPalette(darkTheme)
+        val infoCardAlpha = niuInfoBoxBackgroundAlpha(infoBoxTransparencyPercent)
+        val infoPalette = palette.copy(
+            card = niuInfoBoxBackgroundColor(infoBoxTransparencyPercent),
+            cardBorder = if (infoCardAlpha == 0) Color.TRANSPARENT else Color.argb(minOf(0x33, infoCardAlpha), 255, 255, 255),
+            cardShadow = Color.TRANSPARENT,
+            textPrimary = NIU_INFO_BOX_TEXT_PRIMARY,
+            textSecondary = Color.argb(NIU_INFO_BOX_TEXT_SECONDARY_ALPHA, 255, 255, 255),
+            accentTeal = NIU_INFO_BOX_TEXT_PRIMARY,
+        )
         val position = stats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
         val follow = niuFollowRoute(route, position)
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
@@ -148,15 +158,16 @@ internal object NiuNavRenderer {
             alternatives, if (basemapUsable) basemap else null, night = darkTheme,
         )
 
-        drawSpeedCard(canvas, w, h, s, stats, palette)
-        drawNextCard(canvas, w, h, s, route, stats, follow, navigationActive, palette)
-        val weatherBottom = drawWeather(canvas, w, h, s, weather, palette)
-        drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, palette, weatherBottom)
+        drawSpeedCard(canvas, w, h, s, stats, infoPalette)
+        drawNextCard(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette)
+        val weatherBottom = drawWeather(canvas, w, h, s, weather, infoPalette)
+        drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
+            infoCardAlpha, weatherBottom)
         drawProgressTrack(canvas, w, h, s, route, follow, palette)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn)
-        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, palette, nowMs, etaAverageSpeedKmh,
-            navigationEtaAnchor)
+        drawEtaPill(canvas, w, h, s, route, follow, navigationActive, infoPalette, nowMs,
+            etaAverageSpeedKmh, navigationEtaAnchor)
     }
 
     private fun drawMap(
@@ -545,8 +556,6 @@ internal object NiuNavRenderer {
     }
 
     private fun drawCard(canvas: Canvas, rect: RectF, radius: Float, s: Float, palette: NiuNavPalette) {
-        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.cardShadow }
-        canvas.drawRoundRect(RectF(rect.left, rect.top + 4f * s, rect.right, rect.bottom + 4f * s), radius, radius, shadow)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.card }
         canvas.drawRoundRect(rect, radius, radius, fill)
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -561,7 +570,6 @@ internal object NiuNavRenderer {
         val cx = 44f * s
         val cy = 44f * s
         val r = 32f * s
-        canvas.drawCircle(cx, cy + 4f * s, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.cardShadow })
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.card })
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -729,15 +737,17 @@ internal object NiuNavRenderer {
         stats: NiuRideStats,
         follow: NiuRouteFollow?,
         navigationActive: Boolean,
-        palette: NiuNavPalette,
+        infoPalette: NiuNavPalette,
+        warningPalette: NiuNavPalette,
+        infoCardAlpha: Int,
         weatherBottomY: Float,
     ) {
         val stale = navigationActive && route != null && !stats.hasRecentFix
         val offRoute = follow?.offRoute == true
         if (!stale && !offRoute) return
         val text = if (stale) "定位过期 · 等待有效 GPS" else "已偏离路线，请返回路线"
-        val bg = if (stale) palette.warningBackground else palette.dangerBackground
-        val fg = if (stale) palette.warningText else palette.dangerText
+        val bg = if (stale) warningPalette.warningBackground else warningPalette.dangerBackground
+        val fg = if (stale) warningPalette.warningText else warningPalette.dangerText
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = fg
             typeface = Typeface.DEFAULT_BOLD
@@ -748,8 +758,12 @@ internal object NiuNavRenderer {
         val width = paint.measureText(shown) + 20f * s
         val top = if (weatherBottomY > 0f) weatherBottomY + 4f * s else 12f * s
         val rect = RectF(w - 12f * s - width, top, w - 12f * s, top + 26f * s)
-        drawCard(canvas, rect, 13f * s, s, palette)
-        canvas.drawRoundRect(rect, 13f * s, 13f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+        drawCard(canvas, rect, 13f * s, s, infoPalette)
+        // Keep warning/danger colors while matching the configurable info-box transparency.
+        canvas.drawRoundRect(rect, 13f * s, 13f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = bg
+            alpha = infoCardAlpha
+        })
         canvas.drawText(shown, rect.left + 10f * s, rect.top + 17f * s, paint)
     }
 
@@ -886,8 +900,6 @@ internal object NiuNavRenderer {
     }
 
     private fun drawOpaquePill(canvas: Canvas, rect: RectF, radius: Float, s: Float, palette: NiuNavPalette) {
-        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.cardShadow }
-        canvas.drawRoundRect(RectF(rect.left, rect.top + 4f * s, rect.right, rect.bottom + 4f * s), radius, radius, shadow)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.card; style = Paint.Style.FILL }
         canvas.drawRoundRect(rect, radius, radius, fill)
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -931,7 +943,7 @@ internal object NiuNavRenderer {
         val cx = rect.left + 28f * s
         val cy = rect.centerY()
         val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.accentTeal
+            color = palette.textPrimary
             style = Paint.Style.STROKE
             strokeWidth = max(2f, 3.6f * s)
             strokeCap = Paint.Cap.ROUND
@@ -948,7 +960,7 @@ internal object NiuNavRenderer {
             canvas.drawCircle(cx + 4f * s, cy + 1f * s, 7f * s, iconPaint)
             canvas.drawLine(cx - 10f * s, cy + 7f * s, cx + 10f * s, cy + 7f * s, iconPaint)
         } else {
-            canvas.drawCircle(cx, cy, 6f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentTeal })
+            canvas.drawCircle(cx, cy, 6f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.textPrimary })
             for (i in 0 until 8) {
                 val angle = Math.toRadians(i * 45.0)
                 val dx = kotlin.math.cos(angle).toFloat()

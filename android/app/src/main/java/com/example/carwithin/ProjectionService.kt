@@ -253,6 +253,11 @@ internal data class ProjectionState(
     val thinkerRideDevice: ThinkerRideBle.Device? = null,
     val easyConnBleDevice: EasyConnBleLink.Device? = null,
     val backgroundLocationKeepAlive: Boolean = false,
+    /** Bumped when the selected Wi-Fi preset changes so visible labels recompose. */
+    val niuPresetRevision: Int = 0,
+    /** Active custom NIU Wi-Fi preset id/name; null when a built-in model is selected. */
+    val niuActiveCustomPresetId: String? = null,
+    val niuActiveCustomPresetName: String? = null,
 )
 
 class ProjectionService : Service() {
@@ -753,6 +758,15 @@ class ProjectionService : Service() {
     private val backgroundKeepAlive by lazy {
         NiuBackgroundKeepAlive(this) { syncBackgroundLocationKeepAlive() }
     }
+    private val niuAutoMatchExecutor = Executors.newSingleThreadExecutor()
+    private var niuAutoMatchGeneration = 0L
+    private var niuAutoMatchPending = false
+    private var niuPresetEditingActive = false
+    private val niuCustomPrefs by lazy {
+        getSharedPreferences(NIU_CUSTOM_PRESET_PREFS, MODE_PRIVATE)
+    }
+    @Volatile private var niuCustomPresetList: List<NiuCustomPreset> = emptyList()
+    @Volatile private var activeNiuCustomPresetId: String? = null
     private var autoOutput = false
     private var promptedForInstrument = false
     private val recovery = TransportRecovery()
@@ -800,6 +814,26 @@ class ProjectionService : Service() {
     private val niuAutoProvisionFlow = MutableStateFlow<NiuAutoProvisionRequest?>(null)
     internal val niuAutoProvisionRequest = niuAutoProvisionFlow.asStateFlow()
     private var niuAutoProvisionSeq = 0L
+
+    internal fun niuSharedNetworks(): List<NiuJoinProfile> = runCatching { niuJoinStore.sharedNetworks() }.getOrDefault(emptyList())
+    internal fun saveNiuSharedNetwork(name: String, password: String, isOpen: Boolean, updating: String? = null):
+        NiuJoinStore.SharedSaveResult = niuJoinStore.saveSharedNetwork(name, password, isOpen, updating)
+    internal fun deleteNiuSharedNetwork(ssid: String): Boolean = niuJoinStore.deleteSharedNetwork(ssid)
+    /** Explicit use of a shared record in the current mode; never auto-joins or sends credentials. */
+    internal fun useNiuSharedNetwork(model: InstrumentModel, mode: NiuConnectionMode, profile: NiuJoinProfile): Boolean {
+        if (!model.usesNiu || !profile.valid()) return false
+        if (mode == NiuConnectionMode.PHONE_HOTSPOT) {
+            if (profile.password.isEmpty()) return false
+            val result = saveNiuPhoneHotspot(model, profile)
+            return result != NiuPhoneHotspotSaveResult.FAILED && result != NiuPhoneHotspotSaveResult.INVALID
+        }
+        val id = niuJoinKey(model, mode) ?: return false
+        return runCatching {
+            niuJoinStore.save(id, profile)
+            if (niuHistorySaveAllowed(id)) niuJoinStore.rememberProfile(id, profile)
+            true
+        }.getOrDefault(false)
+    }
 
     internal fun niuPhoneHotspotProfile(model: InstrumentModel): NiuJoinProfile? {
         if (!model.usesNiu) return null
@@ -1062,7 +1096,10 @@ class ProjectionService : Service() {
 
     private fun requestNiuWifi(model: InstrumentModel, mode: NiuConnectionMode): Boolean {
         val id = niuJoinKey(model, mode) ?: return false
-        if (model.usesNiu) autoSelectNiuCurrentWifi(model)
+        if (model.usesNiu) {
+            autoMatchNiuCurrentWifiNow(model)
+            autoSelectNiuCurrentWifi(model)
+        }
         val profile = try {
             niuJoinStore.read(id) ?: return false
         } catch (_: Exception) {
@@ -1123,11 +1160,21 @@ class ProjectionService : Service() {
             status = "CarLife 保持默认；选择独立源后可从此页开始",
         )
 
+        niuCustomPresetList = NiuCustomPresetStore.load(niuCustomPrefs)
+        val savedActiveCustom = NiuCustomPresetStore.activeId(niuCustomPrefs)
+        activeNiuCustomPresetId = savedActiveCustom?.takeIf { id -> niuCustomPresetList.any { it.id == id } }
+        if (savedActiveCustom != null && activeNiuCustomPresetId == null) {
+            NiuCustomPresetStore.setActiveId(niuCustomPrefs, null)
+        }
+        val activeCustom = niuCustomPresetList.firstOrNull { it.id == activeNiuCustomPresetId }
         val savedName = settings.getString("model", null)
         val migratedModel = niuMigratedModel(savedName)
         val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
             else InstrumentModel.entries.find { it.name == savedName }
-        val initialModel = migratedModel ?: savedModel ?: InstrumentModel.NIU_NXT_HYPER
+        val initialModel = activeCustom?.model ?: migratedModel ?: savedModel ?: InstrumentModel.NIU_NXT_HYPER
+        if (activeCustom != null && settings.getString("model", null) != initialModel.name) {
+            settings.edit().putString("model", initialModel.name).apply()
+        }
         if (migratedModel != null) {
             settings.edit().putString("model", initialModel.name).apply()
             NiuSettingsStore.seedIfAbsent(settings, initialModel, niuMigrationSettings(initialModel))
@@ -1158,7 +1205,9 @@ class ProjectionService : Service() {
                 easyConnBleDevice = settings.getString("easyconn_ble_address", null)?.let { address ->
                     EasyConnBleLink.Device(address, settings.getString("easyconn_ble_name", "EasyConn") ?: "EasyConn")
                 },
-                backgroundLocationKeepAlive = NiuBackgroundKeepAlivePrefs.enabled(this))
+                backgroundLocationKeepAlive = NiuBackgroundKeepAlivePrefs.enabled(this),
+                niuActiveCustomPresetId = activeCustom?.id,
+                niuActiveCustomPresetName = activeCustom?.name)
         }
         vehicleBle = NinebotVehicleBle(this, ::record, ::vehicleNavigationChanged)
         vehicleBle.useSize(state.value.model)
@@ -1463,7 +1512,10 @@ class ProjectionService : Service() {
         gateNotice: String,
     ) {
         val model = state.value.model
-        if (model.usesNiu) autoSelectNiuCurrentWifi(model)
+        if (model.usesNiu) {
+            autoMatchNiuCurrentWifiNow(model)
+            autoSelectNiuCurrentWifi(model)
+        }
         val niu = niuSettings(model)
         lateinit var session: NiuIndependentSession
         session = NiuIndependentSession(
@@ -1580,19 +1632,24 @@ class ProjectionService : Service() {
         val model = advice.model ?: return false
         if (independentBusy() || !niuIndependentModelEligible(model) || source != null || output != null || route != null ||
             state.value.connecting || state.value.connected) return false
-        val preset = NiuProjectionRecommendation.settingsFor(model, niuSettings(model), advice.preferredMode)
+        val preset = NiuProjectionRecommendation.settingsFor(model, niuBuiltinSettings(model), advice.preferredMode)
         selectModel(model)
-        return applyNiuSettings(model, preset, resetDisplayArea = false)
+        return applyNiuSettings(model, preset, resetDisplayArea = false, manual = false)
     }
 
-    internal fun selectModel(model: InstrumentModel) {
+    internal fun selectModel(model: InstrumentModel) = switchModel(model, null)
+
+    private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?) {
         if (state.value.model != model) cancelNiuBleLaunchGate()
         if (pendingIndependent != null) {
             abortPendingIndependent("车型已切换，已取消独立源启动")
         }
         if (niuIndependent != null || niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending) return
         if (source != null || output != null || !state.value.canChangeModel) return
-        if (state.value.model == model) return
+        if (state.value.model == model && activeNiuCustomPresetId == custom?.id) return
+        cancelNiuCurrentWifiAutoMatch()
+        activeNiuCustomPresetId = custom?.id
+        NiuCustomPresetStore.setActiveId(niuCustomPrefs, custom?.id)
         niuReconnectToken++
         clearNiuRetryTimer()
         niuRecoveryState.reset()
@@ -1610,7 +1667,8 @@ class ProjectionService : Service() {
         } else state.value.resolutionMode
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
-            it.copy(model = model, resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
+            it.copy(model = model, niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
+                resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
                 peers = emptyList(), existingPeer = null, hotspot = null, connecting = false, connected = false,
                 lastReplyMs = 0, outputFailure = null, testFinished = false, connection = "仪表未连接", output = "投屏未开始")
         }
@@ -2499,6 +2557,7 @@ class ProjectionService : Service() {
             abortPendingIndependent("车型、连接方式或等待状态已变化，已取消独立源启动")
             return false
         }
+        autoMatchNiuCurrentWifiNow(state.value.model)
         autoSelectNiuCurrentWifi(state.value.model)
         val niu = niuSettings(state.value.model)
         val mode = niu.connectionMode
@@ -3064,22 +3123,64 @@ class ProjectionService : Service() {
 
     internal fun niuCurrentWifiAutoEnabled(): Boolean = NiuCurrentWifiPrefs.autoEnabled(this)
 
+    internal fun niuGlobalCurrentWifiAutoMatchEnabled(): Boolean =
+        NiuGlobalCurrentWifiPrefs.autoMatchEnabled(this)
+
     internal fun niuWifiReadPermissionGranted(): Boolean = niuWifiSsidReadPermission(this)
+
+    internal fun notifyNiuPresetSelectionChanged() {
+        mutableState.update { it.copy(niuPresetRevision = it.niuPresetRevision + 1) }
+    }
 
     internal fun setNiuCurrentWifiAutoEnabled(enabled: Boolean) {
         NiuCurrentWifiPrefs.setAutoEnabled(this, enabled)
         if (enabled) autoSelectNiuCurrentWifi(state.value.model)
     }
 
-    internal data class NiuCurrentWifiResult(val ok: Boolean, val message: String)
+    /** New single global boolean; matching never requests permissions or connects networks. */
+    internal fun setNiuGlobalCurrentWifiAutoMatchEnabled(enabled: Boolean) {
+        NiuGlobalCurrentWifiPrefs.setAutoMatchEnabled(this, enabled)
+        if (!enabled) cancelNiuCurrentWifiAutoMatch()
+    }
 
-    /** Explicit user action: select a saved preset for the current SSID; never reads system passwords. */
+    /** Page drafts / edit dialogs mark themselves so async matching cannot overwrite the selection. */
+    internal fun setNiuPresetEditing(editing: Boolean) {
+        niuPresetEditingActive = editing
+        if (editing) cancelNiuCurrentWifiAutoMatch()
+    }
+
+    internal fun cancelNiuCurrentWifiAutoMatch() {
+        niuAutoMatchGeneration++
+        niuAutoMatchPending = false
+    }
+
+    private fun niuCurrentWifiBusy(includeConnecting: Boolean = true): Boolean =
+        source != null || output != null || state.value.carLifeRunning || state.value.outputRunning ||
+            (includeConnecting && state.value.connecting) || niuJoin.pending || niuJoin.network != null ||
+            independentBusy()
+
+    private fun niuCurrentWifiSelectionBlocked(includeConnecting: Boolean = true): Boolean =
+        niuPresetEditingActive || niuCurrentWifiBusy(includeConnecting)
+
+    private data class NiuAutoMatchOutcome(
+        val result: NiuCurrentWifiResult,
+        val match: NiuJoinProfile? = null,
+    )
+
+    /**
+     * Explicit user action: select an existing saved app preset for the current SSID;
+     * otherwise report the SSID so the UI can prefill an edit form without saving anything.
+     * Never reads system passwords or auto-saves a password.
+     */
     internal fun useCurrentNiuWifi(model: InstrumentModel): NiuCurrentWifiResult {
         if (!model.usesNiu) return NiuCurrentWifiResult(false, "当前输出不是小牛车型。")
         val niu = niuSettings(model)
         val mode = niu.connectionMode
-        if (mode != NiuConnectionMode.DASHBOARD_WIFI && mode != NiuConnectionMode.CONFIGURED_NETWORK) {
+        if (!niuGlobalCurrentWifiModeSupported(mode)) {
             return NiuCurrentWifiResult(false, "仅仪表 Wi-Fi 与已配置网络使用当前 Wi-Fi 预设；手机热点和 P2P 不受影响。")
+        }
+        if (niuCurrentWifiSelectionBlocked(includeConnecting = false)) {
+            return NiuCurrentWifiResult(false, "投屏、编辑或切换连接中，保留原 Wi-Fi 选择。")
         }
         if (!niuWifiReadPermissionGranted()) {
             return NiuCurrentWifiResult(false, "未授权读取当前 Wi-Fi；请允许附近设备或位置权限后重试。")
@@ -3088,23 +3189,31 @@ class ProjectionService : Service() {
         val ssid = niuReadCurrentWifiSsid(this)
             ?: return NiuCurrentWifiResult(false, "未读取到当前 Wi-Fi 名称；请确认已连接 Wi-Fi 并开启定位。")
         val primary = runCatching { niuJoinStore.read(id) }.getOrNull()
-        val saved = runCatching { niuJoinStore.savedProfilesForSelection(id) }.getOrDefault(emptyList())
-        val match = niuCurrentWifiPresetFor(true, true, mode, ssid, saved, primary)
-            ?: if (primary != null && primary.valid() && primary.name == ssid) primary else null
-        if (match == null) {
-            return NiuCurrentWifiResult(false, "当前 Wi-Fi「$ssid」没有此车型的已保存预设；未读取系统密码，请手动填写或保存预设。")
-        }
-        if (primary?.name == match.name && primary.password == match.password) {
-            return NiuCurrentWifiResult(true, "当前 Wi-Fi 已使用此车型的已保存预设「$ssid」。")
-        }
-        return if (runCatching { niuJoinStore.save(id, match) }.isSuccess) {
-            NiuCurrentWifiResult(true, "已选用当前 Wi-Fi 的已保存预设「$ssid」（未读取系统密码）。")
-        } else {
-            NiuCurrentWifiResult(false, "无法保存当前 Wi-Fi 预设，请重试。")
+        val saved = runCatching { niuJoinStore.allSavedWifiProfiles(id) }.getOrDefault(emptyList())
+        return when (val resolution = niuManualCurrentWifiResolution(true, ssid, saved)) {
+            NiuManualCurrentWifiResolution.Unavailable ->
+                NiuCurrentWifiResult(false, "未读取到有效的当前 Wi-Fi 名称；保留原选择。")
+            is NiuManualCurrentWifiResolution.NotSaved ->
+                NiuCurrentWifiResult(
+                    false,
+                    "当前 Wi-Fi「${resolution.ssid}」没有本应用已保存的预设；可在编辑页预填名称后手动保存（不会读取系统密码）。",
+                    unmatchedSsid = resolution.ssid,
+                )
+            is NiuManualCurrentWifiResolution.Saved -> {
+                val match = resolution.profile
+                if (primary?.name == match.name && primary.password == match.password) {
+                    NiuCurrentWifiResult(true, "当前 Wi-Fi 已使用已保存预设「${match.name}」（未读取系统密码）。")
+                } else if (runCatching { niuJoinStore.save(id, match) }.isSuccess) {
+                    notifyNiuPresetSelectionChanged()
+                    NiuCurrentWifiResult(true, "已选用当前 Wi-Fi 的已保存预设「${match.name}」（未读取系统密码）。")
+                } else {
+                    NiuCurrentWifiResult(false, "无法保存当前 Wi-Fi 预设，请重试。")
+                }
+            }
         }
     }
 
-    /** Background auto selection: only if already enabled and permission was already granted. */
+    /** Legacy per-model auto selection retained unchanged in behavior. */
     internal fun autoSelectNiuCurrentWifi(model: InstrumentModel): Boolean {
         if (!NiuCurrentWifiPrefs.autoEnabled(this) || !model.usesNiu) return false
         if (!niuWifiSsidReadPermission(this)) return false
@@ -3116,10 +3225,176 @@ class ProjectionService : Service() {
         val primary = runCatching { niuJoinStore.read(id) }.getOrNull()
         val saved = runCatching { niuJoinStore.savedProfilesForSelection(id) }.getOrDefault(emptyList())
         val match = niuCurrentWifiPresetFor(true, true, mode, ssid, saved, primary) ?: return false
-        return runCatching { niuJoinStore.save(id, match) }.isSuccess
+        val savedOk = runCatching { niuJoinStore.save(id, match) }.isSuccess
+        if (savedOk) notifyNiuPresetSelectionChanged()
+        return savedOk
     }
 
-    internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings {
+    /**
+     * Async global exact-SSID matching for page appearance, foreground resume and toggle-on.
+     * Every request captures model/mode/current selection and drops stale results (including
+     * while editing, switching or running). It only updates the current model's existing
+     * selection key and never connects, creates a network or changes connection mode.
+     */
+    internal fun requestAutoMatchNiuCurrentWifi(
+        model: InstrumentModel,
+        onResult: ((NiuCurrentWifiResult) -> Unit)? = null,
+    ): Boolean {
+        if (!NiuGlobalCurrentWifiPrefs.autoMatchEnabled(this) || !model.usesNiu) return false
+        if (niuCurrentWifiSelectionBlocked()) return false
+        if (!niuWifiReadPermissionGranted()) return false
+        val niu = niuSettings(model)
+        val mode = niu.connectionMode
+        if (!niuGlobalCurrentWifiModeSupported(mode)) return false
+        val id = niuJoinKey(model, mode) ?: return false
+        if (niuAutoMatchPending) return false
+        val before = runCatching { niuJoinStore.read(id) }.getOrNull()
+        val snapshot = niuAutoMatchSnapshot(model, mode, before)
+        val generation = ++niuAutoMatchGeneration
+        niuAutoMatchPending = true
+        niuAutoMatchExecutor.execute {
+            val outcome = runCatching {
+                if (!niuWifiSsidReadPermission(this)) {
+                    NiuAutoMatchOutcome(NiuCurrentWifiResult(false, "未授权读取当前 Wi-Fi，保留原选择。"))
+                } else {
+                    val ssid = niuReadCurrentWifiSsid(this)
+                    if (ssid == null) {
+                        NiuAutoMatchOutcome(NiuCurrentWifiResult(false, "未读取到当前 Wi-Fi 名称，保留原选择。"))
+                    } else {
+                        val profiles = niuJoinStore.allSavedWifiProfiles(id)
+                        val match = niuGlobalCurrentWifiMatch(true, true, ssid, profiles)
+                        if (match == null) {
+                            NiuAutoMatchOutcome(
+                                NiuCurrentWifiResult(false, "当前 Wi-Fi「$ssid」没有本应用已保存的预设，保留原选择。"),
+                            )
+                        } else {
+                            NiuAutoMatchOutcome(
+                                NiuCurrentWifiResult(true, "已匹配当前 Wi-Fi 的已保存预设「${match.name}」。"),
+                                match,
+                            )
+                        }
+                    }
+                }
+            }.getOrElse {
+                NiuAutoMatchOutcome(NiuCurrentWifiResult(false, "读取当前 Wi-Fi 失败，保留原选择。"))
+            }
+            main.post {
+                if (generation != niuAutoMatchGeneration) return@post
+                niuAutoMatchPending = false
+                val latestModel = state.value.model
+                val latestNiu = if (latestModel == model && model.usesNiu) {
+                    runCatching { niuSettings(model) }.getOrNull()
+                } else null
+                val current = runCatching { niuJoinStore.read(id) }.getOrNull()
+                val valid = niuAutoMatchResultValid(
+                    autoEnabled = NiuGlobalCurrentWifiPrefs.autoMatchEnabled(this),
+                    snapshot = snapshot,
+                    currentModel = latestModel,
+                    currentMode = latestNiu?.connectionMode,
+                    currentSelectedName = current?.name,
+                    currentSelectedFingerprint = current?.let(::niuProfileFingerprint),
+                    editing = niuPresetEditingActive,
+                    busy = niuCurrentWifiBusy(),
+                )
+                if (!valid) return@post
+                val match = outcome.match
+                if (match == null) {
+                    onResult?.invoke(outcome.result)
+                    return@post
+                }
+                if (current?.name == match.name && current.password == match.password) {
+                    onResult?.invoke(
+                        NiuCurrentWifiResult(true, "当前 Wi-Fi 已匹配已保存预设「${match.name}」，未更改选择。"),
+                    )
+                    return@post
+                }
+                if (runCatching { niuJoinStore.save(id, match) }.isSuccess) {
+                    notifyNiuPresetSelectionChanged()
+                    onResult?.invoke(
+                        NiuCurrentWifiResult(true, "已匹配当前 Wi-Fi 的已保存预设「${match.name}」。"),
+                    )
+                } else {
+                    onResult?.invoke(NiuCurrentWifiResult(false, "无法更新当前 Wi-Fi 选择，保留原选择。"))
+                }
+            }
+        }
+        return true
+    }
+
+    /** Synchronous pre-start match: only updates the existing selection key, never connects. */
+    internal fun autoMatchNiuCurrentWifiNow(model: InstrumentModel): Boolean {
+        if (!NiuGlobalCurrentWifiPrefs.autoMatchEnabled(this) || !model.usesNiu) return false
+        if (niuCurrentWifiSelectionBlocked(includeConnecting = false)) return false
+        if (!niuWifiReadPermissionGranted()) return false
+        val niu = niuSettings(model)
+        val mode = niu.connectionMode
+        if (!niuGlobalCurrentWifiModeSupported(mode)) return false
+        val id = niuJoinKey(model, mode) ?: return false
+        val ssid = niuReadCurrentWifiSsid(this) ?: return false
+        val before = runCatching { niuJoinStore.read(id) }.getOrNull()
+        val profiles = runCatching { niuJoinStore.allSavedWifiProfiles(id) }.getOrDefault(emptyList())
+        val match = niuGlobalCurrentWifiMatch(true, true, ssid, profiles) ?: return false
+        if (before?.name == match.name && before.password == match.password) return true
+        val saved = runCatching { niuJoinStore.save(id, match) }.isSuccess
+        if (saved) notifyNiuPresetSelectionChanged()
+        return saved
+    }
+
+    internal fun niuCustomPresets(): List<NiuCustomPreset> = niuCustomPresetList
+
+    private fun currentActiveNiuCustomPreset() =
+        niuCustomPresetList.firstOrNull { it.id == activeNiuCustomPresetId }
+
+    internal fun canEditNiuPresets(): Boolean = state.value.canChangeModel &&
+        !state.value.connected && !state.value.connecting && !independentBusy() &&
+        source == null && output == null && pendingIndependent == null
+
+    private fun saveNiuCustomList(list: List<NiuCustomPreset>) {
+        niuCustomPresetList = list
+        NiuCustomPresetStore.save(niuCustomPrefs, list)
+        val active = currentActiveNiuCustomPreset()
+        mutableState.update { it.copy(niuPresetRevision = it.niuPresetRevision + 1,
+            niuActiveCustomPresetId = active?.id, niuActiveCustomPresetName = active?.name) }
+    }
+
+    internal fun selectNiuCustom(id: String): Boolean {
+        if (!canEditNiuPresets()) return false
+        val item = niuCustomPresetList.firstOrNull { it.id == id } ?: return false
+        switchModel(item.model, item)
+        return activeNiuCustomPresetId == id
+    }
+
+    internal fun createNiuCustom(name: String, model: InstrumentModel, imported: NiuPresetShare?): Boolean {
+        if (!canEditNiuPresets() || !model.usesNiu) return false
+        val unique = niuUniqueCustomPresetName(name, niuCustomPresetList) ?: return false
+        val value = if (imported == null) niuSettings(model)
+            else niuLocalSettingsFromShare(imported, model, niuBuiltinSettings(model))
+        val item = NiuCustomPreset(NiuCustomPresetStore.newId(), unique, model, value.copy(preset = NiuPresetKind.CUSTOM))
+        saveNiuCustomList(niuCustomPresetList + item)
+        return selectNiuCustom(item.id)
+    }
+
+    internal fun renameNiuCustom(id: String, name: String): Boolean {
+        if (!canEditNiuPresets() || niuCustomPresetList.none { it.id == id }) return false
+        val unique = niuUniqueCustomPresetName(name, niuCustomPresetList, id) ?: return false
+        saveNiuCustomList(niuCustomPresetList.map { if (it.id == id) it.copy(name = unique) else it })
+        return true
+    }
+
+    internal fun deleteNiuCustom(id: String): Boolean {
+        if (!canEditNiuPresets()) return false
+        if (id == activeNiuCustomPresetId) {
+            selectModel(state.value.model)
+            if (id == activeNiuCustomPresetId) return false
+        }
+        saveNiuCustomList(niuCustomPresetList.filterNot { it.id == id })
+        return true
+    }
+
+    internal fun niuSettings(model: InstrumentModel = state.value.model): NiuSettings =
+        currentActiveNiuCustomPreset()?.takeIf { it.model == model }?.settings ?: niuBuiltinSettings(model)
+
+    internal fun niuBuiltinSettings(model: InstrumentModel): NiuSettings {
         require(model.usesNiu) { "当前输出不是小牛仪表" }
         // Existing installs without a per-model source key keep the saved global CarLife rate.
         return NiuSettingsStore.load(settings, model, legacySourceFps = state.value.fps)
@@ -3131,7 +3406,7 @@ class ProjectionService : Service() {
     private fun niuEffectiveProfile(model: InstrumentModel): StreamProfile? =
         if (model.usesNiu) niuSettings(model).toStreamProfile(model) else null
 
-    internal fun applyNiuSettings(model: InstrumentModel, next: NiuSettings, resetDisplayArea: Boolean): Boolean {
+    internal fun applyNiuSettings(model: InstrumentModel, next: NiuSettings, resetDisplayArea: Boolean, manual: Boolean = true): Boolean {
         if (!model.usesNiu || model != state.value.model) return false
         if (source != null || output != null || state.value.connecting) {
             // Settings are immutable while projection/CarLife is running or a launch is waiting.
@@ -3144,8 +3419,18 @@ class ProjectionService : Service() {
         if (independentBusy()) return false
         if (source != null || output != null || state.value.connecting) return false
         val current = niuSettings(model)
-        val saved = next.sanitizedFor(model)
-        NiuSettingsStore.save(settings, model, saved)
+        val saved = next.sanitizedFor(model, preserveAdvanced = activeNiuCustomPresetId != null)
+        val edited = if (manual) niuEditedPreset(niuCustomPresetList, currentActiveNiuCustomPreset(), model, current, saved) else null
+        if (edited != null) {
+            val list = if (edited.id == activeNiuCustomPresetId) {
+                niuCustomPresetList.map { if (it.id == edited.id) edited else it }
+            } else niuCustomPresetList + edited
+            activeNiuCustomPresetId = edited.id
+            saveNiuCustomList(list)
+            NiuCustomPresetStore.setActiveId(niuCustomPrefs, edited.id)
+        } else if (activeNiuCustomPresetId == null && saved != current) {
+            NiuSettingsStore.save(settings, model, saved)
+        }
         if (current.connectionRouteChanged(saved)) {
             niuReconnectToken++
             releaseNiuJoin()
@@ -3817,7 +4102,10 @@ class ProjectionService : Service() {
         val settings = state.value
         val model = settings.model
         val preset = model.profile ?: return
-        if (model.usesNiu) autoSelectNiuCurrentWifi(model)
+        if (model.usesNiu) {
+            autoMatchNiuCurrentWifiNow(model)
+            autoSelectNiuCurrentWifi(model)
+        }
         val niu = if (model.usesNiu) niuSettings(model) else null
         if (!skipBleGate && niu != null && niu.p2pTransmitActive) {
             val started = withNiuDirectBleGate(NiuBleGatePurpose.OUTPUT) { outcome ->
@@ -4018,6 +4306,14 @@ class ProjectionService : Service() {
                                 niuLinkStage = "TCP 已连通 · 首帧写入成功 · 有效回包 · 画面显示未知",
                             )
                         }
+                    }
+                }
+            },
+            onNiuConnectProgress = { status, diagnostic ->
+                main.post {
+                    if (output === session) {
+                        mutableState.update { it.copy(connection = status, output = status, niuLinkStage = "手机热点 · 等待仪表投屏服务（TCP 11119）") }
+                        record(diagnostic)
                     }
                 }
             },
@@ -4342,7 +4638,9 @@ class ProjectionService : Service() {
     }
 
     private fun backgroundKeepAliveSessionActive(): Boolean =
-        output != null || niuIndependent != null || pendingIndependent != null
+        output != null || source != null || niuIndependent != null || pendingIndependent != null ||
+            browser != null || state.value.carLifeRunning || state.value.outputRunning ||
+            state.value.connecting || state.value.browserUrl != null
 
     internal fun setBackgroundLocationKeepAlive(enabled: Boolean) {
         if (!enabled) {
@@ -4378,7 +4676,6 @@ class ProjectionService : Service() {
             enabled = enabled,
             hasPermission = hasPermission,
             sessionActive = backgroundKeepAliveSessionActive(),
-            modelUsesNiu = state.value.model.usesNiu,
         )
         if (allowed) backgroundKeepAlive.start() else backgroundKeepAlive.stop()
         if (mutableState.value.backgroundLocationKeepAlive != enabled) {
@@ -4433,6 +4730,8 @@ class ProjectionService : Service() {
         clearLearnedNiuTarget()
         releaseNiuTempHotspotOnLifecycle()
         releaseNiuJoin()
+        cancelNiuCurrentWifiAutoMatch()
+        niuAutoMatchExecutor.shutdownNow()
         niuQuery.shutdownNow()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()

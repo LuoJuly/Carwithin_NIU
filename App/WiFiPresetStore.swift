@@ -27,18 +27,55 @@ enum WiFiPresetStore {
 
     static func selected() -> WiFiPreset? {
         let values = presets()
-        guard !values.isEmpty else { return nil }
-        let selected = UserDefaults.standard.string(forKey: selectedKey)
-        if selected == "" { return nil }
-        return values.first { $0.ssid == selected } ?? values.first
+        guard !values.isEmpty,
+              let selected = UserDefaults.standard.string(forKey: selectedKey),
+              !selected.isEmpty else { return nil }
+        return values.first { $0.ssid == selected }
+    }
+
+    static func contains(_ ssid: String) -> Bool {
+        presets().contains { $0.ssid == ssid }
+    }
+
+    @discardableResult
+    static func rename(_ old: String, to new: String, channel: UInt8, isOpen: Bool) -> Bool {
+        let values = presets()
+        guard values.contains(where: { $0.ssid == old }),
+              old == new || !values.contains(where: { $0.ssid == new }) else { return false }
+        let updated = values.map { preset -> WiFiPreset in
+            guard preset.ssid == old else { return preset }
+            return WiFiPreset(ssid: new, channel: channel, isOpen: isOpen)
+        }
+        persist(updated)
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: selectedKey) == old {
+            defaults.set(new.isEmpty ? "" : new, forKey: selectedKey)
+        }
+        if defaults.string(forKey: "wifiSSID") == old {
+            defaults.set(new, forKey: "wifiSSID")
+            defaults.set(Int(channel), forKey: "wifiChannel")
+        }
+        for mode in NiuWifiLinkMode.allCases where NiuWiFiJoin.name(mode) == old {
+            NiuWiFiJoin.bind(new, to: mode)
+        }
+        return true
+    }
+
+    /// 当前真实 SSID 的精确匹配（逐字节，区分大小写）；只查本应用已有预设。
+    static func preset(matchingSSID ssid: String) -> WiFiPreset? {
+        presets().first { $0.ssid.utf8.elementsEqual(ssid.utf8) }
+    }
+
+    /// 全局“自动匹配当前 Wi-Fi”开关（与旧按车 P2P 绑定开关分离），默认关闭。
+    static var autoMatchCurrentWiFi: Bool {
+        get { NiuGlobalWiFiAutoMatch.isEnabled() }
+        set { NiuGlobalWiFiAutoMatch.setEnabled(newValue) }
     }
 
     /// `selectAfterSave: false` 只更新/新增预设，不切换普通 Wi-Fi 的全局选择，
     /// 也不改写旧 `wifiSSID`/`wifiChannel` 全局键；首次新增预设时保留“未选择”状态。
     static func upsert(ssid: String, channel: UInt8, isOpen: Bool, selectAfterSave: Bool = true) {
-        let previousSelected = UserDefaults.standard.string(forKey: selectedKey)
         var values = presets()
-        let previousFirst = values.first?.ssid
         if let index = values.firstIndex(where: { $0.ssid == ssid }) {
             values[index].channel = channel; values[index].isOpen = isOpen
         } else {
@@ -51,16 +88,7 @@ enum WiFiPresetStore {
             UserDefaults.standard.set(ssid, forKey: selectedKey)
             return
         }
-        // 保持普通 Wi-Fi 原有选择不变；若原先没有预设（或选中项已失效），
-        // 保留原先实际生效的选择，首次没有预设时用空串哨兵阻止回退到刚新增的 P2P 预设。
-        if let previousSelected, !previousSelected.isEmpty,
-           values.contains(where: { $0.ssid == previousSelected }) {
-            UserDefaults.standard.set(previousSelected, forKey: selectedKey)
-        } else if let previousFirst, values.contains(where: { $0.ssid == previousFirst }) {
-            UserDefaults.standard.set(previousFirst, forKey: selectedKey)
-        } else {
-            UserDefaults.standard.set("", forKey: selectedKey)
-        }
+        // 已保存清单独立于全局选择。未选择时保持未选择。
     }
 
     static func select(_ ssid: String) {
@@ -77,7 +105,8 @@ enum WiFiPresetStore {
             UserDefaults.standard.removeObject(forKey: "wifiChannel")
         }
         if UserDefaults.standard.string(forKey: selectedKey) == ssid {
-            UserDefaults.standard.set(values.first?.ssid, forKey: selectedKey)
+            // Never silently fall back to another saved network after deletion.
+            UserDefaults.standard.set("", forKey: selectedKey)
         }
     }
 

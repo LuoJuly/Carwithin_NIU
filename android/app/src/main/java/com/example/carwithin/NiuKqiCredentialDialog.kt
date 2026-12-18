@@ -59,6 +59,8 @@ internal fun NiuKqiCredentialDialog(
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
+    val loginContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var keepLogin by remember { mutableStateOf(NiuKqiCredentialVault.keepLogin(loginContext)) }
     var confirmRemove by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(NiuKqiCredentialVault.current()) }
@@ -85,7 +87,7 @@ internal fun NiuKqiCredentialDialog(
             val stored = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
             // Session+sn live in process memory only, and only after a bound vehicle was stored.
             if (stored && cloudSession != null && cloudSn != null) {
-                NiuDashCloud.bind(cloudSession, cloudSn, value.vehicleLabel)
+                withContext(Dispatchers.IO) { NiuKqiCredentialVault.bindLogin(value, cloudSession, cloudSn) }
             } else {
                 NiuDashCloud.invalidate()
             }
@@ -184,7 +186,7 @@ internal fun NiuKqiCredentialDialog(
                 }
                 signedIn = true
                 // A new account/session never reuses the previous bound vehicle's cached cloud data.
-                NiuDashCloud.invalidate()
+                NiuKqiCredentialVault.resetLogin()
                 val list = withContext(Dispatchers.IO) {
                     NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
                 }
@@ -238,7 +240,7 @@ internal fun NiuKqiCredentialDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "小牛账户登录（实验）" else "车辆凭据") },
+        title = { Text(if (choices.isNotEmpty()) "选择车辆" else if (standalone) "小牛账户登录" else "车辆凭据") },
         text = {
             Column(
                 Modifier
@@ -246,6 +248,18 @@ internal fun NiuKqiCredentialDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (accountMode) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("保持登录", modifier = Modifier.weight(1f))
+                        androidx.compose.material3.Switch(checked = keepLogin, enabled = !busy,
+                            onCheckedChange = { enabled ->
+                                keepLogin = enabled
+                                NiuKqiCredentialVault.setKeepLogin(loginContext, enabled)
+                            })
+                    }
+                    Text("开启后在本机加密保存登录令牌和车辆标识，进入应用或仪表时自动更新车辆票据。关闭后清除已存令牌。不会保存账号密码。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (choices.isNotEmpty()) {
                     Text("按车型和 SN 尾号选择，仪表预设将保留。", style = MaterialTheme.typography.bodyMedium)

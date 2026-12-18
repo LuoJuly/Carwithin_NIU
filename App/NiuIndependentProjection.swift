@@ -455,7 +455,8 @@ final class NiuDashRenderer {
     }
 
     func renderImage(snapshot: NiuRideSnapshot, values: NiuDashValues, options: NiuDashOptions,
-                     weather: NiuWeatherDisplay?, systemDark: Bool, width: Int, height: Int) -> UIImage? {
+                     weather: NiuWeatherDisplay?, systemDark: Bool, width: Int, height: Int,
+                     now: Date = Date()) -> UIImage? {
         guard width > 0, height > 0, let layout = NiuDashLayout.make(width: width, height: height) else { return nil }
         let night = NiuDashAppearance.isNight(mode: options.mode, systemDark: systemDark)
         let scene = NiuDashAppearance.clampedScene(options.scene)
@@ -472,7 +473,8 @@ final class NiuDashRenderer {
             ctx.saveGState()
             ctx.scaleBy(x: layout.scale, y: layout.scale)
             let canvas = NiuDashCanvas(context: ctx, layout: layout, snapshot: snapshot, values: values,
-                                       options: options, weather: weather, night: night, scene: scene)
+                                       options: options, weather: weather, night: night, scene: scene,
+                                       clockText: NiuDashClockCache.shared.text(at: now))
             canvas.draw()
             ctx.restoreGState()
         }
@@ -490,6 +492,7 @@ private final class NiuDashCanvas {
     let weather: NiuWeatherDisplay?
     let night: Bool
     let scene: Int
+    let clockText: String
 
     let accent: UIColor
     let startColor: UIColor
@@ -511,7 +514,8 @@ private final class NiuDashCanvas {
     let rangeText: String
 
     init(context: CGContext, layout: NiuDashLayout, snapshot: NiuRideSnapshot, values: NiuDashValues,
-         options: NiuDashOptions, weather: NiuWeatherDisplay?, night: Bool, scene: Int) {
+         options: NiuDashOptions, weather: NiuWeatherDisplay?, night: Bool, scene: Int,
+         clockText: String) {
         self.ctx = context
         self.layout = layout
         self.snapshot = snapshot
@@ -520,6 +524,7 @@ private final class NiuDashCanvas {
         self.weather = weather
         self.night = night
         self.scene = scene
+        self.clockText = clockText
         let palette = NiuDashAppearance.palette(night: night, scene: scene).map { niuDashColor($0) }
         let isPale = !night && scene != 2
         let socValue = values.soc.map { values.socIsLastKnown ? "↺\($0)" : String($0) } ?? NiuDashFormatting.missing
@@ -812,26 +817,53 @@ private final class NiuDashCanvas {
         let tempDrawn = drawText(tempText, x: tempX, baseline: top, size: tempSize, weight: .bold,
                                  color: ink, maxWidth: small ? 46 : 78)
         let end = W - px
-        let base = end - (needBMS ? (small ? 53 : 78) : 0)
+        let parts = clockText.split(separator: " ", maxSplits: 1).map(String.init)
+        let weekText = parts.first ?? ""
+        let timeText = parts.count > 1 ? parts[1] : clockText
+        let timeSize: CGFloat = small ? 16 : 20
+        let weekSize: CGFloat = small ? 10.5 : 12.5
+        let timeFont = font(size: timeSize, weight: .bold)
+        let weekFont = font(size: weekSize, weight: .medium)
+        let timeWidth = measure(timeText, font: timeFont).width
+        let weekWidth = measure(weekText, font: weekFont).width
+        let clockGap: CGFloat = small ? 3 : 5
+        let clockWidth = weekWidth + clockGap + timeWidth
+        let clockLeft = end - clockWidth
+        let dividerX = clockLeft - (small ? 7 : 10)
+        ctx.setStrokeColor(dim.withAlphaComponent(0.32).cgColor)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: dividerX, y: top - (small ? 16 : 21)))
+        ctx.addLine(to: CGPoint(x: dividerX, y: top + (small ? 6 : 8)))
+        ctx.strokePath()
+        drawText(weekText, x: clockLeft, baseline: top, size: weekSize, weight: .medium,
+                 color: dim, anchor: .start)
+        drawText(timeText, x: end, baseline: top, size: timeSize, weight: .bold,
+                 color: ink, anchor: .end)
+        let bmsRight = dividerX - (small ? 7 : 10)
+        let bmsSize: CGFloat = small ? 12 : 17
+        let bmsWidth = needBMS ? measure("BMS", font: font(size: bmsSize, weight: .bold)).width : 0
+        let bmsBlock = needBMS ? bmsWidth + (small ? 11 : 15) : 0
         let arrowSide: CGFloat = small ? 17 : 24
-        let arrowRect = CGRect(x: base - arrowSide, y: top - (small ? 14 : 19),
+        let arrowRight = bmsRight - bmsBlock - (needBMS ? (small ? 4 : 6) : 0)
+        let arrowRect = CGRect(x: arrowRight - arrowSide, y: top - (small ? 14 : 19),
                                width: arrowSide, height: arrowSide)
         let validFix = NiuDashFormatting.hasValidFix(snapshot)
         drawSymbol("location.north.fill", in: arrowRect,
                    color: validFix ? accent : dim.withAlphaComponent(0.4))
         if needBMS {
             let dotRadius: CGFloat = small ? 3.2 : 4.2
-            let dotCenter = CGPoint(x: end - (small ? 36 : 48), y: top - (small ? 4 : 6))
+            let dotGap: CGFloat = small ? 5 : 7
+            let dotCenter = CGPoint(x: bmsRight - bmsWidth - dotGap - dotRadius, y: top - (small ? 4 : 6))
             ctx.setFillColor(green.cgColor)
             ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius,
                                        width: dotRadius * 2, height: dotRadius * 2))
-            drawText("BMS", x: end, baseline: top, size: small ? 12 : 17, weight: .bold,
+            drawText("BMS", x: bmsRight, baseline: top, size: bmsSize, weight: .bold,
                      color: ink, anchor: .end)
         }
         let condition = weather?.condition.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !condition.isEmpty {
             let condX = tempX + tempDrawn.width + (small ? 6 : 8)
-            let rightLimit = base - arrowSide - 8
+            let rightLimit = arrowRight - arrowSide - 8
             let maxWidth = rightLimit - condX
             if maxWidth > 12 {
                 drawText(condition, x: condX, baseline: top - 1, size: small ? 13 : 17,
@@ -1436,7 +1468,23 @@ private struct NiuNavigationModelSignature: Equatable {
 private enum NiuAppleDisplayedMapKind: Equatable {
     case none
     case basemap
+    case cachedBasemap
     case schematic
+}
+
+/// Last successful real Apple MapKit snapshot for the same route/style/size/provider.
+/// Never populated from schematics or AMap; reused via the snapshot's own `point(for:)`.
+private struct NiuAppleRawSnapshotCache {
+    let snapshot: MKMapSnapshotter.Snapshot
+    let capturedAt: TimeInterval
+    let requestLatitude: Double
+    let requestLongitude: Double
+    let routeRevision: Int
+    let selectedRouteIndex: Int
+    let provider: NiuRouteProvider
+    let isDark: Bool
+    let size: CGSize
+    let isFollowing: Bool
 }
 
 private func niuWeatherSymbolName(for condition: String) -> String {
@@ -1679,11 +1727,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var lastSnapshotBuffer: CVPixelBuffer?
     private var appleSnapshotStartedAt: TimeInterval?
     private var appleSnapshotRequestLocation: CLLocation?
+    private var appleSnapshotActiveTimeout: TimeInterval?
     private var appleForegroundFreshSnapshotPending = false
     private var appleDisplayedKind: NiuAppleDisplayedMapKind = .none
     private var appleSchematicReason: NiuAppleSchematicReason?
     private var lastAppleSchematicSignature: NiuNavigationModelSignature?
     private var lastAppleSchematicRenderAt: TimeInterval = 0
+    private var appleCachedRawSnapshot: NiuAppleRawSnapshotCache?
+    private var lastCachedBasemapRenderLocation: CLLocation?
     private var appInBackground = false
     private var pendingExplicitMapRefresh = false
     private var routeOptions: [NiuRouteOption] = []
@@ -1739,9 +1790,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private(set) var isNavigationFollowing = false
     private var lastNavigationHeadingDegrees: Double?
     private var lastNavigationBaseImage: UIImage?
+    private var lastInfoBoxBaseImage: UIImage?
     private var lastNavigationHUDModel: NiuNavigationHUDModel?
     private var lastNavigationModelSignature: NiuNavigationModelSignature?
     private var lastReuseStatusKey: String?
+    private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
     private var mapInterfaceStyle: UIUserInterfaceStyle = .light
     private var destination: MKMapItem?
     private var destinationRequestGeneration = 0
@@ -1804,20 +1857,33 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func resetAppleFollowingState() {
         appleSnapshotStartedAt = nil
         appleSnapshotRequestLocation = nil
+        appleSnapshotActiveTimeout = nil
         appleForegroundFreshSnapshotPending = false
         appleDisplayedKind = .none
         appleSchematicReason = nil
         lastAppleSchematicSignature = nil
         lastAppleSchematicRenderAt = 0
+        lastCachedBasemapRenderLocation = nil
+    }
+
+    private func clearAppleRawSnapshotCache() {
+        appleCachedRawSnapshot = nil
+        lastCachedBasemapRenderLocation = nil
     }
 
     @objc private func handleApplicationDidEnterBackground(_ notification: Notification) {
         appInBackground = true
         appleForegroundFreshSnapshotPending = false
         cancelMapSnapshot()
+        clearAppleRawSnapshotCache()
         appleDisplayedKind = .none
         appleSchematicReason = .background
         lastAppleSchematicSignature = nil
+        lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
+        lastNavigationHUDModel = nil
+        lastNavigationModelSignature = nil
+        lastReuseStatusKey = nil
         guard isRunning, !previewSuspended, mode == .liveMap,
               routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute else { return }
         DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
@@ -1827,10 +1893,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         appInBackground = false
         if routeServiceProvider == .apple {
             cancelMapSnapshot()
+            clearAppleRawSnapshotCache()
             appleForegroundFreshSnapshotPending = true
             lastSnapshotLocation = nil
             lastSnapshotWasRoute = false
             lastSnapshotBuffer = nil
+            lastInfoBoxBaseImage = nil
+            lastNavigationBaseImage = nil
+            lastNavigationHUDModel = nil
+            lastNavigationModelSignature = nil
+            lastReuseStatusKey = nil
             lastMapRenderAt = 0
             nextMapAttemptAt = 0
             mapBackoff = 0
@@ -1873,6 +1945,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 snapshotState = "schematic(\(reason.rawValue))"
             } else if appleDisplayedKind == .basemap {
                 snapshotState = "basemap"
+            } else if appleDisplayedKind == .cachedBasemap {
+                snapshotState = "cachedBasemap"
             } else {
                 snapshotState = "idle"
             }
@@ -1908,6 +1982,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var isAmapConsentEnabled: Bool { amapConsent }
     var currentAmapKey: String { amapKey }
     var currentMapAppearanceMode: NiuMapAppearanceMode { mapAppearanceMode }
+    var currentMapInfoBoxTransparencyPercent: Double { mapInfoBoxTransparencyPercent }
     var isMapWeatherEnabled: Bool { mapWeatherEnabled }
     var currentMapWeather: NiuWeatherDisplay? { mapWeatherSlot.report?.display }
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
@@ -1977,8 +2052,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard clamped != targetSize else { return }
         targetSize = clamped
         guard isRunning, mode == .liveMap || mode == .rideDashboard else { return }
+        clearAppleRawSnapshotCache()
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2027,8 +2104,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
         lastSnapshotBuffer = nil
+        clearAppleRawSnapshotCache()
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2053,6 +2132,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 nextMapAttemptAt = 0
                 lastSnapshotLocation = nil
                 lastSnapshotBuffer = nil
+                lastInfoBoxBaseImage = nil
+                clearAppleRawSnapshotCache()
                 appleForegroundFreshSnapshotPending = true
                 appleDisplayedKind = .none
                 appleSchematicReason = nil
@@ -2153,8 +2234,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeGeometryRevision += 1
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
+        clearAppleRawSnapshotCache()
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2390,8 +2473,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         pendingExplicitMapRefresh = false
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
+        clearAppleRawSnapshotCache()
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2542,6 +2627,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeSnapshotter = nil
         appleSnapshotStartedAt = nil
         appleSnapshotRequestLocation = nil
+        appleSnapshotActiveTimeout = nil
     }
 
     /// 新终点、路线成功或清除时统一失效：取消在途快照，丢弃缓存位置/画面与节流/退避状态，
@@ -2573,6 +2659,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         pendingExplicitMapRefresh = true
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2629,7 +2716,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         lastNavigationHeadingDegrees = nil
+        clearAppleRawSnapshotCache()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -2952,6 +3041,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         requestImmediateMapRefresh()
     }
 
+    /// Info-box transparency only changes local drawing alpha (Apple/AMap preview + navigation);
+    /// it never invalidates basemap caches, cancels snapshots, restarts routes or sends requests.
+    func setMapInfoBoxTransparencyPercent(_ percent: Double) {
+        let normalized = NiuMapInfoBoxSettings.normalizedTransparencyPercent(percent)
+        guard normalized != mapInfoBoxTransparencyPercent else { return }
+        mapInfoBoxTransparencyPercent = normalized
+        NiuMapInfoBoxSettings.setTransparencyPercent(normalized)
+        redrawCurrentMapInfoBoxesForTransparencyChange()
+    }
+
     func configureRouteProvider(_ provider: NiuRouteProvider, vehicle: NiuAmapVehicleMode,
                                 amapKey key: String, consent: Bool) {
         let trimmedKey = NiuAmapKeyStore.normalized(key)
@@ -3174,6 +3273,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func invalidateMapAppearanceForExplicitRefresh() {
         cancelMapSnapshot()
+        clearAppleRawSnapshotCache()
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
         lastSnapshotBuffer = nil
@@ -3183,6 +3283,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         pendingExplicitMapRefresh = true
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
+        lastInfoBoxBaseImage = nil
         lastNavigationHUDModel = nil
         lastNavigationModelSignature = nil
         lastReuseStatusKey = nil
@@ -3588,7 +3689,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         } else {
             hudModel = nil
             hudSignature = nil
-            finalImage = mapImage
+            finalImage = drawOverviewInfoBoxes(on: mapImage, size: targetSize)
         }
         guard let cgImage = finalImage.cgImage,
               let buffer = NiuPixelBufferRenderer.render(
@@ -3598,6 +3699,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotWasRoute = routeActive
         lastSnapshotBuffer = buffer
         lastNavigationBaseImage = following ? mapImage : nil
+        lastInfoBoxBaseImage = following ? nil : mapImage
         lastNavigationHUDModel = hudModel
         lastNavigationModelSignature = hudSignature
         lastAmapRenderHeading = following ? heading : nil
@@ -3688,6 +3790,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             signalLost: snapshot.signalLost,
             locationAuthorized: locationAuthorized,
             explicitRefreshPending: pendingExplicitMapRefresh,
+            allowsStaleLocationRetry: false,
             snapshotInFlight: snapshotInFlight,
             hasReusableSnapshot: hasReusableSnapshot,
             throttleReady: now - lastMapRenderAt >= cadence,
@@ -3741,6 +3844,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         snapshotInFlight = true
         appleSnapshotStartedAt = now
         appleSnapshotRequestLocation = location
+        appleSnapshotActiveTimeout = nil
         request.size = targetSize
         request.scale = 1
         request.showsBuildings = false
@@ -3757,6 +3861,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.activeSnapshotter = nil
                     self.appleSnapshotStartedAt = nil
                     self.appleSnapshotRequestLocation = nil
+                    self.appleSnapshotActiveTimeout = nil
                     if let error {
                         self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
                         self.nextMapAttemptAt = self.clock() + self.mapBackoff
@@ -3796,7 +3901,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                                    longitude: point.longitude))
                         }
                     )
-                    let finalImage = baseImage
+                    let finalImage = self.drawOverviewInfoBoxes(on: baseImage, size: self.targetSize)
                     guard let cgImage = finalImage.cgImage,
                           let buffer = NiuPixelBufferRenderer.render(
                             image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
@@ -3806,6 +3911,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         self.publishStatus("地图快照渲染失败。将在 \(Int(self.mapBackoff)) 秒后重试。")
                         return
                     }
+                    if self.hasSelectedRoute {
+                        self.storeAppleRawSnapshot(snap, requestLocation: location,
+                                                   capturedAt: self.clock(), following: false)
+                    }
                     self.mapBackoff = 0
                     self.nextMapAttemptAt = 0
                     self.lastMapRenderAt = self.clock()
@@ -3813,8 +3922,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.lastSnapshotWasRoute = self.hasSelectedRoute
                     self.lastSnapshotBuffer = buffer
                     self.lastNavigationBaseImage = nil
+                    self.lastInfoBoxBaseImage = baseImage
                     self.lastNavigationHUDModel = nil
                     self.lastNavigationModelSignature = nil
+                    self.appleDisplayedKind = .none
+                    self.lastCachedBasemapRenderLocation = nil
                     self.pendingExplicitMapRefresh = false
                     let status = self.routeStatusText(at: markerLocation)
                     self.statusText = status
@@ -3840,13 +3952,36 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return
         }
 
-        if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt, now: now) {
+        let activeTimeout = appleSnapshotActiveTimeout ?? NiuAppleMapPolicy.followingSnapshotTimeout(
+            hasDisplayedBasemap: appleDisplayedKind == .basemap)
+        if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt,
+                                                                 now: now, timeout: activeTimeout) {
             cancelMapSnapshot()
             applyAppleFollowingSnapshotFailureBackoff(now: now)
         }
 
-        let hasDisplayedBasemap = appleDisplayedKind == .basemap &&
+        let cachedReusable = isAppleRawSnapshotCacheReusable(at: location, now: now)
+        if (appleDisplayedKind == .basemap || appleDisplayedKind == .cachedBasemap), !cachedReusable {
+            // Bounded cache expired or no longer matches route/style/size/permission/foreground.
+            appleDisplayedKind = .none
+            appleSchematicReason = nil
+            lastNavigationBaseImage = nil
+            lastNavigationHUDModel = nil
+            lastNavigationModelSignature = nil
+            lastCachedBasemapRenderLocation = nil
+            lastSnapshotBuffer = nil
+            lastReuseStatusKey = nil
+        }
+
+        var hasDisplayedBasemap = (appleDisplayedKind == .basemap || appleDisplayedKind == .cachedBasemap) &&
             lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
+        if !hasDisplayedBasemap, applicationActive, !appleForegroundFreshSnapshotPending, cachedReusable {
+            if renderAppleFollowingFromCachedSnapshot(token: token, location: location, snapshot: snapshot,
+                                                      geometry: geometry, now: now) {
+                hasDisplayedBasemap = true
+            }
+        }
+
         let backoffPending = now < nextMapAttemptAt
         let mode = NiuAppleFollowingFallbackPolicy.decide(NiuAppleFollowingFallbackInput(
             isFollowing: isNavigationFollowing,
@@ -3864,7 +3999,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .idle:
             return
         case .basemap:
-            refreshNavigationHUDIfNeeded()
+            if appleDisplayedKind == .cachedBasemap {
+                let moved = lastCachedBasemapRenderLocation.map {
+                    $0.distance(from: location) >= NiuAppleMapPolicy.reuseDistanceMeters(following: true)
+                } ?? true
+                if moved, renderAppleFollowingFromCachedSnapshot(token: token, location: location, snapshot: snapshot,
+                                                                 geometry: geometry, now: now) {
+                    hasDisplayedBasemap = true
+                } else {
+                    refreshNavigationHUDIfNeeded()
+                }
+            } else {
+                refreshNavigationHUDIfNeeded()
+            }
             let statusKey = mapStatusCacheKey(location: location, snapshot: snapshot)
             if statusKey != lastReuseStatusKey {
                 lastReuseStatusKey = statusKey
@@ -3887,9 +4034,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let cadence = max(1.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 3)
         let reuseDistance = NiuAppleMapPolicy.reuseDistanceMeters(following: true)
         let cachedLocation = lastSnapshotLocation
-        let hasReusableSnapshot = mode == .basemap && hasDisplayedBasemap && cachedLocation.map {
-            lastSnapshotWasRoute && location.distance(from: $0) < reuseDistance && lastSnapshotBuffer != nil
-        } == true
+        let hasReusableSnapshot = mode == .basemap && appleDisplayedKind == .basemap && hasDisplayedBasemap &&
+            cachedLocation.map {
+                lastSnapshotWasRoute && location.distance(from: $0) < reuseDistance && lastSnapshotBuffer != nil
+            } == true
         let explicitRefresh = pendingExplicitMapRefresh || appleForegroundFreshSnapshotPending
         let decision = NiuMapRefreshPolicy.decide(NiuMapRefreshInput(
             hasAcceptedLocation: true,
@@ -3897,6 +4045,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             signalLost: snapshot.signalLost,
             locationAuthorized: locationAuthorized,
             explicitRefreshPending: explicitRefresh,
+            allowsStaleLocationRetry: applicationActive,
             snapshotInFlight: snapshotInFlight,
             hasReusableSnapshot: hasReusableSnapshot,
             throttleReady: now - lastMapRenderAt >= cadence,
@@ -3932,11 +4081,107 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    private func appleSnapshotCacheMatchesCurrentConfiguration(_ cache: NiuAppleRawSnapshotCache) -> Bool {
+        routeServiceProvider == .apple &&
+            cache.provider == .apple &&
+            cache.routeRevision == routeGeometryRevision &&
+            cache.selectedRouteIndex == selectedRouteIndex &&
+            cache.size == targetSize &&
+            cache.isDark == (mapInterfaceStyle == .dark)
+    }
+
+    private func isAppleRawSnapshotCacheReusable(at location: CLLocation, now: TimeInterval) -> Bool {
+        guard let cache = appleCachedRawSnapshot else { return false }
+        let foreground = !isBackgroundExecution && UIApplication.shared.applicationState == .active
+        let cachedLocation = CLLocation(latitude: cache.requestLatitude, longitude: cache.requestLongitude)
+        return NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+            configMatches: appleSnapshotCacheMatchesCurrentConfiguration(cache),
+            locationAuthorized: locationAuthorized,
+            isForeground: foreground,
+            ageSeconds: now - cache.capturedAt,
+            distanceMeters: location.distance(from: cachedLocation)
+        ))
+    }
+
+    private func storeAppleRawSnapshot(_ snapshot: MKMapSnapshotter.Snapshot,
+                                       requestLocation: CLLocation,
+                                       capturedAt: TimeInterval,
+                                       following: Bool) {
+        guard routeServiceProvider == .apple else { return }
+        appleCachedRawSnapshot = NiuAppleRawSnapshotCache(
+            snapshot: snapshot,
+            capturedAt: capturedAt,
+            requestLatitude: requestLocation.coordinate.latitude,
+            requestLongitude: requestLocation.coordinate.longitude,
+            routeRevision: routeGeometryRevision,
+            selectedRouteIndex: selectedRouteIndex,
+            provider: .apple,
+            isDark: mapInterfaceStyle == .dark,
+            size: targetSize,
+            isFollowing: following
+        )
+    }
+
+    @discardableResult
+    private func renderAppleFollowingFromCachedSnapshot(token: UUID, location: CLLocation, snapshot: NiuRideSnapshot,
+                                                        geometry: NiuRouteGeometry, now: TimeInterval) -> Bool {
+        guard token == generation, isRunning, !previewSuspended, mode == .liveMap,
+              routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute,
+              !isBackgroundExecution,
+              let cache = appleCachedRawSnapshot,
+              isAppleRawSnapshotCacheReusable(at: location, now: now) else { return false }
+        let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
+                                     longitude: location.coordinate.longitude)
+        let destinationWGS = destination.map {
+            NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
+                        longitude: $0.placemark.coordinate.longitude)
+        }
+        let renderSize = targetSize
+        let baseImage = renderMapImage(
+            baseImage: cache.snapshot.image,
+            drawBaseImage: { _, image in image.draw(in: CGRect(origin: .zero, size: renderSize)) },
+            backgroundFill: nil,
+            options: routeOptions,
+            selectedIndex: selectedRouteIndex,
+            current: currentWGS,
+            destination: destinationWGS,
+            following: true,
+            provider: .apple,
+            project: { point in
+                cache.snapshot.point(for: CLLocationCoordinate2D(latitude: point.latitude,
+                                                                 longitude: point.longitude))
+            }
+        )
+        let model = makeNavigationHUDModel(snapshot: snapshot, location: location, geometry: geometry, now: now)
+        let finalImage = model.map { drawNavigationHUD(on: baseImage, model: $0) } ?? baseImage
+        guard let cgImage = finalImage.cgImage,
+              let buffer = NiuPixelBufferRenderer.render(
+                image: cgImage, width: Int(renderSize.width), height: Int(renderSize.height)) else { return false }
+        lastNavigationBaseImage = baseImage
+        lastInfoBoxBaseImage = nil
+        lastNavigationHUDModel = model
+        lastNavigationModelSignature = navigationModelSignature(snapshot: snapshot, location: location, now: now)
+        lastCachedBasemapRenderLocation = location
+        appleDisplayedKind = .cachedBasemap
+        appleSchematicReason = nil
+        lastAppleSchematicSignature = nil
+        lastSnapshotBuffer = buffer
+        let renderedStatus = routeStatusText(at: location)
+        statusText = renderedStatus
+        lastReuseStatusKey = mapStatusCacheKey(location: location, snapshot: snapshot)
+        lock.withLock { latestBuffer = buffer; latestBufferAt = now }
+        onStatus?(renderedStatus)
+        onFrame?(buffer)
+        if !isBackgroundExecution { onPreviewImage?(finalImage, renderedStatus) }
+        return true
+    }
+
     @discardableResult
     private func startAppleFollowingSnapshot(token: UUID, location: CLLocation, now: TimeInterval) -> Bool {
         guard isRunning, !previewSuspended, mode == .liveMap, routeServiceProvider == .apple,
               isNavigationFollowing, hasSelectedRoute, !isBackgroundExecution,
-              UIApplication.shared.applicationState == .active else { return false }
+              UIApplication.shared.applicationState == .active,
+              location.coordinate.latitude.isFinite, location.coordinate.longitude.isFinite else { return false }
         let request = MKMapSnapshotter.Options()
         let point = NiuGeoPoint(latitude: location.coordinate.latitude,
                                 longitude: location.coordinate.longitude)
@@ -3949,12 +4194,17 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                      longitude: centerPoint.longitude),
             fromDistance: 480, pitch: 0, heading: heading
         )
+        let liveBasemapDisplayed = appleDisplayedKind == .basemap &&
+            lastSnapshotBuffer != nil && lastNavigationBaseImage != nil
+        let timeout = NiuAppleMapPolicy.followingSnapshotTimeout(hasDisplayedBasemap: liveBasemapDisplayed)
         lastMapRenderAt = now
         mapRequestGeneration += 1
         let requestID = mapRequestGeneration
         snapshotInFlight = true
         appleSnapshotStartedAt = now
         appleSnapshotRequestLocation = location
+        appleSnapshotActiveTimeout = timeout
+        pendingExplicitMapRefresh = false
         request.size = targetSize
         request.scale = 1
         request.showsBuildings = false
@@ -3981,13 +4231,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     let finishedAt = self.clock()
                     let startedAt = self.appleSnapshotStartedAt
                     let requestLocation = self.appleSnapshotRequestLocation
+                    let activeTimeout = self.appleSnapshotActiveTimeout
                     let markerLocation = self.latestLocation ?? location
                     let drift = requestLocation?.distance(from: markerLocation)
                     self.appleSnapshotStartedAt = nil
                     self.appleSnapshotRequestLocation = nil
+                    self.appleSnapshotActiveTimeout = nil
                     if NiuAppleMapPolicy.isSnapshotCompletionStale(
                         startedAt: startedAt, now: finishedAt,
-                        requestToLatestDistanceMeters: drift) {
+                        requestToLatestDistanceMeters: drift,
+                        timeout: activeTimeout ?? NiuAppleMapPolicy.foregroundFollowingInitialTimeout) {
                         self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt)
                         self.requestImmediateMapRefresh()
                         return
@@ -4049,6 +4302,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         self.requestImmediateMapRefresh()
                         return
                     }
+                    self.storeAppleRawSnapshot(snap, requestLocation: location,
+                                               capturedAt: finishedAt, following: true)
                     self.mapBackoff = 0
                     self.nextMapAttemptAt = 0
                     self.lastMapRenderAt = self.clock()
@@ -4056,6 +4311,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.lastSnapshotWasRoute = self.hasSelectedRoute
                     self.lastSnapshotBuffer = buffer
                     self.lastNavigationBaseImage = baseImage
+                    self.lastInfoBoxBaseImage = nil
+                    self.lastCachedBasemapRenderLocation = nil
                     self.lastNavigationHUDModel = hudModel
                     self.lastNavigationModelSignature = hudSignature
                     self.appleDisplayedKind = .basemap
@@ -4081,11 +4338,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeSnapshotter = nil
         appleSnapshotStartedAt = nil
         appleSnapshotRequestLocation = nil
+        appleSnapshotActiveTimeout = nil
         mapBackoff = NiuAppleMapPolicy.nextBackoff(current: mapBackoff)
         nextMapAttemptAt = now + mapBackoff
-        appleDisplayedKind = .none
+        if appleDisplayedKind == .basemap {
+            if appleCachedRawSnapshot != nil {
+                appleDisplayedKind = .cachedBasemap
+                lastCachedBasemapRenderLocation = nil
+            } else {
+                appleDisplayedKind = .none
+                lastNavigationBaseImage = nil
+                lastNavigationHUDModel = nil
+                lastNavigationModelSignature = nil
+            }
+        } else if appleDisplayedKind == .cachedBasemap, appleCachedRawSnapshot == nil {
+            appleDisplayedKind = .none
+            lastNavigationBaseImage = nil
+            lastNavigationHUDModel = nil
+            lastNavigationModelSignature = nil
+        }
         appleForegroundFreshSnapshotPending = false
         lastAppleSchematicSignature = nil
+        lastReuseStatusKey = nil
     }
 
     private func renderAppleSchematicIfNeeded(token: UUID, location: CLLocation, snapshot: NiuRideSnapshot,
@@ -4163,6 +4437,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastAppleSchematicRenderAt = now
         appleDisplayedKind = .schematic
         lastNavigationBaseImage = mapImage
+        lastInfoBoxBaseImage = nil
+        lastCachedBasemapRenderLocation = nil
         lastNavigationHUDModel = model
         lastNavigationModelSignature = signature
         let renderedStatus = routeStatusText(at: location)
@@ -4174,7 +4450,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     private func mapStatusCacheKey(location: CLLocation, snapshot: NiuRideSnapshot) -> String {
-        "\(location.coordinate.latitude)|\(location.coordinate.longitude)|\(location.timestamp.timeIntervalSince1970)|\(snapshot.hasFix)|\(snapshot.signalLost)|\(hasSelectedRoute)|\(routeInFlight)|\(rerouteInFlight)|\(routeGeometryRevision)|\(isNavigationFollowing)|\(offRouteReplanThreshold.rawValue)|\(routeServiceProvider.rawValue)|\(amapBasemapFallbackActive)|\(appleSchematicReason?.rawValue ?? "-")|\(routeFailureMessage ?? "")|\(replanStatusMessage ?? "")|\(destination?.name ?? "")"
+        "\(location.coordinate.latitude)|\(location.coordinate.longitude)|\(location.timestamp.timeIntervalSince1970)|\(snapshot.hasFix)|\(snapshot.signalLost)|\(hasSelectedRoute)|\(routeInFlight)|\(rerouteInFlight)|\(routeGeometryRevision)|\(isNavigationFollowing)|\(offRouteReplanThreshold.rawValue)|\(routeServiceProvider.rawValue)|\(amapBasemapFallbackActive)|\(appleSchematicReason?.rawValue ?? "-")|\(appleDisplayedKind == .cachedBasemap)|\(routeFailureMessage ?? "")|\(replanStatusMessage ?? "")|\(destination?.name ?? "")"
     }
 
     private func navigationHeading(for location: CLLocation, progress: NiuRouteProgress?) -> Double {
@@ -4222,24 +4498,50 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         )
     }
 
-    private func refreshNavigationHUDIfNeeded() {
+    private func refreshNavigationHUDIfNeeded(force: Bool = false) {
         guard isNavigationFollowing, let baseImage = lastNavigationBaseImage,
               let location = latestLocation, let geometry = routeNavigationGeometry else { return }
         let snapshot = currentSnapshot
         let now = clock()
         let signature = navigationModelSignature(snapshot: snapshot, location: location, now: now)
-        if signature == lastNavigationModelSignature { return }
+        if !force && signature == lastNavigationModelSignature { return }
         guard let model = makeNavigationHUDModel(snapshot: snapshot, location: location, geometry: geometry, now: now) else {
             return
         }
         lastNavigationModelSignature = signature
-        if let lastNavigationHUDModel, lastNavigationHUDModel == model { return }
+        if !force, let lastNavigationHUDModel, lastNavigationHUDModel == model { return }
         self.lastNavigationHUDModel = model
         let image = drawNavigationHUD(on: baseImage, model: model)
         guard let cgImage = image.cgImage,
               let buffer = NiuPixelBufferRenderer.render(
                 image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
         lastSnapshotBuffer = buffer
+        lock.withLock { latestBuffer = buffer; latestBufferAt = now }
+        onFrame?(buffer)
+        if !isBackgroundExecution { onPreviewImage?(image, statusText) }
+    }
+
+    private var mapInfoBoxBackgroundColor: UIColor {
+        UIColor.black.withAlphaComponent(
+            CGFloat(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: mapInfoBoxTransparencyPercent))
+        )
+    }
+
+    /// Instant local redraw on transparency changes: no snapshot requests, backoff reset, navigation stop or cache loss.
+    private func redrawCurrentMapInfoBoxesForTransparencyChange() {
+        guard isRunning, !previewSuspended, mode == .liveMap else { return }
+        if isNavigationFollowing {
+            guard routeNavigationGeometry != nil else { return }
+            refreshNavigationHUDIfNeeded(force: true)
+            return
+        }
+        guard let baseImage = lastInfoBoxBaseImage else { return }
+        let image = drawOverviewInfoBoxes(on: baseImage, size: targetSize)
+        guard let cgImage = image.cgImage,
+              let buffer = NiuPixelBufferRenderer.render(
+                image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
+        lastSnapshotBuffer = buffer
+        let now = clock()
         lock.withLock { latestBuffer = buffer; latestBufferAt = now }
         onFrame?(buffer)
         if !isBackgroundExecution { onPreviewImage?(image, statusText) }
@@ -4474,15 +4776,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if routeServiceProvider == .amap {
             return amapBasemapFallbackActive ? "路线示意（高德底图不可用） · " : ""
         }
-        guard routeServiceProvider == .apple, let reason = appleSchematicReason else { return "" }
-        switch reason {
-        case .background:
-            return "路线示意（后台仅显示实时路线） · "
-        case .waitingForSnapshot:
-            return "路线示意（Apple 底图加载中） · "
-        case .snapshotUnavailable:
-            return "路线示意（Apple 底图暂不可用） · "
+        guard routeServiceProvider == .apple else { return "" }
+        if let reason = appleSchematicReason {
+            switch reason {
+            case .background:
+                return "路线示意（后台仅显示实时路线） · "
+            case .waitingForSnapshot:
+                return "路线示意（Apple 底图加载中） · "
+            case .snapshotUnavailable:
+                return "路线示意（Apple 底图暂不可用） · "
+            }
         }
+        return appleDisplayedKind == .cachedBasemap ? "上次底图 · " : ""
     }
 
     private func routeStatusText(at location: CLLocation) -> String {
@@ -4622,10 +4927,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
             // Native basemap attribution (Apple) / static base image (AMap) is left untouched;
             // no app-added provider pill is drawn over the bottom-left corner.
-            if !following {
-                let routeInfoRect = drawOverviewRouteInfo(in: cg, size: size)
-                drawOverviewWeather(in: cg, size: size, below: routeInfoRect)
-            }
+        }
+    }
+
+    /// Draws overview info boxes separately from the cached basemap so opacity changes can
+    /// redraw instantly without requesting a new Apple/AMap basemap.
+    private func drawOverviewInfoBoxes(on baseImage: UIImage, size: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            baseImage.draw(in: CGRect(origin: .zero, size: size))
+            let cg = context.cgContext
+            let routeInfoRect = drawOverviewRouteInfo(in: cg, size: size)
+            drawOverviewWeather(in: cg, size: size, below: routeInfoRect)
         }
     }
 
@@ -4677,7 +4992,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let cardRect = CGRect(x: 10, y: 10, width: cardWidth, height: lineHeight + padding * 2)
         let path = UIBezierPath(roundedRect: cardRect, cornerRadius: compact ? 8 : 10)
         cg.saveGState()
-        cg.setFillColor(UIColor.black.withAlphaComponent(0.66).cgColor)
+        cg.setFillColor(mapInfoBoxBackgroundColor.cgColor)
         path.fill()
         cg.restoreGState()
         let paragraph = NSMutableParagraphStyle()
@@ -4726,7 +5041,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let rect = CGRect(x: preferredRect.minX, y: y, width: width, height: height)
         let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
         cg.saveGState()
-        cg.setFillColor(UIColor.black.withAlphaComponent(0.66).cgColor)
+        cg.setFillColor(mapInfoBoxBackgroundColor.cgColor)
         path.fill()
         cg.restoreGState()
         if let icon {
@@ -4744,51 +5059,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
         let size = targetSize
         let layout = NiuNavigationHUDLayout.make(in: size)
-        let isDark = model.isDark
-        let cardColor: UIColor = isDark
-            ? UIColor(red: 16.0 / 255.0, green: 16.0 / 255.0, blue: 18.0 / 255.0, alpha: 0.96)
-            : UIColor.white.withAlphaComponent(0.94)
-        let primaryText: UIColor = isDark ? .white : UIColor(white: 0.07, alpha: 1)
-        let secondaryText: UIColor = isDark ? UIColor(white: 1, alpha: 0.78) : UIColor(white: 0.22, alpha: 0.95)
-        let accent: UIColor = isDark
-            ? UIColor(red: 0.45, green: 1.0, blue: 0.82, alpha: 1.0)
-            : UIColor(red: 0.0, green: 0.55, blue: 0.50, alpha: 1.0)
-        let hairline: UIColor = isDark ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.08)
-        let shadowColor: UIColor = UIColor.black.withAlphaComponent(isDark ? 0.38 : 0.18)
-        let trackMuted: UIColor = isDark ? UIColor(white: 1, alpha: 0.26) : UIColor(white: 0, alpha: 0.16)
-        let warningColor: UIColor = isDark
-            ? UIColor(red: 1.0, green: 0.74, blue: 0.36, alpha: 1.0)
-            : UIColor(red: 0.82, green: 0.42, blue: 0.0, alpha: 1.0)
-        let opaquePillColor: UIColor = isDark
-            ? UIColor(red: 16.0 / 255.0, green: 16.0 / 255.0, blue: 18.0 / 255.0, alpha: 1.0)
-            : UIColor.white
+        let cardColor = mapInfoBoxBackgroundColor
+        let primaryText: UIColor = .white
+        let secondaryText: UIColor = UIColor.white.withAlphaComponent(0.88)
+        let accent: UIColor = UIColor(red: 0.45, green: 1.0, blue: 0.82, alpha: 1.0)
+        let trackMuted: UIColor = UIColor(white: 1, alpha: 0.26)
+        let warningColor: UIColor = UIColor(red: 1.0, green: 0.74, blue: 0.36, alpha: 1.0)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             baseImage.draw(in: CGRect(origin: .zero, size: size))
             let cg = context.cgContext
-            func fillCard(_ path: UIBezierPath) {
+            func fillInfoBox(_ path: UIBezierPath) {
                 cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: shadowColor.cgColor)
                 cg.setFillColor(cardColor.cgColor)
                 path.fill()
                 cg.restoreGState()
-                cg.setStrokeColor(hairline.cgColor)
-                cg.setLineWidth(1)
-                path.lineWidth = 1
-                path.stroke()
-            }
-            func fillOpaquePill(_ path: UIBezierPath) {
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: shadowColor.cgColor)
-                cg.setFillColor(opaquePillColor.cgColor)
-                path.fill()
-                cg.restoreGState()
-                cg.setStrokeColor(hairline.cgColor)
-                cg.setLineWidth(1)
-                path.lineWidth = 1
-                path.stroke()
             }
             func drawLine(_ text: String, in rect: CGRect, font: UIFont, color: UIColor,
                           alignment: NSTextAlignment, lineBreak: NSLineBreakMode) {
@@ -4802,7 +5089,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
             // 左上速度圆牌。
             let badgeRect = layout.speedBadgeRect
-            fillCard(UIBezierPath(ovalIn: badgeRect))
+            fillInfoBox(UIBezierPath(ovalIn: badgeRect))
             var speedFontSize = layout.speedFontSize
             var speedFont = UIFont.monospacedDigitSystemFont(ofSize: speedFontSize, weight: .bold)
             let speedMaxWidth = badgeRect.width - (layout.compact ? 10 : 12)
@@ -4825,7 +5112,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
             // 左上转向/距离/指令短卡片。
             let cardRect = layout.navigationCardRect
-            fillCard(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
+            fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
             let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
             let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
                 ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
@@ -4888,7 +5175,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 cg.setFillColor(accent.cgColor)
                 cg.fillEllipse(in: CGRect(x: trackX - dotRadius, y: trackTop - dotRadius,
                                           width: dotRadius * 2, height: dotRadius * 2))
-                cg.setStrokeColor(UIColor.white.withAlphaComponent(isDark ? 0.4 : 0.9).cgColor)
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.85).cgColor)
                 cg.setLineWidth(1)
                 cg.strokeEllipse(in: CGRect(x: trackX - dotRadius, y: trackTop - dotRadius,
                                             width: dotRadius * 2, height: dotRadius * 2))
@@ -4917,7 +5204,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let iconPointSize: CGFloat = layout.compact ? 26 : 30
                 let iconConfiguration = UIImage.SymbolConfiguration(pointSize: iconPointSize, weight: .semibold)
                 let rawIcon = UIImage(systemName: weatherSymbol, withConfiguration: iconConfiguration)
-                let iconImage = rawIcon?.withTintColor(accent, renderingMode: .alwaysOriginal)
+                let iconImage = rawIcon?.withTintColor(.white, renderingMode: .alwaysOriginal)
                 let iconSize = iconImage?.size ?? CGSize(width: iconPointSize, height: iconPointSize)
                 let weatherHeight: CGFloat = layout.compact ? 52 : 56
                 let edgePadding: CGFloat = layout.compact ? 16 : 20
@@ -4937,7 +5224,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
                 let weatherRect = CGRect(x: preferredRect.minX, y: weatherY,
                                          width: weatherWidth, height: weatherHeight)
-                fillCard(UIBezierPath(roundedRect: weatherRect, cornerRadius: weatherHeight / 2))
+                fillInfoBox(UIBezierPath(roundedRect: weatherRect, cornerRadius: weatherHeight / 2))
                 if let iconImage {
                     iconImage.draw(in: CGRect(x: weatherRect.minX + edgePadding,
                                               y: weatherRect.midY - iconImage.size.height / 2,
@@ -4951,7 +5238,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                          font: tempFont, color: primaryText, alignment: .left, lineBreak: .byClipping)
             }
 
-            // 右下 ETA 胶囊最后绘制、完全不透明，避免底图道路名透出。
+            // 右下 ETA 胶囊最后绘制，与预览信息框共用黑底透明度与白色文字层级。
             let maxPillWidth = max(80, size.width - layout.inset * 2)
             if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
@@ -4974,7 +5261,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
                                       y: size.height - layout.inset - pillHeight,
                                       width: pillWidth, height: pillHeight)
-                fillOpaquePill(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
+                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
                 let availableInner = max(0, pillWidth - horizontalPadding * 2)
                 let scale = rawContentWidth > availableInner && rawContentWidth > 0
                     ? availableInner / rawContentWidth : 1
@@ -5010,7 +5297,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let pillRect = CGRect(x: size.width - layout.inset - pillWidth,
                                       y: size.height - layout.inset - pillHeight,
                                       width: pillWidth, height: pillHeight)
-                fillOpaquePill(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
+                fillInfoBox(UIBezierPath(roundedRect: pillRect, cornerRadius: min(14, pillHeight / 2)))
                 drawLine(text,
                          in: CGRect(x: pillRect.minX + layout.arrivalPillPaddingHorizontal,
                                     y: pillRect.midY - pillFont.lineHeight / 2,
@@ -5780,6 +6067,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let mapWeatherSwitch = UISwitch()
     private let mapWeatherRow = UIStackView()
     private let mapWeatherStatusLabel = UILabel()
+    private let mapInfoBoxTransparencyRow = UIStackView()
+    private let mapInfoBoxTransparencySlider = UISlider()
+    private let mapInfoBoxTransparencyValueLabel = UILabel()
     private let amapVehicleLabel = UILabel()
     private let amapConsentRow = UIStackView()
     private let replanCard = UIView()
@@ -5812,6 +6102,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private var lastAmapConsent: Bool?
     private var lastMapWeather: Bool?
     private var lastMapAppearanceMode: NiuMapAppearanceMode?
+    private var lastMapInfoBoxTransparency: Double?
     private var lastReplanThreshold: NiuOffRouteReplanThreshold?
     private var keyPersistenceWorkItem: DispatchWorkItem?
     private var pendingKeyPersistenceText: String?
@@ -6225,13 +6516,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         dashboardStack.addArrangedSubview(separator)
 
         // 可选 Open-Meteo 天气（默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
-        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("仪表天气（Open-Meteo）"))
         let weatherLabel = UILabel()
-        weatherLabel.text = "在骑行仪表显示天气（Open-Meteo）"
+        weatherLabel.text = "仪表天气"
         weatherLabel.font = .preferredFont(forTextStyle: .footnote)
         weatherLabel.textColor = .label
         weatherLabel.adjustsFontForContentSizeCategory = true
-        weatherLabel.numberOfLines = 0
+        weatherLabel.numberOfLines = 1
         let weatherRow = UIStackView(arrangedSubviews: [weatherLabel, makeSpacer(), dashWeatherSwitch])
         weatherRow.axis = .horizontal
         weatherRow.spacing = 8
@@ -6657,13 +6947,48 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
+        // 信息框透明度：仅影响独立地图预览/导航（Apple 与高德）的信息框黑底透明度，默认 34% 透明。
+        mapInfoBoxTransparencyRow.axis = .horizontal
+        mapInfoBoxTransparencyRow.spacing = 8
+        mapInfoBoxTransparencyRow.alignment = .center
+        let transparencyTitleLabel = UILabel()
+        transparencyTitleLabel.text = "信息框透明度"
+        transparencyTitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        transparencyTitleLabel.textColor = .label
+        transparencyTitleLabel.adjustsFontForContentSizeCategory = true
+        transparencyTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        transparencyTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let initialTransparency = coordinator.producer.currentMapInfoBoxTransparencyPercent
+        let initialTransparencyText = "\(Int(initialTransparency.rounded()))%"
+        mapInfoBoxTransparencySlider.minimumValue = 0
+        mapInfoBoxTransparencySlider.maximumValue = 100
+        mapInfoBoxTransparencySlider.value = Float(initialTransparency)
+        mapInfoBoxTransparencySlider.isContinuous = true
+        mapInfoBoxTransparencySlider.accessibilityLabel = "信息框透明度百分比"
+        mapInfoBoxTransparencySlider.accessibilityValue = initialTransparencyText
+        mapInfoBoxTransparencySlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        mapInfoBoxTransparencySlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        mapInfoBoxTransparencySlider.addAction(UIAction { [weak self] _ in self?.mapInfoBoxTransparencyChanged() },
+                                                for: .valueChanged)
+        mapInfoBoxTransparencyValueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        mapInfoBoxTransparencyValueLabel.textColor = .label
+        mapInfoBoxTransparencyValueLabel.textAlignment = .right
+        mapInfoBoxTransparencyValueLabel.text = initialTransparencyText
+        mapInfoBoxTransparencyValueLabel.accessibilityLabel = "当前信息框透明度"
+        mapInfoBoxTransparencyValueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        mapInfoBoxTransparencyValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        mapInfoBoxTransparencyValueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        mapInfoBoxTransparencyRow.addArrangedSubview(transparencyTitleLabel)
+        mapInfoBoxTransparencyRow.addArrangedSubview(mapInfoBoxTransparencySlider)
+        mapInfoBoxTransparencyRow.addArrangedSubview(mapInfoBoxTransparencyValueLabel)
+        routingSettingsStack.addArrangedSubview(mapInfoBoxTransparencyRow)
+
         // 可选 Open-Meteo 地图天气（独立于骑行仪表开关，默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
-        routingSettingsStack.addArrangedSubview(makeDashboardTitleLabel("地图天气（Open-Meteo）"))
         mapWeatherRow.axis = .horizontal
         mapWeatherRow.spacing = 8
         mapWeatherRow.alignment = .center
         let mapWeatherLabel = UILabel()
-        mapWeatherLabel.text = "在独立地图显示天气（Open-Meteo）"
+        mapWeatherLabel.text = "地图天气"
         mapWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
         mapWeatherLabel.textColor = .label
         mapWeatherLabel.numberOfLines = 0
@@ -6685,7 +7010,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapWeatherStatusLabel.textColor = .secondaryLabel
         mapWeatherStatusLabel.numberOfLines = 0
         mapWeatherStatusLabel.adjustsFontForContentSizeCategory = true
-        mapWeatherStatusLabel.text = coordinator.producer.mapWeatherStatusText
+        mapWeatherStatusLabel.isHidden = true
+        mapWeatherSwitch.accessibilityHint = coordinator.producer.mapWeatherStatusText
         routingSettingsStack.addArrangedSubview(mapWeatherStatusLabel)
 
         amapSettingsStack.axis = .vertical
@@ -6808,6 +7134,20 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         refreshLiveMapSection()
     }
 
+    private func mapInfoBoxTransparencyChanged() {
+        let percent = Double(Int(mapInfoBoxTransparencySlider.value.rounded()))
+        if abs(mapInfoBoxTransparencySlider.value - Float(percent)) > 0.001 {
+            mapInfoBoxTransparencySlider.setValue(Float(percent), animated: false)
+        }
+        let text = "\(Int(percent))%"
+        if mapInfoBoxTransparencyValueLabel.text != text {
+            mapInfoBoxTransparencyValueLabel.text = text
+        }
+        mapInfoBoxTransparencySlider.accessibilityValue = text
+        coordinator.producer.setMapInfoBoxTransparencyPercent(percent)
+        lastMapInfoBoxTransparency = coordinator.producer.currentMapInfoBoxTransparencyPercent
+    }
+
     private func configureReplanCard() {
         replanCard.backgroundColor = .secondarySystemGroupedBackground
         replanCard.layer.cornerRadius = 14
@@ -6886,6 +7226,15 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         if mapWeatherSwitch.isOn != producer.isMapWeatherEnabled {
             mapWeatherSwitch.setOn(producer.isMapWeatherEnabled, animated: false)
         }
+        let transparencyPercent = producer.currentMapInfoBoxTransparencyPercent
+        if abs(mapInfoBoxTransparencySlider.value - Float(transparencyPercent)) > 0.01 {
+            mapInfoBoxTransparencySlider.setValue(Float(transparencyPercent), animated: false)
+        }
+        let transparencyText = "\(Int(transparencyPercent.rounded()))%"
+        if mapInfoBoxTransparencyValueLabel.text != transparencyText {
+            mapInfoBoxTransparencyValueLabel.text = transparencyText
+        }
+        mapInfoBoxTransparencySlider.accessibilityValue = transparencyText
         if let index = NiuOffRouteReplanThreshold.allCases.firstIndex(of: producer.currentOffRouteReplanThreshold),
            replanControl.selectedSegmentIndex != index {
             replanControl.selectedSegmentIndex = index
@@ -6902,8 +7251,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         }
         // Map weather is independent of the selected route provider.
         if mapWeatherRow.isHidden { mapWeatherRow.isHidden = false }
-        if mapWeatherStatusLabel.isHidden { mapWeatherStatusLabel.isHidden = false }
         let weatherStatus = producer.mapWeatherStatusText
+        mapWeatherStatusLabel.isHidden = !weatherStatus.contains("失败")
+        mapWeatherSwitch.accessibilityHint = weatherStatus
         if mapWeatherStatusLabel.text != weatherStatus { mapWeatherStatusLabel.text = weatherStatus }
         if amapSettingsStack.isHidden != routeControlsHidden {
             amapSettingsStack.isHidden = routeControlsHidden
@@ -6913,6 +7263,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         lastAmapConsent = producer.isAmapConsentEnabled
         lastMapWeather = producer.isMapWeatherEnabled
         lastMapAppearanceMode = producer.currentMapAppearanceMode
+        lastMapInfoBoxTransparency = producer.currentMapInfoBoxTransparencyPercent
         lastReplanThreshold = producer.currentOffRouteReplanThreshold
     }
 
@@ -7176,6 +7527,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             stopProjectionButton.isHidden = false
         }
         let mapWeatherStatus = producer.mapWeatherStatusText
+        mapWeatherStatusLabel.isHidden = !mapWeatherStatus.contains("失败")
+        mapWeatherSwitch.accessibilityHint = mapWeatherStatus
         if mapWeatherStatusLabel.text != mapWeatherStatus { mapWeatherStatusLabel.text = mapWeatherStatus }
 
         if lastRouteReady != routeReady || lastDestinationEditing != isEditingDestination {
@@ -7222,6 +7575,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             lastAmapConsent != producer.isAmapConsentEnabled ||
             lastMapWeather != producer.isMapWeatherEnabled ||
             lastMapAppearanceMode != producer.currentMapAppearanceMode ||
+            lastMapInfoBoxTransparency != producer.currentMapInfoBoxTransparencyPercent ||
             lastReplanThreshold != producer.currentOffRouteReplanThreshold {
             updateRoutingSettingsUI()
         }

@@ -39,6 +39,8 @@ internal data class NiuNavigationState(
     val onlineConsent: Boolean = false,
     /** Independent map display mode; auto follows system, day/night override only the map. */
     val mapAppearanceMode: NiuMapAppearanceMode = NiuMapAppearanceMode.AUTO,
+    /** Info-box background transparency percentage (0 opaque .. 100 clear); default 34. */
+    val mapInfoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
     /** Separate Open-Meteo weather switch for the independent map; defaults on once restored from prefs. */
     val mapWeatherConsent: Boolean = false,
     /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
@@ -187,10 +189,29 @@ internal object NiuVoicePrefs {
     }
 }
 
+internal const val NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT = 34
+internal const val NIU_INFO_BOX_TEXT_PRIMARY = 0xFFFFFFFF.toInt()
+/** Secondary white at 0.88 opacity. */
+internal const val NIU_INFO_BOX_TEXT_SECONDARY_ALPHA = 224
+
+internal fun niuNormalizeInfoBoxTransparencyPercent(percent: Int): Int =
+    percent.coerceIn(0, 100)
+
+/** Converts transparency percentage to an opaque background alpha: 1 - percent / 100. */
+internal fun niuInfoBoxBackgroundAlpha(percent: Int): Int {
+    val transparency = niuNormalizeInfoBoxTransparencyPercent(percent)
+    return ((100 - transparency) * 255 + 50) / 100
+}
+
+/** Pure black with the converted alpha, used by all navigation info-box backgrounds. */
+internal fun niuInfoBoxBackgroundColor(percent: Int): Int =
+    niuInfoBoxBackgroundAlpha(percent) shl 24
+
 /** Separate persisted independent-map display mode; day/night never changes other modes. */
 internal object NiuMapAppearancePrefs {
     private const val PREFS = "niu_map_appearance"
     private const val KEY_MODE = "mode"
+    private const val KEY_INFO_BOX_TRANSPARENCY = "info_box_transparency_percent"
 
     fun mode(context: Context): NiuMapAppearanceMode =
         NiuMapAppearanceMode.fromStored(
@@ -201,6 +222,16 @@ internal object NiuMapAppearancePrefs {
     fun setMode(context: Context, mode: NiuMapAppearanceMode) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_MODE, niuMapAppearanceStoredValue(mode)).apply()
+    }
+
+    fun infoBoxTransparencyPercent(context: Context): Int = niuNormalizeInfoBoxTransparencyPercent(
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_INFO_BOX_TRANSPARENCY, NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT),
+    )
+
+    fun setInfoBoxTransparencyPercent(context: Context, percent: Int) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_INFO_BOX_TRANSPARENCY, niuNormalizeInfoBoxTransparencyPercent(percent)).apply()
     }
 }
 
@@ -1189,15 +1220,31 @@ internal object NiuNavigationStore {
     }
 
     fun restoreMapAppearance(context: Context) {
-        val mode = NiuMapAppearancePrefs.mode(context.applicationContext)
+        val app = context.applicationContext
+        val mode = NiuMapAppearancePrefs.mode(app)
+        val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
         _state.update {
-            if (it.mapAppearanceMode == mode) it else it.copy(mapAppearanceMode = mode)
+            if (it.mapAppearanceMode == mode && it.mapInfoBoxTransparencyPercent == transparency) it
+            else it.copy(
+                mapAppearanceMode = mode,
+                mapInfoBoxTransparencyPercent = transparency,
+            )
         }
     }
 
     fun setMapAppearanceMode(context: Context, mode: NiuMapAppearanceMode) {
         NiuMapAppearancePrefs.setMode(context.applicationContext, mode)
         _state.update { if (it.mapAppearanceMode == mode) it else it.copy(mapAppearanceMode = mode) }
+    }
+
+    /** Immediate preview update; no network, weather, route or basemap work is triggered. */
+    fun setMapInfoBoxTransparency(context: Context, percent: Int) {
+        val normalized = niuNormalizeInfoBoxTransparencyPercent(percent)
+        NiuMapAppearancePrefs.setInfoBoxTransparencyPercent(context.applicationContext, normalized)
+        _state.update {
+            if (it.mapInfoBoxTransparencyPercent == normalized) it
+            else it.copy(mapInfoBoxTransparencyPercent = normalized)
+        }
     }
 
     fun restoreOpenMeteoWeatherConsent(context: Context) {

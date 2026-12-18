@@ -78,6 +78,7 @@ struct NiuDisplaySmoke {
         gracefulStopAndTelemetry()
         compatibilityPolicies()
         advancedProjectionOptions()
+        customPresetFilesAndStore()
         bleDirectOccupancy()
         dashboardWiFiRepair()
         margins(defaults)
@@ -100,7 +101,7 @@ struct NiuDisplaySmoke {
             "wifi_navigation": false, "p2p_navigation": false, "bluetooth_pic_navigation": true,
             "bluetooth_navigation": true, "sup_conf_network": false
         ])
-        precondition(wind.title == CWL("蓝牙图片投屏（实验）") && wind.preset == nil && wind.preview == nil)
+        precondition(wind.title == CWL("蓝牙图片投屏") && wind.preset == nil && wind.preview == nil)
         let modified = suggest("U MAX 动力版", nil, wifi)
         precondition(modified.title == CWL("仪表 Wi-Fi") && modified.preset == nil)
         precondition(NiuProjectionRecommendation.suggest(label: "NX Pro 2025 · U MAX · SN …TEST", panel: "800×480", flags: wifi).preset == nil)
@@ -174,6 +175,7 @@ struct NiuDisplaySmoke {
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxPro2025, mode: .instrumentWiFi))
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .fxPro2025, mode: .joinedNetwork))
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxWindPro2026, mode: .wifiDirectP2P))
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxWindPro2026) == nil)
@@ -234,7 +236,7 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX Pro", "800×480", wifi).preset == nil)
         precondition(suggest("NXT Hyper", nil, [:]).preset == nil)
         precondition(suggest("U MAX", nil, ["bluetooth_navigation": true]).title == CWL("不支持"))
-        precondition(suggest("U MAX", nil, ["bluetooth_pic_navigation": true]).title == CWL("蓝牙图片投屏（实验）"))
+        precondition(suggest("U MAX", nil, ["bluetooth_pic_navigation": true]).title == CWL("蓝牙图片投屏"))
     }
 
     private static func resolutionPersistence(_ defaults: UserDefaults) {
@@ -259,6 +261,11 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution.load(defaults: defaults) == .w480)
         NiuResolution.w192.save(defaults: defaults)
         precondition(NiuResolution.load(defaults: defaults) == .w192, "480×192 must persist")
+        NiuResolution.w568.save(defaults: defaults)
+        precondition(NiuResolution.load(defaults: defaults) == .w568, "568×320 must persist")
+        precondition(NiuResolution.u3ProOptions.map(\.title) == ["480×192", "568×320"])
+        precondition(NiuResolution.u3ProOptions.first == .w192, "U3 Pro default stays 480×192")
+        precondition(NiuResolution.w568.sourceCanvas == (568, 320), "568×320 needs no upscale")
         NiuResolution.w336.save(defaults: defaults)
         precondition(NiuResolution.load(defaults: defaults) == .w336, "800×336 must persist")
         NiuResolution.w260.save(defaults: defaults)
@@ -286,7 +293,7 @@ struct NiuDisplaySmoke {
     }
 
     private static func validationBounds() {
-        for (width, height) in [(240, 240), (240, 720), (640, 1920), (1920, 1080), (800, 260), (800, 480), (800, 336), (1024, 600), (480, 272), (480, 192), (360, 360), (320, 240)] {
+        for (width, height) in [(240, 240), (240, 720), (640, 1920), (1920, 1080), (800, 260), (800, 480), (800, 336), (1024, 600), (480, 272), (480, 192), (568, 320), (360, 360), (320, 240)] {
             precondition(NiuResolution.valid(width: width, height: height), "\(width)×\(height) should be valid")
             precondition(NiuResolution.validationMessage(width: width, height: height) == nil)
         }
@@ -379,7 +386,7 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxHyper2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
         precondition(NiuPreset.niuModelCases.count == 7)
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
@@ -438,8 +445,11 @@ struct NiuDisplaySmoke {
 
     /// Keyframe, fragment format, checksum and SPS declaration are independent settings with defaults.
     private static func independentSettings(_ defaults: UserDefaults) {
-        precondition(NiuKeyframeInterval.allCases.map(\.rawValue) == [1, 2])
+        precondition(NiuKeyframeInterval.allCases.map(\.rawValue) == [1, 2, 3, 5])
         precondition(NiuKeyframeInterval.second1.rawValue == 1, "all presets default to a 1 s keyframe")
+        precondition(NiuKeyframeInterval.second2.rawValue == 2)
+        precondition(NiuKeyframeInterval.second3.rawValue == 3)
+        precondition(NiuKeyframeInterval.second5.rawValue == 5)
         precondition(NiuFragmentFormat.allCases.map(\.rawValue) == [0, 1, 2])
         precondition(NiuFragmentFormat.countdown.rawValue == 0, "countdown raw value stays stable")
         precondition(NiuFragmentFormat.timestampOffset.rawValue == 1)
@@ -480,7 +490,7 @@ struct NiuDisplaySmoke {
     /// 六个车型预设；与四个官方尺寸分开。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .niuOS800x480, .nxHyper2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026])
         precondition(NiuPreset.niuModelCases.count == 7)
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
@@ -520,7 +530,7 @@ struct NiuDisplaySmoke {
         precondition(nxWind.modelTransportDefaults == nil)
         precondition(nxWind.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
         let nxHyper = NiuPreset.nxHyper2026
-        precondition(nxHyper.modelName == CWL("小牛 NX Hyper 5 寸"))
+        precondition(nxHyper.modelName == CWL("小牛 NX Hyper 2024 5 寸"))
         precondition(nxHyper.resolution == .w800 && !nxHyper.isAndroidOfficial && !nxHyper.isExperimentalModel)
         precondition(nxHyper.modelIdentity == .nxHyper2026 && NiuModelIdentity.nxHyper2026.preset == nxHyper)
         precondition(!NiuModelIdentity.nxHyper2026.requiresDirectP2P &&
@@ -611,6 +621,13 @@ struct NiuDisplaySmoke {
         precondition(customU3Load.preset == .u3All2026 && !customU3Load.migratedFromLegacyNX)
         precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
         precondition(NiuResolution.load(defaults: defaults) == NiuResolution(width: 640, height: 360))
+        // U3 Pro 568×320 optional size keeps the same model identity/preset and snapshot scope.
+        NiuPresetStore.save(.u3All2026, defaults: defaults)
+        NiuResolution.w568.save(defaults: defaults)
+        let wideU3Load = NiuPresetStore.loadResult(defaults: defaults, resolution: .w568)
+        precondition(wideU3Load.preset == .u3All2026 && !wideU3Load.migratedFromLegacyNX)
+        precondition(NiuModelStore.load(defaults: defaults) == .u3Pro2026)
+        precondition(NiuResolution.load(defaults: defaults) == .w568)
 
         // Saved explicit NX Pro / FX Pro identities win over stale generic 800×336 or
         // NXT Ultra presets, while the stored previous/custom size is untouched.
@@ -1631,7 +1648,72 @@ struct NiuDisplaySmoke {
         precondition(NiuEncodingStrategyPolicy.level(width: 480, height: 192, frameRate: 60) == .level22)
         precondition(NiuEncodingStrategyPolicy.level(width: 800, height: 480, frameRate: 60) == .level30)
 
-        // 静止动效状态机：关闭无动作；真实静止到期才出帧；运动退出；暗/黑单帧后恢复。
+        // 静止动效状态机：关闭无动作；真实静止到期才出帧；呼吸/水波按 10 Hz 相位连续刷新；
+        // 同一相位不重复绘制；运动立即退出；暗/黑单帧后恢复。
+        precondition(NiuStaticAnimationTiming.refreshHz == 10)
+        precondition(NiuStaticAnimationTiming.brightnessPeriod == 5)
+        precondition(abs(NiuStaticAnimationTiming.brightnessAmplitude - 0.03) < 1e-12)
+        precondition(NiuStaticAnimationTiming.orbitPeriod == 8)
+        precondition(abs(NiuStaticAnimationTiming.glowMaximumAlpha - 0.06) < 1e-12)
+        precondition(abs(NiuStaticAnimationTiming.glowRadiusFactor - 0.55) < 1e-12)
+        precondition(abs(NiuStaticAnimationTiming.dimOverlayAlpha - 0.12) < 1e-12)
+        precondition(NiuStaticAnimationTiming.phaseIndex(at: 0) == 0)
+        precondition(NiuStaticAnimationTiming.phaseIndex(at: 0.099) == 0)
+        precondition(NiuStaticAnimationTiming.phaseIndex(at: 0.1) == 1)
+        precondition(NiuStaticAnimationTiming.phaseIndex(at: 4.99) == 49)
+        precondition(abs(NiuStaticAnimationTiming.phaseTime(at: 5.27) - 5.2) < 1e-9)
+        precondition(abs(NiuStaticAnimationTiming.brightnessScale(at: 0) - 1.0) < 1e-9)
+        precondition(abs(NiuStaticAnimationTiming.brightnessScale(at: 1.25) - 1.03) < 1e-9)
+        precondition(abs(NiuStaticAnimationTiming.brightnessScale(at: 3.75) - 0.97) < 1e-9)
+        precondition(abs(NiuStaticAnimationTiming.brightnessScale(at: 5) - 1.0) < 1e-9)
+        let orbit0 = NiuStaticAnimationTiming.orbitVector(at: 0)
+        let orbit2 = NiuStaticAnimationTiming.orbitVector(at: 2)
+        let orbit4 = NiuStaticAnimationTiming.orbitVector(at: 4)
+        precondition(abs(orbit0.x - 1) < 1e-9 && abs(orbit0.y) < 1e-9)
+        precondition(abs(orbit2.x) < 1e-9 && abs(orbit2.y - 1) < 1e-9)
+        precondition(abs(orbit4.x + 1) < 1e-9 && abs(orbit4.y) < 1e-9)
+
+        // 3 秒周期软刷新不能重置 15 秒静止检测；开启静止动效（含等待期间）时周期刷新被抑制。
+        precondition(NiuStaticRefreshPolicy.suppressesPeriodicSoftRefresh(staticEnabled: true,
+                                                                            interval: .seconds15))
+        precondition(!NiuStaticRefreshPolicy.suppressesPeriodicSoftRefresh(staticEnabled: true,
+                                                                             interval: .off))
+        precondition(!NiuStaticRefreshPolicy.suppressesPeriodicSoftRefresh(staticEnabled: false,
+                                                                             interval: .seconds15))
+        precondition(NiuStaticRefreshPolicy.allowsPeriodicSoftRefresh(
+            staticEnabled: true, interval: .seconds15, activeDelayEnabled: false, due: true) == false)
+        precondition(NiuStaticRefreshPolicy.allowsPeriodicSoftRefresh(
+            staticEnabled: false, interval: .seconds15, activeDelayEnabled: false, due: true) == true)
+        precondition(NiuStaticRefreshPolicy.allowsPeriodicSoftRefresh(
+            staticEnabled: false, interval: .off, activeDelayEnabled: true, due: true) == false)
+        precondition(NiuStaticRefreshPolicy.pausesStaticEffects(activeDelayEnabled: true, paused: false))
+        var conflictState = NiuStaticRefreshState()
+        _ = conflictState.notePicture(changed: false, at: 0)
+        for tick in stride(from: 3.0, through: 12.0, by: 3.0) {
+            precondition(conflictState.nextAction(interval: .seconds15, transient: false,
+                                                   paused: false, at: tick) == .none,
+                         "3 s soft refresh ticks must not trigger or reset the 15 s still timer")
+            precondition(conflictState.stillSince == 0)
+        }
+        precondition(conflictState.nextAction(interval: .seconds15, transient: false,
+                                              paused: false, at: 15.0) == .effect)
+        precondition(conflictState.nextAction(interval: .seconds15, transient: false,
+                                              paused: false, at: 15.05) == .none,
+                     "same 10 Hz phase is not redrawn")
+        precondition(conflictState.nextAction(interval: .seconds15, transient: false,
+                                              paused: false, at: 15.1) == .effect)
+        // 连续多个 10 Hz 相位都返回 effect，且在 60 FPS 上限下可达到 10 Hz。
+        var phases: [Int] = []
+        for step in 2...12 {
+            let now = 15.0 + Double(step) / 10
+            if conflictState.nextAction(interval: .seconds15, transient: false,
+                                        paused: false, at: now) == .effect {
+                phases.append(NiuStaticAnimationTiming.phaseIndex(at: now))
+            }
+        }
+        precondition(phases == Array(152...162))
+        precondition(conflictState.active)
+
         var staticState = NiuStaticRefreshState()
         _ = staticState.notePicture(changed: false, at: 0)
         precondition(staticState.nextAction(interval: .off, transient: false, paused: false, at: 999) == .none)
@@ -1641,7 +1723,10 @@ struct NiuDisplaySmoke {
         precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: true, at: 5) == .none)
         precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 5) == .effect)
         precondition(staticState.active)
-        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 6) == .none)
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 6) == .effect,
+                     "breathing/water refreshes continuously every 10 Hz phase")
+        precondition(staticState.nextAction(interval: .seconds5, transient: false, paused: false, at: 6) == .none,
+                     "the same phase is not drawn twice")
         let exited = staticState.notePicture(changed: true, at: 7)
         precondition(exited && !staticState.active && staticState.stillSince == 7)
         _ = staticState.notePicture(changed: false, at: 8)
@@ -1651,8 +1736,22 @@ struct NiuDisplaySmoke {
         // 恢复帧不被主动延迟暂停，避免停在暗屏/黑屏。
         precondition(staticState.nextAction(interval: .seconds5, transient: true, paused: true, at: 13.1) == .restore)
         precondition(!staticState.restoreScheduled && !staticState.active)
+        // 暗场/黑场恢复后需等待下一间隔，不会每帧重复触发，也不会绘制光圈（由发送层仅对呼吸/水波启用）。
+        precondition(staticState.nextAction(interval: .seconds5, transient: true, paused: false, at: 13.2) == .none)
         staticState.effectFailed()
         precondition(!staticState.active && !staticState.restoreScheduled)
+        // 运动后重新静止达到 15 秒，重新进入动效并立即恢复关键帧（notePicture 返回曾处于动效）。
+        var motionState = NiuStaticRefreshState()
+        _ = motionState.notePicture(changed: false, at: 0)
+        precondition(motionState.nextAction(interval: .seconds15, transient: false,
+                                            paused: false, at: 15) == .effect)
+        let recovered = motionState.notePicture(changed: true, at: 15.2)
+        precondition(recovered && !motionState.active && motionState.stillSince == 15.2)
+        _ = motionState.notePicture(changed: false, at: 16)
+        precondition(motionState.nextAction(interval: .seconds15, transient: false,
+                                            paused: false, at: 30.1) == .none)
+        precondition(motionState.nextAction(interval: .seconds15, transient: false,
+                                            paused: false, at: 30.3) == .effect)
 
         // 主动延迟队列：有界、FIFO、严格到期取队首、清空。
         var queue = NiuActiveDelayQueue<Int>(maximumFrames: 2)
@@ -1682,6 +1781,84 @@ struct NiuDisplaySmoke {
         queue.clear()
         precondition(queue.isEmpty)
 
+        // 全局“自动匹配当前 Wi-Fi”：默认关、持久化独立、精确同名匹配、无权限/运行/编辑等保留原选择。
+        let globalSuite = "CarWithin.NiuGlobalOptionsSmoke"
+        if let globalDefaults = UserDefaults(suiteName: globalSuite) {
+            globalDefaults.removePersistentDomain(forName: globalSuite)
+            defer { globalDefaults.removePersistentDomain(forName: globalSuite) }
+            precondition(!NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
+            precondition(!NiuGlobalWiFiAutoMatch.defaultsKey.isEmpty)
+            NiuGlobalWiFiAutoMatch.setEnabled(true, defaults: globalDefaults)
+            precondition(NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
+            NiuGlobalWiFiAutoMatch.setEnabled(false, defaults: globalDefaults)
+            precondition(!NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
+            // 精确匹配（区分大小写/空白，不模糊或按前缀）。
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "Lab", presetSSIDs: ["Other", "Lab"]) == "Lab")
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "lab", presetSSIDs: ["Lab"]) == nil)
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "Lab ", presetSSIDs: ["Lab"]) == nil)
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "Lab", presetSSIDs: ["Lab 5G"]) == nil)
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "", presetSSIDs: ["Lab"]) == nil)
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: nil, presetSSIDs: ["Lab"]) == nil)
+            precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
+                currentSSID: "仪表 Wi-Fi", presetSSIDs: ["仪表 Wi-Fi"]) == "仪表 Wi-Fi")
+            // 状态守卫：关闭/无权限/运行/等待入网/读取中/编辑中都不得改选择。
+            precondition(NiuGlobalWiFiAutoMatch.canAutoSelect(
+                enabled: true, canDetectWiFiName: true, authorized: true, fullAccuracy: true,
+                running: false, waitingForNetwork: false, fetchingNetwork: false, editing: false))
+            for blocked in [
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: false, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: true, running: false, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: false,
+                    authorized: true, fullAccuracy: true, running: false, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: false, fullAccuracy: true, running: false, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: false, running: false, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: true, running: true, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: true, running: false, waitingForNetwork: true,
+                    fetchingNetwork: false, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: true, running: false, waitingForNetwork: false,
+                    fetchingNetwork: true, editing: false),
+                NiuGlobalWiFiAutoMatch.canAutoSelect(enabled: true, canDetectWiFiName: true,
+                    authorized: true, fullAccuracy: true, running: false, waitingForNetwork: false,
+                    fetchingNetwork: false, editing: true)
+            ] {
+                precondition(!blocked)
+            }
+            // 全局“后台定位保活”：默认关、持久化独立、兼容旧按车局部选项、仅运行且始终授权时启动。
+            precondition(!NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
+            NiuGlobalBackgroundLocationPolicy.setEnabled(true, defaults: globalDefaults)
+            precondition(NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
+            NiuGlobalBackgroundLocationPolicy.setEnabled(false, defaults: globalDefaults)
+            precondition(!NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
+            precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+                globalEnabled: false, legacyLocalEnabled: false, running: true, hasAlwaysAuthorization: true))
+            precondition(NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+                globalEnabled: true, legacyLocalEnabled: false, running: true, hasAlwaysAuthorization: true))
+            precondition(NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+                globalEnabled: false, legacyLocalEnabled: true, running: true, hasAlwaysAuthorization: true))
+            precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+                globalEnabled: true, legacyLocalEnabled: true, running: false, hasAlwaysAuthorization: true))
+            precondition(!NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+                globalEnabled: true, legacyLocalEnabled: true, running: true, hasAlwaysAuthorization: false))
+        } else {
+            preconditionFailure("global option defaults")
+        }
+
         // 自动使用当前 Wi-Fi：只匹配已存且属于本车记录且当前同名的预设，已绑定不重复改。
         precondition(NiuCurrentWiFiMatcher.matchedPresetSSID(
             currentSSID: "Lab", storedPresetSSIDs: ["Lab", "Other"],
@@ -1706,6 +1883,187 @@ struct NiuDisplaySmoke {
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == nil)
         precondition(allowanceWatchdog.evaluate(at: 20.61, sessionCurrent: true, refused: false,
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == .noResponse)
+    }
+
+    private static func customPresetFilesAndStore() {
+        let sample = #"{"format":"carwithin.niu.preset","version":1,"name":"城市通勤","model":"nxWindPro2026","mode":"p2p","width":800,"height":480,"fps":60,"sourceFps":60,"quality":4,"mbps":6,"gop":2,"fragmented":true,"fragmentDelayMs":1,"autoRefreshMs":3000,"afterMotion":true,"sps":0,"packet":0,"crc16":false,"strict":false,"heartbeat":false,"heartbeatInterval":3,"heartbeatTimeout":0,"idleHeartbeat":false,"mergeKeyframe":false,"compatibility":true,"adaptive":true,"watchdog":true,"staticSeconds":15,"style":"breathe","glow":false,"encoding":false,"delayEnabled":false,"delayTenths":5}"#
+        let expected = NiuCustomPresetFile(
+            format: "carwithin.niu.preset", version: 1, name: "城市通勤",
+            model: "nxWindPro2026", mode: "p2p", width: 800, height: 480,
+            fps: 60, sourceFps: 60, quality: 4, mbps: 6, gop: 2,
+            fragmented: true, fragmentDelayMs: 1, autoRefreshMs: 3000, afterMotion: true,
+            sps: 0, packet: 0, crc16: false, strict: false, heartbeat: false,
+            heartbeatInterval: 3, heartbeatTimeout: 0, idleHeartbeat: false,
+            mergeKeyframe: false, compatibility: true, adaptive: true, watchdog: true,
+            staticSeconds: 15, style: "breathe", glow: false, encoding: false,
+            delayEnabled: false, delayTenths: 5)
+        guard let sampleData = sample.data(using: .utf8),
+              let decoded = try? NiuCustomPresetFileCodec.decode(sampleData) else {
+            preconditionFailure("fixed cross-platform custom preset sample must decode")
+        }
+        precondition(decoded == expected)
+        guard let encoded = try? NiuCustomPresetFileCodec.encode(decoded) else {
+            preconditionFailure("custom preset sample must encode")
+        }
+        precondition(String(data: encoded, encoding: .utf8) == sample,
+                     "fixed sample must round-trip with the exact cross-platform fields")
+        if let object = try? JSONSerialization.jsonObject(with: sampleData) as? [String: Any] {
+            precondition(Set(object.keys) == NiuCustomPresetFileCodec.requiredKeys)
+            precondition(object["name"] as? String == "城市通勤")
+            precondition((object["glow"] as? Bool) == false)
+            precondition((object["compatibility"] as? Bool) == true)
+            precondition((object["width"] as? Int) == 800)
+        } else { preconditionFailure("sample must be a JSON object") }
+        let encodedText = String(decoding: encoded, as: UTF8.self)
+        for forbidden in ["ssid", "password", "ip", "bluetooth", "vin", "token", "location", "keychain"] {
+            precondition(!encodedText.lowercased().contains("\"\(forbidden)"))
+        }
+
+        // Strict type/range/enum/unknown-field/version validation for untrusted import data.
+        func rejects(_ data: Data) {
+            precondition((try? NiuCustomPresetFileCodec.decode(data)) == nil, "invalid custom preset must be rejected")
+        }
+        func mutated(_ change: (inout [String: Any]) -> Void) {
+            guard var object = try? JSONSerialization.jsonObject(with: sampleData) as? [String: Any] else {
+                preconditionFailure("sample object")
+            }
+            change(&object)
+            guard let data = try? JSONSerialization.data(withJSONObject: object) else {
+                preconditionFailure("mutated sample")
+            }
+            rejects(data)
+        }
+        rejects(Data(repeating: 0x20, count: NiuCustomPresetFileCodec.maximumBytes + 1))
+        rejects(Data("not json".utf8))
+        rejects(Data("[]".utf8))
+        rejects(Data("\"wrapped\"".utf8))
+        mutated { $0["format"] = "other" }
+        mutated { $0["version"] = 2 }
+        mutated { $0["version"] = "1" }
+        mutated { $0["name"] = "   " }
+        mutated { $0["name"] = 123 }
+        mutated { $0["model"] = "unknown" }
+        mutated { $0["mode"] = "wifi" }
+        mutated { $0["style"] = "glow" }
+        mutated { $0["width"] = 801 }
+        mutated { $0["height"] = 190 }
+        mutated { $0["fps"] = 7 }
+        mutated { $0["sourceFps"] = 15 }
+        mutated { $0["quality"] = 5 }
+        mutated { $0["mbps"] = 7 }
+        mutated { $0["gop"] = 4 }
+        mutated { $0["fragmented"] = 1 }
+        mutated { $0["afterMotion"] = 0 }
+        mutated { $0["glow"] = 0 }
+        mutated { $0["compatibility"] = "true" }
+        mutated { $0["fragmentDelayMs"] = -1 }
+        mutated { $0["fragmentDelayMs"] = 1001 }
+        mutated { $0["fragmentDelayMs"] = 99 }
+        mutated { $0["name"] = String(repeating: "a", count: 65) }
+        mutated { $0["width"] = 4_294_968_096 }
+        mutated { $0["autoRefreshMs"] = 123 }
+        mutated { $0["sps"] = 99 }
+        mutated { $0["packet"] = 3 }
+        mutated { $0["heartbeatInterval"] = 4 }
+        mutated { $0["heartbeatTimeout"] = 5 }
+        mutated { $0["staticSeconds"] = 7 }
+        mutated { $0["delayTenths"] = 0 }
+        mutated { $0["delayTenths"] = 21 }
+        mutated { $0["extra"] = "field" }
+        mutated { $0.removeValue(forKey: "delayTenths") }
+        mutated { $0["width"] = "800" }
+
+        // Fixed string mappings and local-only safe fields.
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxtHyper") == nil)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxWindPro2026") == .nxWindPro2026)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxHyper") == .nxHyper2026)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxPro2025") == .nxPro2025)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "fxPro2025") == .fxPro2025)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxtUltra") == .nxtMaster2025)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "u3Pro") == .u3Pro2026)
+        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "generic") == nil)
+        precondition(NiuCustomPresetModelMapping.modelKey(for: .u3Pro2026, preset: .u3All2026) == "u3Pro")
+        precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: .nxtHyper260) == "nxtHyper")
+        precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: .nxtMaster2025) == "nxtUltra")
+        precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: .custom) == "generic")
+        precondition(NiuCustomPresetModelMapping.preset(for: "nxWindPro2026", width: 800, height: 480) == .niuOS800x480)
+        precondition(NiuCustomPresetModelMapping.preset(for: "u3Pro", width: 568, height: 320) == .u3All2026)
+        precondition(NiuCustomPresetModelMapping.preset(for: "nxtHyper", width: 800, height: 336) == .nxtHyper336)
+        precondition(NiuCustomPresetModelMapping.preset(for: "generic", width: 568, height: 320) == .custom)
+        precondition(NiuCustomPresetModelMapping.preset(for: "generic", width: 568, height: 320,
+                                                        basePresetRaw: NiuPreset.niuOS480x192.rawValue) == .niuOS480x192)
+        for mode in NiuWifiLinkMode.allCases {
+            precondition(NiuCustomPresetModelMapping.mode(for: NiuCustomPresetModelMapping.modeKey(for: mode)) == mode)
+        }
+        precondition(NiuCustomPresetModelMapping.modeKey(for: .instrumentWiFi) == "instrument")
+        precondition(NiuCustomPresetModelMapping.modeKey(for: .wifiDirectP2P) == "p2p")
+        precondition(NiuCustomPresetModelMapping.modeKey(for: .phoneHotspot) == "hotspot")
+        precondition(NiuCustomPresetModelMapping.modeKey(for: .joinedNetwork) == "joined")
+        for effect in NiuStaticRefreshEffect.allCases {
+            precondition(NiuCustomPresetModelMapping.effect(for: NiuCustomPresetModelMapping.styleKey(for: effect)) == effect)
+        }
+        precondition(NiuCustomPresetModelMapping.styleKey(for: .breathe) == "breathe")
+        precondition(NiuCustomPresetModelMapping.styleKey(for: .water) == "water")
+        precondition(NiuCustomPresetModelMapping.styleKey(for: .dim) == "dim")
+        precondition(NiuCustomPresetModelMapping.styleKey(for: .black) == "black")
+
+        // Local store: multiple UUID records, selected marker, update, remove, corrupt data safe.
+        let storeSuite = "CarWithin.NiuCustomPresetStoreSmoke"
+        guard let storeDefaults = UserDefaults(suiteName: storeSuite) else {
+            preconditionFailure("custom preset store defaults")
+        }
+        storeDefaults.removePersistentDomain(forName: storeSuite)
+        defer { storeDefaults.removePersistentDomain(forName: storeSuite) }
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults).isEmpty)
+        precondition(NiuCustomPresetStore.selectedID(defaults: storeDefaults) == nil)
+        precondition(NiuCustomPresetStore.activeRecord(defaults: storeDefaults) == nil)
+        precondition(NiuCustomPresetStore.uniqueName(baseName: "  ", existingNames: []) == nil)
+        precondition(NiuCustomPresetStore.uniqueName(baseName: "城市通勤", existingNames: []) == "城市通勤")
+        precondition(NiuCustomPresetStore.uniqueName(baseName: "城市通勤",
+                                                      existingNames: ["城市通勤"]) == "城市通勤 2")
+        precondition(NiuCustomPresetStore.uniqueName(baseName: "城市通勤",
+                                                      existingNames: ["城市通勤", "城市通勤 2"]) == "城市通勤 3")
+        let id1 = UUID().uuidString
+        let id2 = UUID().uuidString
+        let record1 = NiuCustomPresetRecord(
+            id: id1, payload: decoded, basePresetRaw: NiuPreset.niuOS800x480.rawValue,
+            aspectEnabled: true, aspectHorizontalPercent: 125, aspectVerticalPercent: 100,
+            responseLogging: true, nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.compatible.rawValue)
+        var payload2 = decoded
+        payload2.name = "通勤二"
+        payload2.width = 568
+        payload2.height = 320
+        payload2.mode = "instrument"
+        payload2.gop = 5
+        let record2 = NiuCustomPresetRecord(
+            id: id2, payload: payload2, basePresetRaw: NiuPreset.u3All2026.rawValue,
+            aspectEnabled: false, aspectHorizontalPercent: 100, aspectVerticalPercent: 100,
+            responseLogging: false, nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.strict.rawValue)
+        NiuCustomPresetStore.upsert(record1, defaults: storeDefaults)
+        NiuCustomPresetStore.setSelectedID(id1, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults) == [record1])
+        precondition(NiuCustomPresetStore.activeRecord(defaults: storeDefaults) == record1)
+        NiuCustomPresetStore.upsert(record2, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults) == [record1, record2])
+        precondition(NiuCustomPresetStore.record(id: id2, defaults: storeDefaults) == record2)
+        var updated1 = record1
+        updated1.payload.gop = 5
+        updated1.payload.name = "城市通勤 2"
+        NiuCustomPresetStore.upsert(updated1, defaults: storeDefaults)
+        let reloaded = NiuCustomPresetStore.load(defaults: storeDefaults)
+        precondition(reloaded.count == 2 && reloaded.first == updated1 && reloaded.last == record2)
+        precondition(NiuCustomPresetStore.activeRecord(defaults: storeDefaults) == updated1)
+        NiuCustomPresetStore.remove(id: id1, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.selectedID(defaults: storeDefaults) == nil)
+        precondition(NiuCustomPresetStore.activeRecord(defaults: storeDefaults) == nil)
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults) == [record2])
+        NiuCustomPresetStore.remove(id: id2, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults).isEmpty)
+        storeDefaults.set(Data("broken".utf8), forKey: NiuCustomPresetStore.listKey)
+        precondition(NiuCustomPresetStore.load(defaults: storeDefaults).isEmpty)
+        storeDefaults.set("not-a-uuid", forKey: NiuCustomPresetStore.selectedKey)
+        precondition(NiuCustomPresetStore.selectedID(defaults: storeDefaults) == nil)
+        storeDefaults.removePersistentDomain(forName: storeSuite)
     }
 
     private static func bleDirectOccupancy() {
@@ -5926,6 +6284,26 @@ struct NiuDisplaySmoke {
         precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "u3.pro-2026.4.3", mode: "0")) == u3Snap)
         precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "nx.pro-2025.5", mode: "0")) == nil)
         precondition((try? NiuSnapshotCodec.decodeWifi(u3Data, model: "u3.pro-2026.4.3", mode: "1")) == nil)
+        // 关键帧 1/2/3/5 秒贯通快照编解码；非法值拒绝；U3 Pro 568×320 仍保留车型身份快照范围。
+        for keyframe in [1, 2, 3, 5] {
+            var snap = u3Snap
+            snap.keyframeInterval = keyframe
+            guard let data = NiuSnapshotCodec.encodeWifi(snap, model: "u3.pro-2026.4.3", mode: "0") else {
+                preconditionFailure("keyframe \(keyframe) snapshot must encode")
+            }
+            precondition((try? NiuSnapshotCodec.decodeWifi(data, model: "u3.pro-2026.4.3", mode: "0")) == snap)
+        }
+        var badKeyframeSnap = u3Snap
+        badKeyframeSnap.keyframeInterval = 4
+        precondition(NiuSnapshotCodec.encodeWifi(badKeyframeSnap, model: "u3.pro-2026.4.3", mode: "0") == nil)
+        var u3WideSnap = u3Snap
+        u3WideSnap.width = 568
+        u3WideSnap.height = 320
+        guard let u3WideData = NiuSnapshotCodec.encodeWifi(u3WideSnap, model: "u3.pro-2026.4.3", mode: "0") else {
+            preconditionFailure("U3 Pro 568×320 snapshot must encode")
+        }
+        precondition((try? NiuSnapshotCodec.decodeWifi(u3WideData, model: "u3.pro-2026.4.3", mode: "0")) == u3WideSnap)
+        precondition((try? NiuSnapshotCodec.decodeWifi(u3WideData, model: "nx.pro-2025.5", mode: "0")) == nil)
         NiuSnapshotCodec.saveWifi(wifiData, model: "fx.pro-2025", mode: "3", defaults: defaults)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "fx.pro-2025", mode: "3", defaults: defaults)) == wifi)
         precondition((try? NiuSnapshotCodec.loadWifi(model: "nx.pro-2025.5", mode: "3", defaults: defaults)) == nil)

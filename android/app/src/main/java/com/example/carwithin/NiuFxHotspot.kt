@@ -13,13 +13,15 @@ internal const val NIU_FX_HOTSPOT_POLL_BUDGET_MS = 18_000L
 /** One initial 01 25 challenge plus at most one additional distinct challenge per attempt. */
 internal const val NIU_FX_HOTSPOT_MAX_CHALLENGES = 2
 
-/** Shared model predicate for the two 2025 models using the phone-hotspot compatibility workflow. */
+/** Fresh-selection/recommendation default set: only these models default to phone hotspot. */
 internal fun niuPhoneHotspotCompatibilityModel(model: InstrumentModel): Boolean =
-    model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025
+    model == InstrumentModel.NIU_NX_PRO_2025 ||
+        model == InstrumentModel.NIU_FX_PRO_2025 ||
+        model == InstrumentModel.NIU_NXT_MASTER_2025
 
-/** Only NX Pro 2025 / FX Pro 2025 + Phone hotspot may select this compatibility path at request time. */
+/** Every NIU Wi-Fi model actively selecting phone hotspot uses the dedicated compatibility chain. */
 internal fun niuPhoneHotspotCompatibility(model: InstrumentModel, mode: NiuConnectionMode): Boolean =
-    niuPhoneHotspotCompatibilityModel(model) && mode == NiuConnectionMode.PHONE_HOTSPOT
+    model.usesNiu && mode == NiuConnectionMode.PHONE_HOTSPOT
 
 /** What currently occupies the controller's single hotspot transaction slot. */
 internal enum class NiuHotspotPendingKind { NONE, FX_SETUP, FX_POLL, OTHER }

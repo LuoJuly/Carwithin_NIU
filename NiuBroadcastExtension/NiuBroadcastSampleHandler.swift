@@ -302,6 +302,7 @@ final class NiuBroadcastSampleHandler: RPBroadcastSampleHandler {
                 return
             }
             guard !paused else { return }
+            self.sender?.tick()
             if silence > 5 {
                 self.server?.clearFrame()
                 self.publishStatus(state: "error",
@@ -700,6 +701,18 @@ private final class NiuBroadcastWifiSender {
     private var startRefused: UInt8?
     private var ackStartedAt: TimeInterval = 0
     private var lastReplyAt: TimeInterval = 0
+    private var lastWriteAt: TimeInterval = 0
+    private var lastValidReplyAt: TimeInterval = 0
+    private var lastEncodedAt: TimeInterval = -Double.infinity
+    private var phoneConnectDeadline: TimeInterval?
+    private var phoneConnectFailedAttempts = 0
+    private var phoneConnectAttempt = 0
+    private var terminalFailure = false
+    private var adaptivePolicy: NiuPhoneHotspotAdaptivePolicy?
+    private var phoneHotspotRuntime: Bool {
+        // linkModeRaw == 1 is the phone-hotspot case; keep extension free of App-only types.
+        configuration.phoneHotspotRuntime == true || configuration.linkModeRaw == 1
+    }
     var onStatus: ((String, String) -> Void)?
 
     init(configuration: NiuBroadcastWifiConfiguration, sessionID: UUID) {
@@ -720,10 +733,15 @@ private final class NiuBroadcastWifiSender {
         queue.async { [weak self] in
             guard let self else { return }
             do {
+                let adaptive = NiuPhoneHotspotAdaptivePolicy(
+                    enabled: self.phoneHotspotRuntime && self.configuration.lowBitrateAdaptive == true,
+                    userFps: max(1, min(20, self.configuration.frameRate)),
+                    userBitrate: max(300_000, self.configuration.bitrate))
+                self.adaptivePolicy = adaptive
                 self.encoder = try BroadcastH264Encoder(
                     width: max(160, self.configuration.width), height: max(96, self.configuration.height),
-                    fps: max(1, min(20, self.configuration.frameRate)),
-                    bitrate: max(300_000, self.configuration.bitrate),
+                    fps: adaptive.enabled ? adaptive.maxFpsAllowed : max(1, min(20, self.configuration.frameRate)),
+                    bitrate: adaptive.bitrate,
                     keyframeIntervalSeconds: 1,
                     mergeKeyframeParameterSets: self.configuration.mergeKeyframeParameterSets == true
                 )
@@ -769,23 +787,58 @@ private final class NiuBroadcastWifiSender {
         let now = ProcessInfo.processInfo.systemUptime
         guard ensureConnection(now: now) else { return }
         if let refused = startRefused {
-            onStatus?("error", "仪表拒绝导航启动（状态 \(refused)），已停止扩展 Wi-Fi 发送。")
-            closeConnection(sendStop: false)
+            if phoneHotspotRuntime || configuration.strictStart {
+                terminalFailure = true
+                onStatus?("error", "启动确认失败：仪表拒绝导航启动（06/07 状态 \(refused)），已停止扩展 Wi-Fi 发送，未报告出画。")
+                closeConnection(sendStop: false)
+            }
             return
         }
         if waitingForStartAck && !startAcknowledged {
             if now - ackStartedAt > 10 {
-                onStatus?("error", "仪表未在 10 秒内确认导航启动，扩展 Wi-Fi 已停止本次连接。")
+                if phoneHotspotRuntime || configuration.strictStart {
+                    terminalFailure = true
+                    onStatus?("error", "启动确认失败：仪表未在 10 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
+                } else {
+                    onStatus?("error", "仪表未在 10 秒内确认导航启动，扩展 Wi-Fi 已停止本次连接。")
+                }
                 closeConnection(sendStop: false)
             }
             return // 严格模式下未收到 06/07 成功确认前绝不发视频
         }
-        let fps = Int64(max(1, min(20, configuration.frameRate)))
+        if phoneHotspotRuntime {
+            let timeout = TimeInterval(configuration.heartbeatTimeoutSeconds ?? 0)
+            if timeout > 0, lastValidReplyAt > 0, now - lastValidReplyAt >= timeout {
+                terminalFailure = true
+                onStatus?("error", "启动确认失败或读端有效回包超时（\(Int(timeout)) 秒），已停止扩展 Wi-Fi 发送，未报告出画。")
+                closeConnection(sendStop: false)
+                return
+            }
+            if configuration.heartbeatEnabled == true, frameIndex > 0, now - lastWriteAt > 3.0 {
+                do {
+                    try write(NiuBroadcastWire.handshake)
+                    lastWriteAt = now
+                } catch {
+                    terminalFailure = true
+                    onStatus?("error", "扩展 Wi-Fi 心跳写入失败，已停止本次连接。")
+                    closeConnection(sendStop: false)
+                    return
+                }
+            }
+        }
+        let baseFps = Int64(max(1, min(20, configuration.frameRate)))
+        let targetFps = Int64(adaptivePolicy?.enabled == true
+            ? adaptivePolicy?.effectiveFps(base: Int(baseFps)) ?? Int(baseFps)
+            : Int(baseFps))
+        if adaptivePolicy?.enabled == true, now - lastEncodedAt < (1.0 / Double(max(1, targetFps))) - 0.002 {
+            return // 编码之前限帧，避免丢已编码参考帧
+        }
         guard let (annexB, _) = encoder.encode(
             pixelBuffer,
-            presentationTime: CMTime(value: frameIndex, timescale: CMTimeScale(fps)),
-            forceKeyframe: frameIndex % fps == 0
+            presentationTime: CMTime(value: frameIndex, timescale: CMTimeScale(targetFps)),
+            forceKeyframe: frameIndex % targetFps == 0
         ) else { return }
+        lastEncodedAt = now
         frameIndex += 1
         let format = configuration.fragmentFormat ?? (configuration.useTimestampCountdown ? 2 : 0)
         let timestampMs = UInt64(Date().timeIntervalSince1970 * 1000)
@@ -795,19 +848,60 @@ private final class NiuBroadcastWifiSender {
         )
         guard !packets.isEmpty else { return }
         do {
+            let writeStarted = ProcessInfo.processInfo.systemUptime
             for packet in packets {
                 try write(packet)
                 if configuration.fragmentDelayMilliseconds > 0 {
                     Thread.sleep(forTimeInterval: Double(configuration.fragmentDelayMilliseconds) / 1000)
                 }
             }
+            let wroteAt = ProcessInfo.processInfo.systemUptime
+            lastWriteAt = wroteAt
+            if var policy = adaptivePolicy, policy.enabled {
+                policy.recordWrite(writeMillis: max(0, wroteAt - writeStarted) * 1000,
+                                   pendingBytes: 0, now: wroteAt)
+                adaptivePolicy = policy
+            }
             if frameIndex == 1 || frameIndex % 90 == 0 {
                 let ackText = startAcknowledged ? "仪表已确认导航启动" : "兼容模式（未等待启动 ACK）"
                 onStatus?("live", "扩展 Wi-Fi 输出中 · \(configuration.width)×\(configuration.height) · \(ackText) · 第 \(frameIndex) 帧")
             }
         } catch {
+            lastWriteAt = 0
             onStatus?("error", "扩展 Wi-Fi 写入失败，将丢弃旧帧并在下一帧有限重连：\(error.localizedDescription)")
             closeConnection(sendStop: false)
+        }
+    }
+
+    /// Periodic idle heartbeat/watchdog tick from the extension watchdog timer.
+    func tick() {
+        queue.async { [weak self] in
+            guard let self, self.runningNow, !self.paused, !self.terminalFailure else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if self.descriptor < 0 {
+                if self.phoneHotspotRuntime { _ = self.ensureConnection(now: now) }
+                return
+            }
+            guard self.phoneHotspotRuntime else { return }
+            let timeout = TimeInterval(self.configuration.heartbeatTimeoutSeconds ?? 0)
+            if timeout > 0, self.lastValidReplyAt > 0, now - self.lastValidReplyAt >= timeout {
+                self.terminalFailure = true
+                self.onStatus?("error", "启动确认失败或读端有效回包超时（\(Int(timeout)) 秒），已停止扩展 Wi-Fi 发送，未报告出画。")
+                self.closeConnection(sendStop: false)
+                return
+            }
+            if self.configuration.heartbeatEnabled == true, self.frameIndex > 0,
+               !self.waitingForStartAck || self.startAcknowledged,
+               now - self.lastWriteAt > 3.0 {
+                do {
+                    try self.write(NiuBroadcastWire.handshake)
+                    self.lastWriteAt = now
+                } catch {
+                    self.terminalFailure = true
+                    self.onStatus?("error", "扩展 Wi-Fi 心跳写入失败，已停止本次连接。")
+                    self.closeConnection(sendStop: false)
+                }
+            }
         }
     }
 
@@ -836,17 +930,70 @@ private final class NiuBroadcastWifiSender {
         }
     }
 
-    private func ensureConnection(now: TimeInterval) -> Bool {
-        if descriptor >= 0 { return true }
-        guard now >= nextConnectAt else { return false }
-        nextConnectAt = now + 2.0
-        guard connectAttempts < 30 else {
-            onStatus?("error", "扩展 Wi-Fi 连续 30 次连接失败，已停止重试。")
+    private func retryPhoneConnect(now: TimeInterval) -> Bool {
+        guard let deadline = phoneConnectDeadline else { return false }
+        let left = deadline - now
+        if left <= 0 {
+            terminalFailure = true
+            onStatus?("error", NiuPhoneHotspotTcpWait.timeoutMessage)
             return false
         }
-        connectAttempts += 1
+        let gap = min(NiuPhoneHotspotTcpWait.gap(afterFailure: phoneConnectFailedAttempts), left)
+        phoneConnectFailedAttempts += 1
+        nextConnectAt = now + gap
+        let elapsed = NiuPhoneHotspotTcpWait.budget - left
+        onStatus?("waiting", NiuPhoneHotspotTcpWait.status(attempt: phoneConnectAttempt, elapsed: elapsed,
+                                                          remaining: left, retrying: true,
+                                                          gap: gap, address: nil))
+        return false
+    }
+
+    private func failPhoneConnect(_ error: Error?) -> Bool {
+        terminalFailure = true
+        let wrapped = error ?? NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
+        onStatus?("error", NiuPhoneHotspotTcpWait.nonTransientMessage(wrapped))
+        return false
+    }
+
+    private func ensureConnection(now: TimeInterval) -> Bool {
+        if descriptor >= 0 { return true }
+        if terminalFailure { return false }
+        guard now >= nextConnectAt else { return false }
+        let phone = phoneHotspotRuntime
+        let remaining: TimeInterval
+        let connectTimeoutSeconds: TimeInterval
+        if phone {
+            if phoneConnectDeadline == nil {
+                phoneConnectDeadline = now + NiuPhoneHotspotTcpWait.budget
+            }
+            guard let deadline = phoneConnectDeadline else { return false }
+            remaining = deadline - now
+            if remaining <= 0 {
+                terminalFailure = true
+                onStatus?("error", NiuPhoneHotspotTcpWait.timeoutMessage)
+                return false
+            }
+            phoneConnectAttempt += 1
+            let elapsed = NiuPhoneHotspotTcpWait.budget - remaining
+            onStatus?("waiting", NiuPhoneHotspotTcpWait.status(attempt: phoneConnectAttempt,
+                                                              elapsed: elapsed, remaining: remaining,
+                                                              retrying: false, gap: 0, address: nil))
+            connectTimeoutSeconds = NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining)
+        } else {
+            nextConnectAt = now + 2.0
+            guard connectAttempts < 30 else {
+                onStatus?("error", "扩展 Wi-Fi 连续 30 次连接失败，已停止重试。")
+                return false
+            }
+            connectAttempts += 1
+            remaining = 0
+            connectTimeoutSeconds = 1.5
+        }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else {
+            if phone { return failPhoneConnect(nil) }
+            return false
+        }
         var timeout = timeval(tv_sec: 1, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var noSignal: Int32 = 1
@@ -858,6 +1005,7 @@ private final class NiuBroadcastWifiSender {
             local.sin_port = 0
             if inet_pton(AF_INET, configuration.localAddress, &local.sin_addr) != 1 {
                 Darwin.close(fd)
+                if phone { return failPhoneConnect(nil) }
                 onStatus?("error", "扩展 Wi-Fi 本机地址无效 \(configuration.localAddress)")
                 return false
             }
@@ -866,8 +1014,13 @@ private final class NiuBroadcastWifiSender {
                     Darwin.bind(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            guard bindResult == 0 else {
+            if bindResult != 0 {
+                let code = errno
                 Darwin.close(fd)
+                if phone {
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(now: now) }
+                    return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(code)))
+                }
                 onStatus?("error", "扩展 Wi-Fi 无法绑定本机地址 \(configuration.localAddress)；请保持该网络可用。")
                 return false
             }
@@ -878,6 +1031,7 @@ private final class NiuBroadcastWifiSender {
         remote.sin_port = NiuBroadcastWire.port.bigEndian
         guard inet_pton(AF_INET, configuration.targetAddress, &remote.sin_addr) == 1 else {
             Darwin.close(fd)
+            if phone { return failPhoneConnect(nil) }
             onStatus?("error", "扩展 Wi-Fi 仪表地址无效：\(configuration.targetAddress)")
             return false
         }
@@ -889,22 +1043,33 @@ private final class NiuBroadcastWifiSender {
             }
         }
         if connectResult != 0 {
-            guard errno == EINPROGRESS else {
+            if errno != EINPROGRESS {
+                let code = errno
                 Darwin.close(fd)
+                if phone {
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(now: now) }
+                    return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(code)))
+                }
                 onStatus?("error", "扩展 Wi-Fi 无法连接仪表 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
                 return false
             }
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            guard poll(&pfd, 1, 1500) > 0 else {
+            let timeoutMs = Int32(max(250, min(60_000, connectTimeoutSeconds * 1000)))
+            guard poll(&pfd, 1, timeoutMs) > 0 else {
                 Darwin.close(fd)
+                if phone { return retryPhoneConnect(now: now) }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表超时 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
                 return false
             }
             var socketError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length)
-            guard socketError == 0 else {
+            if socketError != 0 {
                 Darwin.close(fd)
+                if phone {
+                    if NiuPhoneHotspotTcpWait.isTransientErrno(socketError) { return retryPhoneConnect(now: now) }
+                    return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(socketError)))
+                }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表失败（errno \(socketError)）")
                 return false
             }
@@ -916,6 +1081,13 @@ private final class NiuBroadcastWifiSender {
         waitingForStartAck = false
         ackStartedAt = 0
         frameIndex = 0 // 重连后首帧强制关键帧
+        lastEncodedAt = -Double.infinity
+        lastWriteAt = now
+        lastValidReplyAt = now
+        phoneConnectDeadline = nil
+        phoneConnectFailedAttempts = 0
+        phoneConnectAttempt = 0
+        nextConnectAt = 0
         readerGeneration += 1
         let generation = readerGeneration
         let rx = dup(fd)
@@ -925,17 +1097,22 @@ private final class NiuBroadcastWifiSender {
                 self?.readReplies(fd: rx, generation: generation)
             }
         }
+        let strictStart = phone || configuration.strictStart
         do {
-            if configuration.strictStart {
+            if strictStart {
                 try write(NiuBroadcastWire.start)
                 waitingForStartAck = true
                 ackStartedAt = now
+                lastWriteAt = now
                 connectAttempts = 0
-                onStatus?("waiting", "扩展 Wi-Fi 已连接 \(configuration.targetAddress):\(NiuBroadcastWire.port)，等待仪表确认导航启动…")
+                onStatus?("waiting", phone
+                    ? "已获取仪表地址，已连接 TCP 11119，等待仪表确认启动（06/07）；未报告出画。"
+                    : "扩展 Wi-Fi 已连接 \(configuration.targetAddress):\(NiuBroadcastWire.port)，等待仪表确认导航启动…")
             } else {
                 try write(NiuBroadcastWire.handshake)
                 Thread.sleep(forTimeInterval: 0.35)
                 try write(NiuBroadcastWire.start)
+                lastWriteAt = ProcessInfo.processInfo.systemUptime
                 waitingForStartAck = false
                 connectAttempts = 0
                 onStatus?("live", "扩展 Wi-Fi 已连接 \(configuration.localAddress) → \(configuration.targetAddress):\(NiuBroadcastWire.port)，开始发送画面（兼容模式未等待启动 ACK）")
@@ -944,6 +1121,7 @@ private final class NiuBroadcastWifiSender {
         } catch {
             closeConnection(sendStop: false)
             onStatus?("error", "扩展 Wi-Fi 启动写入失败：\(error.localizedDescription)")
+            if phone { terminalFailure = true }
             return false
         }
     }
@@ -1019,25 +1197,34 @@ private final class NiuBroadcastWifiSender {
         guard declared == bytes.count - 4 else { return }
         let checksumOffset = bytes.count - 3
         let checksum = UInt16(bytes[checksumOffset]) << 8 | UInt16(bytes[checksumOffset + 1])
-        guard checksum == NiuBroadcastWire.crc16(frame.prefix(checksumOffset)) else { return }
+        let crcValid = checksum == NiuBroadcastWire.crc16(frame.prefix(checksumOffset))
         let type = bytes[4], subtype = bytes[5], sequence = bytes[6]
         let payloadEnd = bytes.count - 3
+        // 06/09 可在 06/07 之前先到；只刷新有效回包时间，绝不作为启动成功。
+        if type == 0x06, subtype == 0x09, sequence == 0 {
+            if bytes.count == 14 || crcValid {
+                let now = ProcessInfo.processInfo.systemUptime
+                lastReplyAt = now
+                lastValidReplyAt = now
+            }
+            return
+        }
+        guard crcValid else { return }
         if type == 0x06, subtype == 0x07, sequence == 0, payloadEnd - 7 == 1 {
             let status = bytes[7]
+            let now = ProcessInfo.processInfo.systemUptime
             if status == 0 {
                 startAcknowledged = true
                 startRefused = nil
                 waitingForStartAck = false
-                lastReplyAt = ProcessInfo.processInfo.systemUptime
+                lastReplyAt = now
+                lastValidReplyAt = now
                 onStatus?("live", "仪表已确认导航启动（06/07 状态 0），扩展 Wi-Fi 开始发送画面。")
             } else {
                 startRefused = status
                 waitingForStartAck = false
-                onStatus?("error", "仪表拒绝导航启动（06/07 状态 \(status)）。")
-                closeConnection(sendStop: false)
+                onStatus?("error", "启动确认失败：仪表拒绝导航启动（06/07 状态 \(status)），未报告出画。")
             }
-        } else if type == 0x06, subtype == 0x09, sequence == 0 {
-            lastReplyAt = ProcessInfo.processInfo.systemUptime
         }
     }
 

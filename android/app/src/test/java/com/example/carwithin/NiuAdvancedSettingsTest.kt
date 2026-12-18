@@ -78,26 +78,19 @@ class NiuAdvancedSettingsTest {
         assertFalse(settings.copy(staticFlashStyle = NiuStaticFlashStyle.BLACK).effectiveStaticGlow)
         assertFalse(settings.copy(staticFlashSeconds = 0).effectiveStaticGlow)
 
-        // Turning off compat or leaving dashboard Wi-Fi disables the session-only effects.
-        val compatOff = settings.copy(dashboardHotspotCompatEnabled = false)
-        assertEquals(0, compatOff.effectiveStaticFlashSeconds)
-        assertEquals(NiuStaticFlashStyle.BREATHE, compatOff.effectiveStaticFlashStyle)
-        assertFalse(compatOff.effectiveStaticGlow)
-        assertFalse(compatOff.effectiveEncodingStrategy)
-        assertEquals(0, compatOff.effectiveSpsLevel)
-        assertEquals(0, compatOff.effectiveActiveDelayMillis)
-        val hotspot = settings.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT)
-        assertEquals(0, hotspot.effectiveStaticFlashSeconds)
-        assertEquals(NiuStaticFlashStyle.BREATHE, hotspot.effectiveStaticFlashStyle)
-        assertFalse(hotspot.effectiveGlowOrEncoding())
-        assertEquals(0, hotspot.effectiveActiveDelayMillis)
-        assertEquals(NiuStaticFlashStyle.BREATHE.ordinal,
-            hotspot.toStreamOptions(60).staticFlashStyle())
+        for (mode in NiuConnectionMode.entries) {
+            val other = settings.copy(connectionMode = mode, dashboardHotspotCompatEnabled = false)
+            assertFalse(other.dashboardHotspotCompatActive)
+            assertEquals(15, other.effectiveStaticFlashSeconds)
+            assertEquals(NiuStaticFlashStyle.WATER, other.effectiveStaticFlashStyle)
+            assertTrue(other.effectiveStaticGlow)
+            assertTrue(other.effectiveEncodingStrategy)
+            assertEquals(1200, other.effectiveActiveDelayMillis)
+            assertEquals(NiuStaticFlashStyle.WATER.ordinal, other.toStreamOptions(60).staticFlashStyle())
+        }
     }
 
-    private fun NiuSettings.effectiveGlowOrEncoding() = effectiveStaticGlow || effectiveEncodingStrategy
-
-    @Test fun nonCompatibleModelsSanitizeNewFieldsOff() {
+    @Test fun allWifiModelsRetainExplicitSettings() {
         for (model in listOf(wind, InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_FX_PRO_2025,
             InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_NXT_MASTER_2025)) {
             val dirty = NiuSettings.defaultFor(model).copy(
@@ -109,15 +102,15 @@ class NiuAdvancedSettingsTest {
                 activeDelayTenths = 20,
             )
             val clean = dirty.sanitizedFor(model)
-            assertEquals(0, clean.staticFlashSeconds)
-            assertEquals(NiuStaticFlashStyle.BREATHE, clean.staticFlashStyle)
-            assertFalse(clean.staticGlowEnabled)
-            assertFalse(clean.encodingStrategyEnabled)
-            assertFalse(clean.activeDelayEnabled)
-            assertEquals(NIU_DEFAULT_ACTIVE_DELAY_TENTHS, clean.activeDelayTenths)
-            assertEquals(0, clean.effectiveStaticFlashSeconds)
-            assertEquals(0, clean.effectiveActiveDelayMillis)
-            assertFalse(clean.encodingStrategyEnabled)
+            assertEquals(15, clean.staticFlashSeconds)
+            assertEquals(NiuStaticFlashStyle.BLACK, clean.staticFlashStyle)
+            assertTrue(clean.staticGlowEnabled)
+            assertFalse(clean.effectiveStaticGlow)
+            assertTrue(clean.encodingStrategyEnabled)
+            assertTrue(clean.activeDelayEnabled)
+            assertEquals(20, clean.activeDelayTenths)
+            assertEquals(15, clean.effectiveStaticFlashSeconds)
+            assertEquals(2000, clean.effectiveActiveDelayMillis)
         }
     }
 
@@ -131,11 +124,11 @@ class NiuAdvancedSettingsTest {
             activeDelayTenths = 5,
         ).sanitizedFor(wind)
         val options = settings.toStreamOptions()
-        assertEquals(0, options.activeDelayMs())
-        assertEquals(0, options.staticFlashSeconds())
-        assertEquals(NiuStaticFlashStyle.BREATHE.ordinal, options.staticFlashStyle())
-        assertFalse(options.staticFlashGlow())
-        assertFalse(options.encodingStrategy())
+        assertEquals(500, options.activeDelayMs())
+        assertEquals(15, options.staticFlashSeconds())
+        assertEquals(NiuStaticFlashStyle.WATER.ordinal, options.staticFlashStyle())
+        assertTrue(options.staticFlashGlow())
+        assertTrue(options.encodingStrategy())
         // Existing NX direct defaults and strict/heartbeat behavior are untouched.
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
         assertEquals(1, settings.gopSeconds)
@@ -246,5 +239,24 @@ class NiuAdvancedSettingsTest {
         assertTrue(NiuStaticOverlay.waterCenterX(0L, 480) <= 480f)
         assertTrue(NiuStaticOverlay.ringCenterY(0L, 192) >= 0f)
         assertTrue(NiuStaticOverlay.ringRadius(480, 192) > 0f)
+    }
+
+    @Test fun overlayUsesSpecifiedPeriodsAmplitudesSoftGlowAndDarkAlpha() {
+        assertEquals(0.03, NiuStaticOverlay.brightnessDelta(1_300L), 1e-4)
+        assertEquals(-0.03, NiuStaticOverlay.brightnessDelta(3_800L), 1e-4)
+        assertEquals(0.0, NiuStaticOverlay.brightnessDelta(5_000L), 1e-6)
+        assertEquals(0.0, NiuStaticOverlay.animationAngle(0L), 1e-6)
+        assertEquals(0.0, NiuStaticOverlay.animationAngle(8_000L), 1e-6)
+        assertTrue(NiuStaticOverlay.animationAngle(4_000L) > 2.5)
+        // 8 s circular trajectory: water and the opposite soft glow move in opposite directions.
+        val waterX = NiuStaticOverlay.waterCenterX(0L, 480)
+        val ringX = NiuStaticOverlay.ringCenterX(0L, 480)
+        assertEquals(374.4f, waterX, 0.01f)
+        assertEquals(86.4f, ringX, 0.01f)
+        assertTrue(waterX > 240f && ringX < 240f)
+        assertEquals(192f * 0.42f, NiuStaticOverlay.waterRadius(480, 192), 0.01f)
+        assertEquals(192f * 0.55f, NiuStaticOverlay.ringRadius(480, 192), 0.01f)
+        assertEquals(15, NiuStaticOverlay.glowAlpha()) // 0.06 * 255
+        assertEquals(31, NiuStaticOverlay.dimAlpha()) // 0.12 * 255
     }
 }

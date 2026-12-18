@@ -392,8 +392,8 @@ final class NiuOutput: @unchecked Sendable {
         let nxDirectCompatibility: Bool
         /// True only for Wi-Fi 直连（P2P）兼容连接（不含手机热点）。
         let p2pCompatibilityActive: Bool
-        let p2pAdaptivePacingActive: Bool
-        let p2pWatchdogActive: Bool
+        let adaptivePacingActive: Bool
+        let linkWatchdogActive: Bool
         let advanceDelayActive: Bool
         let advanced: NiuAdvancedProjectionSettings
         let onState: (String) -> Void
@@ -413,6 +413,7 @@ final class NiuOutput: @unchecked Sendable {
         private var refreshing = false
         private var pausedUntil = 0.0
         private var lastAutoRefresh = ProcessInfo.processInfo.systemUptime
+        private var adaptivePolicy: NiuPhoneHotspotAdaptivePolicy
         private var motionActive = false
         private var lastMotionAt = 0.0
         private var lastMotionRefreshAt = -Double.infinity
@@ -427,6 +428,7 @@ final class NiuOutput: @unchecked Sendable {
         private var lastBacklogProbe = -Double.infinity
 
         private var link: NiuOutboundLink?
+        private var connectingSocket: TailingSocket?
         private var socketGeneration = 0
         private var closedGeneration = -1
         private var readerFailure: String?
@@ -498,14 +500,18 @@ final class NiuOutput: @unchecked Sendable {
             self.independentSource = independent
             let adaptedSettings = settings.adapted(for: linkMode)
             self.settings = adaptedSettings
+            self.adaptivePolicy = NiuPhoneHotspotAdaptivePolicy(
+                enabled: linkMode == .phoneHotspot && adaptedSettings.phoneHotspotLowBitrateAdaptive,
+                userFps: adaptedSettings.effectiveFrameRate,
+                userBitrate: adaptedSettings.bitrate)
             self.nxDirectCompatibility = adaptedSettings.usesNXDirectP2PProfile(for: linkMode) &&
                 adaptedSettings.transport.nxDirectStartupPolicy == .compatible
             let p2pActive = adaptedSettings.usesP2PCompatibility(for: linkMode)
             self.p2pCompatibilityActive = p2pActive
             self.advanced = adaptedSettings.advanced
-            self.p2pAdaptivePacingActive = p2pActive && adaptedSettings.advanced.adaptiveFragmentPacing
-            self.p2pWatchdogActive = p2pActive && adaptedSettings.advanced.linkWatchdogReconnect
-            self.advanceDelayActive = p2pActive && adaptedSettings.advanced.activeDelayEnabled
+            self.adaptivePacingActive = adaptedSettings.advanced.adaptiveFragmentPacing
+            self.linkWatchdogActive = adaptedSettings.advanced.linkWatchdogReconnect
+            self.advanceDelayActive = adaptedSettings.advanced.activeDelayEnabled
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
                                               compensation: adaptedSettings.aspectCompensation)
             self.onState = onState
@@ -531,7 +537,7 @@ final class NiuOutput: @unchecked Sendable {
                                                           isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
                 if p2pCompatibilityActive {
-                    heartbeatSummary = p2pWatchdogActive
+                    heartbeatSummary = linkWatchdogActive
                         ? CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗 20/4/3 秒）")
                         : CWL("心跳：P2P 兼容连接关闭主动心跳（链路看门狗关闭）")
                 } else if settings.periodicHeartbeat {
@@ -590,6 +596,7 @@ final class NiuOutput: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var retry = 0
                 var lastProblem: String?
+                var phoneConnectDeadline: TimeInterval?
                 while active {
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
@@ -638,11 +645,7 @@ final class NiuOutput: @unchecked Sendable {
                     let previousFrames = framesSent
                     var navigationRequested = false
                     do {
-                        let socket = try TailingSocket.create()
-                        do { try socket.enableKeepAlive() }
-                        catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
-                        try socket.connect(localIP: local, remoteIP: targetAddress,
-                                           port: NiuProtocol.port, timeout: 4)
+                        guard let socket = try openNiuSocket(local: local, deadline: &phoneConnectDeadline) else { return }
                         guard active else { socket.close(); return }
                         guard case .address(let connectedLocal) = resolveLocalAddress(), connectedLocal == local else {
                             socket.close()
@@ -688,6 +691,23 @@ final class NiuOutput: @unchecked Sendable {
                         report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "TCP 已连接，正在发送首帧…")
                         try pump(activeLink, first: first)
                         break
+                    } catch let phoneError as NiuPhoneHotspotConnectError {
+                        finishNavigation()
+                        let message: String
+                        switch phoneError {
+                        case .timeout:
+                            message = NiuPhoneHotspotTcpWait.timeoutMessage
+                        case .nonTransient(let underlying):
+                            message = NiuPhoneHotspotTcpWait.nonTransientMessage(underlying)
+                        case .cancelled:
+                            return
+                        case .transientLocalChanged:
+                            message = NiuPhoneHotspotTcpWait.timeoutMessage
+                        }
+                        report(message)
+                        onLog("小牛手机热点启动失败（未报告出画）：\(message)")
+                        emitDiagnostic(.firstFrameFailed)
+                        return
                     } catch {
                         let isRefreshing = lock.withLock { refreshing }
                         let refused = lock.withLock { startGate.refusedStatus }
@@ -698,7 +718,7 @@ final class NiuOutput: @unchecked Sendable {
                             finishNavigation()
                             let detail = refused.map { NiuDashboardRefusal.message(status: $0) }
                                 ?? error.localizedDescription
-                            let reason = "导航启动或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
+                            let reason = "启动确认或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
                             report(reason)
                             onLog(reason)
                             emitDiagnostic(.firstFrameFailed)
@@ -736,6 +756,127 @@ final class NiuOutput: @unchecked Sendable {
                     }
                 }
             }
+        }
+
+        private enum NiuPhoneHotspotConnectError: Error {
+            case timeout
+            case nonTransient(Error)
+            case cancelled
+            case transientLocalChanged
+        }
+
+        private func isTransientConnectError(_ error: Error) -> Bool {
+            if case NiuPhoneHotspotConnectError.transientLocalChanged = error { return true }
+            if let t = error as? TailingError {
+                switch t {
+                case .timeout: return true
+                case .system(_, let code): return NiuPhoneHotspotTcpWait.isTransientErrno(code)
+                case .closed, .protocolFailure, .channel: return false
+                }
+            }
+            let ns = error as NSError
+            if ns.domain == NSPOSIXErrorDomain {
+                return NiuPhoneHotspotTcpWait.isTransientErrno(Int32(ns.code))
+            }
+            return false
+        }
+
+        private func waitOnActive(_ seconds: TimeInterval) {
+            let until = ProcessInfo.processInfo.systemUptime + max(0, seconds)
+            while active && ProcessInfo.processInfo.systemUptime < until {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+
+        /// Phone-hotspot first TCP stage: 45 s monotonic budget, remaining-time-limited
+        /// connect, 1/2/3/5 s retry gaps, transient-only retry and timely cancellation.
+        private func openNiuSocket(local: String, deadline: inout TimeInterval?) throws -> TailingSocket? {
+            if linkMode != .phoneHotspot {
+                let socket = try TailingSocket.create()
+                do { try socket.enableKeepAlive() }
+                catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
+                try socket.connect(localIP: local, remoteIP: targetAddress,
+                                   port: NiuProtocol.port, timeout: 4)
+                return socket
+            }
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            if deadline == nil { deadline = startedAt + NiuPhoneHotspotTcpWait.budget }
+            guard let budgetDeadline = deadline else { return nil }
+            let budgetStart = budgetDeadline - NiuPhoneHotspotTcpWait.budget
+            var attempt = 0
+            var failedAttempts = 0
+            while active {
+                let now = ProcessInfo.processInfo.systemUptime
+                let remaining = budgetDeadline - now
+                if remaining <= 0 { throw NiuPhoneHotspotConnectError.timeout }
+                attempt += 1
+                let elapsed = now - budgetStart
+                report(NiuPhoneHotspotTcpWait.status(attempt: attempt, elapsed: elapsed,
+                                                     remaining: remaining, retrying: false,
+                                                     gap: 0, address: targetAddress))
+                onLog(NiuPhoneHotspotTcpWait.diagnostic(attempt: attempt, elapsed: elapsed,
+                                                        remaining: remaining, retrying: false, gap: 0))
+                let socket = try TailingSocket.create()
+                let reserved: Bool = lock.withLock {
+                    guard active, !cancelled else { return false }
+                    connectingSocket = socket
+                    return true
+                }
+                guard reserved else { socket.close(); throw NiuPhoneHotspotConnectError.cancelled }
+                do {
+                    do { try socket.enableKeepAlive() }
+                    catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
+                    try socket.connect(localIP: local, remoteIP: targetAddress,
+                                       port: NiuProtocol.port,
+                                       timeout: NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining))
+                    lock.withLock { if connectingSocket === socket { connectingSocket = nil } }
+                    guard active else { socket.close(); throw NiuPhoneHotspotConnectError.cancelled }
+                    let localMatches: Bool
+                    if case .address(let connectedLocal) = resolveLocalAddress() {
+                        localMatches = connectedLocal == local
+                    } else {
+                        localMatches = false
+                    }
+                    if !localMatches {
+                        socket.close()
+                        throw NiuPhoneHotspotConnectError.transientLocalChanged
+                    }
+                    deadline = nil
+                    return socket
+                } catch {
+                    lock.withLock { if connectingSocket === socket { connectingSocket = nil } }
+                    socket.close()
+                    guard active else { throw NiuPhoneHotspotConnectError.cancelled }
+                    let transient: Bool
+                    if let connectError = error as? NiuPhoneHotspotConnectError {
+                        switch connectError {
+                        case .cancelled, .timeout:
+                            throw connectError
+                        case .nonTransient:
+                            throw connectError
+                        case .transientLocalChanged:
+                            transient = true
+                        }
+                    } else {
+                        transient = isTransientConnectError(error)
+                    }
+                    if !transient {
+                        throw NiuPhoneHotspotConnectError.nonTransient(error)
+                    }
+                    let after = ProcessInfo.processInfo.systemUptime
+                    let left = budgetDeadline - after
+                    if left <= 0 { throw NiuPhoneHotspotConnectError.timeout }
+                    let gap = min(NiuPhoneHotspotTcpWait.gap(afterFailure: failedAttempts), left)
+                    failedAttempts += 1
+                    report(NiuPhoneHotspotTcpWait.status(attempt: attempt, elapsed: after - budgetStart,
+                                                         remaining: left, retrying: true,
+                                                         gap: gap, address: targetAddress))
+                    onLog(NiuPhoneHotspotTcpWait.diagnostic(attempt: attempt, elapsed: after - budgetStart,
+                                                            remaining: left, retrying: true, gap: gap))
+                    waitOnActive(gap)
+                }
+            }
+            throw NiuPhoneHotspotConnectError.cancelled
         }
 
         /// 按保存的连接方式取本机地址；Wi-Fi、系统暴露的热点接口之外一律不用。
@@ -801,8 +942,12 @@ final class NiuOutput: @unchecked Sendable {
             advanceDelayActive ? advanced.activeDelaySeconds : 0
         }
         private var staticRefreshState = NiuStaticRefreshState()
-        private var staticEffectFrameIndex = 0
         private var pendingForcedRecoveryKeyframe = false
+        /// 兼容会话配置了静止间隔（含等待静止期间）时抑制周期软刷新，避免 3 秒计时重置静止检测。
+        private var staticRefreshConfigured: Bool {
+            NiuStaticRefreshPolicy.suppressesPeriodicSoftRefresh(
+                staticEnabled: advanced.staticRefreshInterval != .off, interval: advanced.staticRefreshInterval)
+        }
 
         private let mapSpeed = NiuMapSpeed()
         private var active: Bool { lock.withLock { !cancelled } }
@@ -838,7 +983,8 @@ final class NiuOutput: @unchecked Sendable {
                                               timeout: settings.heartbeatTimeout.seconds,
                                               idleHeartbeatCompat: settings.idleHeartbeatCompat,
                                               idleWriteInterval: settings.transport.idleHeartbeatWriteInterval,
-                                              idleReadTimeout: NiuHeartbeatState.idleReadTimeout)
+                                              idleReadTimeout: NiuHeartbeatState.idleReadTimeout,
+                                              idleReadUsesConfiguredTimeout: settings.transport.phoneHotspotIdleHeartbeat)
                 heartbeat.restart(at: now)
                 telemetry.reset()
                 responseLog = NiuResponseLogTracker()
@@ -1125,7 +1271,8 @@ final class NiuOutput: @unchecked Sendable {
                     allowed = !strictPending && startGate.allowsVideo(at: now)
                 }
                 if !strictPending, failure == nil, heartbeat.isTimedOut(at: now) {
-                    let timeoutSeconds = settings.periodicHeartbeat && settings.idleHeartbeatCompat
+                    let timeoutSeconds = settings.periodicHeartbeat && settings.idleHeartbeatCompat &&
+                        !settings.transport.phoneHotspotIdleHeartbeat
                         ? NiuHeartbeatState.idleReadTimeout : settings.heartbeatTimeout.seconds
                     failure = CWL("仪表心跳超时（{1} 秒未收到有效回包）",
                                   [String(Int(timeoutSeconds))])
@@ -1173,7 +1320,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 不写入、不插入整帧；停止/拒绝/换会话自动失效，关闭后不评估。
         private func serviceCompatibilityWatchdog(_ link: NiuOutboundLink, at now: TimeInterval,
                                                   timeoutAllowance: TimeInterval) throws {
-            guard p2pWatchdogActive else { return }
+            guard linkWatchdogActive else { return }
             let generation = link.generation
             var pendingBytes: Int?
             var unavailable = false
@@ -1325,7 +1472,6 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentWasKeyframe = false
                 staticRefreshState.reset()
                 pendingForcedRecoveryKeyframe = false
-                staticEffectFrameIndex = 0
                 lock.withLock { skippedStatic = 0 }
             }
             var waitingReported = false
@@ -1403,10 +1549,16 @@ final class NiuOutput: @unchecked Sendable {
                         pending = nil
                     }
                 }
-                let delayBusy = delayEnabled && !delayQueue.isEmpty
-                if !delayBusy {
-                    if NiuAutoRefreshSchedule.isDue(rawMilliseconds: settings.autoRefresh.rawValue,
-                                                    elapsed: now - lastAutoRefresh) {
+                // 主动延迟开启时暂停周期/大变化刷新与静止动效；
+                // 静止动效开启时（含等待达到静止秒数期间）抑制周期软刷新，防止 3 秒计时打断静止检测。
+                // 手动刷新（外部 requestSoftRefresh）和断开/切换清理仍按原逻辑执行。
+                if !delayEnabled {
+                    let autoDue = NiuAutoRefreshSchedule.isDue(rawMilliseconds: settings.autoRefresh.rawValue,
+                                                                elapsed: now - lastAutoRefresh)
+                    if NiuStaticRefreshPolicy.allowsPeriodicSoftRefresh(
+                        staticEnabled: advanced.staticRefreshInterval != .off,
+                        interval: advanced.staticRefreshInterval,
+                        activeDelayEnabled: delayEnabled, due: autoDue) {
                         lastAutoRefresh = now
                         // 自动计时刷新不主动停顿；手动刷新仍按原有 pause 行为。
                         requestSoftRefresh(pause: 0, resetSource: false, quiet: true)
@@ -1454,11 +1606,18 @@ final class NiuOutput: @unchecked Sendable {
                     continue
                 }
                 if settings.frameRate == .map {
-                    next = now + mapSpeed.interval()
+                    next = now + (adaptivePolicy.enabled
+                        ? max(mapSpeed.interval(), 1.0 / Double(max(1, adaptivePolicy.targetFps)))
+                        : mapSpeed.interval())
                 } else if !automatic {
-                    // 固定档保持原有累计节拍，行为与之前完全一致。
-                    next += 1.0 / Double(settings.frameRate.rawValue)
-                    if next < now { next = now }
+                    if adaptivePolicy.enabled {
+                        let target = adaptivePolicy.effectiveFps(base: settings.frameRate.rawValue)
+                        next = now + 1.0 / Double(max(1, target))
+                    } else {
+                        // 固定档保持原有累计节拍，行为与之前完全一致。
+                        next += 1.0 / Double(settings.frameRate.rawValue)
+                        if next < now { next = now }
+                    }
                 }
                 guard queue.sync(execute: { latest != nil }) else {
                     Thread.sleep(forTimeInterval: 0.02)
@@ -1467,7 +1626,7 @@ final class NiuOutput: @unchecked Sendable {
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
                 let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
                     autoreleasepool {
-                        let frame = pending ?? encode(at: now, pausedByDelay: delayBusy)
+                        let frame = pending ?? encode(at: now, pausedByDelay: delayEnabled)
                         return (frame, scheduledFrameRate(at: now))
                     }
                 }
@@ -1492,14 +1651,34 @@ final class NiuOutput: @unchecked Sendable {
                         if isFirst, sent { pending = nil }
                     }
                 }
-                if automatic {
+                let updated = ProcessInfo.processInfo.systemUptime
+                if adaptivePolicy.enabled {
+                    let base: Int
+                    if settings.frameRate == .map {
+                        base = 60
+                    } else if automatic {
+                        base = target
+                    } else {
+                        base = settings.frameRate.rawValue
+                    }
+                    let effective = adaptivePolicy.effectiveFps(base: base)
+                    let interval: TimeInterval
+                    if settings.frameRate == .map {
+                        interval = max(mapSpeed.interval(), 1.0 / Double(max(1, adaptivePolicy.targetFps)))
+                    } else {
+                        interval = 1.0 / Double(max(1, effective))
+                    }
+                    next = max(updated, now + interval)
+                } else if automatic {
                     // 以本周期起点 now 计节拍，同时容纳编码与写 socket 的实际耗时；
                     // 若本周期已超时则从 updated 继续，不累积过期节拍或突发。
-                    let updated = ProcessInfo.processInfo.systemUptime
                     next = max(updated, now + 1.0 / Double(target))
                 }
                 if now - lastReport >= 5 {
-                    reportProgress(at: now, automatic: automatic, target: target)
+                    reportProgress(at: now, automatic: automatic,
+                                   target: adaptivePolicy.enabled
+                                     ? adaptivePolicy.effectiveFps(base: automatic ? target : settings.frameRate.rawValue)
+                                     : target)
                 }
             }
             delayQueue.clear()
@@ -1555,12 +1734,18 @@ final class NiuOutput: @unchecked Sendable {
             }
             // 整帧（含所有分片）在同一条连接的写锁内一次串行写完；
             // 停止只禁止下一帧，已开始的整帧要么写完，要么等待超时后随原 socket 一起关闭。
+            let writeStarted = ProcessInfo.processInfo.systemUptime
             try link.writeFrame(packets,
                                 fragmented: settings.fragmentedWrite,
                                 delayMs: settings.fragmentDelayMs,
                                 timeout: 2,
-                                adaptivePacing: p2pAdaptivePacingActive,
+                                adaptivePacing: adaptivePacingActive,
                                 frameBytes: frame.data.count)
+            let writeFinished = ProcessInfo.processInfo.systemUptime
+            if adaptivePolicy.enabled {
+                adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
+                                           pendingBytes: 0, now: writeFinished)
+            }
             if let status = lock.withLock({ startGate.refusedStatus }) {
                 // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
                 throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
@@ -1618,7 +1803,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 1.5.44 编码策略开启时按分辨率宏块数和帧率匹配 SPS level 22/30；否则保留用户设置。
         private var effectiveSPSLevelIDC: UInt8? {
-            guard p2pCompatibilityActive, advanced.encodingStrategy1_5_44 else {
+            guard advanced.encodingStrategy1_5_44 else {
                 return settings.spsLevel.levelIDC
             }
             return NiuEncodingStrategyPolicy.levelIDC(width: settings.resolution.width,
@@ -1797,10 +1982,9 @@ final class NiuOutput: @unchecked Sendable {
         private func encode(at now: Double, pausedByDelay: Bool = false) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
             let hash = Self.fingerprint(image)
-            let compatible = p2pCompatibilityActive
-            let staticInterval: NiuStaticRefreshInterval = compatible ? advanced.staticRefreshInterval : .off
+            let staticInterval: NiuStaticRefreshInterval = advanced.staticRefreshInterval
             let staticEnabled = staticInterval != .off
-            let strategy = compatible && advanced.encodingStrategy1_5_44
+            let strategy = advanced.encodingStrategy1_5_44
             if settings.frameRate == .automatic {
                 // 动态帧率只复用现有指纹判断画面是否变化；在编码队列上记录，避免额外拷贝和竞争。
                 let changed = lastSentHash.map { hash != $0 } ?? false
@@ -1817,24 +2001,18 @@ final class NiuOutput: @unchecked Sendable {
                 if !staticEnabled { pendingForcedRecoveryKeyframe = false }
             }
             let action: NiuStaticRefreshAction = staticEnabled
-                ? staticRefreshState.nextAction(interval: staticInterval,
-                                                transient: advanced.staticRefreshEffect.isTransientDark,
-                                                paused: pausedByDelay || !active, at: now)
+                ? staticRefreshState.nextAction(
+                    interval: staticInterval,
+                    transient: advanced.staticRefreshEffect.isTransientDark,
+                    paused: NiuStaticRefreshPolicy.pausesStaticEffects(activeDelayEnabled: pausedByDelay,
+                                                                       paused: !active),
+                    at: now)
                 : .none
             let effectForFrame: NiuStaticRefreshEffect? = action == .effect ? advanced.staticRefreshEffect : nil
             let forceRestore = action == .restore || pendingForcedRecoveryKeyframe
-            if effectForFrame != nil { staticEffectFrameIndex &+= 1 }
-            if forceRestore, action == .restore { staticEffectFrameIndex = 0 }
-            // 兼容静止刷新：到间隔后不再插入旧的周期原图补帧，只由动效/恢复帧驱动；
-            // 关闭时完全保持原有去重与补帧行为，不产生额外帧或缓存。
-            let staticAnimating: Bool = {
-                guard staticEnabled, hash == lastSentHash else { return false }
-                if staticRefreshState.active || staticRefreshState.restoreScheduled { return true }
-                guard let seconds = staticInterval.seconds,
-                      let since = staticRefreshState.stillSince else { return false }
-                return now - since >= seconds
-            }()
-            if action == .none, !forceRestore, staticAnimating {
+            // 同一 10 Hz 相位不重复绘制/编码；关闭静止动效时不产生任何额外工作。
+            if action == .none, !forceRestore, staticEnabled, hash == lastSentHash,
+               staticRefreshState.active || staticRefreshState.restoreScheduled {
                 lock.withLock { skippedStatic += 1 }
                 return nil
             }
@@ -1856,7 +2034,10 @@ final class NiuOutput: @unchecked Sendable {
                         ? NiuEncodingStrategyPolicy.longAnimationGOPSeconds
                         : settings.keyframeInterval.rawValue
                     encoder = try H264Encoder(width: resolution.width, height: resolution.height,
-                                              fps: settings.effectiveFrameRate, bitrate: settings.bitrate,
+                                              fps: adaptivePolicy.enabled
+                                                ? min(settings.effectiveFrameRate, adaptivePolicy.maxFpsAllowed)
+                                                : settings.effectiveFrameRate,
+                                              bitrate: adaptivePolicy.bitrate,
                                               profileLevel: encoderProfileLevel,
                                               keyframeInterval: encoderGOP) { [weak self] result in
                         guard let self else { return }
@@ -1872,12 +2053,14 @@ final class NiuOutput: @unchecked Sendable {
                     forceKeyframe = now - lastKeyframe >= (strategy && staticEnabled
                         ? TimeInterval(NiuEncodingStrategyPolicy.longAnimationGOPSeconds)
                         : keyframeInterval)
-                } else if action == .none {
+                } else if action == .none, !forceRestore {
                     forceKeyframe = hash == lastSentHash || now - lastKeyframe >= keyframeInterval
                 }
+                let staticPhaseTime = effectForFrame == nil ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
+                let supportsGlow = effectForFrame == .breathe || effectForFrame == .water
                 let frameImage = try fittedImage(image, effect: effectForFrame,
-                                                 phase: Double(staticEffectFrameIndex) * 0.85,
-                                                 showRing: effectForFrame != nil && advanced.showBreathingRing)
+                                                 phaseTime: staticPhaseTime,
+                                                 showRing: supportsGlow && advanced.showBreathingRing)
                 try encoder.encode(frameImage,
                     presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
                     forceKeyframe: forceKeyframe)
@@ -1952,7 +2135,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func fittedImage(_ image: CVPixelBuffer, effect: NiuStaticRefreshEffect? = nil,
-                                 phase: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
+                                 phaseTime: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
             let width = geometry.outputWidth, height = geometry.outputHeight
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
@@ -1989,9 +2172,9 @@ final class NiuOutput: @unchecked Sendable {
             // 动效只改亮度/水波光影，按原图方向与比例绘制在已适配画面上；
             // BMS 悬浮窗在动效之后合成，始终保持可见。
             if let effect {
-                canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phase: phase, bounds: bounds)
-                if showRing {
-                    canvas = Self.addingBreathingRing(to: canvas, bounds: bounds)
+                canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phaseTime: phaseTime, bounds: bounds)
+                if showRing, effect == .breathe || effect == .water {
+                    canvas = Self.addingBreathingRing(to: canvas, bounds: bounds, phaseTime: phaseTime)
                 }
             }
             if let overlay {
@@ -2015,58 +2198,55 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private static func applyingStaticRefreshEffect(_ effect: NiuStaticRefreshEffect, to image: CIImage,
-                                                        phase: Double, bounds: CGRect) -> CIImage {
+                                                        phaseTime: Double, bounds: CGRect) -> CIImage {
             switch effect {
             case .black:
                 return CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
             case .dim:
-                return scaledColor(image, scale: 0.35)
+                let overlay = CIImage(color: CIColor(red: 0, green: 0, blue: 0,
+                                                     alpha: CGFloat(NiuStaticAnimationTiming.dimOverlayAlpha)))
+                return overlay.composited(over: image).cropped(to: bounds)
             case .breathe:
-                let wave = sin(phase)
-                let scale = CGFloat(0.88 + 0.18 * wave)
-                return scaledColor(image, scale: min(1.08, max(0.65, scale)))
+                let brightness = CGFloat(NiuStaticAnimationTiming.brightnessScale(at: phaseTime))
+                return scaledColor(image, scale: brightness).cropped(to: bounds)
             case .water:
-                let base = scaledColor(image, scale: 0.92)
-                let centerY = bounds.height * CGFloat(0.5 + 0.35 * sin(phase * 0.8))
-                let bumped: CIImage
-                if let bump = CIFilter(name: "CIBumpDistortion") {
-                    bump.setValue(base, forKey: "inputImage")
-                    bump.setValue(CIVector(x: bounds.midX, y: centerY), forKey: "inputCenter")
-                    bump.setValue(max(32, min(bounds.width, bounds.height) * 0.55), forKey: "inputRadius")
-                    bump.setValue(0.025, forKey: "inputScale")
-                    bumped = (bump.outputImage ?? base).cropped(to: bounds)
-                } else {
-                    bumped = base
-                }
-                // 柔和水波光影：移动的浅色亮带，仅改变亮度观感，不改变画面内容。
-                if let band = CIFilter(name: "CILinearGradient") {
-                    let half = max(12, bounds.height * 0.18)
-                    band.setValue(CIVector(x: bounds.midX, y: centerY - half), forKey: "inputPoint0")
-                    band.setValue(CIVector(x: bounds.midX, y: centerY + half), forKey: "inputPoint1")
-                    band.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 0), forKey: "inputColor0")
-                    band.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 0.16), forKey: "inputColor1")
-                    if let light = band.outputImage {
-                        return light.cropped(to: bounds).composited(over: bumped).cropped(to: bounds)
-                    }
-                }
-                return bumped
+                let brightness = CGFloat(NiuStaticAnimationTiming.brightnessScale(at: phaseTime))
+                let base = scaledColor(image, scale: brightness)
+                let orbit = NiuStaticAnimationTiming.orbitVector(at: phaseTime)
+                let minSide = min(bounds.width, bounds.height)
+                let waterCenter = CIVector(
+                    x: bounds.midX + CGFloat(orbit.x) * bounds.width * 0.28,
+                    y: bounds.midY + CGFloat(orbit.y) * bounds.height * 0.22)
+                let waterParams: [String: Any] = [
+                    kCIInputCenterKey: waterCenter,
+                    kCIInputRadiusKey: minSide * 0.42,
+                    kCIInputScaleKey: 0.018
+                ]
+                return base.applyingFilter("CIBumpDistortion", parameters: waterParams).cropped(to: bounds)
             }
         }
 
-        private static func addingBreathingRing(to image: CIImage, bounds: CGRect) -> CIImage {
-            let size = bounds.size
-            guard size.width >= 2, size.height >= 2 else { return image }
-            let rendered = UIGraphicsImageRenderer(size: size).image { context in
-                let cg = context.cgContext
-                let diameter = min(size.width, size.height) * 0.72
-                let rect = CGRect(x: (size.width - diameter) / 2, y: (size.height - diameter) / 2,
-                                  width: diameter, height: diameter)
-                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.85).cgColor)
-                cg.setLineWidth(max(2, diameter * 0.018))
-                cg.strokeEllipse(in: rect)
-            }
-            guard let ring = CIImage(image: rendered) else { return image }
-            return ring.cropped(to: bounds).composited(over: image).cropped(to: bounds)
+        /// 独立白圈：沿与水波相反的 8 秒轨迹移动的淡白色径向柔光（0.06→0，半径短边 0.55），
+        /// 不再绘制固定描边；仅呼吸/水波动效调用，暗场/黑场不画光圈。
+        private static func addingBreathingRing(to image: CIImage, bounds: CGRect,
+                                                phaseTime: Double) -> CIImage {
+            let minSide = min(bounds.width, bounds.height)
+            guard minSide >= 2 else { return image }
+            let orbit = NiuStaticAnimationTiming.orbitVector(at: phaseTime)
+            let center = CIVector(
+                x: bounds.midX - CGFloat(orbit.x) * bounds.width * 0.32,
+                y: bounds.midY - CGFloat(orbit.y) * bounds.height * 0.25)
+            let glowParams: [String: Any] = [
+                kCIInputCenterKey: center,
+                "inputRadius0": 0,
+                "inputRadius1": minSide * CGFloat(NiuStaticAnimationTiming.glowRadiusFactor),
+                "inputColor0": CIColor(red: 1, green: 1, blue: 1,
+                                       alpha: CGFloat(NiuStaticAnimationTiming.glowMaximumAlpha)),
+                "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+            ]
+            guard let glow = CIFilter(name: "CIRadialGradient", parameters: glowParams)?.outputImage?
+                .cropped(to: bounds) else { return image }
+            return glow.composited(over: image).cropped(to: bounds)
         }
 
         /// 低成本的画面指纹：在亮度平面上等距采样。用于识别“CarPlay 没有更新画面”，
@@ -2151,7 +2331,6 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentWasKeyframe = false
                 staticRefreshState.reset()
                 pendingForcedRecoveryKeyframe = false
-                staticEffectFrameIndex = 0
             }
             if !quiet {
                 onLog(pause > 0
@@ -2211,7 +2390,6 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentWasKeyframe = false
                 staticRefreshState.reset()
                 pendingForcedRecoveryKeyframe = false
-                staticEffectFrameIndex = 0
                 decoder?.invalidate()
                 decoder = nil
                 waitingForIDR = !independentSource
@@ -2224,11 +2402,14 @@ final class NiuOutput: @unchecked Sendable {
         func cancel() {
             DispatchQueue.main.async { [mapSpeed] in mapSpeed.stop() }
             // 在同一 Session 锁内完成取消标记与连接摘除/停止状态登记，避免 reader 提前退出或 pump 抢到旧连接。
-            let detached = lock.withLock {
+            let (detached, connecting) = lock.withLock { () -> ((link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool)?, TailingSocket?) in
                 cancelled = true
                 acceptingFrames = false
-                return detachLinkLocked(graceful: linkMode == .phoneHotspot)
+                let activeConnecting = connectingSocket
+                connectingSocket = nil
+                return (detachLinkLocked(graceful: linkMode == .phoneHotspot), activeConnecting)
             }
+            connecting?.close()
             guard let detached else { return }
             emitRuntimeStatus()
             // 锁外后台执行：有限等待旧整帧、一次 STOP、确认等待和超时关闭都不阻塞 UI，也不持锁做 IO。
@@ -2236,13 +2417,16 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         func close() {
-            let detached = lock.withLock {
+            let (detached, connecting) = lock.withLock { () -> ((link: NiuOutboundLink, canSend: Bool, expectsConfirmation: Bool)?, TailingSocket?) in
                 cancelled = true
                 acceptingFrames = false
                 startGate.cancel()
                 blackScreenRecovery.reset()
-                return detachLinkLocked(graceful: linkMode == .phoneHotspot)
+                let activeConnecting = connectingSocket
+                connectingSocket = nil
+                return (detachLinkLocked(graceful: linkMode == .phoneHotspot), activeConnecting)
             }
+            connecting?.close()
             if let detached {
                 emitRuntimeStatus()
                 // 结束旧连接不占用编码队列：超时关闭与 STOP 只在后台线程等待旧写。
@@ -2417,6 +2601,8 @@ struct NiuVideoSettings: Equatable {
     var spsLevel: NiuSPSLevel = .auto
     /// 仅小牛 FX Pro 2025：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（实验，默认关）。
     var mergeKeyframeParameterSets = false
+    /// 手机热点专用低码率自适应；默认关，其他模式和其他输出不受影响。
+    var phoneHotspotLowBitrateAdaptive = false
     /// 分片线上格式；与分辨率、预设、校验设置相互独立。
     var format: NiuFragmentFormat = .countdown
     /// 标准分片尾部 2 字节；时间戳＋字节偏移格式没有校验字段。
@@ -2427,8 +2613,98 @@ struct NiuVideoSettings: Equatable {
     var transport = NiuTransportSettings()
     /// P2P 兼容连接开关：按车型独立保存；旧存档缺键默认关闭，显式点选三款新预设才默认开启。
     var p2pCompatibility = false
-    /// 1.5.44 高级投屏选项（仅 P2P 兼容会话生效，默认关闭）。
+    /// 各小牛 Wi-Fi 模式共用的按车型高级投屏选项。
     var advanced = NiuAdvancedProjectionSettings()
+
+    /// 将当前有效设置写为跨端白名单 JSON 字段（不包含网络/凭据/私有权限/全局选项）。
+    func customPresetFile(name: String, mode: NiuWifiLinkMode) -> NiuCustomPresetFile {
+        NiuCustomPresetFile(
+            format: NiuCustomPresetFileCodec.formatName,
+            version: NiuCustomPresetFileCodec.version,
+            name: name,
+            model: NiuCustomPresetModelMapping.modelKey(for: model, preset: preset),
+            mode: NiuCustomPresetModelMapping.modeKey(for: mode),
+            width: resolution.width, height: resolution.height,
+            fps: frameRate.rawValue, sourceFps: sourceFrameRate.rawValue,
+            quality: quality.rawValue, mbps: bitrateLimit.rawValue,
+            gop: keyframeInterval.rawValue,
+            fragmented: fragmentedWrite, fragmentDelayMs: fragmentDelayMs,
+            autoRefreshMs: autoRefresh.rawValue, afterMotion: refreshAfterMotion,
+            sps: spsLevel.rawValue, packet: format.rawValue,
+            crc16: checksum == .crc16,
+            strict: strictStart, heartbeat: periodicHeartbeat,
+            heartbeatInterval: heartbeatInterval.rawValue,
+            heartbeatTimeout: heartbeatTimeout.rawValue,
+            idleHeartbeat: idleHeartbeatCompat, mergeKeyframe: mergeKeyframeParameterSets,
+            compatibility: p2pCompatibility,
+            adaptive: advanced.adaptiveFragmentPacing,
+            watchdog: advanced.linkWatchdogReconnect,
+            staticSeconds: advanced.staticRefreshInterval.rawValue,
+            style: NiuCustomPresetModelMapping.styleKey(for: advanced.staticRefreshEffect),
+            glow: advanced.showBreathingRing,
+            encoding: advanced.encodingStrategy1_5_44,
+            delayEnabled: advanced.activeDelayEnabled,
+            delayTenths: NiuActiveDelayPolicy.clampedTenths(advanced.activeDelayTenths))
+    }
+
+    func customPresetRecord(id: String, name: String, mode: NiuWifiLinkMode) -> NiuCustomPresetRecord {
+        NiuCustomPresetRecord(
+            id: id,
+            payload: customPresetFile(name: name, mode: mode),
+            basePresetRaw: preset.rawValue,
+            aspectEnabled: aspectCompensation.isEnabled,
+            aspectHorizontalPercent: aspectCompensation.horizontalPercent,
+            aspectVerticalPercent: aspectCompensation.verticalPercent,
+            responseLogging: responseLogging,
+            nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue)
+    }
+
+    /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
+    mutating func applyCustomPreset(_ record: NiuCustomPresetRecord) {
+        let payload = record.payload
+        guard NiuCustomPresetFileCodec.isValid(payload) else { return }
+        model = NiuCustomPresetModelMapping.modelIdentity(for: payload.model)
+        preset = NiuCustomPresetModelMapping.preset(
+            for: payload.model, width: payload.width, height: payload.height,
+            basePresetRaw: record.basePresetRaw.isEmpty ? nil : record.basePresetRaw)
+        let restoredResolution = NiuResolution(width: payload.width, height: payload.height)
+        resolution = restoredResolution
+        frameRate = NiuFrameRate(rawValue: payload.fps) ?? .fps60
+        quality = NiuQuality(rawValue: payload.quality) ?? .extreme
+        bitrateLimit = NiuBitrate(rawValue: payload.mbps) ?? .mbps6
+        sourceFrameRate = NiuSourceFrameRate(rawValue: payload.sourceFps) ?? .fps60
+        fragmentedWrite = payload.fragmented
+        fragmentDelayMs = payload.fragmentDelayMs
+        autoRefresh = NiuAutoRefresh(rawValue: payload.autoRefreshMs) ?? .ms3000
+        refreshAfterMotion = payload.afterMotion
+        keyframeInterval = NiuKeyframeInterval(rawValue: payload.gop) ?? .second1
+        spsLevel = NiuSPSLevel(rawValue: payload.sps) ?? .auto
+        format = NiuFragmentFormat(rawValue: payload.packet) ?? .countdown
+        checksum = payload.crc16 ? .crc16 : .zero
+        mergeKeyframeParameterSets = payload.mergeKeyframe
+        p2pCompatibility = payload.compatibility
+        strictStart = payload.strict
+        periodicHeartbeat = payload.heartbeat
+        heartbeatInterval = NiuHeartbeatInterval(rawValue: payload.heartbeatInterval) ?? .second3
+        heartbeatTimeout = NiuHeartbeatTimeout(rawValue: payload.heartbeatTimeout) ?? .off
+        idleHeartbeatCompat = payload.idleHeartbeat
+        responseLogging = record.responseLogging
+        transport.idleHeartbeatWriteIntervalOverride = nil
+        transport.nxDirectStartupPolicy = NiuNXDirectStartupPolicy(rawValue: record.nxDirectStartupPolicyRaw) ?? .compatible
+        advanced.adaptiveFragmentPacing = payload.adaptive
+        advanced.linkWatchdogReconnect = payload.watchdog
+        advanced.staticRefreshInterval = NiuStaticRefreshInterval(rawValue: payload.staticSeconds) ?? .off
+        advanced.staticRefreshEffect = NiuCustomPresetModelMapping.effect(for: payload.style)
+        advanced.showBreathingRing = payload.glow
+        advanced.encodingStrategy1_5_44 = payload.encoding
+        advanced.activeDelayEnabled = payload.delayEnabled
+        advanced.activeDelayTenths = NiuActiveDelayPolicy.clampedTenths(payload.delayTenths)
+        // `backgroundLocationKeepAlive` / `autoUseCurrentWiFi` 属于本机私有设置，不从配置文件覆盖。
+        aspectCompensation = NiuAspectCompensation(
+            isEnabled: record.aspectEnabled,
+            horizontalPercent: record.aspectHorizontalPercent,
+            verticalPercent: record.aspectVerticalPercent)
+    }
 
     /// P2P 兼容连接（仅 Wi-Fi 直连 P2P 分组）的会话临时策略：
     /// - 关闭主动心跳，旧握手 05/09→350ms→05/07 不等待 ACK，明确有效拒绝仍立即停发；
@@ -2507,6 +2783,8 @@ struct NiuVideoSettings: Equatable {
     private static let refreshAfterMotionKey = "niuVideo.refreshAfterMotion"
     private static let recommendedDefaultsKey = "niuVideo.recommendedDefaults.1_5_31"
     private static let keyframeIntervalKey = "niuVideo.keyframeInterval"
+    static func setPhoneLowBitrate(_ enabled: Bool) { UserDefaults.standard.set(enabled, forKey: phoneLowBitrateKey) }
+    private static let phoneLowBitrateKey = "niuVideo.phoneHotspotLowBitrateAdaptive"
     private static let spsLevelKey = "niuVideo.spsLevel"
     private static let checksumKey = "niuVideo.fragmentChecksum"
     private static let independentDefaultsKey = "niuVideo.independentDefaults.1_5_32"
@@ -2516,12 +2794,22 @@ struct NiuVideoSettings: Equatable {
         "niuVideo.width", "niuVideo.height", frameRateKey, qualityKey,
         bitrateKey, sourceFrameRateKey, fragmentedWriteKey, fragmentDelayKey,
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
-        keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
+        keyframeIntervalKey, phoneLowBitrateKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey,
         nx2025TransportMigrationKey
     ] + NiuTransportSettings.keys
 
+    /// 当前有效设置：基础存档之上叠加本机选中的自定义配置（不写回/污染基础内置存档）。
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
+        var settings = loadBase(defaults: defaults)
+        if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
+            settings.applyCustomPreset(record)
+        }
+        return settings
+    }
+
+    /// 基础（内置/手动）存档读取；不叠加自定义配置。供初始化、内置选择、私有设置迁移使用。
+    static func loadBase(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
         guard knownKeys.contains(where: { defaults.object(forKey: $0) != nil })
                 || NiuAspectCompensationStore.hasAnyStoredValue(defaults: defaults)
@@ -2552,6 +2840,7 @@ struct NiuVideoSettings: Equatable {
         }
         settings.mergeKeyframeParameterSets = NiuKeyframeSendPolicy.loadMergeEnabled(
             model: settings.model, defaults: defaults)
+        settings.phoneHotspotLowBitrateAdaptive = defaults.bool(forKey: Self.phoneLowBitrateKey)
         settings.aspectCompensation = NiuAspectCompensationStore.load(
             preset: settings.preset, model: settings.model,
             resolution: settings.resolution, defaults: defaults)
@@ -2752,6 +3041,7 @@ struct NiuVideoSettings: Equatable {
         defaults.set(keyframeInterval.rawValue, forKey: Self.keyframeIntervalKey)
         defaults.set(spsLevel.rawValue, forKey: packetKey(Self.spsLevelKey))
         NiuKeyframeSendPolicy.saveMergeEnabled(mergeKeyframeParameterSets, model: model, defaults: defaults)
+        defaults.set(phoneHotspotLowBitrateAdaptive, forKey: Self.phoneLowBitrateKey)
         NiuFragmentFormatStore.save(format, defaults: defaults)
         defaults.set(checksum.rawValue, forKey: packetKey(Self.checksumKey))
         NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,

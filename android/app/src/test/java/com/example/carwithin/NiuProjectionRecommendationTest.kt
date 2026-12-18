@@ -26,14 +26,14 @@ class NiuProjectionRecommendationTest {
         assertEquals(InstrumentModel.NIU_NX_PRO_2025, nxAdvice.model)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxAdvice.preferredMode)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, suggest("NX Pro 2025", "800×480", wifi).preferredMode)
-        // Other models keep the existing configured-network suggestion.
+        // NXT Ultra now starts on the phone hotspot as well.
         val other = suggest("NXT Ultra", "800×336", shared)
         assertEquals(InstrumentModel.NIU_NXT_MASTER_2025, other.model)
-        assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, other.preferredMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, other.preferredMode)
         val settings = NiuProjectionRecommendation.settingsFor(
             requireNotNull(other.model), NiuSettings.defaultFor(requireNotNull(other.model)), other.preferredMode,
         )
-        assertEquals(NiuConnectionMode.CONFIGURED_NETWORK, settings.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
         assertNull(suggest("NX Pro 2025", "800×260", shared).preferredMode)
         assertNull(suggest("NX 2026 风速Pro", "800×480", shared + direct).preferredMode)
     }
@@ -163,7 +163,7 @@ class NiuProjectionRecommendationTest {
 
     @Test fun nxHyperMatchesItsOwnNamesAndNeverNxtHyperOrNxPro2025() {
         val wifi = mapOf("wifi_navigation" to true, "p2p_navigation" to false)
-        for (sku in listOf("NX Hyper", "NX 赛道版", "NX Hyper 5 寸", "小牛 NX 赛道版")) {
+        for (sku in listOf("NX Hyper", "NX 赛道版", "NX Hyper 5 寸", "小牛 NX Hyper 2024 5 寸", "小牛 NX 赛道版")) {
             val advice = suggest(sku, "800×480", wifi)
             assertEquals(sku, InstrumentModel.NIU_NX_HYPER, advice.model)
             assertEquals("仪表 Wi-Fi", advice.title)
@@ -238,7 +238,7 @@ class NiuProjectionRecommendationTest {
         val flags = mapOf("wifi_navigation" to false, "p2p_navigation" to false,
             "bluetooth_pic_navigation" to true, "bluetooth_navigation" to true, "sup_conf_network" to false)
         val wind = suggest("NX 风速 幻影紫", "480×272", flags)
-        assertEquals("蓝牙图片投屏（实验）", wind.title)
+        assertEquals("蓝牙图片投屏", wind.title)
         assertNull(wind.model)
         assertNull(wind.preview)
     }
@@ -248,7 +248,7 @@ class NiuProjectionRecommendationTest {
         assertEquals("手动选择", suggest("U MAX", null, hints).title)
         val picture = hints + ("bluetooth_pic_navigation" to true)
         val advice = suggest("U MAX", null, picture)
-        assertEquals("蓝牙图片投屏（实验）", advice.title)
+        assertEquals("蓝牙图片投屏", advice.title)
         assertNull(advice.model)
         assertEquals("仪表 Wi-Fi", suggest("U MAX", null, picture + wifi).title)
     }

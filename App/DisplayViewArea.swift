@@ -175,6 +175,9 @@ struct NiuResolution: Equatable, Sendable {
     static let w1024 = NiuResolution(width: 1024, height: 600)
     static let w480 = NiuResolution(width: 480, height: 272)
     static let w192 = NiuResolution(width: 480, height: 192)
+    /// U3 Pro 4.3 寸可选尺寸；保留 U3 Pro 车型身份，默认仍为 480×192。
+    static let w568 = NiuResolution(width: 568, height: 320)
+    static let u3ProOptions: [NiuResolution] = [.w192, .w568]
     static let w360 = NiuResolution(width: 360, height: 360)
     static let w320 = NiuResolution(width: 320, height: 240)
 
@@ -456,13 +459,13 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case fxPro2025 = "ios.fx-pro-2025"
     case nxtMaster2025 = "ios.nxt-master-2025"
     case u3All2026 = "ios.u3-2026"
-    /// 小牛 NX Hyper 5 寸（用户所称 NX 赛道版）的独立车型预设。
+    /// 小牛 NX Hyper 2024 5 寸（用户所称 NX 赛道版）的独立车型预设。
     case nxHyper2026 = "ios.nx-hyper-2026"
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .niuOS800x480, .nxHyper2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026]
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .u3All2026]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
@@ -474,7 +477,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         switch self {
         case .nxtHyper260, .nxtHyper336: return CWL("小牛 NXT Hyper 2024 5 寸")
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸")
-        case .nxHyper2026: return CWL("小牛 NX Hyper 5 寸")
+        case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸")
         case .fxPro2025: return CWL("小牛 FX Pro 2025 5 寸")
         case .nxPro2025: return CWL("小牛 NX Pro 2025 5 寸")
         case .nxtMaster2025: return CWL("小牛 NXT Ultra 2025 5 寸")
@@ -505,7 +508,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .nxPro2025: return CWL("800×336 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（P2P 兼容）")
-        case .nxHyper2026: return CWL("800×480 · 小牛 NX Hyper 5 寸（P2P 兼容）")
+        case .nxHyper2026: return CWL("800×480 · 小牛 NX Hyper 2024 5 寸（P2P 兼容）")
         case .custom: return CWL("自定义尺寸…")
         }
     }
@@ -520,8 +523,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 30 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 30 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · 60 FPS / 源 30 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
-        case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
-        case .nxHyper2026: return CWL("小牛 NX Hyper 5 寸 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
+        case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192，可选 568×320 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
+        case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认 Wi-Fi Direct（P2P）兼容连接 · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
         }
     }
@@ -955,15 +958,19 @@ extension NiuPreset {
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: false)
 }
 
-/// 关键帧（IDR）与静止画面补帧间隔。所有预设默认 1 秒。
+/// 关键帧（IDR）与静止画面补帧间隔。所有预设默认 1 秒（兼容车型默认 2 秒不变）。
 enum NiuKeyframeInterval: Int, CaseIterable, Sendable {
     case second1 = 1
     case second2 = 2
+    case second3 = 3
+    case second5 = 5
 
     var title: String {
         switch self {
         case .second1: return CWL("1 秒（默认）")
         case .second2: return CWL("2 秒（更省码率）")
+        case .second3: return CWL("3 秒")
+        case .second5: return CWL("5 秒（最省码率）")
         }
     }
 }
@@ -1390,6 +1397,8 @@ struct NiuTransportSettings: Equatable, Sendable {
     var nxDirectStartupPolicy: NiuNXDirectStartupPolicy = .compatible
     /// 仅会话适配副本使用的空闲写阈值覆盖（NX 兼容启动为 2 秒），不写入存档。
     var idleHeartbeatWriteIntervalOverride: TimeInterval?
+    /// 仅手机热点会话副本：心跳改为写空闲 ~3 秒补发，读端看门狗仍用配置超时。
+    var phoneHotspotIdleHeartbeat = false
 
     static let strictStartKey = "niuVideo.strictStart"
     static let periodicHeartbeatKey = "niuVideo.periodicHeartbeat"
@@ -1463,9 +1472,12 @@ struct NiuTransportSettings: Equatable, Sendable {
                  p2pCompatibility: Bool = false) -> NiuTransportSettings {
         if linkMode == .phoneHotspot {
             // 手机热点必须先收到有效 06/07 再发视频；只覆盖本会话副本，
-            // 不改保存的 strictStart，也不改动用户的心跳/超时/日志设置。
+            // 不改保存的 strictStart，也不改动用户的心跳超时/日志设置。
             var copy = self
             copy.strictStart = true
+            copy.phoneHotspotIdleHeartbeat = copy.periodicHeartbeat
+            copy.idleHeartbeatCompat = copy.periodicHeartbeat
+            copy.idleHeartbeatWriteIntervalOverride = 3
             return copy
         }
         if p2pCompatibility,
@@ -2207,7 +2219,7 @@ enum NiuSnapshotCodec {
               [0, 30, 60].contains(s.sourceFrameRate),
               [0, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 8000, 10000,
                15000, 20000, 30000, 60000, 120000, 300000].contains(s.autoRefresh),
-              [1, 2].contains(s.keyframeInterval),
+              [1, 2, 3, 5].contains(s.keyframeInterval),
               [0, 22, 30, 31, 32, 40, 42].contains(s.spsLevel),
               (0...2).contains(s.format),
               (0...1).contains(s.checksum),
@@ -2324,6 +2336,8 @@ struct NiuHeartbeatState: Equatable, Sendable {
     /// 空闲写阈值与读保护阈值；默认保持旧值 3/10，NX 兼容启动可覆盖写阈值为 2 秒。
     var idleWriteThreshold: TimeInterval
     var idleReadThreshold: TimeInterval
+    /// Phone-hotspot write-idle heartbeat keeps the user's configured read timeout.
+    var idleReadUsesConfiguredTimeout: Bool
 
     private(set) var startedAt: TimeInterval?
     /// 只记录有效心跳或成功的 06/07 ACK（以及握手回显）；无效帧与自己写入绝不刷新。
@@ -2335,13 +2349,15 @@ struct NiuHeartbeatState: Equatable, Sendable {
     init(isEnabled: Bool = false, interval: TimeInterval = 3, timeout: TimeInterval = 0,
          idleHeartbeatCompat: Bool = false,
          idleWriteInterval idleWriteIntervalOverride: TimeInterval? = nil,
-         idleReadTimeout idleReadTimeoutOverride: TimeInterval? = nil) {
+         idleReadTimeout idleReadTimeoutOverride: TimeInterval? = nil,
+         idleReadUsesConfiguredTimeout: Bool = false) {
         self.isEnabled = isEnabled
         self.interval = max(0, interval)
         self.timeout = max(0, timeout)
         self.idleHeartbeatCompat = idleHeartbeatCompat
         self.idleWriteThreshold = max(0, idleWriteIntervalOverride ?? Self.idleWriteInterval)
         self.idleReadThreshold = max(0, idleReadTimeoutOverride ?? Self.idleReadTimeout)
+        self.idleReadUsesConfiguredTimeout = idleReadUsesConfiguredTimeout
     }
 
     mutating func restart(at now: TimeInterval) {
@@ -2384,7 +2400,7 @@ struct NiuHeartbeatState: Equatable, Sendable {
     /// 仅总开关与空闲兼容同时开启时覆盖为严格超过 10 秒；否则保持原独立读超时。
     func isTimedOut(at now: TimeInterval) -> Bool {
         guard let startedAt else { return false }
-        if usesIdleCompatibility {
+        if usesIdleCompatibility && !idleReadUsesConfiguredTimeout {
             let base = lastValidResponseAt ?? startedAt
             guard now >= base else { return false }
             return now - base > idleReadThreshold
@@ -2655,7 +2671,7 @@ struct NiuProjectionRecommendation: Equatable {
         }
         if wifi != true && !direct {
             if flags["bluetooth_pic_navigation"] == true {
-                return Self(title: CWL("蓝牙图片投屏（实验）"),
+                return Self(title: CWL("蓝牙图片投屏"),
                             guidance: CWL("建议先在蓝牙投屏页做静态图片测试，实车出图仍需验证。"), preset: nil)
             }
             let reason = flags["bluetooth_navigation"] == true
@@ -2676,8 +2692,13 @@ struct NiuProjectionRecommendation: Equatable {
                         guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
         }
         if let panel {
-            let compatibilityPanel = candidate.modelIdentity?.usesPhoneHotspotCompatibility == true &&
-                (panel == "800×480" || panel == "800×336")
+            let compatibilityPanel: Bool
+            if candidate == .nxtMaster2025 {
+                compatibilityPanel = panel == "800×336"
+            } else {
+                compatibilityPanel = candidate.modelIdentity?.usesPhoneHotspotCompatibility == true &&
+                    (panel == "800×480" || panel == "800×336")
+            }
             if !compatibilityPanel, panel != candidate.resolution?.title {
                 return Self(title: title, guidance: CWL("云端分辨率与预设不同，请按实际仪表手动选择。"), preset: nil)
             }
@@ -2709,7 +2730,7 @@ struct NiuProjectionRecommendation: Equatable {
             .replacingOccurrences(of: #"[\s_-]+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "^小牛", with: "", options: .regularExpression)
         let models: [(String, NiuPreset)] = [
-            ("NX(2026款?)?(HYPER|赛道版)(2026款?)?", .nxHyper2026),
+            ("NX(202[46]款?)?(HYPER|赛道版)(202[46]款?)?", .nxHyper2026),
             ("NX(2026款?风速PRO|风速PRO2026款?)", .niuOS800x480),
             ("FX(2025款?)?(顶配版|PRO)(2025款?)?", .fxPro2025),
             ("NX(2025款?PRO|PRO2025款?)", .nxPro2025),
@@ -3618,6 +3639,19 @@ enum NiuWLANHistory {
         }
         guard changed, let encoded = try? JSONEncoder().encode(payload) else { return }
         defaults.set(encoded, forKey: storageKey)
+    }
+
+    static func rename(_ old: String, to new: String, isOpen: Bool, defaults: UserDefaults = .standard) {
+        guard old != new, let data = defaults.data(forKey: storageKey),
+              var payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
+        for scope in Array(payload.scopes.keys) {
+            guard let entries = payload.scopes[scope], entries.contains(where: { $0.ssid == old }) else { continue }
+            payload.scopes[scope] = entries.filter { $0.ssid != new }.map { entry in
+                entry.ssid == old ? NiuWLANHistoryEntry(ssid: new, isOpen: isOpen,
+                    confirmedSuccess: false, updatedAt: entry.updatedAt) : entry
+            }
+        }
+        if let encoded = try? JSONEncoder().encode(payload) { defaults.set(encoded, forKey: storageKey) }
     }
 
     /// Remove a deleted local preset from every vehicle/model/mode history bucket.
@@ -6859,6 +6893,8 @@ enum NiuModelIdentity: String, Equatable, Sendable {
 
     case fxPro2025 = "fx.pro-2025"
 
+    case nxtMaster2025 = "nxt.master-2025.5"
+
     case u3Pro2026 = "u3.pro-2026.4.3"
 
     var preset: NiuPreset {
@@ -6867,6 +6903,7 @@ enum NiuModelIdentity: String, Equatable, Sendable {
         case .nxHyper2026: return .nxHyper2026
         case .nxPro2025: return .nxPro2025
         case .fxPro2025: return .fxPro2025
+        case .nxtMaster2025: return .nxtMaster2025
         case .u3Pro2026: return .u3All2026
         }
     }
@@ -6887,13 +6924,17 @@ enum NiuModelIdentity: String, Equatable, Sendable {
             return NiuPreset.compatibilityModelTransportDefaults
         case .nxPro2025, .fxPro2025:
             return NiuPreset.shared2025ModelTransportDefaults
+        case .nxtMaster2025:
+            return NiuPreset.nxtUltraTrialTransportDefaults
         }
     }
 
-    /// Only NX Pro 2025 / FX Pro 2025 keep phone hotspot as their fresh-selection
-    /// default. Active phone-hotspot attempts for every NIU preset (including
+    /// Only NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 keep phone hotspot as their fresh-selection
+    /// default and recommendation. Active phone-hotspot attempts for every NIU preset (including
     /// presets without a bound model identity) use `NiuPhoneHotspotCompatibility.applies`.
-    var usesPhoneHotspotCompatibility: Bool { self == .nxPro2025 || self == .fxPro2025 }
+    var usesPhoneHotspotCompatibility: Bool {
+        self == .nxPro2025 || self == .fxPro2025 || self == .nxtMaster2025
+    }
 }
 
 /// iOS Wi-Fi Direct（P2P）兼容连接策略。与 Android P2P 无关；iOS 不创建 P2P 组。
@@ -7012,61 +7053,139 @@ enum NiuStaticRefreshAction: Equatable, Sendable {
     case restore
 }
 
+/// 静止动效与周期刷新的冲突策略（纯规则，供发送循环和回归测试共用）：
+/// 只要配置了静止动效（含等待静止期间）或主动延迟开启，就不做周期软刷新；
+/// 主动延迟同时暂停静止动效；手动刷新、断连/切换清理仍由调用方原有路径处理。
+enum NiuStaticRefreshPolicy {
+    static func suppressesPeriodicSoftRefresh(staticEnabled: Bool,
+                                             interval: NiuStaticRefreshInterval) -> Bool {
+        staticEnabled && interval != .off
+    }
+
+    static func allowsPeriodicSoftRefresh(staticEnabled: Bool,
+                                          interval: NiuStaticRefreshInterval,
+                                          activeDelayEnabled: Bool,
+                                          due: Bool) -> Bool {
+        guard due, !activeDelayEnabled else { return false }
+        return !suppressesPeriodicSoftRefresh(staticEnabled: staticEnabled, interval: interval)
+    }
+
+    static func pausesStaticEffects(activeDelayEnabled: Bool, paused: Bool) -> Bool {
+        activeDelayEnabled || paused
+    }
+}
+
+/// 静止动效的时间相位：呼吸/水波按 10 Hz 连续刷新，亮度 5 秒周期 ±3%，
+/// 水波/白圈按 8 秒环形轨迹，白圈半径短边 0.55、透明度 0.06→0，暗场遮罩 0.12。
+enum NiuStaticAnimationTiming {
+    static let refreshHz: Double = 10
+    static let brightnessPeriod: Double = 5
+    static let brightnessAmplitude: Double = 0.03
+    static let orbitPeriod: Double = 8
+    static let glowMaximumAlpha: Double = 0.06
+    static let glowRadiusFactor: Double = 0.55
+    static let dimOverlayAlpha: Double = 0.12
+
+    static func phaseIndex(at now: TimeInterval) -> Int {
+        Int((max(0, now) * refreshHz).rounded(.down))
+    }
+
+    static func phaseTime(at now: TimeInterval) -> Double {
+        Double(phaseIndex(at: now)) / refreshHz
+    }
+
+    static func brightnessScale(at phaseTime: Double) -> Double {
+        1 + brightnessAmplitude * sin(phaseTime * 2 * Double.pi / brightnessPeriod)
+    }
+
+    /// 8 秒一圈的圆形轨迹单位向量；调用方按画面宽高的固定比例取偏移。
+    static func orbitVector(at phaseTime: Double) -> (x: Double, y: Double) {
+        let angle = phaseTime.truncatingRemainder(dividingBy: orbitPeriod)
+            / orbitPeriod * 2 * Double.pi
+        return (cos(angle), sin(angle))
+    }
+}
+
 struct NiuStaticRefreshState: Equatable, Sendable {
     private(set) var stillSince: TimeInterval? = nil
     private(set) var lastEffectAt: TimeInterval = -.infinity
     private(set) var restoreScheduled = false
     private(set) var active = false
+    private(set) var lastAnimationPhase: Int? = nil
 
     mutating func reset() {
         stillSince = nil
         lastEffectAt = -.infinity
         restoreScheduled = false
         active = false
+        lastAnimationPhase = nil
     }
 
     /// 记录源画面是否变化；若变化时正处于动效或等待恢复状态，返回 true，
     /// 调用方必须立刻恢复原图并强制关键帧，同时可向源请求关键帧。
     mutating func notePicture(changed: Bool, at now: TimeInterval) -> Bool {
         if changed {
-            let wasActive = active || restoreScheduled
+            let wasActive = active || restoreScheduled || lastAnimationPhase != nil
             stillSince = now
             restoreScheduled = false
             active = false
+            lastAnimationPhase = nil
             return wasActive
         }
         if stillSince == nil { stillSince = now }
         return false
     }
 
-    /// 静止刷新间隔到期返回 `.effect`；暗场/黑场已发单帧后返回 `.restore`。
-    /// 主动延迟队列非空时 `paused` 为 true，暂停新动效与自动刷新。
+    /// 静止刷新间隔到期返回 `.effect`：呼吸/水波每个 10 Hz 相位返回一次，不重复绘制同一相位；
+    /// 暗场/黑场只返回一次 `.effect`，随后返回 `.restore` 恢复原图。
+    /// 主动延迟开启时 `paused` 为 true，暂停新动效与自动刷新；恢复帧不被暂停截断。
     mutating func nextAction(interval: NiuStaticRefreshInterval,
                              transient: Bool,
                              paused: Bool,
                              at now: TimeInterval) -> NiuStaticRefreshAction {
         guard interval != .off else {
             if !active && !restoreScheduled { stillSince = nil }
+            lastAnimationPhase = nil
             return .none
         }
         // 暗场/黑场恢复不因主动延迟暂停，避免停在暗屏。
         if restoreScheduled {
             restoreScheduled = false
             active = false
+            lastAnimationPhase = nil
             return .restore
         }
-        guard !paused else { return .none }
+        if paused {
+            active = false
+            lastAnimationPhase = nil
+            return .none
+        }
         guard let seconds = interval.seconds, let since = stillSince,
-              now - since >= seconds, now - lastEffectAt >= seconds else { return .none }
-        lastEffectAt = now
+              now - since >= seconds else {
+            active = false
+            lastAnimationPhase = nil
+            return .none
+        }
+        if transient {
+            guard now - lastEffectAt >= seconds else { return .none }
+            lastEffectAt = now
+            active = true
+            restoreScheduled = true
+            lastAnimationPhase = nil
+            return .effect
+        }
         active = true
-        if transient { restoreScheduled = true }
+        let phase = NiuStaticAnimationTiming.phaseIndex(at: now)
+        guard lastAnimationPhase != phase else { return .none }
+        lastAnimationPhase = phase
+        lastEffectAt = now
         return .effect
     }
 
     mutating func effectFailed() {
         active = false
         restoreScheduled = false
+        lastAnimationPhase = nil
     }
 }
 
@@ -7113,6 +7232,525 @@ struct NiuActiveDelayQueue<Element> {
 
     mutating func clear() {
         entries.removeAll(keepingCapacity: false)
+    }
+}
+
+/// Wi-Fi 预设页底部的全局“自动匹配当前 Wi-Fi”开关与纯匹配/状态规则。
+/// 独立于车型、P2P 和旧的按车开关；只更新全局预设选择与显示，不连接网络、
+/// 不创建网络、不改连接方式，也不改写任何按车/按方式绑定或系统密码。
+enum NiuGlobalWiFiAutoMatch {
+    static let defaultsKey = "wifi.autoMatchCurrentWiFi"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
+
+    /// 当前真实 SSID 与应用内已有预设精确同名（逐字节，区分大小写）才返回匹配。
+    static func matchedPresetSSID(currentSSID: String?, presetSSIDs: [String]) -> String? {
+        guard let current = currentSSID, !current.isEmpty else { return nil }
+        return presetSSIDs.first { $0.utf8.elementsEqual(current.utf8) }
+    }
+
+    static func canAutoSelect(enabled: Bool, canDetectWiFiName: Bool,
+                              authorized: Bool, fullAccuracy: Bool,
+                              running: Bool, waitingForNetwork: Bool,
+                              fetchingNetwork: Bool, editing: Bool) -> Bool {
+        enabled && canDetectWiFiName && authorized && fullAccuracy &&
+            !running && !waitingForNetwork && !fetchingNetwork && !editing
+    }
+}
+
+/// 全局“后台定位保活”开关（设置 → 后台与画中画）与旧的按车 P2P 局部选项互相兼容。
+/// 默认关闭；只有投屏会话运行且用户已授予“始终”定位权限时才允许启动。
+enum NiuGlobalBackgroundLocationPolicy {
+    static let defaultsKey = "backgroundLocationKeepAlive"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
+
+    static func shouldKeepAlive(globalEnabled: Bool, legacyLocalEnabled: Bool,
+                                running: Bool, hasAlwaysAuthorization: Bool) -> Bool {
+        running && hasAlwaysAuthorization && (globalEnabled || legacyLocalEnabled)
+    }
+}
+
+/// 跨端共享的小牛自定义投屏配置（严格固定 JSON 根字段与类型）。
+/// 只包含画面/协议参数；不包含 SSID、密码、IP、蓝牙/账户/车辆凭据、定位或全局选项。
+struct NiuCustomPresetFile: Codable, Equatable, Sendable {
+    var format: String
+    var version: Int
+    var name: String
+    var model: String
+    var mode: String
+    var width: Int
+    var height: Int
+    var fps: Int
+    var sourceFps: Int
+    var quality: Int
+    var mbps: Int
+    var gop: Int
+    var fragmented: Bool
+    var fragmentDelayMs: Int
+    var autoRefreshMs: Int
+    var afterMotion: Bool
+    var sps: Int
+    var packet: Int
+    var crc16: Bool
+    var strict: Bool
+    var heartbeat: Bool
+    var heartbeatInterval: Int
+    var heartbeatTimeout: Int
+    var idleHeartbeat: Bool
+    var mergeKeyframe: Bool
+    var compatibility: Bool
+    var adaptive: Bool
+    var watchdog: Bool
+    var staticSeconds: Int
+    var style: String
+    var glow: Bool
+    var encoding: Bool
+    var delayEnabled: Bool
+    var delayTenths: Int
+}
+
+/// 本机自定义配置记录：共享白名单字段 + 仅本机保存的安全参数（底层内置预设原值、
+/// 画面比例补偿、回包日志和 NX 直连启动策略）；不包含任何凭据/网络/私有权限。
+struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
+    var id: String
+    var payload: NiuCustomPresetFile
+    var basePresetRaw: String
+    var aspectEnabled: Bool
+    var aspectHorizontalPercent: Int
+    var aspectVerticalPercent: Int
+    var responseLogging: Bool
+    var nxDirectStartupPolicyRaw: String
+
+    var name: String {
+        get { payload.name }
+        set { payload.name = newValue }
+    }
+}
+
+enum NiuCustomPresetFileError: Error, Equatable, Sendable {
+    case tooLarge
+    case invalidJSON
+    case invalidRoot
+    case missingOrUnknownField
+    case unsupportedFormat
+    case unsupportedVersion
+    case invalidName
+    case invalidValue(String)
+
+    var message: String {
+        switch self {
+        case .tooLarge: return CWL("配置文件超过 64 KiB 上限。")
+        case .invalidJSON: return CWL("文件不是有效的 JSON 配置。")
+        case .invalidRoot: return CWL("配置根对象格式无效。")
+        case .missingOrUnknownField: return CWL("配置缺少必需字段或包含未知字段。")
+        case .unsupportedFormat: return CWL("配置 format 标识不是小牛投屏预设。")
+        case .unsupportedVersion: return CWL("配置版本不受支持。")
+        case .invalidName: return CWL("配置名称需为 1–64 个字符，不能包含控制字符。")
+        case .invalidValue(let field): return CWL("配置字段无效：") + field
+        }
+    }
+}
+
+enum NiuCustomPresetFileCodec {
+    static let formatName = "carwithin.niu.preset"
+    static let version = 1
+    static let maximumBytes = 64 * 1024
+    static let requiredKeys: Set<String> = [
+        "format", "version", "name", "model", "mode", "width", "height", "fps",
+        "sourceFps", "quality", "mbps", "gop", "fragmented", "fragmentDelayMs",
+        "autoRefreshMs", "afterMotion", "sps", "packet", "crc16", "strict",
+        "heartbeat", "heartbeatInterval", "heartbeatTimeout", "idleHeartbeat",
+        "mergeKeyframe", "compatibility", "adaptive", "watchdog", "staticSeconds",
+        "style", "glow", "encoding", "delayEnabled", "delayTenths"
+    ]
+    static let allowedModels: Set<String> = [
+        "nxtHyper", "nxWindPro2026", "nxHyper", "nxPro2025", "fxPro2025",
+        "nxtUltra", "u3Pro", "generic"
+    ]
+    static let allowedModes: Set<String> = ["instrument", "p2p", "hotspot", "joined"]
+    static let allowedStyles: Set<String> = ["breathe", "water", "dim", "black"]
+    static let allowedFPS: Set<Int> = [0, 6, 10, 13, 15, 20, 30, 40, 50, 60]
+    static let allowedSourceFPS: Set<Int> = [0, 30, 60]
+    static let allowedGOP: Set<Int> = [1, 2, 3, 5]
+    static let allowedAutoRefreshMs: Set<Int> = [
+        0, 200, 300, 500, 750, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000,
+        10_000, 15_000, 20_000, 30_000, 60_000, 120_000, 300_000
+    ]
+    static let allowedSPS: Set<Int> = [0, 22, 30, 31, 32, 40, 42]
+    static let allowedHeartbeatInterval: Set<Int> = [1, 2, 3, 5]
+    static let allowedHeartbeatTimeout: Set<Int> = [0, 10, 15, 30]
+    static let allowedStaticSeconds: Set<Int> = [0, 5, 8, 10, 15, 20, 25, 30]
+
+    static let fragmentDelays = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100]
+
+    static func validName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.utf16.count <= 64 &&
+            !trimmed.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+    }
+
+    static func validationError(_ file: NiuCustomPresetFile) -> NiuCustomPresetFileError? {
+        guard file.format == formatName else { return .unsupportedFormat }
+        guard file.version == version else { return .unsupportedVersion }
+        guard validName(file.name) else { return .invalidName }
+        guard allowedModels.contains(file.model) else { return .invalidValue("model") }
+        guard allowedModes.contains(file.mode) else { return .invalidValue("mode") }
+        guard NiuResolution.valid(width: file.width, height: file.height) else { return .invalidValue("width/height") }
+        guard allowedFPS.contains(file.fps) else { return .invalidValue("fps") }
+        guard allowedSourceFPS.contains(file.sourceFps) else { return .invalidValue("sourceFps") }
+        guard (0...4).contains(file.quality) else { return .invalidValue("quality") }
+        guard (0...6).contains(file.mbps) else { return .invalidValue("mbps") }
+        guard allowedGOP.contains(file.gop) else { return .invalidValue("gop") }
+        guard fragmentDelays.contains(file.fragmentDelayMs) else { return .invalidValue("fragmentDelayMs") }
+        guard allowedAutoRefreshMs.contains(file.autoRefreshMs) else { return .invalidValue("autoRefreshMs") }
+        guard allowedSPS.contains(file.sps) else { return .invalidValue("sps") }
+        guard (0...2).contains(file.packet) else { return .invalidValue("packet") }
+        guard allowedHeartbeatInterval.contains(file.heartbeatInterval) else { return .invalidValue("heartbeatInterval") }
+        guard allowedHeartbeatTimeout.contains(file.heartbeatTimeout) else { return .invalidValue("heartbeatTimeout") }
+        guard allowedStaticSeconds.contains(file.staticSeconds) else { return .invalidValue("staticSeconds") }
+        guard allowedStyles.contains(file.style) else { return .invalidValue("style") }
+        guard (1...20).contains(file.delayTenths) else { return .invalidValue("delayTenths") }
+        return nil
+    }
+
+    static func isValid(_ file: NiuCustomPresetFile) -> Bool {
+        validationError(file) == nil
+    }
+
+    static func encode(_ file: NiuCustomPresetFile) throws -> Data {
+        if let error = validationError(file) { throw error }
+        let parts: [String] = [
+            "\"format\":\(quoted(file.format))",
+            "\"version\":\(file.version)",
+            "\"name\":\(quoted(file.name))",
+            "\"model\":\(quoted(file.model))",
+            "\"mode\":\(quoted(file.mode))",
+            "\"width\":\(file.width)",
+            "\"height\":\(file.height)",
+            "\"fps\":\(file.fps)",
+            "\"sourceFps\":\(file.sourceFps)",
+            "\"quality\":\(file.quality)",
+            "\"mbps\":\(file.mbps)",
+            "\"gop\":\(file.gop)",
+            "\"fragmented\":\(file.fragmented)",
+            "\"fragmentDelayMs\":\(file.fragmentDelayMs)",
+            "\"autoRefreshMs\":\(file.autoRefreshMs)",
+            "\"afterMotion\":\(file.afterMotion)",
+            "\"sps\":\(file.sps)",
+            "\"packet\":\(file.packet)",
+            "\"crc16\":\(file.crc16)",
+            "\"strict\":\(file.strict)",
+            "\"heartbeat\":\(file.heartbeat)",
+            "\"heartbeatInterval\":\(file.heartbeatInterval)",
+            "\"heartbeatTimeout\":\(file.heartbeatTimeout)",
+            "\"idleHeartbeat\":\(file.idleHeartbeat)",
+            "\"mergeKeyframe\":\(file.mergeKeyframe)",
+            "\"compatibility\":\(file.compatibility)",
+            "\"adaptive\":\(file.adaptive)",
+            "\"watchdog\":\(file.watchdog)",
+            "\"staticSeconds\":\(file.staticSeconds)",
+            "\"style\":\(quoted(file.style))",
+            "\"glow\":\(file.glow)",
+            "\"encoding\":\(file.encoding)",
+            "\"delayEnabled\":\(file.delayEnabled)",
+            "\"delayTenths\":\(file.delayTenths)"
+        ]
+        return Data(("{" + parts.joined(separator: ",") + "}").utf8)
+    }
+
+    static func decode(_ data: Data) throws -> NiuCustomPresetFile {
+        guard data.count <= maximumBytes else { throw NiuCustomPresetFileError.tooLarge }
+        let raw: Any
+        do { raw = try JSONSerialization.jsonObject(with: data, options: []) }
+        catch { throw NiuCustomPresetFileError.invalidJSON }
+        guard let object = raw as? [String: Any] else { throw NiuCustomPresetFileError.invalidRoot }
+        guard Set(object.keys) == requiredKeys else { throw NiuCustomPresetFileError.missingOrUnknownField }
+        guard let format = object["format"] as? String else { throw NiuCustomPresetFileError.invalidValue("format") }
+        guard format == formatName else { throw NiuCustomPresetFileError.unsupportedFormat }
+        guard let versionValue = int(object["version"]) else { throw NiuCustomPresetFileError.invalidValue("version") }
+        guard versionValue == version else { throw NiuCustomPresetFileError.unsupportedVersion }
+        guard let rawName = object["name"] as? String else { throw NiuCustomPresetFileError.invalidValue("name") }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw NiuCustomPresetFileError.invalidName }
+        guard let model = object["model"] as? String else { throw NiuCustomPresetFileError.invalidValue("model") }
+        guard let mode = object["mode"] as? String else { throw NiuCustomPresetFileError.invalidValue("mode") }
+        guard let width = int(object["width"]) else { throw NiuCustomPresetFileError.invalidValue("width") }
+        guard let height = int(object["height"]) else { throw NiuCustomPresetFileError.invalidValue("height") }
+        guard let fps = int(object["fps"]) else { throw NiuCustomPresetFileError.invalidValue("fps") }
+        guard let sourceFps = int(object["sourceFps"]) else { throw NiuCustomPresetFileError.invalidValue("sourceFps") }
+        guard let quality = int(object["quality"]) else { throw NiuCustomPresetFileError.invalidValue("quality") }
+        guard let mbps = int(object["mbps"]) else { throw NiuCustomPresetFileError.invalidValue("mbps") }
+        guard let gop = int(object["gop"]) else { throw NiuCustomPresetFileError.invalidValue("gop") }
+        guard let fragmented = bool(object["fragmented"]) else { throw NiuCustomPresetFileError.invalidValue("fragmented") }
+        guard let fragmentDelayMs = int(object["fragmentDelayMs"]) else { throw NiuCustomPresetFileError.invalidValue("fragmentDelayMs") }
+        guard let autoRefreshMs = int(object["autoRefreshMs"]) else { throw NiuCustomPresetFileError.invalidValue("autoRefreshMs") }
+        guard let afterMotion = bool(object["afterMotion"]) else { throw NiuCustomPresetFileError.invalidValue("afterMotion") }
+        guard let sps = int(object["sps"]) else { throw NiuCustomPresetFileError.invalidValue("sps") }
+        guard let packet = int(object["packet"]) else { throw NiuCustomPresetFileError.invalidValue("packet") }
+        guard let crc16 = bool(object["crc16"]) else { throw NiuCustomPresetFileError.invalidValue("crc16") }
+        guard let strict = bool(object["strict"]) else { throw NiuCustomPresetFileError.invalidValue("strict") }
+        guard let heartbeat = bool(object["heartbeat"]) else { throw NiuCustomPresetFileError.invalidValue("heartbeat") }
+        guard let heartbeatInterval = int(object["heartbeatInterval"]) else { throw NiuCustomPresetFileError.invalidValue("heartbeatInterval") }
+        guard let heartbeatTimeout = int(object["heartbeatTimeout"]) else { throw NiuCustomPresetFileError.invalidValue("heartbeatTimeout") }
+        guard let idleHeartbeat = bool(object["idleHeartbeat"]) else { throw NiuCustomPresetFileError.invalidValue("idleHeartbeat") }
+        guard let mergeKeyframe = bool(object["mergeKeyframe"]) else { throw NiuCustomPresetFileError.invalidValue("mergeKeyframe") }
+        guard let compatibility = bool(object["compatibility"]) else { throw NiuCustomPresetFileError.invalidValue("compatibility") }
+        guard let adaptive = bool(object["adaptive"]) else { throw NiuCustomPresetFileError.invalidValue("adaptive") }
+        guard let watchdog = bool(object["watchdog"]) else { throw NiuCustomPresetFileError.invalidValue("watchdog") }
+        guard let staticSeconds = int(object["staticSeconds"]) else { throw NiuCustomPresetFileError.invalidValue("staticSeconds") }
+        guard let style = object["style"] as? String else { throw NiuCustomPresetFileError.invalidValue("style") }
+        guard let glow = bool(object["glow"]) else { throw NiuCustomPresetFileError.invalidValue("glow") }
+        guard let encoding = bool(object["encoding"]) else { throw NiuCustomPresetFileError.invalidValue("encoding") }
+        guard let delayEnabled = bool(object["delayEnabled"]) else { throw NiuCustomPresetFileError.invalidValue("delayEnabled") }
+        guard let delayTenths = int(object["delayTenths"]) else { throw NiuCustomPresetFileError.invalidValue("delayTenths") }
+        let file = NiuCustomPresetFile(
+            format: format, version: versionValue, name: name, model: model, mode: mode,
+            width: width, height: height, fps: fps, sourceFps: sourceFps, quality: quality,
+            mbps: mbps, gop: gop, fragmented: fragmented, fragmentDelayMs: fragmentDelayMs,
+            autoRefreshMs: autoRefreshMs, afterMotion: afterMotion, sps: sps, packet: packet,
+            crc16: crc16, strict: strict, heartbeat: heartbeat,
+            heartbeatInterval: heartbeatInterval, heartbeatTimeout: heartbeatTimeout,
+            idleHeartbeat: idleHeartbeat, mergeKeyframe: mergeKeyframe,
+            compatibility: compatibility, adaptive: adaptive, watchdog: watchdog,
+            staticSeconds: staticSeconds, style: style, glow: glow, encoding: encoding,
+            delayEnabled: delayEnabled, delayTenths: delayTenths)
+        if let error = validationError(file) { throw error }
+        return file
+    }
+
+    private static func int(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: number.objCType)) else { return nil }
+        return Int(number.stringValue)
+    }
+
+    private static func bool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    /// 与跨端样例一致的最小 JSON 字符串转义，保留非 ASCII 可读字符。
+    private static func quoted(_ value: String) -> String {
+        var result = "\""
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x22: result += "\\\""
+            case 0x5C: result += "\\\\"
+            case 0x08: result += "\\b"
+            case 0x0C: result += "\\f"
+            case 0x0A: result += "\\n"
+            case 0x0D: result += "\\r"
+            case 0x09: result += "\\t"
+            case 0x00...0x1F:
+                let hex = String(scalar.value, radix: 16, uppercase: false)
+                result += "\\u" + String(repeating: "0", count: max(0, 4 - hex.count)) + hex
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        result += "\""
+        return result
+    }
+}
+
+/// 本机自定义配置持久化：多条独立 UUID 记录与当前选中 ID 分开保存；损坏/非法记录安全忽略。
+enum NiuCustomPresetStore {
+    static let listKey = "niuVideo.customPresets.v1"
+    static let selectedKey = "niuVideo.selectedCustomPresetID"
+
+    static func load(defaults: UserDefaults = .standard) -> [NiuCustomPresetRecord] {
+        guard let data = defaults.data(forKey: listKey),
+              let decoded = try? JSONDecoder().decode([NiuCustomPresetRecord].self, from: data) else { return [] }
+        return decoded.filter { record in
+            UUID(uuidString: record.id) != nil &&
+                NiuCustomPresetFileCodec.isValid(record.payload) &&
+                (50...150).contains(record.aspectHorizontalPercent) &&
+                (50...150).contains(record.aspectVerticalPercent) &&
+                NiuNXDirectStartupPolicy(rawValue: record.nxDirectStartupPolicyRaw) != nil &&
+                (record.basePresetRaw.isEmpty || NiuPreset(rawValue: record.basePresetRaw) != nil)
+        }
+    }
+
+    static func save(_ records: [NiuCustomPresetRecord], defaults: UserDefaults = .standard) {
+        if records.isEmpty {
+            defaults.removeObject(forKey: listKey)
+        } else if let data = try? JSONEncoder().encode(records) {
+            defaults.set(data, forKey: listKey)
+        }
+    }
+
+    static func selectedID(defaults: UserDefaults = .standard) -> String? {
+        guard let id = defaults.string(forKey: selectedKey), UUID(uuidString: id) != nil else { return nil }
+        return id
+    }
+
+    static func setSelectedID(_ id: String?, defaults: UserDefaults = .standard) {
+        if let id, UUID(uuidString: id) != nil {
+            defaults.set(id, forKey: selectedKey)
+        } else {
+            defaults.removeObject(forKey: selectedKey)
+        }
+    }
+
+    static func record(id: String, defaults: UserDefaults = .standard) -> NiuCustomPresetRecord? {
+        load(defaults: defaults).first { $0.id == id }
+    }
+
+    static func activeRecord(defaults: UserDefaults = .standard) -> NiuCustomPresetRecord? {
+        guard let id = selectedID(defaults: defaults) else { return nil }
+        return record(id: id, defaults: defaults)
+    }
+
+    static func upsert(_ record: NiuCustomPresetRecord, defaults: UserDefaults = .standard) {
+        var values = load(defaults: defaults)
+        if let index = values.firstIndex(where: { $0.id == record.id }) {
+            values[index] = record
+        } else {
+            values.append(record)
+        }
+        save(values, defaults: defaults)
+    }
+
+    static func remove(id: String, defaults: UserDefaults = .standard) {
+        var values = load(defaults: defaults)
+        values.removeAll { $0.id == id }
+        save(values, defaults: defaults)
+        if selectedID(defaults: defaults) == id {
+            setSelectedID(nil, defaults: defaults)
+        }
+    }
+
+    /// 空白返回 nil；重复名称按 “名称 2 / 名称 3 ...” 去重，不区分大小写。
+    static func uniqueName(baseName: String, existingNames: [String]) -> String? {
+        let base = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard NiuCustomPresetFileCodec.validName(base) else { return nil }
+        let used = Set(existingNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        if !used.contains(base.lowercased()) { return base }
+        var index = 2
+        while true {
+            let suffix = " \(index)"
+            var stem = base
+            while stem.utf16.count + suffix.utf16.count > 64 { stem.removeLast() }
+            let candidate = stem.trimmingCharacters(in: .whitespacesAndNewlines) + suffix
+            if !used.contains(candidate.lowercased()) { return candidate }
+            index += 1
+        }
+    }
+}
+
+/// 跨端固定字符串与本地枚举之间的显式映射；不使用平台枚举序号代替约定。
+enum NiuCustomPresetModelMapping {
+    static func modelIdentity(for key: String) -> NiuModelIdentity? {
+        switch key {
+        case "nxWindPro2026": return .nxWindPro2026
+        case "nxHyper": return .nxHyper2026
+        case "nxtUltra": return .nxtMaster2025
+        case "nxPro2025": return .nxPro2025
+        case "fxPro2025": return .fxPro2025
+        case "u3Pro": return .u3Pro2026
+        default: return nil
+        }
+    }
+
+    static func modelKey(for model: NiuModelIdentity?, preset: NiuPreset) -> String {
+        if let model {
+            switch model {
+            case .nxWindPro2026: return "nxWindPro2026"
+            case .nxHyper2026: return "nxHyper"
+            case .nxtMaster2025: return "nxtUltra"
+            case .nxPro2025: return "nxPro2025"
+            case .fxPro2025: return "fxPro2025"
+            case .u3Pro2026: return "u3Pro"
+            }
+        }
+        switch preset {
+        case .nxtHyper260, .nxtHyper336: return "nxtHyper"
+        case .nxtMaster2025: return "nxtUltra"
+        case .nxPro2025: return "nxPro2025"
+        case .fxPro2025: return "fxPro2025"
+        case .nxHyper2026: return "nxHyper"
+        case .u3All2026: return "u3Pro"
+        default: return "generic"
+        }
+    }
+
+    static func preset(for modelKey: String, width: Int, height: Int,
+                       basePresetRaw: String? = nil) -> NiuPreset {
+        if let model = modelIdentity(for: modelKey) {
+            if let raw = basePresetRaw, let preset = NiuPreset(rawValue: raw),
+               preset == model.preset || preset.modelIdentity == nil { return preset }
+            return model.preset
+        }
+        switch modelKey {
+        case "nxtHyper":
+            if let raw = basePresetRaw, let preset = NiuPreset(rawValue: raw),
+               preset == .nxtHyper260 || preset == .nxtHyper336 { return preset }
+            return width == 800 && height == 336 ? .nxtHyper336 : .nxtHyper260
+        case "nxtUltra":
+            return .nxtMaster2025
+        default:
+            if let raw = basePresetRaw, let preset = NiuPreset(rawValue: raw),
+               preset.modelIdentity == nil { return preset }
+            return .custom
+        }
+    }
+
+    static func modeKey(for mode: NiuWifiLinkMode) -> String {
+        switch mode {
+        case .instrumentWiFi: return "instrument"
+        case .phoneHotspot: return "hotspot"
+        case .joinedNetwork: return "joined"
+        case .wifiDirectP2P: return "p2p"
+        }
+    }
+
+    static func mode(for key: String) -> NiuWifiLinkMode {
+        switch key {
+        case "p2p": return .wifiDirectP2P
+        case "hotspot": return .phoneHotspot
+        case "joined": return .joinedNetwork
+        default: return .instrumentWiFi
+        }
+    }
+
+    static func styleKey(for effect: NiuStaticRefreshEffect) -> String {
+        switch effect {
+        case .breathe: return "breathe"
+        case .water: return "water"
+        case .dim: return "dim"
+        case .black: return "black"
+        }
+    }
+
+    static func effect(for styleKey: String) -> NiuStaticRefreshEffect {
+        switch styleKey {
+        case "water": return .water
+        case "dim": return .dim
+        case "black": return .black
+        default: return .breathe
+        }
+    }
+
+    static func displayName(for modelKey: String) -> String {
+        if let model = modelIdentity(for: modelKey) { return model.displayName }
+        switch modelKey {
+        case "nxtHyper": return NiuPreset.nxtHyper260.modelName ?? CWL("NXT Hyper")
+        case "nxtUltra": return NiuPreset.nxtMaster2025.modelName ?? CWL("NXT Ultra")
+        default: return CWL("通用/自定义")
+        }
     }
 }
 
@@ -7393,6 +8031,11 @@ enum NiuModelStore {
             markMigrationComplete(defaults: defaults)
             return .nxHyper2026
         }
+        if preset == .nxtMaster2025 {
+            save(.nxtMaster2025, defaults: defaults)
+            markMigrationComplete(defaults: defaults)
+            return .nxtMaster2025
+        }
         guard !defaults.bool(forKey: migrationKey) else { return nil }
         // 首次运行新版本时只判断一次；之后再选尺寸/P2P 都按用户的新选择处理。
         markMigrationComplete(defaults: defaults)
@@ -7482,6 +8125,7 @@ extension NiuPreset {
     var modelIdentity: NiuModelIdentity? {
         if self == .nxPro2025 { return .nxPro2025 }
         if self == .fxPro2025 { return .fxPro2025 }
+        if self == .nxtMaster2025 { return .nxtMaster2025 }
         if self == .nxHyper2026 { return .nxHyper2026 }
         if self == .u3All2026 { return .u3Pro2026 }
         return self == .niuOS800x480 ? .nxWindPro2026 : nil

@@ -10,11 +10,21 @@ import android.os.Looper
 
 internal const val NIU_BACKGROUND_KEEPALIVE_PREFS = "niu_background_keepalive"
 internal const val NIU_BACKGROUND_KEEPALIVE_KEY = "enabled"
+internal const val NIU_BACKGROUND_KEEPALIVE_DEFAULT = false
+internal const val NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE = "后台定位保活需要定位权限"
+internal const val NIU_BACKGROUND_KEEPALIVE_RATIONALE =
+    "后台定位保活默认关闭，只有你主动开启并确认后才请求定位权限。投屏会话期间将复用现有前台服务通知和低精度定位监听保活；坐标读取后立即丢弃，不保存、不记录、不上传，也不改变独立地图/骑行仪表自己的定位订阅。可仅授予大致位置；拒绝或稍后撤销不影响普通投屏。"
+internal const val NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE =
+    "后台定位保活已开启：仅在投屏会话期间低精度保活，坐标立即丢弃，不保存或上传。"
+internal const val NIU_BACKGROUND_KEEPALIVE_DENIED_NOTICE =
+    "未授予定位权限，后台定位保活未开启；可在系统应用权限中允许定位后重试。"
+internal const val NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE =
+    "后台定位保活已关闭并释放定位监听。"
 
 internal object NiuBackgroundKeepAlivePrefs {
     fun enabled(context: Context): Boolean =
         context.getSharedPreferences(NIU_BACKGROUND_KEEPALIVE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(NIU_BACKGROUND_KEEPALIVE_KEY, false)
+            .getBoolean(NIU_BACKGROUND_KEEPALIVE_KEY, NIU_BACKGROUND_KEEPALIVE_DEFAULT)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(NIU_BACKGROUND_KEEPALIVE_PREFS, Context.MODE_PRIVATE)
@@ -22,13 +32,24 @@ internal object NiuBackgroundKeepAlivePrefs {
     }
 }
 
-/** Default false; only active for an appropriate NIU projection session with granted permission. */
+/**
+ * Global opt-in setting: default false; active only during an active projection session
+ * with granted location permission. Not restricted to a NIU model, link mode or P2P.
+ */
+internal fun niuBackgroundKeepAliveAllowed(
+    enabled: Boolean,
+    hasPermission: Boolean,
+    sessionActive: Boolean,
+): Boolean = enabled && hasPermission && sessionActive
+
+/** Retained compatibility overload for callers that still pass model identity; it is ignored. */
+@Suppress("UNUSED_PARAMETER")
 internal fun niuBackgroundKeepAliveAllowed(
     enabled: Boolean,
     hasPermission: Boolean,
     sessionActive: Boolean,
     modelUsesNiu: Boolean,
-): Boolean = enabled && hasPermission && sessionActive && modelUsesNiu
+): Boolean = niuBackgroundKeepAliveAllowed(enabled, hasPermission, sessionActive)
 
 /**
  * Low-power location listener used only as a user-requested keepalive while the existing

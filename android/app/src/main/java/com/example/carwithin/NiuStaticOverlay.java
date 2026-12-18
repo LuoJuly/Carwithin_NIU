@@ -17,12 +17,24 @@ final class NiuStaticOverlay {
     private static final double BRIGHTNESS_AMPLITUDE = 0.03;
     private static final double BRIGHTNESS_PERIOD_SECONDS = 5.0;
     private static final double ANIMATION_PERIOD_SECONDS = 8.0;
-    private static final int RING_ALPHA = 15;
+    /** Soft white radial glow: 6% centre alpha fading to transparent; never a stroked ring. */
+    private static final int RING_ALPHA = (int) Math.round(0.06 * 255.0);
+    private static final double WATER_RADIUS_FACTOR = 0.42;
+    private static final double RING_RADIUS_FACTOR = 0.55;
+    private static final int DIM_ALPHA = (int) Math.round(0.12 * 255.0);
 
     private NiuStaticOverlay() {}
 
+    static int dimAlpha() {
+        return DIM_ALPHA;
+    }
+
+    static int glowAlpha() {
+        return RING_ALPHA;
+    }
+
     static double phaseSeconds(long nowMs) {
-        return Math.floor(nowMs / 100.0) / 10.0;
+        return Math.floorDiv(nowMs, 100L) / 10.0;
     }
 
     static double brightnessDelta(long nowMs) {
@@ -55,7 +67,7 @@ final class NiuStaticOverlay {
     }
 
     static float waterRadius(int width, int height) {
-        return (float) (Math.min(width, height) * 0.42);
+        return (float) (Math.min(width, height) * WATER_RADIUS_FACTOR);
     }
 
     static float ringCenterX(long nowMs, int width) {
@@ -67,7 +79,7 @@ final class NiuStaticOverlay {
     }
 
     static float ringRadius(int width, int height) {
-        return (float) (Math.min(width, height) * 0.55);
+        return (float) (Math.min(width, height) * RING_RADIUS_FACTOR);
     }
 
     static void draw(Canvas canvas, int width, int height, long nowMs,
@@ -79,7 +91,7 @@ final class NiuStaticOverlay {
             }
             case DIM -> {
                 Paint dim = new Paint();
-                dim.setColor(Color.argb(31, 0, 0, 0));
+                dim.setColor(Color.argb(DIM_ALPHA, 0, 0, 0));
                 canvas.drawRect(0f, 0f, width, height, dim);
                 return;
             }

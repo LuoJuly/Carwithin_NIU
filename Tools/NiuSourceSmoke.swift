@@ -11,6 +11,16 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        precondition(NiuPhoneHotspotTcpWait.budget == 45)
+        precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [1, 2, 3, 5, 5])
+        precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
+        var hotspot = NiuPhoneHotspotAdaptivePolicy(enabled: true, userFps: 60, userBitrate: 6_000_000)
+        precondition(hotspot.targetFps == 15 && hotspot.bitrate == 1_000_000)
+        for tick in 0...12 { hotspot.recordWrite(writeMillis: 5, pendingBytes: 32768, now: Double(tick) / 2) }
+        precondition(hotspot.targetFps == 5)
+        for tick in 13...120 { hotspot.recordWrite(writeMillis: 5, pendingBytes: 0, now: Double(tick) / 2) }
+        precondition(hotspot.targetFps == 15 && hotspot.effectiveFps(base: 3) == 3)
+
     // 1. 来源选择：默认 CarPlay，可持久化切换。
     let defaults = UserDefaults(suiteName: "NiuSourceSmoke-\(UUID().uuidString)")!
     expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "默认来源必须保持 CarPlay")
@@ -18,8 +28,8 @@ struct NiuSourceSmoke {
            "来源顺序应为 CarPlay、独立地图、骑行仪表、手机投屏且 rawValue 不变")
     expect(NiuProjectionSourceMode.liveMap.rawValue == "liveMap" &&
            NiuProjectionSourceMode.phoneScreen.rawValue == "phoneScreen", "来源 rawValue 必须保持不变")
-    expect(NiuProjectionSourceMode.phoneScreen.title == "手机投屏" &&
-           NiuProjectionSourceMode.phoneScreen.shortTitle == "投屏", "手机投屏标题与短标签")
+    expect(NiuProjectionSourceMode.phoneScreen.title == "投屏" &&
+           NiuProjectionSourceMode.phoneScreen.shortTitle == "投屏", "手机投屏统一短标题")
     expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
            NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
            NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
@@ -214,6 +224,97 @@ struct NiuSourceSmoke {
            NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 102.1, requestToLatestDistanceMeters: 5) &&
            NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 101, requestToLatestDistanceMeters: 40),
            "Apple 快照完成时超时或偏移过远应丢弃，避免旧回调覆盖远偏移骑行者")
+    expect(NiuAppleMapPolicy.foregroundFollowingInitialTimeout >= 8 &&
+           NiuAppleMapPolicy.foregroundFollowingInitialTimeout <= 10 &&
+           NiuAppleMapPolicy.followingSnapshotTimeout(hasDisplayedBasemap: false) == 10 &&
+           NiuAppleMapPolicy.followingSnapshotTimeout(hasDisplayedBasemap: true) == 6,
+           "前台导航首次快照超时应放宽到 8-10 秒，已有底图刷新保持较短有界超时")
+    expect(!NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 108.5, timeout: 10) &&
+           NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 110.1, timeout: 10) &&
+           NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 106.1, timeout: 6) &&
+           !NiuAppleMapPolicy.isSnapshotStalled(startedAt: 100, now: 150, timeout: .nan),
+           "导航快照超时判定应遵守各自阈值并拒绝非法超时参数")
+    expect(!NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 108,
+                                                       requestToLatestDistanceMeters: 10, timeout: 10) &&
+           NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 110.1,
+                                                       requestToLatestDistanceMeters: 10, timeout: 10) &&
+           NiuAppleMapPolicy.isSnapshotCompletionStale(startedAt: 100, now: 106.1,
+                                                       requestToLatestDistanceMeters: 10, timeout: 6),
+           "导航快照完成时的超时判定必须与请求使用的放宽超时一致")
+
+    // 3e-2. 过期 GPS 重试与最近成功 Apple 原始快照缓存的边界。
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, throttleReady: true)) == .requestSnapshot,
+        "已有授权与最后可信位置但 GPS 暂失时，应在节流就绪后有限重试底图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, throttleReady: true, backoffReady: false)) == .waitForBackoff,
+        "过期 GPS 的底图重试仍应遵守退避")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, throttleReady: false)) == .idle,
+        "过期 GPS 的底图重试仍应遵守节流，不制造请求风暴")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, hasReusableSnapshot: true, throttleReady: false)) == .reuseCachedSnapshot,
+        "过期 GPS 且缓存可复用时复用画面而不重复请求")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, locationAuthorized: false, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, throttleReady: true)) == .idle,
+        "权限未授权时即使 GPS 过期也不得重试底图")
+    expect(NiuMapRefreshPolicy.decide(mapRefreshInput(
+        hasFix: true, signalLost: true, explicitRefreshPending: false,
+        allowsStaleLocationRetry: true, snapshotInFlight: true, throttleReady: true)) == .idle,
+        "在途快照期间不得并发重试")
+
+    let recentSnapshotCache = NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: 30, distanceMeters: 20)
+    expect(NiuAppleSnapshotCachePolicy.canReuse(recentSnapshotCache),
+           "同路线/样式/尺寸且近期、近距离、授权前台时可复用原始 Apple 快照")
+    expect(NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: NiuAppleSnapshotCachePolicy.maximumAgeSeconds,
+        distanceMeters: NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters)),
+        "缓存时间与距离边界值应允许复用")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: false, locationAuthorized: true, isForeground: true,
+        ageSeconds: 30, distanceMeters: 20)),
+        "换路线/主题/尺寸/提供者后缓存失效，不得错误绑定其他底图")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: false, isForeground: true,
+        ageSeconds: 30, distanceMeters: 20)),
+        "定位权限撤销后缓存失效")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: false,
+        ageSeconds: 30, distanceMeters: 20)),
+        "后台不允许继续复用 Apple 快照")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: NiuAppleSnapshotCachePolicy.maximumAgeSeconds + 0.1,
+        distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: NiuAppleSnapshotCachePolicy.maximumAgeSeconds + 0.1,
+        distanceMeters: 20)),
+        "缓存超时后必须失效并恢复示意/重试")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: -1, distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: .nan, distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: 30, distanceMeters: -1)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: 30, distanceMeters: .nan)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: true,
+        ageSeconds: 30, distanceMeters: NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters + 0.1)),
+        "过旧、负值、非法或漂移过远的缓存必须失效")
     expect(NiuAppleMapPolicy.nextBackoff(current: 0) == 2 &&
            NiuAppleMapPolicy.nextBackoff(current: 2) == 4 &&
            NiuAppleMapPolicy.nextBackoff(current: 8) == 15 &&
@@ -1138,6 +1239,42 @@ struct NiuSourceSmoke {
     expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults),
            "地图显示模式不得改写仪表天气开关（默认开启）")
 
+    // Independent map info-box transparency: default 34% transparent (alpha 0.66), clamp, persist.
+    let infoBoxDefaults = UserDefaults(suiteName: "NiuMapInfoBoxSmoke-\(UUID().uuidString)")!
+    expect(NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 34,
+           "信息框透明度默认 34%（黑底 alpha 0.66）")
+    expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 34) - 0.66) < 0.000001,
+           "34% 透明应换算为黑底不透明度 0.66")
+    expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 0) - 1.0) < 0.000001 &&
+           abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 100)) < 0.000001,
+           "0% 透明为完全不透明，100% 透明为完全透明")
+    expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: -20) - 1.0) < 0.000001 &&
+           abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 140)) < 0.000001 &&
+           NiuMapInfoBoxSettings.normalizedTransparencyPercent(-1) == 0 &&
+           NiuMapInfoBoxSettings.normalizedTransparencyPercent(101) == 100,
+           "透明度换算必须对越界值安全钳制到 0...100")
+    expect(NiuMapInfoBoxSettings.normalizedTransparencyPercent(.nan) == 34 &&
+           NiuMapInfoBoxSettings.normalizedTransparencyPercent(.infinity) == 34,
+           "非法透明度值应回落默认 34%")
+    NiuMapInfoBoxSettings.setTransparencyPercent(52.5, defaults: infoBoxDefaults)
+    expect(NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 52.5 &&
+           abs(NiuMapInfoBoxSettings.backgroundAlpha(
+               forTransparencyPercent: NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults)) - 0.475) < 0.000001,
+           "信息框透明度应本地持久化并正确参与换算")
+    NiuMapInfoBoxSettings.setTransparencyPercent(250, defaults: infoBoxDefaults)
+    expect(infoBoxDefaults.double(forKey: NiuMapInfoBoxSettings.key) == 100 &&
+           NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 100,
+           "设置越界高值应钳制为 100 并持久化")
+    NiuMapInfoBoxSettings.setTransparencyPercent(-15, defaults: infoBoxDefaults)
+    expect(infoBoxDefaults.double(forKey: NiuMapInfoBoxSettings.key) == 0 &&
+           NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 0,
+           "设置越界低值应钳制为 0 并持久化")
+    infoBoxDefaults.set("corrupt", forKey: NiuMapInfoBoxSettings.key)
+    expect(NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 34,
+           "损坏的持久化透明度应安全回落默认 34%")
+    expect(mapModeDefaults.double(forKey: NiuMapInfoBoxSettings.key) == 0,
+           "信息框透明度不得写入或污染地图显示模式等其他设置")
+
     let dashWeatherDefaults = UserDefaults(suiteName: "NiuDashWeatherSmoke-\(UUID().uuidString)")!
     expect(NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关默认开启")
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
@@ -1159,6 +1296,7 @@ private func mapRefreshInput(
     signalLost: Bool = true,
     locationAuthorized: Bool = true,
     explicitRefreshPending: Bool = true,
+    allowsStaleLocationRetry: Bool = false,
     snapshotInFlight: Bool = false,
     hasReusableSnapshot: Bool = false,
     throttleReady: Bool = false,
@@ -1170,6 +1308,7 @@ private func mapRefreshInput(
         signalLost: signalLost,
         locationAuthorized: locationAuthorized,
         explicitRefreshPending: explicitRefreshPending,
+        allowsStaleLocationRetry: allowsStaleLocationRetry,
         snapshotInFlight: snapshotInFlight,
         hasReusableSnapshot: hasReusableSnapshot,
         throttleReady: throttleReady,

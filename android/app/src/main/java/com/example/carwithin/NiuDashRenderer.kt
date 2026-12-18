@@ -27,6 +27,7 @@ import kotlin.math.sin
  * [NiuDashValues] and [NiuRideStats]; missing values render as "—".
  */
 internal object NiuDashRenderer {
+    private val clockCache = NiuDashClockCache()
     fun render(
         canvas: Canvas,
         width: Int,
@@ -38,6 +39,7 @@ internal object NiuDashRenderer {
         systemDark: Boolean,
         compensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
         outputHeightHint: Float? = null,
+        nowMillis: Long = System.currentTimeMillis(),
     ) {
         val targetW = width.coerceAtLeast(1)
         val targetH = height.coerceAtLeast(1)
@@ -83,6 +85,7 @@ internal object NiuDashRenderer {
             square = square,
             standard = standard,
             compact = compact,
+            clockText = clockCache.text(nowMillis),
         ).draw()
         canvas.restore()
         canvas.restore()
@@ -457,6 +460,7 @@ private class DashDraw(
     val square: Boolean,
     val standard: Boolean,
     val compact: Boolean,
+    val clockText: String,
 ) {
     private val scene = options.scene
     private val palette = dashPalette(dark, scene)
@@ -913,12 +917,31 @@ private class DashDraw(
 
         val needBMS = show[0] && !options.cloudSoc && values.bmsFresh
         val end = W - px
-        val base = end - if (needBMS) (if (small) 53f else 78f) else 0f
+        val clockWeek = clockText.substringBefore(' ')
+        val clockTime = clockText.substringAfter(' ')
+        val timeSize = if (small) 16f else 20f
+        val weekSize = if (small) 10.5f else 12.5f
+        val timeW = measureTextFor(timeSize, 700, clockTime)
+        val weekW = measureTextFor(weekSize, 500, clockWeek)
+        val clockGap = if (small) 3f else 5f
+        val clockWidth = weekW + clockGap + timeW
+        val clockLeft = end - clockWidth
+        val dividerX = clockLeft - if (small) 7f else 10f
+        val divider = shape(Paint.Style.STROKE, withAlpha(dim, 0.32f))
+        divider.strokeWidth = 1f
+        canvas.drawLine(dividerX, top - (if (small) 13f else 18f), dividerX, top + (if (small) 3f else 4f), divider)
+        text(clockWeek, clockLeft, top - 1f, weekSize, 500, dim, Paint.Align.LEFT)
+        text(clockTime, end, top, timeSize, 700, white, Paint.Align.RIGHT)
+        val bmsRight = dividerX - (if (small) 7f else 10f)
+        val bmsSize = if (small) 12f else 17f
+        val bmsW = if (needBMS) measureTextFor(bmsSize, 650, "BMS") else 0f
+        val bmsBlock = if (needBMS) bmsW + (if (small) 11f else 15f) else 0f
         val arrowSize = if (small) 17f else 24f
         val arrowScale = if (small) 0.76f else 1f
+        val arrowRight = bmsRight - if (needBMS) bmsBlock + (if (small) 4f else 6f) else 0f
         val tempX = px + if (small) 30f else 42f
         val condX = px + if (small) 73f else 104f
-        val headerRight = base - arrowSize - 6f
+        val headerRight = arrowRight - arrowSize - 6f
         val tempMax = (condX - 6f - tempX).coerceAtLeast(20f)
         val condMax = (headerRight - condX).coerceAtLeast(16f)
         text(
@@ -931,7 +954,7 @@ private class DashDraw(
         )
 
         canvas.save()
-        canvas.translate(base - arrowSize, top - (if (small) 14f else 19f))
+        canvas.translate(arrowRight - arrowSize, top - (if (small) 14f else 19f))
         canvas.scale(arrowScale, arrowScale)
         val arrowValid = niuDashFixFresh(stats)
         val arrowFill = if (arrowValid) accent else withAlpha(dim, 0.45f)
@@ -945,13 +968,14 @@ private class DashDraw(
         canvas.restore()
 
         if (needBMS) {
-            val dotX = end - if (small) 36f else 48f
-            val dotY = top - if (small) 4f else 6f
+            val dotGap = if (small) 5f else 7f
             val dotR = if (small) 3.2f else 4.2f
+            val dotX = bmsRight - bmsW - dotGap - dotR
+            val dotY = top - if (small) 4f else 6f
             val dot = shape(Paint.Style.FILL, green)
             canvas.drawCircle(dotX, dotY, dotR, dot)
             text(
-                "BMS", end, top, if (small) 12f else 17f, 650, white, Paint.Align.RIGHT,
+                "BMS", bmsRight, top, bmsSize, 650, white, Paint.Align.RIGHT,
                 maxWidth = if (small) 36f else 48f, minSize = 8f,
             )
         }

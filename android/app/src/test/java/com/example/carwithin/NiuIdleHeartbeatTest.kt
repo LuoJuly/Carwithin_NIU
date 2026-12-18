@@ -70,6 +70,9 @@ class NiuIdleHeartbeatTest {
                 assertTrue(options.nxCompatibleStartup())
                 assertEquals(2, options.heartbeatIntervalSeconds())
                 assertEquals(10, options.heartbeatTimeoutSeconds())
+            } else if (defaults.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                assertEquals(options.heartbeatEnabled(), options.idleHeartbeatEnabled())
+                assertEquals(3, options.heartbeatIntervalSeconds())
             } else {
                 assertFalse(options.idleHeartbeatEnabled())
             }
@@ -92,8 +95,9 @@ class NiuIdleHeartbeatTest {
             idleHeartbeatEnabled = true)
         val orders = noPeriodic.toStreamOptions()
         assertFalse(orders.heartbeatEnabled())
-        assertTrue(orders.idleHeartbeatEnabled())
-        assertEquals(5, orders.heartbeatIntervalSeconds())
+        assertFalse(orders.idleHeartbeatEnabled())
+        assertEquals(3, orders.heartbeatIntervalSeconds())
+        assertEquals(5, noPeriodic.heartbeatIntervalSeconds)
         assertEquals(15, orders.heartbeatTimeoutSeconds())
 
         // Legacy settings JSON without idleBeat keeps old values and never enables idle heartbeat.

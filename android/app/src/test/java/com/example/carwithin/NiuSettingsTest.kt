@@ -747,7 +747,7 @@ class NiuSettingsTest {
     fun corruptStoredValuesFallBackSafely() {
         val json = """
             {"preset":"CUSTOM","w":721,"h":432,"fps":999,"auto":false,"mbps":9,
-             "quality":"UNKNOWN","gop":3,"frag":false,"delay":999,"refresh":123,
+             "quality":"UNKNOWN","gop":4,"frag":false,"delay":999,"refresh":123,
              "motion":false,"checksum":false,"level":33,"format":"UNKNOWN","ip":"999.1.1.1",
              "mode":"DASHBOARD_WIFI"}
         """.trimIndent()
@@ -1011,8 +1011,8 @@ class NiuSettingsTest {
         assertFalse(defaultP2p.nxPro2026)
         assertFalse(defaultP2p.p2pTransmitActive)
         assertFalse(defaultP2p.dashboardHotspotCompatActive)
-        assertFalse(defaultP2p.effectiveAdaptiveFragmentPacing)
-        assertFalse(defaultP2p.effectiveAutoReconnectOnStall)
+        assertTrue(defaultP2p.effectiveAdaptiveFragmentPacing)
+        assertTrue(defaultP2p.effectiveAutoReconnectOnStall)
         assertEquals(NiuPacketFormat.COUNTDOWN, defaultP2p.effectivePacketFormat)
         assertFalse(defaultP2p.effectiveChecksum)
         assertFalse(defaultP2p.effectiveStrictNavigation)
@@ -1076,9 +1076,16 @@ class NiuSettingsTest {
             assertNull(base.copy(spsLevel = level).validationMessage(model))
         }
         assertNotNull(base.copy(spsLevel = 33).validationMessage(model))
-        assertNotNull(base.copy(gopSeconds = 3).validationMessage(model))
+        // Keyframe intervals now include 1/2/3/5 seconds; other values remain invalid.
+        for (seconds in listOf(1, 2, 3, 5)) {
+            assertNull(base.copy(gopSeconds = seconds).validationMessage(model))
+            assertEquals(seconds, base.copy(gopSeconds = seconds).sanitizedFor(model).gopSeconds)
+        }
+        assertNotNull(base.copy(gopSeconds = 4).validationMessage(model))
+        assertNotNull(base.copy(gopSeconds = 6).validationMessage(model))
         assertEquals(0, base.copy(spsLevel = 33).sanitizedFor(model).spsLevel)
-        assertEquals(1, base.copy(gopSeconds = 3).sanitizedFor(model).gopSeconds)
+        assertEquals(1, base.copy(gopSeconds = 4).sanitizedFor(model).gopSeconds)
+        assertEquals(1, base.copy(gopSeconds = 6).sanitizedFor(model).gopSeconds)
     }
 
     @Test
@@ -1187,7 +1194,7 @@ class NiuSettingsTest {
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
             NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).connectionMode)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026).connectionMode)

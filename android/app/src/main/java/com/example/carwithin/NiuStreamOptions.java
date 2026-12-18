@@ -48,7 +48,11 @@ public record NiuStreamOptions(
     /** Optional moving white glow ring; only effective with breathe/water animation. */
     boolean staticFlashGlow,
     /** Optional 1.5.44 SPS level strategy and long-GOP suppression while animating. */
-    boolean encodingStrategy
+    boolean encodingStrategy,
+    /** Active phone-hotspot runtime: bounded TCP wait, strict ACK and idle heartbeat. */
+    boolean phoneHotspot,
+    /** Optional phone-hotspot-only low-bitrate adaptive encoding/send cadence. */
+    boolean phoneHotspotLowBitrateAdaptive
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -56,7 +60,11 @@ public record NiuStreamOptions(
     public NiuStreamOptions {
         fragmentDelayMs = Math.max(0, Math.min(100, fragmentDelayMs));
         autoRefreshMs = Math.max(0, autoRefreshMs);
-        keyframeSeconds = Math.max(1, Math.min(2, keyframeSeconds));
+        // Supported keyframe intervals are 1/2/3/5 s; keep the legacy 1..2 fallback for
+        // other values so old callers remain safely bounded.
+        if (keyframeSeconds != 3 && keyframeSeconds != 5) {
+            keyframeSeconds = Math.max(1, Math.min(2, keyframeSeconds));
+        }
         if (spsLevel != 22 && spsLevel != 30 && spsLevel != 31 && spsLevel != 32
             && spsLevel != 40 && spsLevel != 42) spsLevel = SPS_AUTO;
         if (heartbeatIntervalSeconds != 1 && heartbeatIntervalSeconds != 2
@@ -75,6 +83,27 @@ public record NiuStreamOptions(
         staticFlashStyle = staticFlashStyle >= 0 && staticFlashStyle <= 3 ? staticFlashStyle : 0;
     }
 
+    /** Previous 27-argument canonical constructor retained; phone-hotspot options default off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
+                            boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
+                            int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
+                            boolean staticFlashGlow, boolean encodingStrategy) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle,
+            staticFlashGlow, encodingStrategy, false, false);
+    }
+
     /** Previous 22-argument canonical constructor retained; advanced options default off. */
     public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
                             int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
@@ -90,7 +119,7 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
-            0, 0, 0, false, false);
+            0, 0, 0, false, false, false, false);
     }
 
     /** Previous 19-argument canonical constructor retained; new compatibility fields default off. */

@@ -60,15 +60,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.carwithin.ui.theme.CarWithinTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -111,6 +115,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
@@ -139,7 +144,7 @@ import kotlinx.coroutines.launch
 // Keep supported brands and their presets in the order used by the iOS output menu.
 private val instrumentBrands = listOf(
     "小牛" to listOf(
-        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_NX_HYPER,
+        InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
     ),
@@ -183,6 +188,8 @@ class MainActivity : ComponentActivity() {
     private var inspectOnly = false
     private var bound = false
     private var resumed by mutableStateOf(false)
+    private var windowFocused by mutableStateOf(false)
+    private var initialNetworkPermissionFlow by mutableStateOf(false)
     private var floatingPreview by mutableStateOf(false)
     private var widgetOpenRequest by mutableStateOf<Any?>(null)
     private var widgetSurface: java.lang.ref.WeakReference<PreviewView>? = null
@@ -199,7 +206,10 @@ class MainActivity : ComponentActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
-            if (resumed) projection?.resumeAntBattery()
+            if (resumed) {
+                projection?.resumeAntBattery()
+                projection?.requestAutoMatchNiuCurrentWifi(projection?.state?.value?.model ?: InstrumentModel.BROWSER)
+            }
             runCarLifeShortcut()
         }
 
@@ -208,6 +218,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val initialNetworkAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        initialNetworkPermissionFlow = false
         wifiPermissionDenied = !hasWifiPermission()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             android.widget.Toast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
@@ -224,7 +235,10 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33 && !hasWifiPermission()) missing += Manifest.permission.NEARBY_WIFI_DEVICES
         hostPreferences.edit().putBoolean(key, true).apply()
-        if (missing.isNotEmpty()) initialNetworkAccess.launch(missing.toTypedArray())
+        if (missing.isNotEmpty()) {
+            initialNetworkPermissionFlow = true
+            initialNetworkAccess.launch(missing.toTypedArray())
+        }
     }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -299,10 +313,10 @@ class MainActivity : ComponentActivity() {
     private val backgroundLocationPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (NiuRideTracker.hasPermission(this)) {
             projection?.setBackgroundLocationKeepAlive(true)
-            backgroundLocationNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
+            backgroundLocationNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
         } else {
             projection?.setBackgroundLocationKeepAlive(false)
-            backgroundLocationNotice = "未授予定位权限，后台定位保活未开启。"
+            backgroundLocationNotice = NIU_BACKGROUND_KEEPALIVE_DENIED_NOTICE
         }
     }
 
@@ -356,12 +370,21 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) requestInitialNetworkAccess()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowFocused = hasFocus
+    }
+
     override fun onResume() {
         super.onResume()
+        NiuKqiCredentialVault.refreshBoundVehicle(applicationContext)
         NiuMapSpeed.foreground(true)
         resumed = true
         projection?.resumeAntBattery()
         projection?.syncBackgroundLocationKeepAlive()
+        projection?.let { service ->
+            service.requestAutoMatchNiuCurrentWifi(service.state.value.model)
+        }
         unrestricted = isUnrestricted()
         installedHosts = LocalCarLifeHost.installed(this)
         honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
@@ -456,6 +479,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
+        windowFocused = false
         NiuMapSpeed.foreground(false)
         super.onPause()
     }
@@ -506,6 +530,11 @@ class MainActivity : ComponentActivity() {
         var downloadingUpdate by remember { mutableStateOf<Pair<AndroidUpdates.Update, Boolean>?>(null) }
         var loadingRelease by remember { mutableStateOf<AndroidUpdates.Release?>(null) }
         var releaseError by remember { mutableStateOf<String?>(null) }
+        var showBackgroundKeepAliveRationale by remember { mutableStateOf(false) }
+        var firstLaunchConfirmed by remember {
+            mutableStateOf(hostPreferences.getBoolean(NIU_FIRST_LAUNCH_NOTICE_KEY, false))
+        }
+        var firstLaunchNoticeVisible by remember { mutableStateOf(false) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val autoProvisionRequest = service?.niuAutoProvisionRequest?.collectAsState()?.value
@@ -576,7 +605,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        var presetPicker by remember { mutableStateOf(false) }
+        var wifiManager by remember { mutableStateOf(false) }
+    if (wifiManager && service != null && state.model.usesNiu) {
+        NiuSharedNetworkEditorDialog(service, state.model, service.niuSettings(state.model).connectionMode,
+            onDismiss = { wifiManager = false }, onUsed = { wifiManager = false })
+    }
+    var presetPicker by remember { mutableStateOf(false) }
         var bleConnection by remember { mutableStateOf(false) }
         var attemptedBle by rememberSaveable { mutableStateOf(false) }
         val bleModel = state.model == InstrumentModel.NIU_BLE
@@ -738,6 +772,22 @@ class MainActivity : ComponentActivity() {
         val previewVisible = inFullscreen ||
             (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
+        val firstLaunchOtherDialog = wifiManager || hasModal || editingArea || contactAuthor || presetPicker ||
+            bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale ||
+            firstLaunchNoticeVisible
+        val canShowFirstLaunchNotice = page == Page.HOME && NiuFirstLaunchNotice.shouldShow(
+            alreadyConfirmed = firstLaunchConfirmed,
+            resumed = resumed,
+            windowFocused = windowFocused,
+            serviceReady = service != null,
+            permissionFlowActive = initialNetworkPermissionFlow,
+            otherDialogOpen = firstLaunchOtherDialog,
+        )
+        LaunchedEffect(canShowFirstLaunchNotice, firstLaunchConfirmed) {
+            if (!canShowFirstLaunchNotice) return@LaunchedEffect
+            delay(350)
+            if (!firstLaunchConfirmed) firstLaunchNoticeVisible = true
+        }
         val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
         // Normal fullscreen stays focusable for Back even with the virtual IME; Home and fullscreen
         // use FLAG_ALT_FOCUSABLE_IM. PiP keeps the existing non-focusable overlay behavior.
@@ -749,6 +799,40 @@ class MainActivity : ComponentActivity() {
                 if (preserveVirtualIme) window.clearFlags(previewFocusFlag)
             }
         }
+        val exitButtonVisible = inFullscreen && !floatingPreview
+        val exitTargetAlpha = remember { mutableFloatStateOf(NiuFullscreenExitFadePolicy.VISIBLE_ALPHA) }
+        val exitButtonAlpha by animateFloatAsState(
+            targetValue = exitTargetAlpha.floatValue,
+            animationSpec = tween(
+                durationMillis = if (exitTargetAlpha.floatValue < NiuFullscreenExitFadePolicy.VISIBLE_ALPHA) {
+                    NiuFullscreenExitFadePolicy.FADE_OUT_DURATION_MS
+                } else {
+                    NiuFullscreenExitFadePolicy.FADE_IN_DURATION_MS
+                },
+            ),
+            label = "fullscreenExitAlpha",
+        )
+        val exitFadeHandler = remember { Handler(Looper.getMainLooper()) }
+        val exitFadeRunnable = remember {
+            Runnable { exitTargetAlpha.floatValue = NiuFullscreenExitFadePolicy.IDLE_ALPHA }
+        }
+        fun scheduleExitFade() {
+            exitFadeHandler.removeCallbacks(exitFadeRunnable)
+            exitFadeHandler.postDelayed(exitFadeRunnable, NiuFullscreenExitFadePolicy.IDLE_DELAY_MS)
+        }
+        fun wakeExitFade() {
+            exitTargetAlpha.floatValue = NiuFullscreenExitFadePolicy.VISIBLE_ALPHA
+            scheduleExitFade()
+        }
+        DisposableEffect(exitButtonVisible) {
+            if (exitButtonVisible) {
+                exitTargetAlpha.floatValue = NiuFullscreenExitFadePolicy.VISIBLE_ALPHA
+                scheduleExitFade()
+            } else {
+                exitFadeHandler.removeCallbacks(exitFadeRunnable)
+            }
+            onDispose { exitFadeHandler.removeCallbacks(exitFadeRunnable) }
+        }
         if (inFullscreen) {
             BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
@@ -759,7 +843,10 @@ class MainActivity : ComponentActivity() {
                     Modifier.fillMaxWidth().aspectRatio(videoRatio)
                 }
                 Box(fit.align(Alignment.Center)) {
-                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { previewView(it, service, ::wakeExitFade) },
+                    )
                     val card by service.batteryCard.frame.collectAsState()
                     BatteryOverlay(card, Modifier.fillMaxSize())
                 }
@@ -767,7 +854,8 @@ class MainActivity : ComponentActivity() {
                     Button(
                         onClick = { back() },
                         modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(12.dp)
-                            .heightIn(min = 48.dp),
+                            .heightIn(min = 48.dp)
+                            .graphicsLayer { alpha = exitButtonAlpha },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = UiColor(0xD9111827),
@@ -986,8 +1074,9 @@ class MainActivity : ComponentActivity() {
                                         Rule()
                                         NiuAccountSetting(service)
                                         Rule()
-                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 与网络") {
-                                            open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 管理") {
+                                            if (service != null && state.model.usesNiu) wifiManager = true
+                                            else open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }
                                         Rule()
                                         Setting(SettingsSymbols.Antenna, Blue, "蓝牙预设",
@@ -999,7 +1088,7 @@ class MainActivity : ComponentActivity() {
                                         if (service != null && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)) {
                                             val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
                                             val presetName = if (state.model.usesNiu) {
-                                                niuPresetSummaryLabel(niuPresetLabel(state.model))
+                                                state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
                                             } else {
                                                 niuPresetSummaryLabel(selectedPhotoModel(photoPrefs).title)
                                             }
@@ -1119,49 +1208,44 @@ class MainActivity : ComponentActivity() {
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
-                                    if (state.model.usesNiu) {
-                                        Group("后台定位保活") {
-                                            Column(
-                                                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Column(Modifier.weight(1f)) {
-                                                        Text("后台定位保活")
-                                                        Text(
-                                                            "默认关闭。仅主动开启后，在本机小牛投屏会话期间使用现有前台服务可见通知和低精度定位保活；不保存或上传坐标，停止投屏或权限被撤销立即释放。",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                    Switch(
-                                                        checked = state.backgroundLocationKeepAlive,
-                                                        enabled = service != null,
-                                                        onCheckedChange = { enabled ->
-                                                            if (enabled) {
-                                                                if (NiuRideTracker.hasPermission(this@MainActivity)) {
-                                                                    service?.setBackgroundLocationKeepAlive(true)
-                                                                    backgroundLocationNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
-                                                                } else {
-                                                                    backgroundLocationPermissions.launch(arrayOf(
-                                                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                                                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                                                                    ))
-                                                                }
-                                                            } else {
-                                                                service?.setBackgroundLocationKeepAlive(false)
-                                                                backgroundLocationNotice = null
-                                                            }
-                                                        },
-                                                    )
-                                                }
-                                                backgroundLocationNotice?.let {
+                                    Group("后台与保活") {
+                                        Column(
+                                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("后台定位保活")
                                                     Text(
-                                                        it,
+                                                        "全局设置，默认关闭，不按车型或小牛 P2P 限制。仅在你主动开启并确认后分步请求定位权限；投屏会话期间使用现有前台服务可见通知与低精度定位监听保活，坐标立即丢弃，不保存、不上传，兼容既有独立地图定位与后台音频；停止投屏、失去权限或关闭时立即释放。",
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.primary,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
+                                                Switch(
+                                                    checked = state.backgroundLocationKeepAlive,
+                                                    enabled = service != null,
+                                                    onCheckedChange = { enabled ->
+                                                        if (enabled) {
+                                                            if (NiuRideTracker.hasPermission(this@MainActivity)) {
+                                                                service?.setBackgroundLocationKeepAlive(true)
+                                                                backgroundLocationNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
+                                                            } else {
+                                                                showBackgroundKeepAliveRationale = true
+                                                            }
+                                                        } else {
+                                                            service?.setBackgroundLocationKeepAlive(false)
+                                                            backgroundLocationNotice = NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            backgroundLocationNotice?.let {
+                                                Text(
+                                                    it,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
                                             }
                                         }
                                     }
@@ -1385,6 +1469,44 @@ class MainActivity : ComponentActivity() {
                 profile = service.effectiveProfile(state.model) ?: requireNotNull(state.model.profile),
                 summary = if (state.model.usesNiu)
                     service.niuSettings(state.model).let { it.detailSummary(state.model, it.resolvedSourceFps()) } else null,
+            )
+        }
+        if (showBackgroundKeepAliveRationale) {
+            AlertDialog(
+                onDismissRequest = { showBackgroundKeepAliveRationale = false },
+                title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
+                text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showBackgroundKeepAliveRationale = false
+                        backgroundLocationPermissions.launch(arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ))
+                    }) { Text("继续授权") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
+                },
+            )
+        }
+        if (firstLaunchNoticeVisible && !firstLaunchConfirmed) {
+            AlertDialog(
+                onDismissRequest = {},
+                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                title = { Text(NiuFirstLaunchNotice.TITLE) },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        Text(NiuFirstLaunchNotice.MESSAGE)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        hostPreferences.edit().putBoolean(NIU_FIRST_LAUNCH_NOTICE_KEY, true).apply()
+                        firstLaunchConfirmed = true
+                        firstLaunchNoticeVisible = false
+                    }) { Text(NiuFirstLaunchNotice.CONFIRM) }
+                },
             )
         }
         if (contactAuthor) {
@@ -1639,7 +1761,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(painterResource(R.drawable.niu_nxt_hyper), null, Modifier.size(30.dp, 20.dp))
-                        Text("小牛蓝牙投屏（实验）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("小牛蓝牙投屏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     Text(options.model.title, style = MaterialTheme.typography.bodyMedium)
                     Text("${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · JPEG ≤ ${options[NiuPhotoField.LIMIT]} 字节 · 最短间隔 ${options[NiuPhotoField.INTERVAL]} ms",
@@ -1733,7 +1855,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.tertiary)
                     }
-                    Text(if (state.model.usesNiu) "小牛 Wi-Fi 投屏" else state.vehicleLabel.ifBlank { state.model.title },
+                    Text(if (state.model.usesNiu) state.niuActiveCustomPresetName ?: "小牛 Wi-Fi 投屏" else state.vehicleLabel.ifBlank { state.model.title },
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 if (state.model.usesNiu) {
@@ -1850,7 +1972,7 @@ class MainActivity : ComponentActivity() {
                         val target = if (state.model.usesNiu) state.model else savedNiuWifiModel(service)
                         choose(target)
                     },
-                    OutputPickerItem("蓝牙投屏（实验）", state.model == InstrumentModel.NIU_BLE) {
+                    OutputPickerItem("蓝牙投屏", state.model == InstrumentModel.NIU_BLE) {
                         choose(InstrumentModel.NIU_BLE)
                     },
                 )
@@ -1934,21 +2056,174 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun NiuCustomPresetSection(
+        service: ProjectionService, state: ProjectionState, enabled: Boolean, onDone: () -> Unit,
+    ) {
+        val items = service.niuCustomPresets()
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var menu by remember { mutableStateOf<NiuCustomPreset?>(null) }
+        var deleting by remember { mutableStateOf<NiuCustomPreset?>(null) }
+        var editing by remember { mutableStateOf<NiuCustomPreset?>(null) }
+        var imported by remember { mutableStateOf<NiuPresetShare?>(null) }
+        var name by remember { mutableStateOf<String?>(null) }
+        var loading by remember { mutableStateOf(false) }
+        val canEdit = enabled && !loading && service.canEditNiuPresets()
+
+        fun message(text: String) {
+            android.widget.Toast.makeText(this@MainActivity, text, android.widget.Toast.LENGTH_LONG).show()
+        }
+        fun selected(ok: Boolean) {
+            if (ok) {
+                saveNiuWifiModel(service, service.state.value.model)
+                onDone()
+            } else message("请先停止投屏并断开连接")
+        }
+        fun closeEditor() {
+            editing = null
+            imported = null
+            name = null
+        }
+        val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            loading = true
+            scope.launch {
+                try {
+                    val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        decodeNiuPresetShare(NiuPresetShareFiles.readImport(applicationContext, uri))
+                    }
+                    imported = file
+                    name = file.name
+                } catch (e: NiuPresetFormatException) {
+                    message(e.message ?: "配置格式有误")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    message("无法读取配置文件")
+                } finally {
+                    loading = false
+                }
+            }
+        }
+        Group("小牛投屏", headerIcon = R.drawable.niu_nxt_hyper) {
+            NiuPresetRow(R.drawable.niu_nxt_hyper, "自定义", "复制当前小牛 Wi-Fi 参数并命名",
+                false, canEdit, onClick = { name = "" })
+            Rule()
+            NiuPresetRow(R.drawable.niu_nxt_hyper, "导入配置", "从 JSON 文件新增配置",
+                false, canEdit, onClick = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) })
+            items.forEach { item ->
+                androidx.compose.runtime.key(item.id) {
+                    Rule()
+                    val video = item.settings
+                    val rate = if (video.autoBitrate) "自动码率" else "${video.fixedMbps} Mbps"
+                    NiuPresetRow(R.drawable.niu_nxt_hyper, item.name,
+                        "${video.width}×${video.height} · ${video.fpsLabel} · $rate",
+                        item.id == state.niuActiveCustomPresetId, canEdit,
+                        onClick = { selected(service.selectNiuCustom(item.id)) },
+                        onLongClick = { menu = item })
+                }
+            }
+        }
+        menu?.let { item ->
+            AlertDialog(onDismissRequest = { menu = null }, title = { Text(item.name) },
+                text = {
+                    Column {
+                        TextButton(enabled = canEdit, onClick = {
+                            menu = null
+                            runCatching {
+                                val data = niuPresetShareFromLocal(item.name, item.model, item.settings).getOrThrow()
+                                val file = NiuPresetShareFiles.writeCacheJson(applicationContext, encodeNiuPresetShare(data))
+                                val send = NiuPresetShareFiles.shareIntent(applicationContext, file)
+                                startActivity(Intent.createChooser(send, "分享配置"))
+                            }.onFailure { message(if (it is NiuPresetFormatException) it.message ?: "参数有误" else "无法分享配置文件") }
+                        }) { Text("分享") }
+                        TextButton(enabled = canEdit, onClick = {
+                            menu = null
+                            editing = item
+                            name = item.name
+                        }) { Text("编辑名称") }
+                        TextButton(enabled = canEdit, onClick = {
+                            menu = null
+                            deleting = item
+                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }, confirmButton = { TextButton(onClick = { menu = null }) { Text("取消") } })
+        }
+        deleting?.let { item ->
+            AlertDialog(onDismissRequest = { deleting = null },
+                title = { Text("删除“${item.name}”？") },
+                text = { Text("原车型的内置配置会保留。") },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+                confirmButton = {
+                    TextButton(enabled = canEdit, onClick = {
+                        if (!service.deleteNiuCustom(item.id)) message("请先停止投屏并断开连接")
+                        deleting = null
+                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                })
+        }
+        name?.let { input ->
+            val edit = editing
+            val payload = imported
+            val model = payload?.let { niuShareModelFor(it.model) } ?: edit?.model
+                ?: state.model.takeIf { it.usesNiu } ?: savedNiuWifiModel(service)
+            val unique = niuUniqueCustomPresetName(input, items, edit?.id)
+            AlertDialog(onDismissRequest = ::closeEditor,
+                title = { Text(when {
+                    edit != null -> "编辑名称"
+                    payload != null -> "导入配置"
+                    else -> "新建自定义配置"
+                }) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.OutlinedTextField(value = input,
+                            onValueChange = { name = it }, singleLine = true,
+                            label = { Text("配置名称") }, isError = input.isNotEmpty() && unique == null)
+                        if (unique == null) Text("请输入 1–64 个字符")
+                        else if (unique != input.trim()) Text("重名，将保存为“$unique”")
+                        if (payload != null) {
+                            Text(niuPresetShareSummary(payload))
+                            niuShareCompatibilityNotice(payload)?.let { Text(it) }
+                            Text("导入后选中新配置，保留本机网络绑定。")
+                        } else if (edit == null) Text("基于${niuPresetLabel(model)}，后续调整将自动保存到此配置。")
+                    }
+                },
+                dismissButton = { TextButton(onClick = ::closeEditor) { Text("取消") } },
+                confirmButton = {
+                    TextButton(enabled = canEdit && unique != null, onClick = {
+                        if (edit != null) {
+                            if (service.renameNiuCustom(edit.id, input)) closeEditor()
+                        } else {
+                            try {
+                                val ok = service.createNiuCustom(input, model, payload)
+                                if (ok) closeEditor()
+                                selected(ok)
+                            } catch (e: NiuPresetFormatException) {
+                                message(e.message ?: "参数有误")
+                            }
+                        }
+                    }) { Text(if (payload != null) "导入" else "保存") }
+                })
+        }
+    }
+
+    @Composable
     private fun NiuPresetPage(service: ProjectionService, state: ProjectionState, onDone: () -> Unit) {
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
         val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
         val selectedPhoto = selectedPhotoModel(photoPrefs)
+        NiuCustomPresetSection(service, state, enabled, onDone)
         Group("小牛 Wi-Fi 投屏", headerIcon = R.drawable.niu_nxt_hyper) {
             niuWifiPresetModels.forEachIndexed { index, model ->
                 if (index > 0) Rule()
-                val niu = service.niuSettings(model)
+                val niu = service.niuBuiltinSettings(model)
                 val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
                 NiuPresetRow(
                     icon = niuPresetIcon(model),
                     label = niuPresetLabel(model),
                     subtitle = "Wi-Fi · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
-                    selected = state.model == model,
-                    enabled = enabled,
+                    selected = state.model == model && state.niuActiveCustomPresetId == null,
+                    enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
                         if (state.model.usesNiu && state.model != model) saveNiuWifiModel(service, state.model)
                         service.selectModel(model)
@@ -2000,13 +2275,16 @@ class MainActivity : ComponentActivity() {
         return suffixes.firstOrNull { label.endsWith(it) }?.let { label.removeSuffix(it) } ?: label
     }
 
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     private fun NiuPresetRow(
         icon: Int, label: String, subtitle: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
+        onLongClick: (() -> Unit)? = null,
     ) {
         val colors = MaterialTheme.colorScheme
         Row(
-            Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+            Modifier.fillMaxWidth().combinedClickable(enabled = enabled, onClick = onClick,
+                onLongClickLabel = if (onLongClick == null) null else "分享、编辑名称或删除", onLongClick = onLongClick)
                 .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2100,7 +2378,7 @@ class MainActivity : ComponentActivity() {
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
             Group("蓝牙输出设置") { ModelSelector(service, state) }
-            Group("小牛蓝牙投屏（实验）", headerIcon = R.drawable.niu_nx_wind_pro) {
+            Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
                     subtitle = if (model == NiuPhotoModel.PLAY) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
                 Rule()
@@ -2300,7 +2578,12 @@ class MainActivity : ComponentActivity() {
         }
         var editJoin by remember(joinId) { mutableStateOf(false) }
         if (editJoin && joinId != null && !state.connected && !state.connecting && !independentActive) {
-            NiuWifiJoinDialog(service, joinId) { editJoin = false }
+            DisposableEffect(service) {
+                service.setNiuPresetEditing(true)
+                onDispose { service.setNiuPresetEditing(false) }
+            }
+            NiuSharedNetworkEditorDialog(service, state.model, niu.connectionMode,
+                onDismiss = { editJoin = false }, onUsed = { editJoin = false })
         }
         LaunchedEffect(state.model, resumed, state.connected, state.connecting) {
             if (resumed && !state.connected && !state.connecting) service.inspectConnections()
@@ -2312,10 +2595,18 @@ class MainActivity : ComponentActivity() {
             ModelSelector(service, state)
             if (state.model.usesNiu && niu != null) {
                 Rule()
+                val presetLabel = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                    service.niuPhoneHotspotDisplayProfile(state.model)?.name ?: "手机热点 · 未设置"
+                } else {
+                    val bound = remember(state.niuPresetRevision, joinId) {
+                        joinId?.let { id -> runCatching { service.niuJoinStore.read(id)?.name }.getOrNull() }
+                    }
+                    if (bound.isNullOrBlank()) niu.connectionMode.title else "${
+                        niuWifiPresetSelectionLabel(niu.connectionMode, bound)
+                    }"
+                }
                 Setting(SettingsSymbols.Router, IconGreen, "Wi-Fi 预设",
-                    if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
-                        service.niuPhoneHotspotDisplayProfile(state.model)?.name ?: "手机热点 · 未设置"
-                    else niu.connectionMode.title,
+                    presetLabel,
                     enabled = !state.connecting && !independentActive) {
                     openNiuNetwork()
                 }
@@ -2499,7 +2790,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Group {
-                Setting(SettingsSymbols.Cube, Blue, "车型预设", niuPresetLabel(state.model),
+                Setting(SettingsSymbols.Cube, Blue, "车型预设", state.niuActiveCustomPresetName ?: niuPresetLabel(state.model),
                     enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting && !independentActive) {
                     openNiuPresets()
                 }
@@ -2805,7 +3096,11 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun previewView(context: Context, service: ProjectionService) = PreviewView(context, service, { fullAmapEnabled }) {
+    private fun previewView(
+        context: Context,
+        service: ProjectionService,
+        onTouchObserved: () -> Unit = {},
+    ) = PreviewView(context, service, { fullAmapEnabled }, onTouchObserved) {
         if (!service.state.value.fullAmapPending) {
             val state = service.state.value
             lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
@@ -2971,6 +3266,7 @@ private class PreviewView(
     context: Context,
     private val service: ProjectionService,
     private val fullAmapEnabled: () -> Boolean,
+    private val onTouchObserved: () -> Unit = {},
     private val openAmap: () -> Unit,
 ) :
     SurfaceView(context), SurfaceHolder.Callback {
@@ -3003,6 +3299,8 @@ private class PreviewView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Observe touches without consuming or reordering the original forwarding path.
+        onTouchObserved()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 gesture++
@@ -3121,7 +3419,7 @@ private fun NiuAccountSetting(service: ProjectionService?) {
         refresh()
         ready = true
     }
-    Setting(SettingsSymbols.Account, Blue, "小牛账户登录（实验）", if (ready) "小牛账号" else "读取中…",
+    Setting(SettingsSymbols.Account, Blue, "小牛账户登录", if (ready) "小牛账号" else "读取中…",
         enabled = ready, subtitle = selected) { open = true }
     if (open) NiuKqiCredentialDialog(standalone = true,
         onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },

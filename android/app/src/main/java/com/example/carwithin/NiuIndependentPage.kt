@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -81,12 +82,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun niuSourceFullLabel(mode: NiuWifiSourceMode): String = when (mode) {
-    NiuWifiSourceMode.CARLIFE -> "CarLife 默认"
-    NiuWifiSourceMode.NAVIGATION -> "独立地图"
-    NiuWifiSourceMode.DASHBOARD -> "骑行仪表"
-    NiuWifiSourceMode.SCREEN -> "手机投屏"
-}
+internal fun niuSourceFullLabel(mode: NiuWifiSourceMode): String = niuSourceShortLabel(mode)
 
 internal fun niuSourceShortLabel(mode: NiuWifiSourceMode): String = when (mode) {
     NiuWifiSourceMode.CARLIFE -> "CarLife"
@@ -208,7 +204,9 @@ internal class NiuIndependentControl(
         }
 
     fun selectMode(mode: NiuWifiSourceMode) {
-        if (selectingLocked || selected == mode) return
+        if (selectingLocked) return
+        if (mode == NiuWifiSourceMode.DASHBOARD) NiuKqiCredentialVault.refreshBoundVehicle(appContext)
+        if (selected == mode) return
         if (selected == NiuWifiSourceMode.NAVIGATION && mode != NiuWifiSourceMode.NAVIGATION) {
             NiuNavigationStore.stopNavigation()
             NiuNavigationStore.cancelPending()
@@ -1110,20 +1108,15 @@ private fun NiuDashboardSections(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-            Text(
-                "仪表天气（Open-Meteo）",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-            )
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "骑行仪表预览/投屏时可向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认开启，可关闭并保存；仅发送当前坐标，不发送路线、目的地或搜索词，20 分钟或移动 3 km 后刷新，失败自动退避）。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "仪表天气",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),
                 )
@@ -1612,24 +1605,48 @@ private fun NiuNavigationSections(
     }
 
     NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "地图天气（Open-Meteo）",
+                "信息框透明度",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
             )
+            Slider(
+                value = nav.mapInfoBoxTransparencyPercent.toFloat(),
+                onValueChange = { value ->
+                    NiuNavigationStore.setMapInfoBoxTransparency(context, kotlin.math.round(value).toInt())
+                },
+                valueRange = 0f..100f,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${nav.mapInfoBoxTransparencyPercent}%",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primary,
+            )
+        }
+    }
+
+    NiuCard {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "独立地图预览/投屏时可向 Open-Meteo 发送当前位置（WGS84 坐标）获取本地天气（默认开启，可关闭并保存；仅发送当前坐标，不发送路线、目的地或搜索词，20 分钟或移动 3 km 后刷新，失败自动退避）。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "地图天气",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f),
                 )
@@ -1639,23 +1656,9 @@ private fun NiuNavigationSections(
                 )
             }
             if (nav.mapWeatherConsent) {
-                val weather = nav.weather
-                val weatherStatus = nav.weatherStatus
-                val status = when {
-                    !hasPermission -> "需要允许定位后才能获取 Open-Meteo 天气。"
-                    !weatherStatus.isNullOrBlank() -> weatherStatus
-                    weather == null -> "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后自动获取 Open-Meteo 天气。"
-                    else -> "当前天气（Open-Meteo）：${weather.weather.ifBlank { "—" }} ${niuDashWeatherTemperature(weather)}（20 分钟或移动 3 km 后刷新）"
-                }
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        weatherStatus.isNullOrBlank() -> colors.onSurfaceVariant
-                        weatherStatus.startsWith("正在") -> colors.primary
-                        else -> colors.error
-                    },
-                )
+                val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
+                    else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
+                if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = colors.error)
             }
         }
     }

@@ -449,7 +449,7 @@ class NiuAspectCompensationTest {
         assertEquals(100, legacy336Decoded.aspectCompensation.verticalPercent)
     }
 
-    private class MemoryPrefs : SharedPreferences {
+    internal class MemoryPrefs : SharedPreferences {
         private val values = mutableMapOf<String, Any?>()
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)

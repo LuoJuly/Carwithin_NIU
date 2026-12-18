@@ -30,6 +30,81 @@ internal object NiuKqiCredentialVault {
 
     private var storage: NiuKqiCredentialStore? = null
     private var unavailable = false
+    private var account: Pair<NiuKqiCloudSession, String>? = null
+    private var revision = 0L
+    private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val queued = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun keepLogin(context: android.content.Context): Boolean = synchronized(lock) {
+        (storage ?: NiuKqiCredentialStore(context.applicationContext)).keepLogin()
+    }
+    fun setKeepLogin(context: android.content.Context, enable: Boolean) = synchronized(lock) {
+        val vault = storage ?: NiuKqiCredentialStore(context.applicationContext)
+        vault.enableLogin(enable)
+        if (enable) account?.let { pair ->
+            credentials?.let { runCatching { vault.saveLogin(pair.first, pair.second, it.normalizedMac) } }
+        }
+    }
+    fun resetLogin() = synchronized(lock) {
+        revision++
+        account = null
+        runCatching { storage?.forgetLogin() }
+        NiuDashCloud.invalidate()
+    }
+    fun bindLogin(value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String): Boolean = synchronized(lock) {
+        if (credentials !== value || sn.isBlank()) return@synchronized false
+        revision++
+        account = session to sn
+        NiuDashCloud.bind(session, sn, value.vehicleLabel)
+        runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
+    }
+
+    fun refreshBoundVehicle(context: android.content.Context) {
+        val app = context.applicationContext
+        if (!queued.compareAndSet(false, true)) return
+        refreshExecutor.execute {
+            try {
+                install(app)
+                val (previous, login, generation) = synchronized(lock) {
+                    val current = credentials ?: return@execute
+                    val pair = account ?: storage?.restoreLogin(current.normalizedMac)?.also {
+                        account = it
+                        NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
+                    } ?: return@execute
+                    if (pair.first.expiresAt <= System.currentTimeMillis()) {
+                        resetLogin()
+                        return@execute
+                    }
+                    Triple(current, pair, revision)
+                }
+                NiuDashPrefs.ensureLoaded(app)
+                if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
+                val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
+                synchronized(lock) {
+                    if (generation != revision || credentials !== previous || login !== account ||
+                        login.first.expiresAt <= System.currentTimeMillis()) return@execute
+                    val merged = mergeRefresh(previous, fresh) ?: return@execute
+                    if (merged != previous) {
+                        storage?.save(merged, refresh = true) ?: return@execute
+                        credentials = merged
+                        revision++
+                    }
+                }
+            } catch (_: Exception) {
+                // A network or keystore failure must leave the selected vehicle usable offline.
+            } finally {
+                queued.set(false)
+            }
+        }
+    }
+
+    internal fun mergeRefresh(previous: NiuKqiCredentials, fresh: NiuKqiCredentials): NiuKqiCredentials? {
+        if (!fresh.validForStorage() || fresh.normalizedMac != previous.normalizedMac ||
+            fresh.protocolVersion != previous.protocolVersion) return null
+        return fresh.copy(bleName = fresh.bleName ?: previous.bleName,
+            vehicleLabel = previous.vehicleLabel, panelSize = previous.panelSize,
+            projectionFeatures = previous.projectionFeatures,
+            bleAes = fresh.bleAes ?: previous.bleAes, bleSign = fresh.bleSign ?: previous.bleSign)
+    }
 
     fun install(context: android.content.Context) = synchronized(lock) {
         if (storage == null) storage = NiuKqiCredentialStore(context.applicationContext)
@@ -43,12 +118,14 @@ internal object NiuKqiCredentialVault {
     fun store(value: NiuKqiCredentials): Boolean = synchronized(lock) {
         if (!value.validForStorage()) return@synchronized false
         if (runCatching { storage?.save(value) }.isFailure) return@synchronized false
+        resetLogin()
         credentials = value
         unavailable = false
         true
     }
 
     fun clear(): Boolean = synchronized(lock) {
+        resetLogin()
         credentials = null
         unavailable = runCatching { storage?.remove() }.isFailure
         !unavailable

@@ -34,10 +34,14 @@ final class NiuConnection implements AutoCloseable {
     private static final long STOP_WAIT_MS = 250;
     static final long ACK_TIMEOUT_MS = 10_000;
 
-    private final Socket socket = new Socket();
+    private volatile Socket socket = new Socket();
+    private volatile Socket connectingSocket;
+    private final Object socketLock = new Object();
     private final P2pController.Route route;
     private final int format;
     private final boolean strict;
+    private final boolean phoneHotspot;
+    private volatile boolean startupConnectFailed;
     private final boolean checksum;
     private final int spsLevel;
     private final boolean separateParameterSets;
@@ -151,10 +155,11 @@ final class NiuConnection implements AutoCloseable {
         NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
         this.hotspotCompatibility = settings.dashboardHotspotCompat();
+        this.phoneHotspot = settings.phoneHotspot();
         // Compatibility mode always uses the standard countdown framing and zero checksum;
         // it must never be overridden by a forced timestamp format or CRC option.
         this.format = hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
-        this.strict = !hotspotCompatibility && settings.strictNavigation();
+        this.strict = phoneHotspot || (!hotspotCompatibility && settings.strictNavigation());
         this.checksum = this.format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum()
             && !hotspotCompatibility;
         this.spsLevel = settings.spsLevel();
@@ -170,7 +175,7 @@ final class NiuConnection implements AutoCloseable {
         this.activeDelayMs = Math.max(0, Math.min(2000, settings.activeDelayMs()));
         this.watchdog.setWriteStallMarginNanos(this.activeDelayMs * 1_000_000L);
         this.idleHeartbeatEnabled = !hotspotCompatibility && NiuIdleHeartbeatPolicy.idleModeActive(
-            settings.heartbeatEnabled(), settings.idleHeartbeatEnabled());
+            settings.heartbeatEnabled(), phoneHotspot ? true : settings.idleHeartbeatEnabled());
         this.heartbeatTimeoutMillis = hotspotCompatibility ? 0L : heartbeatTimeoutOverrideMillis > 0
             ? heartbeatTimeoutOverrideMillis : settings.heartbeatTimeoutMillis();
         this.compatibleReadIdleNanos = heartbeatTimeoutOverrideMillis > 0
@@ -216,6 +221,14 @@ final class NiuConnection implements AutoCloseable {
         return watchdog;
     }
 
+    long pendingOutputBytesForAdaptive() {
+        try {
+            return queryPendingOutputBytes();
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     boolean dashboardHotspotCompatConfigured() {
         return hotspotCompatibility;
     }
@@ -248,6 +261,12 @@ final class NiuConnection implements AutoCloseable {
     interface LinkObserver {
         default void tcpConnected() {}
         default void validReply(long latencyMillis) {}
+        /** Phone-hotspot bounded TCP wait progress; diagnostic text is already redacted. */
+        default void tcpConnectProgress(String status, String diagnostic) {}
+    }
+
+    boolean startupConnectFailed() {
+        return startupConnectFailed;
     }
 
     /** Test-only visibility that the compatibility option reached this connection. */
@@ -292,14 +311,18 @@ final class NiuConnection implements AutoCloseable {
     void start() throws IOException {
         try {
             if (route == null) throw new IOException("小牛仪表路由不可用");
-            if (route.network() != null) route.network().bindSocket(socket);
-            socket.bind(new InetSocketAddress(route.local(), 0));
-            socket.connect(new InetSocketAddress(route.remote(), port), CONNECT_TIMEOUT_MS);
-            socket.setTcpNoDelay(true);
-            socket.setKeepAlive(true);
-            // Blocking exact reads: timeout checks must never interrupt a partial frame.
-            socket.setSoTimeout(0);
-            socket.setSendBufferSize(256 * 1024);
+            if (phoneHotspot) {
+                connectPhoneHotspot();
+            } else {
+                if (route.network() != null) route.network().bindSocket(socket);
+                socket.bind(new InetSocketAddress(route.local(), 0));
+                socket.connect(new InetSocketAddress(route.remote(), port), CONNECT_TIMEOUT_MS);
+                socket.setTcpNoDelay(true);
+                socket.setKeepAlive(true);
+                // Blocking exact reads: timeout checks must never interrupt a partial frame.
+                socket.setSoTimeout(0);
+                socket.setSendBufferSize(256 * 1024);
+            }
             OutputStream rawOut = socket.getOutputStream();
             OutputStreamWrapper wrapper = outputStreamWrapperForTest;
             out = wrapper == null ? rawOut : wrapper.wrap(rawOut);
@@ -332,7 +355,7 @@ final class NiuConnection implements AutoCloseable {
             firstOutboundHeartbeatLogged = false;
             idleHeartbeatActivityLogged = false;
             timeoutLogged = false;
-            watchdog.reset(started, hotspotCompatibility && autoReconnectOnStall);
+            watchdog.reset(started, autoReconnectOnStall);
             watchdog.setWriteStallMarginNanos(activeDelayMs * 1_000_000L);
             synchronized (watchdogLock) {
                 lastPendingQueryNanos = 0L;
@@ -380,6 +403,122 @@ final class NiuConnection implements AutoCloseable {
             else closeSocket();
             throw error;
         }
+    }
+
+    /**
+     * Phone-hotspot first TCP connection phase: monotonic 45 s total budget including
+     * connect time, transient-only retries at 1/2/3/5 s gaps, timely cancel/socket close.
+     */
+    private void connectPhoneHotspot() throws IOException {
+        long startedNanos = System.nanoTime();
+        long deadlineNanos = startedNanos + NiuPhoneHotspotTcpWait.BUDGET_MS * 1_000_000L;
+        int attempt = 0;
+        int failedAttempts = 0;
+        while (true) {
+            if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+            long now = System.nanoTime();
+            long remainingMs = (deadlineNanos - now) / 1_000_000L;
+            if (remainingMs <= 0L) {
+                startupConnectFailed = true;
+                throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.timeoutMessage());
+            }
+            attempt++;
+            long elapsedMs = (now - startedNanos) / 1_000_000L;
+            notifyConnectProgress(attempt, elapsedMs, remainingMs, false, 0L);
+            int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs);
+            Socket candidate = new Socket();
+            synchronized (socketLock) {
+                if (closed || cancelled) {
+                    closeQuietly(candidate);
+                    throw new IOException("小牛投屏会话已停止");
+                }
+                connectingSocket = candidate;
+            }
+            try {
+                if (route.network() != null) route.network().bindSocket(candidate);
+                candidate.bind(new InetSocketAddress(route.local(), 0));
+                candidate.connect(new InetSocketAddress(route.remote(), port), timeoutMs);
+                candidate.setTcpNoDelay(true);
+                candidate.setKeepAlive(true);
+                // Blocking exact reads: timeout checks must never interrupt a partial frame.
+                candidate.setSoTimeout(0);
+                candidate.setSendBufferSize(256 * 1024);
+                synchronized (socketLock) {
+                    if (closed || cancelled) {
+                        closeQuietly(candidate);
+                        if (connectingSocket == candidate) connectingSocket = null;
+                        throw new IOException("小牛投屏会话已停止");
+                    }
+                    if (connectingSocket == candidate) connectingSocket = null;
+                    Socket old = socket;
+                    socket = candidate;
+                    if (old != null && old != candidate) closeQuietly(old);
+                }
+                return;
+            } catch (IOException error) {
+                closeQuietly(candidate);
+                synchronized (socketLock) {
+                    if (connectingSocket == candidate) connectingSocket = null;
+                }
+                if (closed || cancelled) throw new IOException("小牛投屏会话已停止", error);
+                if (!NiuPhoneHotspotTcpWait.INSTANCE.isTransientConnectError(error)) {
+                    startupConnectFailed = true;
+                    throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.nonTransientMessage(error), error);
+                }
+                long after = System.nanoTime();
+                long leftMs = (deadlineNanos - after) / 1_000_000L;
+                if (leftMs <= 0L) {
+                    startupConnectFailed = true;
+                    throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.timeoutMessage(), error);
+                }
+                long gapMs = NiuPhoneHotspotTcpWait.INSTANCE.gapAfterFailure(failedAttempts);
+                failedAttempts++;
+                long waitMs = Math.min(gapMs, leftMs);
+                notifyConnectProgress(attempt, (after - startedNanos) / 1_000_000L, leftMs, true, waitMs);
+                sleepConnectWait(waitMs);
+            } catch (RuntimeException error) {
+                closeQuietly(candidate);
+                synchronized (socketLock) {
+                    if (connectingSocket == candidate) connectingSocket = null;
+                }
+                startupConnectFailed = true;
+                throw error;
+            }
+        }
+    }
+
+    private void notifyConnectProgress(int attempt, long elapsedMs, long remainingMs,
+                                       boolean retrying, long gapMs) {
+        LinkObserver observer = linkObserver;
+        if (observer == null) return;
+        String address = route != null && route.remote() != null ? route.remote().getHostAddress() : null;
+        NiuPhoneHotspotTcpWait.Progress progress = NiuPhoneHotspotTcpWait.INSTANCE.progress(
+            attempt, elapsedMs, remainingMs, retrying, gapMs, address);
+        try {
+            observer.tcpConnectProgress(progress.getUiTitle(), progress.getDiagnostic());
+        } catch (RuntimeException ignored) {
+            // Diagnostic listeners never break the connection state machine.
+        }
+    }
+
+    private void sleepConnectWait(long millis) throws IOException {
+        long until = System.nanoTime() + Math.max(0L, millis) * 1_000_000L;
+        while (true) {
+            if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
+            long remaining = until - System.nanoTime();
+            if (remaining <= 0L) return;
+            try {
+                Thread.sleep(Math.min(50L, Math.max(1L, remaining / 1_000_000L)));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("小牛投屏启动被中断", interrupted);
+            }
+        }
+    }
+
+    private static void closeQuietly(Socket target) {
+        if (target == null) return;
+        try { target.close(); } catch (IOException ignored) { }
     }
 
     void heartbeat() throws IOException {
@@ -556,7 +695,7 @@ final class NiuConnection implements AutoCloseable {
     void checkHealth() throws IOException {
         if (failure != null) throw failure;
         if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
-        if (hotspotCompatibility && autoReconnectOnStall) evaluateWatchdog(System.nanoTime());
+        if (autoReconnectOnStall) evaluateWatchdog(System.nanoTime());
         if (failure != null) throw failure;
         if (heartbeatTimeoutExpired()) {
             // Silence is not EOF. Give the existing, bounded stop writer one
@@ -573,6 +712,11 @@ final class NiuConnection implements AutoCloseable {
     private boolean heartbeatTimeoutExpired() {
         if (awaitingAck || hotspotCompatibility) return false;
         long now = System.nanoTime();
+        if (phoneHotspot) {
+            if (heartbeatTimeoutMillis <= 0) return false;
+            long last = lastValidActivityNanos;
+            return last > 0 && now - last >= heartbeatTimeoutMillis * 1_000_000L;
+        }
         if (nxCompatibleStartup) {
             // Startup wait is not runtime: only a real video write starts the 10s read protection.
             return runtimeStarted && NiuIdleHeartbeatPolicy.readIdleExpired(
@@ -873,6 +1017,9 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private String startupStrategyLabel() {
+        if (phoneHotspot) {
+            return "手机热点严格确认（仅05/07，等待有效06/07后才放行首帧；允许06/09先到；启用心跳时写空闲>3秒补发05/09，读超时沿用配置）";
+        }
         if (hotspotCompatibility) {
             return "仪表热点兼容（05/09→350ms→05/07，不等待 06/07；标准倒计数 00 00；关闭主动心跳；自适应分片与链路看门狗）";
         }
@@ -1017,6 +1164,12 @@ final class NiuConnection implements AutoCloseable {
         cancelled = true;
         watchdog.stop();
         ack.countDown();
+        synchronized (socketLock) {
+            if (connectingSocket != null) {
+                closeQuietly(connectingSocket);
+                connectingSocket = null;
+            }
+        }
         if (closed || closing.get()) return;
         Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
         end.setDaemon(true);
@@ -1074,7 +1227,9 @@ final class NiuConnection implements AutoCloseable {
                 logStop("小牛 TCP 视频写入已失败，未发送结束请求，仪表恢复状态未知");
                 return;
             }
-            if (out == null || !socket.isConnected() || socket.isClosed() || socket.isOutputShutdown()) return;
+            Socket current = socket;
+            if (current == null || out == null || !current.isConnected() || current.isClosed() ||
+                current.isOutputShutdown()) return;
             stopAttempted = true;
             try {
                 out.write(NiuProtocol.stop());
@@ -1101,7 +1256,11 @@ final class NiuConnection implements AutoCloseable {
         Thread monitor = watchdogThread;
         watchdogThread = null;
         if (monitor != null && monitor != Thread.currentThread()) monitor.interrupt();
-        try { socket.close(); } catch (IOException ignored) { }
+        synchronized (socketLock) {
+            closeQuietly(connectingSocket);
+            connectingSocket = null;
+            closeQuietly(socket);
+        }
         Thread active = reader;
         if (active != null && active != Thread.currentThread()) {
             try { active.join(250); } catch (InterruptedException interrupted) {
@@ -1111,7 +1270,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void startWatchdog() {
-        if (!hotspotCompatibility || !autoReconnectOnStall) return;
+        if (!autoReconnectOnStall) return;
         Thread monitor = new Thread(this::watchdogLoop, "NIU hotspot watchdog");
         monitor.setDaemon(true);
         watchdogThread = monitor;
@@ -1132,7 +1291,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void evaluateWatchdog(long nowNanos) {
-        if (!hotspotCompatibility || !autoReconnectOnStall) return;
+        if (!autoReconnectOnStall) return;
         if (closed || cancelled || startRejected || failure != null || !runtimeStarted) return;
         NiuLinkWatchdog.Trigger trigger = watchdog.evaluate(nowNanos, cachedPendingOutputBytes(nowNanos));
         if (trigger != NiuLinkWatchdog.Trigger.NONE) triggerWatchdog(trigger);
@@ -1184,7 +1343,9 @@ final class NiuConnection implements AutoCloseable {
                 pendingOutputUnsupported = true;
                 return -1L;
             }
-            FileDescriptor descriptor = socketFileDescriptor(socket);
+            Socket current = socket;
+            if (current == null) return -1L;
+            FileDescriptor descriptor = socketFileDescriptor(current);
             if (descriptor == null || !descriptor.valid()) return -1L;
             Object value = kernelMutableIntCtor.newInstance(0);
             kernelIoctlMethod.invoke(null, descriptor, 0x5411, value); // TIOCOUTQ on Linux/Android.

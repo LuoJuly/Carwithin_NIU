@@ -33,6 +33,7 @@ final class NiuStaticRefresh {
     private boolean pendingFlash;
     private boolean pendingRestore;
     private boolean keyframeRequest;
+    private long lastAnimationPhase = Long.MIN_VALUE;
 
     void configure(long nowMs, int intervalSeconds, int styleOrdinal, boolean glowEnabled, int activeDelayMs) {
         this.intervalMs = Math.max(0, intervalSeconds) * 1000L;
@@ -48,6 +49,7 @@ final class NiuStaticRefresh {
         this.pendingFlash = false;
         this.pendingRestore = false;
         this.keyframeRequest = false;
+        this.lastAnimationPhase = Long.MIN_VALUE;
     }
 
     boolean enabled() {
@@ -60,6 +62,25 @@ final class NiuStaticRefresh {
 
     boolean glowEnabled() {
         return glow && isAnimationStyle();
+    }
+
+    /**
+     * Animation styles own the still-picture cadence, so the legacy periodic soft refresh
+     * must stay quiet for the whole animation session, including the wait before the
+     * configured still interval is reached. Dim/black keep their normal one-shot flash path.
+     */
+    boolean suppressesPeriodicAutoRefresh() {
+        return enabled && isAnimationStyle();
+    }
+
+    /** 100 ms animation phase, matching the overlay's 10 Hz phase time. */
+    static long animationPhase(long nowMs) {
+        return Math.floorDiv(nowMs, 100L);
+    }
+
+    /** True only when continuous animation is active and this 100 ms phase has not been drawn. */
+    boolean animationPhaseDue(long nowMs) {
+        return animationActive && isAnimationStyle() && animationPhase(nowMs) != lastAnimationPhase;
     }
 
     void noteFirstPicture(long nowMs) {
@@ -77,6 +98,7 @@ final class NiuStaticRefresh {
         animationActive = false;
         pendingFlash = false;
         pendingRestore = false;
+        lastAnimationPhase = Long.MIN_VALUE;
         if (wasActive) keyframeRequest = true;
     }
 
@@ -105,12 +127,14 @@ final class NiuStaticRefresh {
             animationActive = false;
             pendingFlash = false;
             pendingRestore = false;
+            lastAnimationPhase = Long.MIN_VALUE;
             return false;
         }
         if (isAnimationStyle()) {
             boolean next = nowMs - lastActivityMs >= intervalMs;
             if (next != animationActive) {
                 animationActive = next;
+                lastAnimationPhase = Long.MIN_VALUE;
                 if (!next) keyframeRequest = true;
             }
             return animationActive;
@@ -153,6 +177,9 @@ final class NiuStaticRefresh {
             return Effect.RESTORE;
         }
         if (animationActiveNow && isAnimationStyle()) {
+            long phase = animationPhase(nowMs);
+            if (phase == lastAnimationPhase) return Effect.NONE;
+            lastAnimationPhase = phase;
             return style == STYLE_WATER ? Effect.WATER : Effect.BREATHE;
         }
         return Effect.NONE;

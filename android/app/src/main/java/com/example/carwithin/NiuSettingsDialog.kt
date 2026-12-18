@@ -95,17 +95,38 @@ internal fun NiuNetworkSettingsPage(
         mutableStateOf(if (service.niuPhoneHotspotTemporary(model)) NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE else "")
     }
     var tempAutoRequested by remember(model, draft.connectionMode) { mutableStateOf(false) }
+    var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
+    var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
+    var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
     val context = LocalContext.current
     val lifecycleView = LocalView.current
     var currentWifiAuto by remember(model) { mutableStateOf(service.niuCurrentWifiAutoEnabled()) }
     var currentWifiStatus by remember(model) { mutableStateOf("") }
+    var currentGlobalAuto by remember(model) {
+        mutableStateOf(service.niuGlobalCurrentWifiAutoMatchEnabled())
+    }
+    var currentGlobalStatus by remember(model) { mutableStateOf("") }
+    var currentEditId by remember(model) { mutableStateOf<String?>(null) }
+    var currentEditInitialSsid by remember(model) { mutableStateOf<String?>(null) }
+    fun handleManualCurrentWifiResult(result: NiuCurrentWifiResult) {
+        currentGlobalStatus = result.message
+        val unmatched = result.unmatchedSsid
+        if (unmatched != null) {
+            val savedMode = service.niuSettings(model).connectionMode
+            val id = niuJoinKey(model, savedMode)
+            if (id != null && niuGlobalCurrentWifiModeSupported(savedMode)) {
+                currentEditId = id
+                currentEditInitialSsid = unmatched
+            }
+        }
+    }
     val currentWifiPermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         if (service.niuWifiReadPermissionGranted()) {
-            currentWifiStatus = service.useCurrentNiuWifi(model).message
+            handleManualCurrentWifiResult(service.useCurrentNiuWifi(model))
         } else {
-            currentWifiStatus = "未授予读取当前 Wi-Fi 权限，未读取网络名称。"
+            currentGlobalStatus = "未授予读取当前 Wi-Fi 权限，未读取网络名称，保留原选择。"
         }
     }
     val tempHotspotPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -157,6 +178,94 @@ internal fun NiuNetworkSettingsPage(
     val tempProfile = (tempHotspot as? NiuTempHotspotStatus.Ready)?.let { service.niuTempHotspotProfile() }
     val locked = state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
+    val dashboardJoinId = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
+    val configuredJoinId = niuJoinKey(model, NiuConnectionMode.CONFIGURED_NETWORK)
+    val dashboardPresetName = remember(model, sharedNetworkVersion) {
+        dashboardJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
+    }
+    val configuredPresetName = remember(model, sharedNetworkVersion) {
+        configuredJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
+    }
+    val phoneDisplayName = remember(model, sharedNetworkVersion, tempProfile?.name, tempHotspot) {
+        tempProfile?.name ?: service.niuPhoneHotspotProfile(model)?.name
+    }
+    networkEditorMode?.let { editorMode ->
+        NiuSharedNetworkEditorDialog(
+            service = service,
+            model = model,
+            mode = editorMode,
+            tempProfile = if (editorMode == NiuConnectionMode.PHONE_HOTSPOT) tempProfile else null,
+            onDismiss = { networkEditorMode = null; sharedNetworkVersion++ },
+            onUsed = {
+                sharedNetworkVersion++
+                networkEditorMode = null
+                if (editorMode == NiuConnectionMode.PHONE_HOTSPOT) phoneName = service.niuPhoneHotspotProfile(model)?.name.orEmpty()
+            },
+        )
+    }
+    val pageEditing = networkEditorMode != null || draft != initial ||
+        ipText != initial.ipOverride ||
+        hotspotText != initial.hotspotIpOverride ||
+        configuredText != initial.configuredIpOverride ||
+        phoneName != initialPhoneProfile?.name.orEmpty() ||
+        phonePassword != initialPhoneProfile?.password.orEmpty() ||
+        currentEditId != null
+    fun triggerGlobalAutoMatch() {
+        if (!currentGlobalAuto) return
+        if (locked || pageEditing) {
+            currentGlobalStatus = "投屏运行、编辑或切换连接中，保留原 Wi-Fi 选择。"
+            return
+        }
+        if (!service.niuWifiReadPermissionGranted()) {
+            currentGlobalStatus = "已开启自动匹配当前 Wi-Fi，但尚未授权读取当前 Wi-Fi；不会自动弹窗请求权限，保留原选择。"
+            return
+        }
+        val started = service.requestAutoMatchNiuCurrentWifi(model) { result ->
+            currentGlobalStatus = result.message
+        }
+        if (started) currentGlobalStatus = "正在匹配当前 Wi-Fi…"
+    }
+    fun manualUseCurrentWifi() {
+        val savedMode = service.niuSettings(model).connectionMode
+        if (!niuGlobalCurrentWifiModeSupported(savedMode)) {
+            currentGlobalStatus = "当前连接方式为${savedMode.title}，不使用普通 Wi-Fi 预设；不会自动改连接模式。"
+            return
+        }
+        if (locked || pageEditing) {
+            currentGlobalStatus = "投屏运行、编辑或切换连接中，保留原 Wi-Fi 选择。"
+            return
+        }
+        if (service.niuWifiReadPermissionGranted()) {
+            handleManualCurrentWifiResult(service.useCurrentNiuWifi(model))
+        } else {
+            currentGlobalStatus = "需要读取当前 Wi-Fi 名称；仅在本次手动点击后请求权限。"
+            val permissions = mutableListOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+            if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+            currentWifiPermissions.launch(permissions.toTypedArray())
+        }
+    }
+    LaunchedEffect(pageEditing) {
+        service.setNiuPresetEditing(pageEditing)
+    }
+    LaunchedEffect(model, currentGlobalAuto, locked, pageEditing) {
+        if (currentGlobalAuto && !locked && !pageEditing) triggerGlobalAutoMatch()
+    }
+    DisposableEffect(lifecycleView, model, currentGlobalAuto, locked, pageEditing) {
+        val owner = lifecycleView.findViewTreeLifecycleOwner()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && currentGlobalAuto && !locked && !pageEditing) {
+                triggerGlobalAutoMatch()
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+    DisposableEffect(service) {
+        onDispose { service.setNiuPresetEditing(false) }
+    }
     LaunchedEffect(model, currentWifiAuto, locked) {
         if (!locked && currentWifiAuto) service.autoSelectNiuCurrentWifi(model)
     }
@@ -207,6 +316,7 @@ internal fun NiuNetworkSettingsPage(
             ipOverride = preview.ipOverride,
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
+            phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
             wheelZoomEnabled = draft.wheelZoomEnabled,
             wheelInvert = draft.wheelInvert,
             nxStartupStrategy = draft.nxStartupStrategy,
@@ -237,7 +347,7 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    val dashboardJoinName = remember(model, state.model, state.connection, state.output) {
+    val dashboardJoinName = remember(model, state.model, state.connection, state.output, state.niuPresetRevision) {
         niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)?.let { id ->
             runCatching { service.niuJoinStore.read(id)?.name }.getOrNull()
         }
@@ -253,15 +363,20 @@ internal fun NiuNetworkSettingsPage(
             NiuNetworkModeRow(
                 icon = SettingsSymbols.Wifi,
                 title = mode.title,
-                subtitle = dashboardSubtitle,
+                subtitle = if (expandedNetworkMode == mode) dashboardSubtitle else "",
                 selected = draft.connectionMode == mode,
                 enabled = !locked,
                 onClick = {
+                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
                     draft = draft.copy(connectionMode = mode)
                     touched()
                 },
             )
-            if (draft.connectionMode == mode) {
+            if (expandedNetworkMode == mode) {
+                NiuSharedNetworkRow(
+                    value = dashboardPresetName ?: "未设置",
+                    enabled = !locked,
+                ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
                     Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用网关。",
                         style = MaterialTheme.typography.bodySmall,
@@ -293,63 +408,29 @@ internal fun NiuNetworkSettingsPage(
             NiuNetworkModeRow(
                 icon = SettingsSymbols.Router,
                 title = mode.title,
-                subtitle = mode.summary,
+                subtitle = if (expandedNetworkMode == mode) mode.summary else "",
                 selected = draft.connectionMode == mode,
                 enabled = !locked,
                 onClick = {
+                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
                     draft = draft.copy(connectionMode = mode)
                     touched()
                 },
             )
-            if (draft.connectionMode == mode) {
+            if (expandedNetworkMode == mode) {
+                NiuSharedNetworkRow(
+                    value = phoneDisplayName ?: "未设置",
+                    enabled = !locked,
+                ) { networkEditorMode = mode }
+                Text("开始投屏时通过已授权蓝牙自动配网",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (fxPhone) Text(
-                    "NX Pro 2025 / FX Pro 2025 手机热点兼容配网：开始投屏时自动创建临时热点并通过已授权蓝牙配网。",
+                    "小牛手机热点兼容配网：NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 默认手机热点。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                OutlinedTextField(
-                    value = tempProfile?.name ?: phoneName,
-                    onValueChange = { value ->
-                        if (tempProfile == null && !locked) {
-                            phoneName = value
-                            savePhoneDraft(phoneName, phonePassword)
-                        }
-                    },
-                    label = { Text("热点名称") },
-                    placeholder = { Text("例如 Android 临时热点或个人热点") },
-                    singleLine = true,
-                    readOnly = tempProfile != null,
-                    enabled = !locked,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val revealPhonePassword = showPhonePassword && !locked
-                OutlinedTextField(
-                    value = tempProfile?.password ?: phonePassword,
-                    onValueChange = { value ->
-                        if (tempProfile == null && !locked) {
-                            phonePassword = value
-                            savePhoneDraft(phoneName, phonePassword)
-                        }
-                    },
-                    label = { Text("热点密码") },
-                    placeholder = { Text("8–63 位 WPA2 密码") },
-                    singleLine = true,
-                    readOnly = tempProfile != null,
-                    enabled = !locked,
-                    visualTransformation = if (revealPhonePassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        TextButton(
-                            onClick = { showPhonePassword = !revealPhonePassword },
-                            enabled = !locked,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) { Text(if (revealPhonePassword) "隐藏" else "显示") }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("开始投屏时通过已授权蓝牙自动配网。Android 会自动创建临时热点；系统不支持或热点不可用时也可手动填写。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (tempProfile != null) Text("当前为系统自动创建的临时热点（只读）；名称与密码只保留在内存，不写入预设或日志。",
+                if (tempProfile != null) Text("当前为系统自动创建的临时热点（只读）；名称与密码只保留在内存，不写入共用清单、预设或日志。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
                 if (phoneStatus.isNotEmpty() && tempProfile == null) Text(phoneStatus,
@@ -446,15 +527,16 @@ internal fun NiuNetworkSettingsPage(
             NiuNetworkModeRow(
                 icon = SettingsSymbols.Wifi,
                 title = "Wi-Fi 直连",
-                subtitle = mode.summary,
+                subtitle = if (expandedNetworkMode == mode) mode.summary else "",
                 selected = draft.connectionMode == mode,
                 enabled = !locked,
                 onClick = {
+                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
                     draft = draft.copy(connectionMode = mode)
                     touched()
                 },
             )
-            if (draft.connectionMode == mode) {
+            if (expandedNetworkMode == mode) {
                 Text("P2P 模式不使用手动 IPv4：扫描并选择自己的仪表，系统 P2P 组主地址会作为目标。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -533,15 +615,20 @@ internal fun NiuNetworkSettingsPage(
             NiuNetworkModeRow(
                 icon = SettingsSymbols.Router,
                 title = mode.title,
-                subtitle = mode.summary,
+                subtitle = if (expandedNetworkMode == mode) mode.summary else "",
                 selected = draft.connectionMode == mode,
                 enabled = !locked,
                 onClick = {
+                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
                     draft = draft.copy(connectionMode = mode)
                     touched()
                 },
             )
-            if (draft.connectionMode == mode) {
+            if (expandedNetworkMode == mode) {
+                NiuSharedNetworkRow(
+                    label = "SSID", value = configuredPresetName ?: "未设置",
+                    enabled = !locked,
+                ) { networkEditorMode = mode }
                 OutlinedTextField(
                     value = configuredText,
                     onValueChange = { value ->
@@ -581,56 +668,38 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    Group("使用当前 Wi-Fi（仅已保存预设）") {
+    Group("按车型自动使用当前 Wi-Fi（旧逻辑）") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "只读取当前 Wi-Fi 名称；仅匹配此车型、当前连接方式下已保存的同名预设，不读取系统密码、不跨车型绑定，不影响手机热点和 P2P。自动模式默认关闭，且不会自动弹窗请求权限。",
+                "旧的按车开关：只匹配此车型、当前连接方式下已保存的同名预设，不读取系统密码、不跨车型绑定，不影响手机热点和 P2P。默认关闭，且不会自动弹窗请求权限；与页面最底部的全局「自动匹配当前 Wi-Fi」互相独立，请勿混淆。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val savedMode = initial.connectionMode
-            val currentWifiModeSupported = savedMode == NiuConnectionMode.DASHBOARD_WIFI ||
-                savedMode == NiuConnectionMode.CONFIGURED_NETWORK
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+            val currentWifiModeSupported = niuGlobalCurrentWifiModeSupported(savedMode)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("按车型自动使用当前 Wi-Fi（旧）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = currentWifiAuto,
                     enabled = !locked && currentWifiModeSupported,
-                    onClick = {
-                        if (service.niuWifiReadPermissionGranted()) {
-                            currentWifiStatus = service.useCurrentNiuWifi(model).message
+                    onCheckedChange = { enabled ->
+                        currentWifiAuto = enabled
+                        service.setNiuCurrentWifiAutoEnabled(enabled)
+                        currentWifiStatus = if (!enabled) {
+                            "已关闭旧的按车型自动使用当前 Wi-Fi。"
+                        } else if (!service.niuWifiReadPermissionGranted()) {
+                            "已开启旧的按车型自动模式，但尚未授权读取当前 Wi-Fi；不会自动弹窗请求权限。"
                         } else {
-                            val permissions = mutableListOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            )
-                            if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.NEARBY_WIFI_DEVICES
-                            currentWifiPermissions.launch(permissions.toTypedArray())
+                            val applied = service.autoSelectNiuCurrentWifi(model)
+                            if (applied) "旧逻辑已选用当前 Wi-Fi 的此车型已保存同名预设。"
+                            else "当前 Wi-Fi 没有此车型已保存的同名预设，未更改。"
                         }
                     },
-                ) { Text("使用当前 Wi-Fi") }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("自动使用当前 Wi-Fi", style = MaterialTheme.typography.bodySmall)
-                    Switch(
-                        checked = currentWifiAuto,
-                        enabled = !locked,
-                        onCheckedChange = { enabled ->
-                            currentWifiAuto = enabled
-                            service.setNiuCurrentWifiAutoEnabled(enabled)
-                            currentWifiStatus = if (!enabled) {
-                                "已关闭自动使用当前 Wi-Fi。"
-                            } else if (!service.niuWifiReadPermissionGranted()) {
-                                "已开启自动模式，但尚未授权读取当前 Wi-Fi；不会自动弹窗请求权限。"
-                            } else {
-                                val applied = service.autoSelectNiuCurrentWifi(model)
-                                if (applied) "已自动选用当前 Wi-Fi 的已保存同名预设。"
-                                else "当前 Wi-Fi 没有此车型已保存的同名预设，未更改。"
-                            }
-                        },
-                    )
-                }
+                )
             }
             if (!currentWifiModeSupported) {
-                Text("当前连接方式为${savedMode.title}，不使用此功能。",
+                Text("当前连接方式为${savedMode.title}，旧逻辑不使用此功能。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (currentWifiStatus.isNotEmpty()) {
@@ -669,6 +738,78 @@ internal fun NiuNetworkSettingsPage(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    Group("当前 Wi-Fi（全局）") {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val savedMode = service.niuSettings(model).connectionMode
+            val currentWifiModeSupported = niuGlobalCurrentWifiModeSupported(savedMode)
+            val selectedPresetName = remember(model, state.niuPresetRevision, savedMode) {
+                if (!currentWifiModeSupported) null else {
+                    niuJoinKey(model, savedMode)?.let { id ->
+                        runCatching { service.niuJoinStore.read(id)?.name }.getOrNull()
+                    }
+                }
+            }
+            Text(
+                "「使用当前 Wi-Fi」仅在本次点击或授权后读取当前网络名称：本应用已有精确同名预设时选中并更新当前车型/连接方式的选择与显示；没有已保存预设时只把名称预填到编辑页供你核对并手动保存，绝不自动保存密码或读取系统密码。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (currentWifiModeSupported) {
+                    "当前已选预设：${selectedPresetName?.takeIf { it.isNotBlank() } ?: "未绑定预设（仅使用当前网络）"}"
+                } else {
+                    "当前连接方式：${savedMode.title}（不使用普通 Wi-Fi 预设）"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            OutlinedButton(
+                enabled = !locked && !pageEditing && currentWifiModeSupported,
+                onClick = { manualUseCurrentWifi() },
+            ) { Text("使用当前 Wi-Fi") }
+            if (!currentWifiModeSupported) {
+                Text(
+                    "当前连接方式为${savedMode.title}；不会自动改为其它连接方式，也不会覆盖手机热点或 P2P 独立绑定。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (currentGlobalStatus.isNotEmpty()) {
+                Text(currentGlobalStatus, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+            NiuSwitchRow(
+                "自动匹配当前 Wi-Fi",
+                "唯一全局开关，默认关闭，独立于车型、P2P 和上方旧的按车开关。开启后在本页出现、回到前台、开启开关时及合适的启动前，按当前真实 Wi-Fi 名称精确匹配本应用已有 Wi-Fi 预设（普通预设/仪表 Wi-Fi，不限小牛 P2P），更新当前选择与显示供启动使用；密码仅从本应用已有安全存储取。不会自动连接、创建网络、读取系统密码、自动请求权限或改连接方式，也不覆盖手机热点、P2P 独立绑定与其他车型手工绑定；匹配不到、无权限、运行/编辑/切换中保留原选择，异步结果失效后丢弃。",
+                icon = SettingsSymbols.Wifi,
+                accent = IconGreen,
+                checked = currentGlobalAuto,
+                enabled = true,
+            ) { enabled ->
+                currentGlobalAuto = enabled
+                service.setNiuGlobalCurrentWifiAutoMatchEnabled(enabled)
+                if (!enabled) {
+                    service.cancelNiuCurrentWifiAutoMatch()
+                    currentGlobalStatus = "已关闭自动匹配当前 Wi-Fi；保留原选择。"
+                } else {
+                    triggerGlobalAutoMatch()
+                }
+            }
+        }
+    }
+
+    if (currentEditId != null) {
+        val closeEditor = {
+            currentEditId = null
+            currentEditInitialSsid = null
+            sharedNetworkVersion++
+            currentGlobalStatus = "已关闭编辑。"
+        }
+        NiuSharedNetworkEditorDialog(service, model, service.niuSettings(model).connectionMode,
+            initialName = currentEditInitialSsid.orEmpty(), onDismiss = closeEditor, onUsed = closeEditor)
     }
 }
 
@@ -713,15 +854,16 @@ internal fun NiuVideoSettingsPage(
     var activeDelayExpanded by remember { mutableStateOf(false) }
     val snapshotContext = LocalContext.current
     var backgroundKeepAliveNotice by remember(model) { mutableStateOf<String?>(null) }
+    var showBackgroundKeepAliveRationale by remember(model) { mutableStateOf(false) }
     val backgroundKeepAlivePermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         if (NiuRideTracker.hasPermission(snapshotContext)) {
             service.setBackgroundLocationKeepAlive(true)
-            backgroundKeepAliveNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
+            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
         } else {
             service.setBackgroundLocationKeepAlive(false)
-            backgroundKeepAliveNotice = "未授予定位权限，后台定位保活未开启。"
+            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_DENIED_NOTICE
         }
     }
     val snapshotPrefs = remember(snapshotContext) { NiuProfileSnapshotCodec.prefs(snapshotContext) }
@@ -806,6 +948,7 @@ internal fun NiuVideoSettingsPage(
             sourceFrameRate = draft.sourceFrameRate,
             aspectCompensation = draft.aspectCompensation,
             nxStartupStrategy = draft.nxStartupStrategy,
+            phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
             dashboardHotspotCompatEnabled = draft.dashboardHotspotCompatEnabled,
             adaptiveFragmentPacing = draft.adaptiveFragmentPacing,
             autoReconnectOnStall = draft.autoReconnectOnStall,
@@ -998,7 +1141,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (niuPhoneHotspotCompatibilityModel(model)) {
-                Text("NX Pro 2025 / FX Pro 2025 新默认预设：800×336 · 60 FPS · 6 Mbps（源 30 FPS）· 自动 SPS · 心跳 3 秒 / 超时 15 秒；已保存的旧尺寸与自定义会保留在下方。",
+                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 新默认预设：默认手机热点，800×336 · 60 FPS · 6 Mbps（源 30 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
@@ -1008,9 +1151,19 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.primary)
             }
             if (model == InstrumentModel.NIU_U3_2026) {
-                Text("U3 Pro 默认 480×192；通用自定义尺寸仍可手动填写（偶数、240–1920，小尺寸按 320 最短边规则放大源画布）。",
+                Text("U3 Pro 默认仍为 480×192；可按实际 4.3 寸仪表尝试新增可选 568×320，保留 480×192 与通用手调；选择不会丢失 U3 Pro 车型身份或改为其它车型默认。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            niuOptionalVideoSizes(model).forEach { (width, height) ->
+                NiuChoiceRow(
+                    title = "${width}×${height}（4.3 寸 U3 Pro 可选）",
+                    subtitle = "仅 U3 Pro 2026 显示；使用自定义尺寸并保留车型身份、兼容会话与发送参数",
+                    selected = draft.preset == NiuPresetKind.CUSTOM &&
+                        draft.width == width && draft.height == height,
+                    enabled = !locked,
+                    onClick = { useSize(width, height) },
+                )
             }
             Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1189,6 +1342,9 @@ internal fun NiuVideoSettingsPage(
                 gopExpanded = false
                 touched()
             }
+            Text("关键帧间隔 1 / 2 / 3 / 5 秒会同步到设置存档、实测快照、编码器 GOP 与发送层补帧；默认值保持不变（NX Hyper / U3 Pro 默认 2 秒，其余旧模型默认 1 秒）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             NiuDropdownRow(
                 label = "H.264 等级",
                 value = niuSpsLevelLabel(draft.spsLevel),
@@ -1224,6 +1380,30 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+        }
+    }
+
+    Group("手机热点低码率自适应") {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            NiuSwitchRow(
+                "低码率自适应",
+                "默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。",
+                icon = SettingsSymbols.Speedometer,
+                accent = IconOrange,
+                checked = draft.phoneHotspotLowBitrateAdaptive,
+                enabled = !locked,
+            ) {
+                draft = draft.copy(phoneHotspotLowBitrateAdaptive = it)
+                touched()
+            }
+            Text(
+                if (preview.phoneHotspotLowBitrateActive) "当前生效：手机热点低码率自适应（默认最高 1 Mbps / 15 FPS，压力下调至约 5 FPS）"
+                else "当前未生效：仅手机热点且开启本开关时生效；不影响其它连接方式。",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (preview.phoneHotspotLowBitrateActive) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
@@ -1376,13 +1556,12 @@ internal fun NiuVideoSettingsPage(
         }
     }
 
-    if (niuDashboardHotspotCompatModel(model)) {
+    if (model.usesNiu) {
         Group("高级投屏选项") {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val advancedActive = preview.dashboardHotspotCompatActive
                 Text(
-                    (if (advancedActive) "当前生效：" else "当前未生效（仅仪表 Wi-Fi 且兼容模式开启时生效）；已保存：") +
+                    "当前方式：" +
                         "主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · " +
                         "自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · " +
                         "静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· " +
@@ -1390,8 +1569,7 @@ internal fun NiuVideoSettingsPage(
                         "编码策略 ${if (preview.effectiveEncodingStrategy) "开（SPS Level ${if (preview.effectiveSpsLevel == 22) "2.2" else "3.0"}）" else "关"} · " +
                         "卡顿重连 ${if (preview.effectiveAutoReconnectOnStall) "开" else "关"}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (advancedActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 TextButton(
                     onClick = { advancedExpanded = !advancedExpanded },
@@ -1424,7 +1602,7 @@ internal fun NiuVideoSettingsPage(
                     }
                     NiuSwitchRow(
                         "逐片自适应间隔",
-                        "兼容会话默认开；按整帧体积分档调整间隔，用户逐片间隔为下限。",
+                        "适用于所有小牛 Wi-Fi 连接方式。按整帧体积分档调整间隔，用户逐片间隔为下限。",
                         icon = SettingsSymbols.Layers,
                         accent = IconTeal,
                         checked = draft.adaptiveFragmentPacing,
@@ -1485,7 +1663,7 @@ internal fun NiuVideoSettingsPage(
                     }
                     NiuSwitchRow(
                         "链路卡顿自动重连",
-                        "兼容会话默认开；链路卡顿或发送积压时自动重连。",
+                        "适用于所有小牛 Wi-Fi 连接方式。链路卡顿或发送积压时自动重连。",
                         icon = SettingsSymbols.Refresh,
                         accent = IconOrange,
                         checked = draft.autoReconnectOnStall,
@@ -1500,8 +1678,8 @@ internal fun NiuVideoSettingsPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     NiuSwitchRow(
-                        "后台定位保活",
-                        "全局设置（切换即刻生效，不随本页保存/放弃）；默认关，仅主动开启后才请求定位权限。仅在合适的小牛投屏会话期间使用现有前台服务和可见通知做低精度保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位。可运行中切换。",
+                        "后台定位保活（全局旧入口）",
+                        "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；默认关，不按车型或小牛 P2P 限制，仅主动开启并确认后才分步请求定位权限。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
                         icon = SettingsSymbols.Wave,
                         accent = IconBlue,
                         checked = state.backgroundLocationKeepAlive,
@@ -1510,16 +1688,13 @@ internal fun NiuVideoSettingsPage(
                         if (enabled) {
                             if (NiuRideTracker.hasPermission(snapshotContext)) {
                                 service.setBackgroundLocationKeepAlive(true)
-                                backgroundKeepAliveNotice = "后台定位保活已开启：仅在投屏期间保活，坐标立即丢弃，不保存或上传。"
+                                backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE
                             } else {
-                                backgroundKeepAlivePermissions.launch(arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                ))
+                                showBackgroundKeepAliveRationale = true
                             }
                         } else {
                             service.setBackgroundLocationKeepAlive(false)
-                            backgroundKeepAliveNotice = null
+                            backgroundKeepAliveNotice = NIU_BACKGROUND_KEEPALIVE_STOPPED_NOTICE
                         }
                     }
                     backgroundKeepAliveNotice?.let {
@@ -1529,6 +1704,25 @@ internal fun NiuVideoSettingsPage(
                 }
             }
         }
+    }
+    if (showBackgroundKeepAliveRationale) {
+        AlertDialog(
+            onDismissRequest = { showBackgroundKeepAliveRationale = false },
+            title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
+            text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBackgroundKeepAliveRationale = false
+                    backgroundKeepAlivePermissions.launch(arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ))
+                }) { Text("继续授权") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
+            },
+        )
     }
 
     Group("会话与心跳") {
@@ -1786,6 +1980,27 @@ internal fun NiuVideoSettingsPage(
 }
 
 @Composable
+private fun NiuSharedNetworkRow(
+    label: String = "网络",
+    value: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("›", style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun NiuNetworkModeRow(
     icon: ImageVector,
     title: String,
@@ -1809,7 +2024,7 @@ private fun NiuNetworkModeRow(
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
             )
-            Text(
+            if (subtitle.isNotBlank()) Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,

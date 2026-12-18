@@ -27,6 +27,9 @@ final class NiuAccountController: UIViewController {
     private let login = UIButton(type: .system)
     private let update = UIButton(type: .system)
     private let remove = UIButton(type: .system)
+    private let keepRow = UIStackView()
+    private let keepSwitch = UISwitch()
+    private let keepNotice = UILabel()
     private var task: Task<Void, Never>?
     private var session: NiuKqiCloudSession?
     private var busy = false
@@ -35,7 +38,7 @@ final class NiuAccountController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("小牛账户登录（实验）")
+        title = CWL("小牛账户登录")
         view.backgroundColor = .systemGroupedBackground
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .interactive
@@ -126,6 +129,28 @@ final class NiuAccountController: UIViewController {
             field.addTarget(self, action: #selector(resetSelection), for: .editingChanged)
             form.addArrangedSubview(field)
         }
+        let keepLabel = UILabel()
+        keepLabel.text = CWL("保持登录")
+        keepLabel.font = .preferredFont(forTextStyle: .subheadline)
+        keepRow.axis = .horizontal
+        keepRow.alignment = .center
+        keepRow.spacing = 8
+        keepRow.addArrangedSubview(keepLabel)
+        keepRow.addArrangedSubview(UIView())
+        keepSwitch.isOn = NiuKqiCloudKeepLogin.isEnabled()
+        keepSwitch.accessibilityLabel = CWL("保持登录")
+        keepSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            NiuKqiCloudKeepLogin.setEnabled(self.keepSwitch.isOn)
+            self.updateKeepLoginNotice()
+        }, for: .valueChanged)
+        keepRow.addArrangedSubview(keepSwitch)
+        stack.insertArrangedSubview(keepRow, at: min(1, stack.arrangedSubviews.count))
+        keepNotice.font = .preferredFont(forTextStyle: .footnote)
+        keepNotice.textColor = .secondaryLabel
+        keepNotice.numberOfLines = 0
+        stack.insertArrangedSubview(keepNotice, at: min(2, stack.arrangedSubviews.count))
+        updateKeepLoginNotice()
         var style = UIButton.Configuration.filled()
         style.cornerStyle = .large
         style.buttonSize = .large
@@ -143,7 +168,7 @@ final class NiuAccountController: UIViewController {
         form.addArrangedSubview(vehicles)
         vehicles.isHidden = true
         let note = UILabel()
-        note.text = CWL("自动读取绑定车辆。仅在本机钥匙串保存所选车辆的蓝牙凭据和投屏能力，不保存密码或登录令牌。切换车辆会替换旧凭据。")
+        note.text = CWL("自动读取绑定车辆。仅在本机钥匙串保存所选车辆的蓝牙凭据和投屏能力，不保存账号密码。切换车辆会替换旧凭据。")
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         note.font = .preferredFont(forTextStyle: .footnote)
@@ -206,7 +231,19 @@ final class NiuAccountController: UIViewController {
         reveal.accessibilityLabel = secure ? CWL("显示密码") : CWL("隐藏密码")
     }
 
+    private func updateKeepLoginNotice() {
+        keepSwitch.isOn = NiuKqiCloudKeepLogin.isEnabled()
+        if !NiuKqiCloudKeepLogin.isEnabled() {
+            keepNotice.text = CWL("保持登录已关闭：登录令牌仅保存在本次运行内，不写入钥匙串；关闭 App 后需重新登录。")
+        } else if NiuKqiCloudKeepLogin.isMemoryOnly() {
+            keepNotice.text = CWL("已尝试保持登录，但当前签名无法访问钥匙串：会话仅本次有效，不会落明文；请使用有钥匙串权限的签名后重试。")
+        } else {
+            keepNotice.text = CWL("保持登录已开启：使用本机钥匙串加密保存令牌、车辆标识、区域及有效期；不保存账号密码。关闭、过期、移除凭据或切换车辆会清理，冷启动仅在仍有效且与当前车辆严格匹配时恢复。")
+        }
+    }
+
     private func refresh() {
+        updateKeepLoginNotice()
         let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
         saved.text = vehicle?.label
         summary.isHidden = vehicle == nil

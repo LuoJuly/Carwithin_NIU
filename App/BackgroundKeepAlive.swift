@@ -145,9 +145,11 @@ final class BackgroundKeepAlive {
     deinit { stop() }
 }
 
-/// 可选后台定位保活：仅当用户主动开启对应选项后才申请权限（先“使用期间”，再按系统允许
-/// 分步申请“始终”），仅在小牛 P2P 兼容投屏会话运行中更新定位以维持后台存活；
-/// 停止/关闭/失权立即释放。不保存、不记录、不上传任何坐标或轨迹，不改变原自动后台逻辑。
+/// 可选后台定位保活：仅当用户主动开启全局“后台定位保活”（设置 → 后台与画中画）或兼容的
+/// 旧按车 P2P 局部选项后才申请权限（先“使用期间”，再按系统允许分步申请“始终”）。
+/// 投屏会话运行中用于维持后台存活，不限小牛 P2P；停止/关闭/失权立即释放。
+/// 不保存、不记录、不上传任何坐标或轨迹，不改变原自动后台逻辑、地图定位或后台音频。
+/// 平台限制：iOS 可能拒绝“始终”权限或随时回收后台定位/挂起 App；开启不代表一定不断连。
 final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private(set) var isRequesting = false
@@ -208,6 +210,7 @@ final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate 
 
     func stop() {
         manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
         active = false
     }
 

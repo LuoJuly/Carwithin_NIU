@@ -50,6 +50,19 @@ public class NiuStreamOptionsTest {
         assertEquals(1, new NiuStreamOptions(false, true, -5, 10, false, 0, 22).keyframeSeconds());
     }
 
+    @Test public void keyframeIntervalsOneTwoThreeAndFiveReachOptionsAndSendingLayer() {
+        for (int seconds : new int[]{1, 2, 3, 5}) {
+            NiuStreamOptions options = new NiuStreamOptions(false, true, 1, 3000, true, seconds, 0);
+            assertEquals(seconds, options.keyframeSeconds());
+            assertEquals(seconds * 1000L, options.keyframeMillis());
+            assertEquals(seconds * 1000L, options.keepAliveMillis());
+        }
+        // Unsupported values keep the legacy safe bounded fallback (1..2).
+        assertEquals(2, new NiuStreamOptions(false, true, 0, 0, false, 4, 0).keyframeSeconds());
+        assertEquals(2, new NiuStreamOptions(false, true, 0, 0, false, 10, 0).keyframeSeconds());
+        assertEquals(1, new NiuStreamOptions(false, true, 0, 0, false, -1, 0).keyframeSeconds());
+    }
+
     @Test public void allOfferedSpsLevelsSurviveConstruction() {
         for (int level : new int[]{0, 22, 30, 31, 32, 40, 42}) {
             assertEquals(level, new NiuStreamOptions(true, false, 0, 0, false, 1, level).spsLevel());

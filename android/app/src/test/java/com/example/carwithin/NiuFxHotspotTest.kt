@@ -528,8 +528,8 @@ class NiuFxHotspotTest {
         assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
     }
 
-    @Test fun adapterSelectsCompatibilityFor2025ProPhoneAndPollsOnlyWithinAttemptToken() {
-        for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
+    @Test fun adapterUsesAuthorizedHotspotForAllNiuWifiModels() {
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
             val link = FakeLegacy(fxSupported = true)
             link.statusData = readyStatus()
             val adapter = NiuHotspotAdapter(link)
@@ -579,25 +579,7 @@ class NiuFxHotspotTest {
             assertEquals(listOf("legacyVehicle"), configuredLink.events)
         }
 
-        // Other models on phone hotspot keep legacy path and default cadence.
-        val link = FakeLegacy(fxSupported = true)
-        val adapter = NiuHotspotAdapter(link)
-        val session = NiuProjectionSessionCoordinator(adapter, 7)
-        for (model in listOf(
-            InstrumentModel.NIU_NXT_HYPER,
-            InstrumentModel.NIU_OS_FIVE,
-            InstrumentModel.NIU_U3_2026,
-        )) {
-            val attempt = NiuNetworkSetupAttempt(session, NiuConnectionMode.PHONE_HOTSPOT, model, adapter)
-            assertSame(adapter.networkWaitRoute, attempt.waitRoute)
-            assertFalse(attempt.waitRoute == NiuNetworkWaitRoute.FX_HOTSPOT)
-            val request = attempt.request(session, profile) as NiuNetworkRequest.JoinPhoneHotspot
-            assertFalse(request.fxCompatibility)
-            assertFalse(attempt.fxPhoneCompatibility)
-            link.events.clear()
-            assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(request, 7, 5_000L))
-            assertEquals(listOf("legacyPhone1"), link.events)
-        }
+        assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.BROWSER, NiuConnectionMode.PHONE_HOTSPOT))
     }
 
     @Test fun adapterPollingTokenIsAttemptScopedAndStaleTokenCannotRead() {
@@ -948,7 +930,7 @@ class NiuFxHotspotTest {
         assertTrue(niuPhoneHotspotCompatibility(InstrumentModel.NIU_FX_PRO_2025, NiuConnectionMode.PHONE_HOTSPOT))
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.NIU_FX_PRO_2025, NiuConnectionMode.DASHBOARD_WIFI))
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.NIU_NX_PRO_2025, NiuConnectionMode.CONFIGURED_NETWORK))
-        assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.PHONE_HOTSPOT))
+        assertTrue(niuPhoneHotspotCompatibility(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.PHONE_HOTSPOT))
     }
 
     private fun fail(message: String): Nothing = throw AssertionError(message)

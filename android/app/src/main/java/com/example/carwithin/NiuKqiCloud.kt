@@ -30,7 +30,10 @@ internal data class NiuKqiCloudSession(
     val token: String,
     val region: NiuKqiRegion,
     val appId: String,
-)
+    val expiresAt: Long = Long.MAX_VALUE,
+) {
+    override fun toString() = "NiuKqiCloudSession(region=$region)"
+}
 
 /** 账号绑定的一辆车，用于登录后的车辆选择。 */
 internal data class NiuKqiBoundVehicle(
@@ -87,7 +90,11 @@ internal object NiuKqiCloud {
                 )
                 val token = data.optJSONObject("token")?.optString("access_token").orEmpty()
                 if (token.isNotBlank()) {
-                    return Result.success(NiuKqiCloudSession(token, region, candidate))
+                    val info = data.getJSONObject("token")
+                    val ttl = sequenceOf("expires_in", "expiresIn", "expire_in")
+                        .map { info.optLong(it, -1) }.firstOrNull { it > 0 } ?: 86400L
+                    val expiresAt = System.currentTimeMillis() + ttl.coerceAtMost(31_536_000L) * 1000L
+                    return Result.success(NiuKqiCloudSession(token, region, candidate, expiresAt))
                 }
                 lastError = NiuKqiCloudError("登录响应缺少 token")
             } catch (error: NiuKqiCloudError) {

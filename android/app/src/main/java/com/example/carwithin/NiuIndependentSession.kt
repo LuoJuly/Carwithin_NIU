@@ -98,17 +98,31 @@ internal class NiuIndependentSession(
                 NiuRideLocationService.stopRequest = { stop() }
                 NiuRideLocationService.start(context)
             }
-            val fps = if (mode == NiuWifiSourceMode.SCREEN) {
+            var fps = if (mode == NiuWifiSourceMode.SCREEN) {
                 settings.effectiveFps().coerceIn(5, 30)
             } else 5
-            val bitrate = settings.effectiveBitrate.coerceIn(500_000, 8_000_000)
-            val gopSeconds = settings.gopSeconds.coerceIn(1, 2)
+            var bitrate = settings.effectiveBitrate.coerceIn(500_000, 8_000_000)
             val options = settings.toStreamOptions()
+            val adaptive = NiuPhoneHotspotAdaptivePolicy(
+                options.phoneHotspotLowBitrateAdaptive(),
+                fps,
+                bitrate,
+            )
+            if (adaptive.enabled) {
+                bitrate = adaptive.bitrate
+                fps = adaptive.effectiveFps(fps)
+            }
+            val gopSeconds = options.keyframeSeconds()
+            val staticAnimationConfigured = options.staticFlashSeconds() > 0 &&
+                options.activeDelayMs() <= 0 &&
+                (options.staticFlashStyle() == NiuStaticRefresh.STYLE_BREATHE ||
+                    options.staticFlashStyle() == NiuStaticRefresh.STYLE_WATER)
+            val longAnimationGop = options.encodingStrategy() && staticAnimationConfigured
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (options.encodingStrategy()) 60 else gopSeconds)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (longAnimationGop) 60 else gopSeconds)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setInteger(MediaFormat.KEY_LATENCY, 1)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
@@ -154,6 +168,12 @@ internal class NiuIndependentSession(
             conn.setReplyLogger { message ->
                 if (message.isNotBlank()) runCatching { onLog(message) }
             }
+            conn.setLinkObserver(object : NiuConnection.LinkObserver {
+                override fun tcpConnectProgress(status: String, diagnostic: String) {
+                    runCatching { onLog(diagnostic) }
+                    state(false, status, diagnostic)
+                }
+            })
 
             val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap = frameBitmap
@@ -204,9 +224,15 @@ internal class NiuIndependentSession(
             }
 
             fun deliverFrame(frame: ByteArray, key: Boolean, nowMs: Long) {
+                val writeStartedNs = SystemClock.elapsedRealtimeNanos()
                 if (!firstSent) {
                     if (!key) return
                     if (!conn.startWithFirstFrame(frame)) return
+                    if (adaptive.enabled) adaptive.recordWrite(
+                        (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
+                        conn.pendingOutputBytesForAdaptive(),
+                        SystemClock.elapsedRealtime(),
+                    )
                     firstSent = true
                     connected = true
                     nextBeat = if (NiuIdleHeartbeatPolicy.periodicModeActive(beatEnabled, idleBeatEnabled)) {
@@ -220,6 +246,11 @@ internal class NiuIndependentSession(
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
                     conn.send(frame)
+                    if (adaptive.enabled) adaptive.recordWrite(
+                        (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
+                        conn.pendingOutputBytesForAdaptive(),
+                        SystemClock.elapsedRealtime(),
+                    )
                     framesSent++
                 }
             }
@@ -315,7 +346,12 @@ internal class NiuIndependentSession(
                         throw IOException("屏幕共享已由系统或通知停止")
                     }
                 }
-                if (now >= nextFrame && inFlight < 2) {
+                val loopAnimation = staticRefresh.update(now, true)
+                val animationCadence = staticRefresh.suppressesPeriodicAutoRefresh()
+                val animationPhaseDue = staticRefresh.animationPhaseDue(now)
+                val staticPending = staticRefresh.hasPendingFrame()
+                val animationFrameAllowed = !animationCadence || !loopAnimation || animationPhaseDue
+                if ((staticPending || (now >= nextFrame && animationFrameAllowed)) && inFlight < 2) {
                     var ready = true
                     when (mode) {
                         NiuWifiSourceMode.SCREEN -> {
@@ -358,6 +394,7 @@ internal class NiuIndependentSession(
                                 basemap = nav.basemap,
                                 etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
                                 navigationEtaAnchor = nav.navigationEtaAnchor,
+                                infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
                             )
                         }
                         NiuWifiSourceMode.DASHBOARD -> {
@@ -404,7 +441,8 @@ internal class NiuIndependentSession(
                         conn.noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
-                        nextFrame = now + 1000L / fps
+                        val targetFps = adaptive.effectiveFps(fps)
+                        nextFrame = now + 1000L / targetFps
                     }
                 }
                 drainOutputs()
@@ -453,8 +491,10 @@ internal class NiuIndependentSession(
             }
         } catch (error: Exception) {
             val raw = error.message ?: error.javaClass.simpleName
+            val startupFailed = localConnection?.startupConnectFailed() == true
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"
+                startupFailed -> "独立发送启动失败：$raw 未自动重试，须检查热点与仪表投屏服务后手动重新启动独立源。"
                 error is IOException -> "连接中断或发送失败：$raw。未自动重试，请检查仪表 Wi-Fi/热点、仪表 IP 与占用的其它投屏后手动重新启动独立源。"
                 else -> "独立发送失败：$raw。未自动重试，须手动重新启动独立源。"
             }

@@ -64,7 +64,7 @@ internal val niuFragmentDelays = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 
 internal val niuAutoRefreshOptions =
     listOf(0, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 8000, 10000, 15000, 20000, 30000, 60000, 120000, 300000)
 internal val niuFixedBitrateMbps = (1..6).toList()
-internal val niuGopSeconds = listOf(1, 2)
+internal val niuGopSeconds = listOf(1, 2, 3, 5)
 internal val niuHeartbeatIntervals = listOf(1, 2, 3, 5)
 internal val niuHeartbeatTimeouts = listOf(0, 10, 15, 30)
 internal val niuStaticFlashIntervals = listOf(0, 5, 8, 10, 15, 20, 25, 30)
@@ -110,6 +110,15 @@ internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = 
     InstrumentModel.NIU_NX_HYPER -> 800 to 480
     InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025 -> 800 to 336
     else -> model.profile?.let { it.width() to it.height() } ?: (800 to 480)
+}
+
+/**
+ * Optional quick sizes shown only for a specific model. Selecting one keeps CUSTOM
+ * dimensions while preserving the model identity and the standard reset default.
+ */
+internal fun niuOptionalVideoSizes(model: InstrumentModel): List<Pair<Int, Int>> = when (model) {
+    InstrumentModel.NIU_U3_2026 -> listOf(568 to 320)
+    else -> emptyList()
 }
 
 internal object NiuResolutionRules {
@@ -264,6 +273,8 @@ internal data class NiuSettings(
     val connectionMode: NiuConnectionMode = NiuConnectionMode.DASHBOARD_WIFI,
     val hotspotIpOverride: String = "",
     val configuredIpOverride: String = "",
+    /** Phone-hotspot-only optional low-bitrate adaptive runtime; default off, persisted. */
+    val phoneHotspotLowBitrateAdaptive: Boolean = false,
     val wheelZoomEnabled: Boolean = false,
     val wheelInvert: Boolean = false,
     val strictNavigation: Boolean = false,
@@ -284,7 +295,7 @@ internal data class NiuSettings(
     val dashboardHotspotCompatEnabled: Boolean = false,
     val adaptiveFragmentPacing: Boolean = false,
     val autoReconnectOnStall: Boolean = false,
-    /** Advanced options (default off, only effective in the compatibility session). */
+    /** Advanced options for all NIU Wi-Fi modes. */
     val staticFlashSeconds: Int = 0,
     val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
     val staticGlowEnabled: Boolean = false,
@@ -320,6 +331,9 @@ internal data class NiuSettings(
     val nxCompatibleStartupActive: Boolean
         get() = p2pTransmitActive && nxStartupStrategy == NiuNxStartupStrategy.COMPATIBLE
 
+    val phoneHotspotLowBitrateActive: Boolean
+        get() = connectionMode == NiuConnectionMode.PHONE_HOTSPOT && phoneHotspotLowBitrateAdaptive
+
     /** True only for NX Hyper / U3 Pro with the dashboard Wi-Fi route and compatibility enabled. */
     val dashboardHotspotCompatActive: Boolean
         get() = (nxHyper || u3Pro2026) &&
@@ -327,25 +341,25 @@ internal data class NiuSettings(
             dashboardHotspotCompatEnabled
 
     val effectiveAdaptiveFragmentPacing: Boolean
-        get() = dashboardHotspotCompatActive && adaptiveFragmentPacing
+        get() = adaptiveFragmentPacing
 
     val effectiveAutoReconnectOnStall: Boolean
-        get() = dashboardHotspotCompatActive && autoReconnectOnStall
+        get() = autoReconnectOnStall
 
     val effectiveStaticFlashSeconds: Int
-        get() = if (dashboardHotspotCompatActive && staticFlashSeconds in niuStaticFlashIntervals) {
+        get() = if (staticFlashSeconds in niuStaticFlashIntervals) {
             staticFlashSeconds
         } else 0
 
     val effectiveStaticFlashStyle: NiuStaticFlashStyle
-        get() = if (dashboardHotspotCompatActive) staticFlashStyle else NiuStaticFlashStyle.BREATHE
+        get() = staticFlashStyle
 
     val effectiveStaticGlow: Boolean
-        get() = dashboardHotspotCompatActive && effectiveStaticFlashSeconds > 0 &&
+        get() = effectiveStaticFlashSeconds > 0 &&
             staticFlashStyle.isAnimation && staticGlowEnabled
 
     val effectiveEncodingStrategy: Boolean
-        get() = dashboardHotspotCompatActive && encodingStrategyEnabled
+        get() = encodingStrategyEnabled
 
     val effectiveSpsLevel: Int
         get() = if (effectiveEncodingStrategy) {
@@ -353,7 +367,7 @@ internal data class NiuSettings(
         } else spsLevel
 
     val effectiveActiveDelayMillis: Int
-        get() = if (dashboardHotspotCompatActive && activeDelayEnabled &&
+        get() = if (activeDelayEnabled &&
             activeDelayTenths in niuActiveDelayTenthsRange) activeDelayTenths * 100 else 0
 
     val effectivePacketFormat: NiuPacketFormat
@@ -371,6 +385,7 @@ internal data class NiuSettings(
 
     val effectiveStrictNavigation: Boolean get() = when {
         p2pTransmitActive -> nxStartupStrategy == NiuNxStartupStrategy.STRICT
+        connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
         dashboardHotspotCompatActive -> false
         else -> strictNavigation
     }
@@ -388,12 +403,17 @@ internal data class NiuSettings(
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
         p2pTransmitActive -> nxCompatibleStartupActive
+        connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
         dashboardHotspotCompatActive -> false
         else -> idleHeartbeatEnabled
     }
 
     val effectiveHeartbeatIntervalSeconds: Int
-        get() = if (nxCompatibleStartupActive) 2 else heartbeatIntervalSeconds
+        get() = when {
+            nxCompatibleStartupActive -> 2
+            connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
+            else -> heartbeatIntervalSeconds
+        }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
         nxCompatibleStartupActive -> 10
@@ -485,7 +505,7 @@ internal data class NiuSettings(
         sizeProblem()?.let { return it }
         if (fps !in niuFrameRateOptions) return "帧率不在可选范围内。"
         if (!autoBitrate && fixedMbps !in niuFixedBitrateMbps) return "固定码率需在 1–6 Mbps 之间。"
-        if (gopSeconds !in niuGopSeconds) return "关键帧间隔需为 1 或 2 秒。"
+        if (gopSeconds !in niuGopSeconds) return "关键帧间隔需为 1、2、3 或 5 秒。"
         if (spsLevel !in niuSpsLevels) return "H.264 等级不在可选范围内。"
         if (fragmentDelayMs !in niuFragmentDelays) return "逐片发送间隔不在可选范围内。"
         if (autoRefreshMs !in niuAutoRefreshOptions) return "自动刷新间隔不在可选范围内。"
@@ -504,8 +524,12 @@ internal data class NiuSettings(
         return null
     }
 
-    /** Applies safe fallbacks so a stale/corrupt preference can never break a session. */
-    fun sanitizedFor(model: InstrumentModel): NiuSettings {
+    /**
+     * Applies safe fallbacks so a stale/corrupt preference can never break a session.
+     * [preserveAdvanced] is used only by local custom-preset storage so cross-platform shareable
+     * values stay round-trippable; runtime effective getters still gate them by model/connection.
+     */
+    fun sanitizedFor(model: InstrumentModel, preserveAdvanced: Boolean = false): NiuSettings {
         val (modelWidth, modelHeight) = niuModelDefaultVideoSize(model)
         var next = this
 
@@ -520,6 +544,7 @@ internal data class NiuSettings(
         val aspect = next.aspectCompensation
         val aspectDefaults = NiuAspectCompensation.defaultFor(model, next.width, next.height)
         val hotspotModel = niuDashboardHotspotCompatModel(model)
+        val advancedAllowed = model.usesNiu || preserveAdvanced
         return next.copy(
             fps = next.fps.takeIf { it in niuFrameRateOptions } ?: 60,
             fixedMbps = next.fixedMbps.takeIf { it in niuFixedBitrateMbps } ?: 6,
@@ -554,17 +579,17 @@ internal data class NiuSettings(
             } else {
                 NiuNxStartupStrategy.COMPATIBLE
             },
-            dashboardHotspotCompatEnabled = hotspotModel && next.dashboardHotspotCompatEnabled,
-            adaptiveFragmentPacing = hotspotModel && next.adaptiveFragmentPacing,
-            autoReconnectOnStall = hotspotModel && next.autoReconnectOnStall,
-            staticFlashSeconds = if (hotspotModel && next.staticFlashSeconds in niuStaticFlashIntervals) {
+            dashboardHotspotCompatEnabled = (hotspotModel || preserveAdvanced) && next.dashboardHotspotCompatEnabled,
+            adaptiveFragmentPacing = advancedAllowed && next.adaptiveFragmentPacing,
+            autoReconnectOnStall = advancedAllowed && next.autoReconnectOnStall,
+            staticFlashSeconds = if (advancedAllowed && next.staticFlashSeconds in niuStaticFlashIntervals) {
                 next.staticFlashSeconds
             } else 0,
-            staticFlashStyle = if (hotspotModel) next.staticFlashStyle else NiuStaticFlashStyle.BREATHE,
-            staticGlowEnabled = hotspotModel && next.staticGlowEnabled,
-            encodingStrategyEnabled = hotspotModel && next.encodingStrategyEnabled,
-            activeDelayEnabled = hotspotModel && next.activeDelayEnabled,
-            activeDelayTenths = if (hotspotModel && next.activeDelayTenths in niuActiveDelayTenthsRange) {
+            staticFlashStyle = if (advancedAllowed) next.staticFlashStyle else NiuStaticFlashStyle.BREATHE,
+            staticGlowEnabled = advancedAllowed && next.staticGlowEnabled,
+            encodingStrategyEnabled = advancedAllowed && next.encodingStrategyEnabled,
+            activeDelayEnabled = advancedAllowed && next.activeDelayEnabled,
+            activeDelayTenths = if (advancedAllowed && next.activeDelayTenths in niuActiveDelayTenthsRange) {
                 next.activeDelayTenths
             } else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
             nxPro2026 = model == InstrumentModel.NIU_OS_FIVE,
@@ -624,6 +649,8 @@ internal data class NiuSettings(
         effectiveStaticFlashStyle.ordinal,
         effectiveStaticGlow,
         effectiveEncodingStrategy,
+        connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
+        phoneHotspotLowBitrateActive,
     )
 
     companion object {
@@ -699,7 +726,7 @@ internal data class NiuSettings(
                     NiuPacketFormat.COUNTDOWN
                 },
                 connectionMode = when {
-                    shared2025 -> NiuConnectionMode.PHONE_HOTSPOT
+                    shared2025 || u3Reference -> NiuConnectionMode.PHONE_HOTSPOT
                     nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
@@ -762,6 +789,7 @@ internal object NiuSettingsCodec {
         put("mode", settings.connectionMode.name)
         put("hotspotIp", settings.hotspotIpOverride)
         put("configuredIp", settings.configuredIpOverride)
+        put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
         put("strict", settings.strictNavigation)
@@ -792,9 +820,10 @@ internal object NiuSettingsCodec {
         fallback: NiuSettings,
         model: InstrumentModel,
         legacySourceFps: Int? = null,
+        preserveAdvanced: Boolean = false,
     ): NiuSettings {
-        if (raw.isNullOrBlank()) return fallback.sanitizedFor(model)
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return fallback.sanitizedFor(model)
+        if (raw.isNullOrBlank()) return fallback.sanitizedFor(model, preserveAdvanced)
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return fallback.sanitizedFor(model, preserveAdvanced)
         // Migration only: settings written by the removed 2025 experimental preset.
         val storedPreset = json.optString("preset")
         val selectedPreset = when (storedPreset) {
@@ -855,6 +884,7 @@ internal object NiuSettingsCodec {
             connectionMode = niuConnectionMode(json.optString("mode"), fallback.connectionMode),
             hotspotIpOverride = json.optString("hotspotIp", fallback.hotspotIpOverride),
             configuredIpOverride = json.optString("configuredIp", fallback.configuredIpOverride),
+            phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
@@ -884,7 +914,7 @@ internal object NiuSettingsCodec {
             activeDelayEnabled = json.optBoolean("activeDelay", false),
             activeDelayTenths = json.optInt("activeDelayTenths", NIU_DEFAULT_ACTIVE_DELAY_TENTHS),
         )
-        val sanitized = candidate.sanitizedFor(model)
+        val sanitized = candidate.sanitizedFor(model, preserveAdvanced)
         val aspectDefaults = NiuAspectCompensation.defaultFor(model, sanitized.width, sanitized.height)
         val aspectEnabled = if (json.has("aspect")) {
             json.optBoolean("aspect", aspectDefaults.enabled)

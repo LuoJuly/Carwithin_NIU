@@ -72,6 +72,106 @@ internal object NiuCurrentWifiPrefs {
     }
 }
 
+internal const val NIU_GLOBAL_CURRENT_WIFI_AUTO_KEY = "auto_match_current_wifi"
+internal const val NIU_GLOBAL_CURRENT_WIFI_AUTO_DEFAULT = false
+
+/** New single global boolean, independent from the legacy per-model auto switch. */
+internal object NiuGlobalCurrentWifiPrefs {
+    private const val PREFS = "niu_wifi_current"
+
+    fun autoMatchEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(NIU_GLOBAL_CURRENT_WIFI_AUTO_KEY, NIU_GLOBAL_CURRENT_WIFI_AUTO_DEFAULT)
+
+    fun setAutoMatchEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(NIU_GLOBAL_CURRENT_WIFI_AUTO_KEY, enabled).apply()
+    }
+}
+
+internal fun niuGlobalCurrentWifiModeSupported(mode: NiuConnectionMode): Boolean =
+    mode == NiuConnectionMode.DASHBOARD_WIFI || mode == NiuConnectionMode.CONFIGURED_NETWORK
+
+internal data class NiuCurrentWifiResult(
+    val ok: Boolean,
+    val message: String,
+    val unmatchedSsid: String? = null,
+)
+
+/**
+ * Global exact-SSID matcher across existing saved app presets. Never requests permission,
+ * never reads system passwords and never creates or connects a network.
+ */
+internal fun niuGlobalCurrentWifiMatch(
+    autoMatchEnabled: Boolean,
+    permissionGranted: Boolean,
+    currentSsid: String?,
+    savedProfiles: List<NiuJoinProfile>,
+): NiuJoinProfile? {
+    if (!autoMatchEnabled || !permissionGranted) return null
+    val ssid = currentSsid?.trim().orEmpty()
+    if (ssid.isEmpty() || ssid == NIU_SSID_EXAMPLE) return null
+    return savedProfiles.firstOrNull {
+        it.valid() && it.name != NIU_SSID_EXAMPLE && it.name == ssid
+    }
+}
+
+internal sealed interface NiuManualCurrentWifiResolution {
+    data class Saved(val profile: NiuJoinProfile) : NiuManualCurrentWifiResolution
+    data class NotSaved(val ssid: String) : NiuManualCurrentWifiResolution
+    data object Unavailable : NiuManualCurrentWifiResolution
+}
+
+/** Manual "使用当前 Wi-Fi": select existing saved profile or return the SSID for editing only. */
+internal fun niuManualCurrentWifiResolution(
+    permissionGranted: Boolean,
+    currentSsid: String?,
+    savedProfiles: List<NiuJoinProfile>,
+): NiuManualCurrentWifiResolution {
+    if (!permissionGranted) return NiuManualCurrentWifiResolution.Unavailable
+    val ssid = currentSsid?.trim().orEmpty()
+    if (ssid.isEmpty() || ssid == NIU_SSID_EXAMPLE) return NiuManualCurrentWifiResolution.Unavailable
+    val match = savedProfiles.firstOrNull {
+        it.valid() && it.name != NIU_SSID_EXAMPLE && it.name == ssid
+    }
+    return if (match != null) NiuManualCurrentWifiResolution.Saved(match)
+    else NiuManualCurrentWifiResolution.NotSaved(ssid)
+}
+
+/** Captured before async SSID lookup; compared again before applying any result. */
+internal data class NiuAutoMatchSnapshot(
+    val model: InstrumentModel,
+    val mode: NiuConnectionMode,
+    val selectedName: String?,
+    val selectedFingerprint: String?,
+)
+
+internal fun niuAutoMatchSnapshot(
+    model: InstrumentModel,
+    mode: NiuConnectionMode,
+    selected: NiuJoinProfile?,
+): NiuAutoMatchSnapshot = NiuAutoMatchSnapshot(
+    model = model,
+    mode = mode,
+    selectedName = selected?.name,
+    selectedFingerprint = selected?.let(::niuProfileFingerprint),
+)
+
+internal fun niuAutoMatchResultValid(
+    autoEnabled: Boolean,
+    snapshot: NiuAutoMatchSnapshot,
+    currentModel: InstrumentModel,
+    currentMode: NiuConnectionMode?,
+    currentSelectedName: String?,
+    currentSelectedFingerprint: String?,
+    editing: Boolean,
+    busy: Boolean,
+): Boolean = autoEnabled && !editing && !busy &&
+    currentModel == snapshot.model &&
+    currentMode == snapshot.mode &&
+    currentSelectedName == snapshot.selectedName &&
+    currentSelectedFingerprint == snapshot.selectedFingerprint
+
 /** Never read the current SSID without the runtime permission needed by Android. */
 internal fun niuWifiSsidReadPermission(context: Context): Boolean {
     val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -375,12 +475,87 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
         if (niuHistorySaveAllowed(id)) pruneConfirmed(id)
     }
 
-    fun read(id: String): NiuJoinProfile? {
+    fun read(id: String): NiuJoinProfile? = readLegacy(id)
+
+    private val sharedKey = "niu.shared.networks.v1"
+    private fun bindingIds() = InstrumentModel.entries.filter { it.usesNiu }.flatMap { model ->
+        NiuConnectionMode.entries.mapNotNull { niuJoinKey(model, it) } + niuPhoneHotspotKey(model)
+    }
+
+    /** Legacy passwords remain scoped until an explicit edit. Merely opening the list never writes. */
+    @Synchronized fun sharedNetworks(): List<NiuJoinProfile> {
+        val stored = prefs.getString(sharedKey, null)?.let { decodeProfiles(decrypt(sharedKey, it)) }.orEmpty()
+        val bindings = bindingIds()
+        return (stored + bindings.mapNotNull { readLegacy(it) } + bindings.flatMap { history(it) })
+            .filter { it.valid() && it.name != NIU_SSID_EXAMPLE }.distinctBy { it.name }
+    }
+
+    private fun readLegacy(id: String): NiuJoinProfile? {
         val raw = prefs.getString(id, null) ?: return null
         val clear = decrypt(id, raw)
         val split = 1 + clear[0].toInt()
         require(split in 2..clear.size)
         return NiuJoinProfile(clear.decodeToString(1, split), clear.decodeToString(split)).also { require(it.valid()) }
+    }
+
+    internal enum class SharedSaveResult { SAVED, DUPLICATE, INVALID, FAILED }
+
+    @Synchronized fun saveSharedNetwork(
+        name: String, password: String, isOpen: Boolean, updating: String? = null,
+    ): SharedSaveResult = runCatching {
+        val profile = NiuJoinProfile(name.trim(), if (isOpen) "" else password)
+        if (profile.name == NIU_SSID_EXAMPLE || !profile.valid() || (!isOpen && password.isEmpty()))
+            return SharedSaveResult.INVALID
+        val current = sharedNetworks()
+        if (profile.name != updating && current.any { it.name == profile.name }) return SharedSaveResult.DUPLICATE
+        if (updating != null && current.none { it.name == updating }) return SharedSaveResult.FAILED
+        replaceShared(current, updating, profile)
+        SharedSaveResult.SAVED
+    }.getOrDefault(SharedSaveResult.FAILED)
+
+    @Synchronized fun deleteSharedNetwork(ssid: String): Boolean = runCatching {
+        val current = sharedNetworks()
+        if (current.none { it.name == ssid }) return false
+        replaceShared(current, ssid, null)
+        true
+    }.getOrDefault(false)
+
+    // Stage all encrypted writes together. An unreadable record must not be treated as an empty list.
+    private fun replaceShared(current: List<NiuJoinProfile>, old: String?, next: NiuJoinProfile?) {
+        val editor = prefs.edit()
+        val updated = current.filterNot { it.name == old } + listOfNotNull(next)
+        require(updated.size <= 512)
+        if (updated.isEmpty()) editor.remove(sharedKey)
+        else editor.putString(sharedKey, encrypt(sharedKey, encodeProfiles(updated)))
+        if (old != null) for (id in bindingIds()) {
+            val prior = readLegacy(id)
+            val affected = prior?.name == old
+            val replacement = next?.takeUnless { id.startsWith("niu.phonehotspot.") && it.password.isEmpty() }
+            if (affected) {
+                if (replacement == null) editor.remove(id)
+                else {
+                    val name = replacement.name.toByteArray()
+                    val raw = byteArrayOf(name.size.toByte()) + name + replacement.password.toByteArray()
+                    editor.putString(id, encrypt(id, raw))
+                }
+            }
+            val key = historyKey(id)
+            val history = prefs.getString(key, null)?.let { decodeProfiles(decrypt(key, it)) }.orEmpty()
+            val changed = history.any { it.name == old }
+            val revised = history.mapNotNull { if (it.name == old) replacement else it }.distinctBy { it.name }
+            if (changed) {
+                if (revised.isEmpty()) editor.remove(key)
+                else editor.putString(key, encrypt(key, encodeProfiles(revised)))
+            }
+            if (changed || affected) {
+                val remaining = revised + listOfNotNull(if (affected) replacement else prior)
+                val valid = niuConfirmedEntriesPruned(confirmedEntries(id), remaining)
+                val ck = confirmedKey(id)
+                if (valid.isEmpty()) editor.remove(ck)
+                else editor.putString(ck, encrypt(ck, niuEncodeConfirmedEntries(valid)))
+            }
+        }
+        check(editor.commit())
     }
 
     private fun historyKey(id: String) = "$id.history"
@@ -396,6 +571,35 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
 
     /** Existing encrypted profiles for this exact model/mode only; never cross-model. */
     fun savedProfilesForSelection(id: String): List<NiuJoinProfile> = savedProfiles(id)
+
+    /**
+     * Existing encrypted Wi-Fi presets across all NIU instrument modes for the new global
+     * exact-SSID matcher. Phone hotspot profiles and P2P bindings are deliberately excluded;
+     * the preferred (current model/mode) primary preset is ordered first. Never crosses into
+     * non-NIU models and never mutates any stored profile.
+     */
+    fun allSavedWifiProfiles(preferredId: String? = null): List<NiuJoinProfile> {
+        val ids = mutableListOf<String>()
+        if (preferredId != null) ids += preferredId
+        for (model in InstrumentModel.entries) {
+            for (mode in listOf(NiuConnectionMode.DASHBOARD_WIFI, NiuConnectionMode.CONFIGURED_NETWORK)) {
+                val id = niuJoinKey(model, mode) ?: continue
+                if (id !in ids) ids += id
+            }
+        }
+        val result = mutableListOf<NiuJoinProfile>()
+        for (id in ids) {
+            val primary = runCatching { read(id) }.getOrNull()
+            val ordered = listOfNotNull(primary) + history(id)
+            for (profile in ordered) {
+                if (!profile.valid() || profile.name == NIU_SSID_EXAMPLE) continue
+                if (result.none { it.name == profile.name && it.password == profile.password }) {
+                    result += profile
+                }
+            }
+        }
+        return result
+    }
 
     private fun confirmedEntries(id: String): List<NiuConfirmedEntry> = runCatching {
         val raw = prefs.getString(confirmedKey(id), null) ?: return@runCatching emptyList()
@@ -494,7 +698,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
 
     private fun encodeProfiles(profiles: List<NiuJoinProfile>): ByteArray {
         val out = java.io.ByteArrayOutputStream()
-        for (profile in profiles.take(10)) {
+        for (profile in profiles) {
             if (!profile.valid()) continue
             val name = profile.name.toByteArray()
             val password = profile.password.toByteArray()
@@ -516,7 +720,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
     private fun decodeProfiles(clear: ByteArray): List<NiuJoinProfile> {
         val result = mutableListOf<NiuJoinProfile>()
         var index = 0
-        while (index < clear.size && result.size < 10) {
+        while (index < clear.size && result.size < 512) {
             val nameLength = clear[index++].toInt() and 255
             require(nameLength in 1..32 && index + nameLength <= clear.size)
             val name = clear.decodeToString(index, index + nameLength)
@@ -1124,13 +1328,23 @@ internal class AndroidNiuLocalHotspotBackend(
 }
 
 @Composable
-internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: () -> Unit) {
-    val previous = remember(id) { runCatching { service.niuJoinStore.read(id) } }
-    var name by remember(id) { mutableStateOf(niuSuggestedSsid(id, previous.getOrNull()?.name,
-        previous.isFailure || service.niuJoinStore.exampleHidden(id),
-        if (id.endsWith("." + NiuConnectionMode.DASHBOARD_WIFI.name)) currentDashboardSsid(service) else null)) }
-    var password by remember(id) { mutableStateOf("") }
-    var open by remember(id) { mutableStateOf(previous.getOrNull()?.password?.isEmpty() == true) }
+internal fun NiuWifiJoinDialog(
+    service: ProjectionService,
+    id: String,
+    initialSsid: String? = null,
+    dismiss: () -> Unit,
+) {
+    val previous = remember(id, initialSsid) { runCatching { service.niuJoinStore.read(id) } }
+    var name by remember(id, initialSsid) {
+        val prefill = initialSsid?.trim()?.takeIf { it.isNotEmpty() && it != NIU_SSID_EXAMPLE }
+        mutableStateOf(prefill ?: niuSuggestedSsid(id, previous.getOrNull()?.name,
+            previous.isFailure || service.niuJoinStore.exampleHidden(id),
+            if (id.endsWith("." + NiuConnectionMode.DASHBOARD_WIFI.name)) currentDashboardSsid(service) else null))
+    }
+    var password by remember(id, initialSsid) { mutableStateOf("") }
+    var open by remember(id, initialSsid) {
+        mutableStateOf(initialSsid == null && previous.getOrNull()?.password?.isEmpty() == true)
+    }
     var issue by remember(id) { mutableStateOf(if (previous.isFailure) "请重新配置或移除无法读取的预设" else "") }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val required = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
@@ -1166,6 +1380,7 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
                 }.isFailure) {
                 issue = "无法加密保存，请使用系统 Wi-Fi 设置"
             } else {
+                service.notifyNiuPresetSelectionChanged()
                 permissions.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
                     else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }
@@ -1211,7 +1426,10 @@ internal fun NiuWifiJoinDialog(service: ProjectionService, id: String, dismiss: 
                     error("delete failed")
                 }
             }.isSuccess
-            if (deleted) dismiss() else issue = "无法删除本机预设或同名历史，请重试。"
+            if (deleted) {
+                service.notifyNiuPresetSelectionChanged()
+                dismiss()
+            } else issue = "无法删除本机预设或同名历史，请重试。"
         }) { Text("移除预设，仅使用当前网络") }
     }
 }

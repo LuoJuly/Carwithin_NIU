@@ -12,7 +12,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_FIVE("九号 5 寸", StreamProfile.defaults()),
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     NIU_NXT_HYPER("小牛 NXT Hyper 2024 5 寸（实验）", StreamProfile.niu(800, 260)),
-    NIU_NX_HYPER("小牛 NX Hyper 5 寸（实验）", StreamProfile.niu(800, 480)),
+    NIU_NX_HYPER("小牛 NX Hyper 2024 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_OS_FIVE("小牛 NX 风速 Pro 2026 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_NX_PRO_2025("小牛 NX Pro 2025 5 寸（实验）", StreamProfile.niu(800, 480)),
     NIU_FX_PRO_2025("小牛 FX Pro 2025 5 寸（实验）", StreamProfile.niu(800, 480)),
@@ -102,7 +102,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         StreamProfile.easyConn(800, 368, 30, 6000000, StreamProfile.Transport.PXC_552X_25)),
     BENELLI_552X_2026("贝纳利 552X 26 款（实验）",
         StreamProfile.easyConn(800, 480, 30, 6000000, StreamProfile.Transport.PXC_LEGACY)),
-    NIU_BLE("小牛蓝牙投屏（实验）", null);
+    NIU_BLE("小牛蓝牙投屏", null);
 
     val settingsTitle get() = when {
         this == NIU_BLE -> "蓝牙输出设置"
@@ -362,6 +362,7 @@ internal class InstrumentOutput(
     niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     onNiuTcpConnected: () -> Unit = {},
     onNiuValidReply: (Long) -> Unit = {},
+    onNiuConnectProgress: (String, String) -> Unit = { _, _ -> },
 ) {
     private val session = MirrorSession(
         context, route, null, false, profile,
@@ -387,6 +388,8 @@ internal class InstrumentOutput(
         override fun linkReady() = onLinkReady()
         override fun niuTcpConnected() = onNiuTcpConnected()
         override fun niuValidReply(latencyMillis: Long) = onNiuValidReply(latencyMillis)
+        override fun niuTcpConnectProgress(status: String, diagnostic: String) =
+            onNiuConnectProgress(status, diagnostic)
     }, thinkerRideBle, niuOptions)
 
     init {

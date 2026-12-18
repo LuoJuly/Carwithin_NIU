@@ -4,9 +4,49 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.round
+
+internal fun niuDashWeekdayLabel(dayOfWeek: Int): String = when (dayOfWeek) {
+    Calendar.MONDAY -> "周一"
+    Calendar.TUESDAY -> "周二"
+    Calendar.WEDNESDAY -> "周三"
+    Calendar.THURSDAY -> "周四"
+    Calendar.FRIDAY -> "周五"
+    Calendar.SATURDAY -> "周六"
+    else -> "周日"
+}
+
+/** Local weekday + 24-hour two-digit clock, e.g. 周五 21:32. Pure for deterministic tests. */
+internal fun niuDashClockText(
+    epochMillis: Long,
+    timeZone: TimeZone = TimeZone.getDefault(),
+): String {
+    val calendar = Calendar.getInstance(timeZone).apply { timeInMillis = epochMillis }
+    val hour = calendar.get(Calendar.HOUR_OF_DAY)
+    val minute = calendar.get(Calendar.MINUTE)
+    return niuDashWeekdayLabel(calendar.get(Calendar.DAY_OF_WEEK)) + " " +
+        hour.toString().padStart(2, '0') + ":" + minute.toString().padStart(2, '0')
+}
+
+/** Cache one formatted string per local minute; timezone-aware and thread-safe. */
+internal class NiuDashClockCache {
+    private var minuteKey = Long.MIN_VALUE
+    private var cached = ""
+    @Synchronized
+    fun text(epochMillis: Long): String {
+        val zone = TimeZone.getDefault()
+        val key = Math.floorDiv(epochMillis + zone.getOffset(epochMillis), 60_000L)
+        if (key != minuteKey) {
+            minuteKey = key
+            cached = niuDashClockText(epochMillis, zone)
+        }
+        return cached
+    }
+}
 
 internal const val NIU_DASH_MODE_AUTO = 0
 internal const val NIU_DASH_MODE_DAY = 1

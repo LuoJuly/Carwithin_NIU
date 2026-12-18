@@ -14,14 +14,7 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     case rideDashboard
     case phoneScreen
 
-    var title: String {
-        switch self {
-        case .carPlay: return "CarPlay 默认"
-        case .phoneScreen: return "手机投屏"
-        case .liveMap: return "独立地图"
-        case .rideDashboard: return "骑行仪表"
-        }
-    }
+    var title: String { shortTitle }
 
     var shortTitle: String {
         switch self {
@@ -367,6 +360,7 @@ struct NiuMapRefreshInput: Equatable, Sendable {
     let signalLost: Bool
     let locationAuthorized: Bool
     let explicitRefreshPending: Bool
+    let allowsStaleLocationRetry: Bool
     let snapshotInFlight: Bool
     let hasReusableSnapshot: Bool
     let throttleReady: Bool
@@ -386,7 +380,7 @@ enum NiuMapRefreshPolicy {
             return .idle
         }
         let freshFix = input.hasFix && !input.signalLost
-        guard freshFix || input.explicitRefreshPending else { return .idle }
+        guard freshFix || input.explicitRefreshPending || input.allowsStaleLocationRetry else { return .idle }
         guard input.backoffReady else { return .waitForBackoff }
         if input.explicitRefreshPending {
             return .requestSnapshot
@@ -409,6 +403,8 @@ enum NiuAppleSchematicReason: String, Equatable, Sendable {
 
 enum NiuAppleMapPolicy {
     static let snapshotTimeout: TimeInterval = 2.0
+    static let foregroundFollowingInitialTimeout: TimeInterval = 10.0
+    static let foregroundFollowingRefreshTimeout: TimeInterval = 6.0
     static let initialSnapshotBackoff: TimeInterval = 2.0
     static let maximumSnapshotBackoff: TimeInterval = 15.0
     static let followingReuseDistanceMeters = 1.5
@@ -420,24 +416,64 @@ enum NiuAppleMapPolicy {
         following ? followingReuseDistanceMeters : overviewReuseDistanceMeters
     }
 
+    static func followingSnapshotTimeout(hasDisplayedBasemap: Bool) -> TimeInterval {
+        hasDisplayedBasemap ? foregroundFollowingRefreshTimeout : foregroundFollowingInitialTimeout
+    }
+
     static func nextBackoff(current: TimeInterval) -> TimeInterval {
         let base = current.isFinite && current > 0 ? current : 0
         return min(maximumSnapshotBackoff, base == 0 ? initialSnapshotBackoff : base * 2)
     }
 
-    static func isSnapshotStalled(startedAt: TimeInterval?, now: TimeInterval) -> Bool {
-        guard let startedAt, startedAt.isFinite, now.isFinite else { return false }
-        return now - startedAt > snapshotTimeout
+    static func isSnapshotStalled(startedAt: TimeInterval?, now: TimeInterval,
+                                  timeout: TimeInterval = snapshotTimeout) -> Bool {
+        guard let startedAt, startedAt.isFinite, now.isFinite,
+              timeout.isFinite, timeout > 0 else { return false }
+        return now - startedAt > timeout
     }
 
     static func isSnapshotCompletionStale(startedAt: TimeInterval?, now: TimeInterval,
-                                          requestToLatestDistanceMeters: Double?) -> Bool {
-        if isSnapshotStalled(startedAt: startedAt, now: now) { return true }
+                                          requestToLatestDistanceMeters: Double?,
+                                          timeout: TimeInterval = snapshotTimeout) -> Bool {
+        if isSnapshotStalled(startedAt: startedAt, now: now, timeout: timeout) { return true }
         if let distance = requestToLatestDistanceMeters {
             guard distance.isFinite, distance >= 0,
                   distance <= maximumSnapshotMarkerDriftMeters else { return true }
         }
         return false
+    }
+}
+
+/// Bounded reuse policy for the last real Apple MapKit snapshot (never schematic/AMap):
+/// only the same route/style/size/provider while foreground and authorized, within age/drift.
+struct NiuAppleSnapshotCacheInput: Equatable, Sendable {
+    let configMatches: Bool
+    let locationAuthorized: Bool
+    let isForeground: Bool
+    let ageSeconds: TimeInterval
+    let distanceMeters: Double
+
+    init(configMatches: Bool, locationAuthorized: Bool, isForeground: Bool,
+         ageSeconds: TimeInterval, distanceMeters: Double) {
+        self.configMatches = configMatches
+        self.locationAuthorized = locationAuthorized
+        self.isForeground = isForeground
+        self.ageSeconds = ageSeconds
+        self.distanceMeters = distanceMeters
+    }
+}
+
+enum NiuAppleSnapshotCachePolicy {
+    static let maximumAgeSeconds: TimeInterval = 180.0
+    static let maximumReuseDistanceMeters: Double = 150.0
+
+    static func canReuse(_ input: NiuAppleSnapshotCacheInput) -> Bool {
+        guard input.configMatches, input.locationAuthorized, input.isForeground else { return false }
+        guard input.ageSeconds.isFinite, input.ageSeconds >= 0,
+              input.ageSeconds <= maximumAgeSeconds else { return false }
+        guard input.distanceMeters.isFinite, input.distanceMeters >= 0,
+              input.distanceMeters <= maximumReuseDistanceMeters else { return false }
+        return true
     }
 }
 
@@ -1019,6 +1055,37 @@ enum NiuMapAppearanceSettings {
 
     static func setMode(_ mode: NiuMapAppearanceMode, defaults: UserDefaults = .standard) {
         defaults.set(mode.rawValue, forKey: key)
+    }
+}
+
+/// Persisted transparency for independent map info boxes (navigation + preview, Apple/AMap).
+/// 0...100 percent transparent; default 34% transparent => black background alpha 0.66.
+enum NiuMapInfoBoxSettings {
+    static let key = "niu.map.infoBoxTransparency.v1"
+    static let defaultTransparencyPercent: Double = 34.0
+    static let minimumTransparencyPercent: Double = 0.0
+    static let maximumTransparencyPercent: Double = 100.0
+
+    static func normalizedTransparencyPercent(_ raw: Double) -> Double {
+        guard raw.isFinite else { return defaultTransparencyPercent }
+        return min(maximumTransparencyPercent, max(minimumTransparencyPercent, raw))
+    }
+
+    static func transparencyPercent(defaults: UserDefaults = .standard) -> Double {
+        guard let number = defaults.object(forKey: key) as? NSNumber else {
+            return defaultTransparencyPercent
+        }
+        let raw = number.doubleValue
+        guard raw.isFinite else { return defaultTransparencyPercent }
+        return normalizedTransparencyPercent(raw)
+    }
+
+    static func setTransparencyPercent(_ percent: Double, defaults: UserDefaults = .standard) {
+        defaults.set(normalizedTransparencyPercent(percent), forKey: key)
+    }
+
+    static func backgroundAlpha(forTransparencyPercent percent: Double) -> Double {
+        1.0 - normalizedTransparencyPercent(percent) / 100.0
     }
 }
 
@@ -2159,6 +2226,125 @@ enum NiuScreenIPC {
 
 // MARK: - 共享配置（App Group）与回环服务
 
+/// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
+enum NiuPhoneHotspotTcpWait {
+    static let budget: TimeInterval = 45
+    static let connectTimeout: TimeInterval = 4
+    static let phaseGaps: [TimeInterval] = [1, 2, 3, 5]
+
+    static func gap(afterFailure failureIndex: Int) -> TimeInterval {
+        phaseGaps[min(max(0, failureIndex), phaseGaps.count - 1)]
+    }
+
+    static func connectTimeout(remaining: TimeInterval) -> TimeInterval {
+        max(0.001, min(connectTimeout, remaining))
+    }
+
+    static func isTransientErrno(_ code: Int32) -> Bool {
+        switch code {
+        case ECONNREFUSED, ETIMEDOUT, EHOSTUNREACH, ENETUNREACH, ENETDOWN,
+             EADDRNOTAVAIL, EAGAIN, EINTR, ECONNRESET:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func status(attempt: Int, elapsed: TimeInterval, remaining: TimeInterval,
+                       retrying: Bool, gap: TimeInterval, address: String?) -> String {
+        let elapsedSec = max(0, Int(elapsed.rounded(.down)))
+        let remainingSec = max(0, Int(remaining.rounded(.up)))
+        let shown = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let addressPart = shown.isEmpty ? "" : " \(shown)"
+        let retryNote = retrying
+            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
+            : "正在尝试连接"
+        return "已获取仪表地址\(addressPart)，正在等待仪表投屏服务（TCP 11119）… 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote)"
+    }
+
+    static func diagnostic(attempt: Int, elapsed: TimeInterval, remaining: TimeInterval,
+                           retrying: Bool, gap: TimeInterval) -> String {
+        let elapsedSec = max(0, Int(elapsed.rounded(.down)))
+        let remainingSec = max(0, Int(remaining.rounded(.up)))
+        let retryNote = retrying
+            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
+            : "正在尝试连接"
+        return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
+    }
+
+    static let timeoutMessage = "等待仪表投屏服务超时（45 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
+
+    static func nonTransientMessage(_ error: Error) -> String {
+        "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"
+    }
+}
+
+/// Phone-hotspot-only low-bitrate adaptation. Pure policy used by the main NiuOutput
+/// and the independent ReplayKit sender. Caps at 1 Mbps / 15 FPS, lowers before encoding
+/// toward ~5 FPS on slow writes/backpressure, and slowly recovers after stability.
+struct NiuPhoneHotspotAdaptivePolicy: Equatable, Sendable {
+    static let maxFps = 15
+    static let minFps = 5
+    static let maxBitrate = 1_000_000
+    static let slowWriteMs = 120.0
+    static let backpressureBytes = 32 * 1024
+    static let adjustInterval: TimeInterval = 0.5
+    static let recoveryStable: TimeInterval = 4
+
+    let enabled: Bool
+    let userFps: Int
+    let userBitrate: Int
+    let maxFpsAllowed: Int
+    let floorFps: Int
+    let bitrate: Int
+    private(set) var targetFps: Int
+    private var emaWriteMs = -1.0
+    private var pressure = 0
+    private var lastAdjustAt = -1.0
+    private var stableSince = -1.0
+
+    init(enabled: Bool, userFps: Int, userBitrate: Int) {
+        self.enabled = enabled
+        self.userFps = max(1, userFps)
+        self.userBitrate = max(1, userBitrate)
+        maxFpsAllowed = enabled ? min(max(1, userFps), Self.maxFps) : max(1, userFps)
+        floorFps = min(maxFpsAllowed, Self.minFps)
+        bitrate = enabled ? min(max(1, userBitrate), Self.maxBitrate) : max(1, userBitrate)
+        targetFps = maxFpsAllowed
+    }
+
+    func effectiveFps(base: Int) -> Int {
+        enabled ? min(max(1, base), targetFps) : max(1, base)
+    }
+
+    mutating func recordWrite(writeMillis: Double, pendingBytes: Int, now: TimeInterval) {
+        guard enabled else { return }
+        let sample = writeMillis.isFinite ? max(0, writeMillis) : Self.slowWriteMs
+        emaWriteMs = emaWriteMs < 0 ? sample : emaWriteMs * 0.75 + sample * 0.25
+        if lastAdjustAt < 0 { lastAdjustAt = now }
+        guard now - lastAdjustAt >= Self.adjustInterval else { return }
+        lastAdjustAt = now
+        let pressured = emaWriteMs > Self.slowWriteMs || pendingBytes >= Self.backpressureBytes
+        if pressured {
+            pressure = min(4, pressure + 2)
+            stableSince = -1
+            if targetFps > floorFps { targetFps -= 1 }
+            return
+        }
+        pressure = max(0, pressure - 1)
+        if pressure == 0 && targetFps < maxFpsAllowed {
+            if stableSince < 0 {
+                stableSince = now
+            } else if now - stableSince >= Self.recoveryStable {
+                targetFps += 1
+                stableSince = now
+            }
+        } else if targetFps >= maxFpsAllowed {
+            stableSince = -1
+        }
+    }
+}
+
 struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var targetAddress: String
     var localAddress: String
@@ -2177,6 +2363,13 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     /// 仅小牛 FX Pro 2025 实验开启时传入 true：避免重复前置已有的 SPS/PPS；
     /// 缺省 false 保持屏幕共享扩展原有编码/前置行为不变。
     var mergeKeyframeParameterSets: Bool? = nil
+    /// 仅手机热点可选低码率自适应；缺省 false 保持旧存档行为不变。
+    var lowBitrateAdaptive: Bool? = nil
+    /// 仅手机热点运行期的严格确认/空闲心跳/有界 TCP 策略；缺省 false 保持旧存档行为。
+    var phoneHotspotRuntime: Bool? = nil
+    /// 手机热点扩展运行期：心跳开关与读端有效回包超时（秒）；缺省关闭。
+    var heartbeatEnabled: Bool? = nil
+    var heartbeatTimeoutSeconds: Int? = nil
 }
 
 struct NiuBroadcastStatus: Codable, Equatable, Sendable {
@@ -2658,6 +2851,37 @@ enum NiuDashFormatting {
         if value.contains("°") || value.contains("℃") { return value }
         if value.uppercased().hasSuffix("C") { return String(value.dropLast()) + "°C" }
         return value + "°C"
+    }
+
+    static let dashWeekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+
+    /// Local weekday + 24-hour two-digit clock, e.g. 周五 21:32.
+    static func dashClockText(_ date: Date, calendar: Calendar = .current) -> String {
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        let weekday = dashWeekdays[max(0, min(6, (components.weekday ?? 1) - 1))]
+        let hour = components.hour ?? 0
+        let minute = components.minute ?? 0
+        return weekday + " " + String(format: "%02d:%02d", hour, minute)
+    }
+}
+
+/// Updates at most once per local minute; never constructs a DateFormatter per frame.
+final class NiuDashClockCache {
+    static let shared = NiuDashClockCache()
+    private let lock = NSLock()
+    private var minuteKey = Int.min
+    private var cached = ""
+
+    func text(at date: Date) -> String {
+        let offset = TimeZone.current.secondsFromGMT(for: date)
+        let key = Int(floor((date.timeIntervalSince1970 + Double(offset)) / 60))
+        lock.lock()
+        defer { lock.unlock() }
+        if key != minuteKey {
+            minuteKey = key
+            cached = NiuDashFormatting.dashClockText(date)
+        }
+        return cached
     }
 }
 

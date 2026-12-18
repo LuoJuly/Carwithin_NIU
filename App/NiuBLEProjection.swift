@@ -9266,6 +9266,76 @@ struct NiuKqiCloudBatteryInfo: Equatable, Sendable {
     }
 }
 
+/// Login persistence is separate from the vehicle ticket and never contains a password.
+enum NiuKqiCloudKeepLogin {
+    private static let option = "niu.cloud.keepLogin.v1"
+    private static let service = "CarWithin.niu.cloud.session.v1"
+    private static let cacheKey = "niu.cloud.session.slot.v1"
+    private static let defaults = UserDefaults.standard
+    private struct Record: Codable {
+        let token, appId, sn, mac: String
+        let overseas: Bool
+        let expiry: Date
+    }
+    static func isEnabled() -> Bool { defaults.object(forKey: option) as? Bool ?? true }
+    static func isMemoryOnly() -> Bool {
+        isEnabled() && NiuKqiCloudMemorySession.current() != nil && defaults.string(forKey: cacheKey) == nil
+    }
+    static func setEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: option)
+        if !enabled { clear() }
+        else if let memory = NiuKqiCloudMemorySession.current(), memory.isUsable(),
+                let target = NiuKqiCredentialVault.shared.refreshTarget() {
+            save(memory.session, sn: memory.sn, mac: target.normalizedMac)
+        }
+    }
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+    }
+    static func clear() {
+        defaults.removeObject(forKey: cacheKey)
+        #if os(iOS)
+        SecItemDelete(query as CFDictionary)
+        #endif
+    }
+    static func save(_ session: NiuKqiCloudSession, sn: String, mac: String) {
+        #if os(iOS)
+        clear()
+        guard isEnabled(), !sn.isEmpty, !session.token.isEmpty, !session.isExpired() else { return }
+        let expiry = session.expiresAt ?? Date().addingTimeInterval(86400)
+        let record = Record(token: session.token, appId: session.appId, sn: sn, mac: mac,
+                            overseas: session.region == .overseas, expiry: expiry)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        let slot = UUID().uuidString
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecAttrAccount as String] = slot
+        item[kSecValueData as String] = data
+        if SecItemAdd(item as CFDictionary, nil) == errSecSuccess {
+            defaults.set(slot, forKey: cacheKey)
+        }
+        #endif
+    }
+    static func restore(mac: String) {
+        #if os(iOS)
+        guard isEnabled(), let slot = defaults.string(forKey: cacheKey) else { return }
+        var item = query
+        item[kSecAttrAccount as String] = slot
+        item[kSecReturnData as String] = true
+        var raw: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &raw) == errSecSuccess else { return }
+        guard let data = raw as? Data, let record = try? JSONDecoder().decode(Record.self, from: data),
+              !record.token.isEmpty, record.expiry > Date(), record.mac == mac, !record.sn.isEmpty else {
+            clear()
+            return
+        }
+        let session = NiuKqiCloudSession(token: record.token, region: record.overseas ? .overseas : .domestic,
+                                         appId: record.appId, expiresAt: record.expiry)
+        NiuKqiCloudMemorySession.set(session: session, sn: record.sn, restoring: true)
+        #endif
+    }
+}
+
 /// Process-memory only binding of a successful account/vehicle selection.
 /// No token, credential or serial number is persisted or logged here.
 struct NiuKqiCloudMemorySnapshot: Sendable {
@@ -9294,7 +9364,12 @@ enum NiuKqiCloudMemorySession {
     private static var activeSOCIdentity: String?
     private static var activeLastValidSOC: Int?
 
-    static func set(session: NiuKqiCloudSession, sn: String) {
+    static func set(session: NiuKqiCloudSession, sn: String, restoring: Bool = false) {
+        #if os(iOS)
+        if !restoring, let target = NiuKqiCredentialVault.shared.refreshTarget() {
+            NiuKqiCloudKeepLogin.save(session, sn: sn, mac: target.normalizedMac)
+        }
+        #endif
         let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock(); defer { lock.unlock() }
         let previousSN = snapshot?.sn
@@ -9304,6 +9379,7 @@ enum NiuKqiCloudMemorySession {
         generation &+= 1
         guard !normalized.isEmpty else {
             snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
             activeSOCIdentity = nil
             activeLastValidSOC = nil
             clearStoredSOCSlotLocked()
@@ -9334,6 +9410,7 @@ enum NiuKqiCloudMemorySession {
         lock.lock(); defer { lock.unlock() }
         generation &+= 1
         snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
         activeSOCIdentity = nil
         activeLastValidSOC = nil
     }
@@ -9342,6 +9419,7 @@ enum NiuKqiCloudMemorySession {
         lock.lock(); defer { lock.unlock() }
         generation &+= 1
         snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
         activeSOCIdentity = nil
         activeLastValidSOC = nil
         savedCredentialIdentity = identity
@@ -9373,6 +9451,7 @@ enum NiuKqiCloudMemorySession {
         guard generation == expected else { return }
         generation &+= 1
         snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
     }
 
     @discardableResult
@@ -9933,7 +10012,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     /// Mismatched MACs, stale revisions and invalid/partial cloud data are denied
     /// before the existing keychain record is touched.
     func updateSameVehicle(_ refreshed: NiuKqiCredentials,
-                           target: NiuKqiCredentialRefreshTarget) -> NiuKqiCredentialUpdateOutcome {
+                           target: NiuKqiCredentialRefreshTarget, preserveLogin: Bool = false) -> NiuKqiCredentialUpdateOutcome {
         lock.lock()
         guard let previous = read().0 else {
             lock.unlock()
@@ -9957,7 +10036,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         let saved = write(NiuSavedVehicle(credential: merged, peer: previous.peer))
         if saved { revision &+= 1 }
         lock.unlock()
-        if saved { NiuKqiCloudMemorySession.clear() }
+        if saved && !preserveLogin { NiuKqiCloudMemorySession.clear() }
         return saved ? .updated : .writeFailed
     }
 

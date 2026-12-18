@@ -185,6 +185,8 @@ struct SettingsRow {
     var opensExternalLink = false
     var checked: (() -> Bool)?
     var onDelete: (() -> Void)?
+    var onShare: (() -> Void)? = nil
+    var onRename: (() -> Void)? = nil
     var subtitle: (() -> String?)?
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
@@ -235,6 +237,15 @@ struct SettingsRow {
         return .view(row)
     }
     /// Secondary text shown as its own row (live status lines).
+    static func note(_ text: String, icon: (String, UIColor)? = nil) -> Self {
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        return note(label, icon: icon)
+    }
+
     static func note(_ label: UILabel, icon: (String, UIColor)? = nil) -> Self {
         label.font = .preferredFont(forTextStyle: .footnote); label.textColor = .secondaryLabel; label.numberOfLines = 0
         guard let icon else { return .view(label) }
@@ -442,19 +453,79 @@ final class SettingsPageController: UITableViewController {
         }
     }
 
+    private func presentDeleteConfirmation(title: String, delete: @escaping () -> Void,
+                                           completion: @escaping (Bool) -> Void) {
+        let confirmation = UIAlertController(title: CWL("删除“{1}”？", [String(describing: title)]),
+                                             message: CWL("删除后无法撤销。"), preferredStyle: .alert)
+        confirmation.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in completion(false) })
+        confirmation.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { [weak self] _ in
+            delete()
+            self?.reload()
+            completion(true)
+        })
+        present(confirmation, animated: true)
+    }
+
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let delete = sections[indexPath.section].rows[indexPath.row].onDelete else { return nil }
-        let title = sections[indexPath.section].rows[indexPath.row].title
-        let configuration = UISwipeActionsConfiguration(actions: [UIContextualAction(style: .destructive, title: CWL("删除")) { [weak self] _, _, done in
-            guard let self else { done(false); return }
-            let confirmation = UIAlertController(title: CWL("删除“{1}”？", [String(describing: title)]), message: CWL("删除后无法撤销。"), preferredStyle: .alert)
-            confirmation.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in done(false) })
-            confirmation.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { _ in
-                delete(); self.reload(); done(true)
-            })
-            self.present(confirmation, animated: true)
-        }])
+        let row = sections[indexPath.section].rows[indexPath.row]
+        var actions: [UIContextualAction] = []
+        if let share = row.onShare {
+            let action = UIContextualAction(style: .normal, title: CWL("分享")) { _, _, done in
+                share()
+                done(true)
+            }
+            action.image = UIImage(systemName: "square.and.arrow.up")
+            action.backgroundColor = .systemBlue
+            actions.append(action)
+        }
+        if let rename = row.onRename {
+            let action = UIContextualAction(style: .normal, title: CWL("编辑名称")) { _, _, done in
+                rename()
+                done(true)
+            }
+            action.image = UIImage(systemName: "pencil")
+            action.backgroundColor = .systemOrange
+            actions.append(action)
+        }
+        if let delete = row.onDelete {
+            let action = UIContextualAction(style: .destructive, title: CWL("删除")) { [weak self] _, _, done in
+                guard let self else { done(false); return }
+                self.presentDeleteConfirmation(title: row.title, delete: delete, completion: done)
+            }
+            actions.append(action)
+        }
+        guard !actions.isEmpty else { return nil }
+        let configuration = UISwipeActionsConfiguration(actions: actions)
         configuration.performsFirstActionWithFullSwipe = false
         return configuration
+    }
+
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+        let row = sections[indexPath.section].rows[indexPath.row]
+        var children: [UIMenuElement] = []
+        if let share = row.onShare {
+            children.append(UIAction(title: CWL("分享"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                DispatchQueue.main.async(execute: share)
+            })
+        }
+        if let rename = row.onRename {
+            children.append(UIAction(title: CWL("编辑名称"), image: UIImage(systemName: "pencil")) { _ in
+                DispatchQueue.main.async(execute: rename)
+            })
+        }
+        if let delete = row.onDelete {
+            let title = row.title
+            children.append(UIAction(title: CWL("删除"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    self.presentDeleteConfirmation(title: title, delete: delete, completion: { _ in })
+                }
+            })
+        }
+        guard !children.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: children)
+        }
     }
 }

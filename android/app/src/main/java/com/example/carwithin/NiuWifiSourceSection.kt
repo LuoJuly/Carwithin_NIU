@@ -126,6 +126,7 @@ internal fun NiuSourcePreview(
             view.navigationEtaAnchor = nav.navigationEtaAnchor
             view.darkTheme = darkTheme
             view.mapDarkTheme = nav.mapAppearanceMode.isNight(darkTheme)
+            view.mapInfoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent
             view.dashOptions = dashOptions
             view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
             view.dashCloudRevision = cloudRevision
@@ -267,6 +268,7 @@ private class NiuPreviewView(context: Context) : View(context) {
     var navigationEtaAnchor: NiuNavigationEtaAnchor? = null
     var darkTheme: Boolean = true
     var mapDarkTheme: Boolean = true
+    var mapInfoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT
     var dashOptions: NiuDashOptions = NiuDashOptions()
     var dashWeather: NiuWeather? = null
     var dashCloudRevision: Long = 0L
@@ -282,6 +284,7 @@ private class NiuPreviewView(context: Context) : View(context) {
                 navigationActive, mapDarkTheme, routeAlternatives = routeAlternatives, weather = weather,
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
                 navigationEtaAnchor = navigationEtaAnchor,
+                infoBoxTransparencyPercent = mapInfoBoxTransparencyPercent,
             )
         } else {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)

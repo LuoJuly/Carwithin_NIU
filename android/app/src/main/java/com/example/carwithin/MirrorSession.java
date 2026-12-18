@@ -23,6 +23,7 @@ public final class MirrorSession {
         default void linkReady() {}
         default void niuTcpConnected() {}
         default void niuValidReply(long latencyMillis) {}
+        default void niuTcpConnectProgress(String status, String diagnostic) {}
     }
     private static final class KcpLinkLost extends IOException {
         KcpLinkLost() { super("九号七寸 KCP 确认超时"); }
@@ -163,6 +164,9 @@ public final class MirrorSession {
             niuLink.setLinkObserver(new NiuConnection.LinkObserver() {
                 @Override public void tcpConnected() { listener.niuTcpConnected(); }
                 @Override public void validReply(long latencyMillis) { listener.niuValidReply(latencyMillis); }
+                @Override public void tcpConnectProgress(String status, String diagnostic) {
+                    listener.niuTcpConnectProgress(status, diagnostic);
+                }
             });
         }
         shouqu=sq;
@@ -182,6 +186,13 @@ public final class MirrorSession {
             if(stopped)return;
             boolean self=route==null;
             int width=profile.width(),height=profile.height(),fps=profile.fps(),bitrate=profile.bitrate();
+            final NiuPhoneHotspotAdaptivePolicy niuAdaptive =
+                niuLink != null && niuOptions != null && niuOptions.phoneHotspotLowBitrateAdaptive()
+                    ? new NiuPhoneHotspotAdaptivePolicy(true, fps, bitrate) : null;
+            if (niuAdaptive != null) {
+                bitrate = niuAdaptive.getBitrate();
+                fps = Math.min(fps, NiuPhoneHotspotAdaptivePolicy.MAX_FPS);
+            }
             if (usesThinkerRide) {
                 if (thinker == null) throw new IOException("请先连接仪表 Wi-Fi 并选择仪表蓝牙");
                 listener.stats("请在仪表上确认蓝牙配对，并长按向上键（UP）开启投屏…");
@@ -217,11 +228,17 @@ public final class MirrorSession {
             listener.geometry(width,height);
             if(capture!=null)saved=new FileOutputStream(capture);
             int niuGopSeconds = niuLink!=null ? (niuOptions!=null?niuOptions.keyframeSeconds():1) : 1;
+            int niuStaticFlashSeconds = niuOptions==null?0:niuOptions.staticFlashSeconds();
+            int niuStaticFlashStyle = niuOptions==null?0:niuOptions.staticFlashStyle();
+            boolean niuStaticAnimationConfigured = niuStaticFlashSeconds > 0 && niuOptions != null &&
+                niuOptions.activeDelayMs() <= 0 &&
+                (niuStaticFlashStyle == NiuStaticRefresh.STYLE_BREATHE || niuStaticFlashStyle == NiuStaticRefresh.STYLE_WATER);
+            boolean niuEncodingStrategy = niuLink != null && niuOptions != null && niuOptions.encodingStrategy();
+            boolean niuLongAnimationGop = niuEncodingStrategy && niuStaticAnimationConfigured;
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
-            boolean niuEncodingStrategy = niuLink != null && niuOptions != null && niuOptions.encodingStrategy();
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,niuLink!=null?(niuEncodingStrategy?60:niuGopSeconds):(profile.rc401()?0:1));
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,niuLink!=null?(niuLongAnimationGop?60:niuGopSeconds):(profile.rc401()?0:1));
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             format.setInteger(MediaFormat.KEY_LATENCY,1); // Encoder hint; actual support is device dependent.
             if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
@@ -313,8 +330,6 @@ public final class MirrorSession {
             int niuAutoRefreshMs=niuOptions==null?0:niuOptions.autoRefreshMs();
             boolean niuForceRefresh=false,motionActive=false;
             boolean niuMotionRefresh=niuLink!=null && niuOptions!=null && niuOptions.refreshAfterMotion();
-            int niuStaticFlashSeconds=niuOptions==null?0:niuOptions.staticFlashSeconds();
-            int niuStaticFlashStyle=niuOptions==null?0:niuOptions.staticFlashStyle();
             boolean niuStaticGlow=niuOptions!=null && niuOptions.staticFlashGlow();
             int niuActiveDelayMs=niuOptions==null?0:niuOptions.activeDelayMs();
             NiuStaticRefresh staticRefresh=new NiuStaticRefresh();
@@ -322,7 +337,7 @@ public final class MirrorSession {
             NiuFrameDelayQueue delayQueue=niuLink!=null && niuActiveDelayMs>0
                 ? new NiuFrameDelayQueue(niuActiveDelayMs) : null;
             boolean delayRefreshCleared=false;
-            long nextStaticFrameMs=began;
+            boolean manualRefreshNoted=false;
             boolean niuStaticRefreshDetect=niuStaticFlashSeconds>0 && niuActiveDelayMs<=0;
             NiuMotionDetector motionDetector=niuLink!=null && (niuMotionRefresh||niuDynamic||niuStaticRefreshDetect)
                 ? new NiuMotionDetector() : null;
@@ -350,20 +365,38 @@ public final class MirrorSession {
                 boolean sourceFresh=source.hasFreshFrame();
                 if(niuFrame && sourceFresh && niuLink!=null) niuLink.noteSourceActivity();
                 boolean hasPicture=niuFrame && (sourceFresh || lastSubmittedAt>=0 || source.freshFrames()<0);
-                boolean staticAnimationActive=niuFrame && staticRefresh.update(now,hasPicture);
-                boolean staticFramePending=niuFrame && staticRefresh.hasPendingFrame();
-                boolean staticFrameDue=niuFrame && ((staticAnimationActive && now>=nextStaticFrameMs) || staticFramePending);
-                boolean niuForce=false;
+                boolean manualRefreshRequested=niuFrame && niuRefreshPending.get();
                 if(niuFrame) {
-                    if(delayQueue!=null && niuRefreshPending.get()) {
+                    if(delayQueue!=null && manualRefreshRequested) {
                         if(!delayRefreshCleared) {
                             delayQueue.clearAndAwaitKeyframe();
                             staticRefresh.noteActivity(now);
+                            lastAutoRefresh=now;
                             delayRefreshCleared=true;
                         }
                         nextSync=now;
+                    } else if(delayQueue==null && manualRefreshRequested && !manualRefreshNoted) {
+                        // A manual refresh exits any animation/flash, restarts the still timer and
+                        // pauses the periodic timer instead of racing with the animation frames.
+                        staticRefresh.noteActivity(now);
+                        lastAutoRefresh=now;
+                        manualRefreshNoted=true;
+                    } else if(!manualRefreshRequested) {
+                        manualRefreshNoted=false;
                     }
-                    if(delayQueue==null && !staticAnimationActive && !staticFramePending &&
+                }
+                boolean staticAnimationActive=niuFrame && staticRefresh.update(now,hasPicture);
+                boolean staticAnimationCadence=niuFrame && staticRefresh.suppressesPeriodicAutoRefresh();
+                boolean animationFrameDue=niuFrame && staticRefresh.animationPhaseDue(now);
+                boolean staticFramePending=niuFrame && staticRefresh.hasPendingFrame();
+                // Animation respects the configured output frame cap (10 Hz when the cap allows
+                // it); dim/black single-frame flash/restore bypasses the cadence for immediate restore.
+                boolean staticFrameDue=niuFrame && ((animationFrameDue && nowNs>=niuNextFrameNs) || staticFramePending);
+                boolean niuForce=false;
+                if(niuFrame) {
+                    // Animation styles suppress the 3 s soft refresh even while waiting for the
+                    // configured still interval; dim/black keep their single-frame threshold path.
+                    if(delayQueue==null && !staticAnimationCadence && !staticFramePending &&
                         FramePacing.niuAutoRefreshDue(now,lastAutoRefresh,niuAutoRefreshMs)) {
                         lastAutoRefresh=now;
                         niuForceRefresh=true;
@@ -372,13 +405,17 @@ public final class MirrorSession {
                         FramePacing.niuMotionSettled(now,lastMotionAt,lastMotionRefreshAt)) {
                         motionActive=false;
                         lastMotionRefreshAt=now;
+                        staticRefresh.noteActivity(now);
+                        lastAutoRefresh=now;
                         niuForceRefresh=true;
                     }
                     niuForce=niuForceRefresh || niuRefreshPending.get();
                 }
                 int niuTargetFps=fps;
+                if(niuFrame && niuAdaptive != null) niuTargetFps = niuAdaptive.effectiveFps(niuTargetFps);
                 if(niuFrame && niuDynamic) {
-                    niuTargetFps=NiuAutoFrameRateSchedule.capped(niuSchedule.target(now),niuMaxFps);
+                    niuTargetFps=Math.min(niuTargetFps,
+                        NiuAutoFrameRateSchedule.capped(niuSchedule.target(now),niuMaxFps));
                 }
                 boolean allow;
                 if(niuFrame) {
@@ -444,13 +481,12 @@ public final class MirrorSession {
                                 niuRefreshPending.set(false);
                                 niuForceRefresh=false;
                                 delayRefreshCleared=false;
+                                manualRefreshNoted=false;
                             }
                         }
                         if(staticEffect!=NiuStaticRefresh.Effect.NONE) {
                             NiuStaticOverlay.draw(canvas,width,height,now,staticEffect,staticRefresh.glowEnabled());
                         }
-                        if(staticAnimationActive) nextStaticFrameMs=now+100L;
-                        else if(staticRefresh.hasPendingFrame()) nextStaticFrameMs=now+50L;
                         long pts=(now-began)*1000;
                         boolean uploadChanged=source.freshFrame() || staticEffect!=NiuStaticRefresh.Effect.NONE;
                         if(gpu!=null)gpu.submit(bitmap,pts,uploadChanged);
@@ -468,7 +504,10 @@ public final class MirrorSession {
                         inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame()));submitted++;
                         source.submitted();lastSubmittedAt=now;
                         if (niuFrame) niuNextFrameNs = niuMap
-                            ? nowNs + NiuMapSpeed.INSTANCE.intervalNanos()
+                            ? nowNs + (niuAdaptive != null
+                                ? Math.max(NiuMapSpeed.INSTANCE.intervalNanos(),
+                                    1_000_000_000L / Math.max(1, niuTargetFps))
+                                : NiuMapSpeed.INSTANCE.intervalNanos())
                             : FramePacing.niuNextDeadline(nowNs,niuNextFrameNs,niuTargetFps);
                         else nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
@@ -520,6 +559,8 @@ public final class MirrorSession {
                             } else niuLink.send(frame.data);
                             packets[0]++;bytes[0]+=frame.data.length;frames++;
                             long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                            if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
+                                niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                             if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                             lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                             sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -565,6 +606,8 @@ public final class MirrorSession {
                         else{if(video!=null)video.send(new DatagramPacket(p,p.length));packets[0]++;bytes[0]+=p.length;}
                     });frames++;
                     long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                    if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
+                        niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                     if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                     lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
                     sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -586,6 +629,8 @@ public final class MirrorSession {
                         } else niuLink.send(frame.data);
                         packets[0]++;bytes[0]+=frame.data.length;frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                        if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
+                            niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                         lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                         sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -660,7 +705,11 @@ public final class MirrorSession {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
-                    if (niuLink.startRejected() || (niuLink.navigationRequested() && packets[0] == 0))
+                    if (niuLink.startupConnectFailed()) {
+                        closeReason = (niuLink.startRejected()
+                            ? "启动确认失败：仪表拒绝导航启动（06/07 非 0），已停止自动重试："
+                            : "手机热点启动失败，已停止自动重试：") + e.getMessage();
+                    } else if (niuLink.startRejected() || (niuLink.navigationRequested() && packets[0] == 0))
                         closeReason="导航启动或首帧写入失败，已停止自动重试："+e.getMessage();
                     else if(e instanceof IOException)
                         transportFailure="小牛投屏连接中断："+e.getClass().getSimpleName()+" / "+e.getMessage();
