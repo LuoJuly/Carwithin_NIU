@@ -11,6 +11,7 @@ import AVKit
 import AVFoundation
 #if !targetEnvironment(macCatalyst)
 import VisionKit
+import Vision
 #endif
 import Network
 import NetworkExtension
@@ -409,6 +410,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var staleNiuJoinAlert: UIAlertController?
     private var niuSetupDiagnostic: NiuWiFiSetupDiagnostic?
     private var niuOutputSessionID: UUID?
+    private var pendingPhoneRoute: (scope: String, ip: String, local: String)?
+    private let phoneRouteCacheKey = "niu.phone.lastRoute.v1"
     private var niuOutputDiagnosticToken: UUID?
     private var niuProvisioningStartToken: UUID?
     private struct ProvisioningStartTarget {
@@ -5388,6 +5391,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard running, outputMode == .niu else { return }
             niuOutputSessionID = sessionID
             let mode = NiuWifiLinkSettings.load().mode
+            pendingPhoneRoute = nil
+            if mode == .phoneHotspot, let scope = phoneRouteScope(),
+               let ip = info["phoneTarget"] as? String, let local = dashboardLink(ip, mode) {
+                pendingPhoneRoute = (scope, ip, local.address)
+                if let cache = UserDefaults.standard.dictionary(forKey: phoneRouteCacheKey),
+                   cache["scope"] as? String == scope, cache["ip"] as? String == ip {
+                    UserDefaults.standard.removeObject(forKey: phoneRouteCacheKey)
+                }
+            }
             niuOutputDiagnosticToken = activeNiuSetupDiagnosticToken(for: mode)
         case .tcpConnected:
             guard sessionID == niuOutputSessionID,
@@ -5400,6 +5412,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
             }
         case .firstFrameWritten:
+            if sessionID == niuOutputSessionID, let route = pendingPhoneRoute,
+               route.scope == phoneRouteScope(), NiuWifiLinkSettings.load().mode == .phoneHotspot,
+               dashboardLink(route.ip, .phoneHotspot)?.address == route.local {
+                UserDefaults.standard.set(["scope": route.scope, "ip": route.ip, "local": route.local,
+                                           "time": Date().timeIntervalSince1970] as [String: Any],
+                                          forKey: phoneRouteCacheKey)
+                pendingPhoneRoute = nil
+            }
             guard sessionID == niuOutputSessionID,
                   let token = niuOutputDiagnosticToken else { return }
             let now = ProcessInfo.processInfo.systemUptime
@@ -7490,11 +7510,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             guard let self, let presenter, presenter.viewIfLoaded?.window != nil,
                   self.canUseScannedWiFi(mode) else { return }
-            guard granted, DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
-                self.niuSetupNote(CWL("无法使用相机，请在 Wi-Fi 预设中填写网络信息。"))
-                return
-            }
-            let scanner = InstrumentQRScannerViewController(wifiOnly: true, onRead: { [weak self] qr in
+            let camera = granted && DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+            let scanner = InstrumentQRScannerViewController(wifiOnly: true, camera: camera, onRead: { [weak self] qr in
                 guard let self, self.canUseScannedWiFi(mode),
                       !self.running, !self.waitingForNetwork else { return }
                 guard let password = qr.password,
@@ -7508,9 +7525,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 self.confirmNiuJoin(ssid: qr.ssid, password: password, mode: mode)
             }, onUnavailable: { [weak self] in self?.niuSetupNote(CWL("相机不可用，请手动添加预设。")) })
-            let nav = UINavigationController(rootViewController: scanner)
-            nav.modalPresentationStyle = .fullScreen
-            presenter.present(nav, animated: true)
+            if let nav = presenter.navigationController, nav.topViewController === presenter {
+                nav.pushViewController(scanner, animated: true)
+            } else {
+                presenter.present(UINavigationController(rootViewController: scanner), animated: true)
+            }
         }
     }
     #endif
@@ -9632,6 +9651,26 @@ extension ReceiverViewController {
         }
     }
 
+    private func phoneRouteScope() -> String? {
+        guard let digest = NiuKqiCredentialVault.shared.boundPeerDigest(),
+              let name = currentNiuPhoneHotspotProfile()?.name else { return nil }
+        if let selected = NiuBLEPreset.selected?.digest, selected != digest { return nil }
+        return NiuWLANHistory.scope(boundPeerDigest: digest, model: niuWLANModelKey + "|" + name,
+                                    mode: .phoneHotspot)
+    }
+
+    private func cachedPhoneCandidate() -> String? {
+        guard niuProvisioningStartTarget == nil, activeNiuAutoProvisioning == nil,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil,
+              let scope = phoneRouteScope(),
+              let cache = UserDefaults.standard.dictionary(forKey: phoneRouteCacheKey),
+              cache["scope"] as? String == scope, let time = cache["time"] as? Double,
+              (0...86_400).contains(Date().timeIntervalSince1970 - time),
+              let ip = cache["ip"] as? String, let local = cache["local"] as? String,
+              dashboardLink(ip, .phoneHotspot)?.address == local else { return nil }
+        return ip
+    }
+
     /// Revalidates the transient vehicle snapshot before a start or status read.
     private func transientNiuAddress(for mode: NiuWifiLinkMode) -> String? {
         if let target = localDashboard, target.mode == mode,
@@ -9642,6 +9681,9 @@ extension ReceiverViewController {
                       hint.epoch == epoch, hint.ip == target.ip, hint.ready else { return nil }
             }
             return target.ip
+        }
+        if mode == .phoneHotspot, transientNiuTarget == nil, let candidate = cachedPhoneCandidate() {
+            return candidate
         }
         guard let snapshot = transientNiuTarget,
               snapshot.mode == mode,
@@ -11934,6 +11976,16 @@ extension ReceiverViewController {
     /// Third level: NIU instrument/sending resolution, including custom sizes.
     fileprivate func niuResolutionPage() -> SettingsPageController {
         page(CWL("仪表与分辨率")) { [unowned self] in
+            var fxVideo = SettingsRow.action(CWL("NiuFxPro 原版视频参数")) { [unowned self] in
+                guard !self.running, !self.waitingForNetwork else { return }
+                NiuVideoSettings.load().niuFxProVideo().save()
+                self.refreshNiuIdleStatus()
+            }
+            fxVideo.subtitle = { CWL("800×336 · 15 FPS · 1 Mbps · 2 秒关键帧 · H.264 2.2 · 时间戳＋倒计数") }
+            fxVideo.checked = {
+                let current = NiuVideoSettings.load()
+                return current == current.niuFxProVideo()
+            }
             func presetRow(_ preset: NiuPreset) -> SettingsRow {
                 var row = SettingsRow.action(preset.title) { [unowned self] in
                     self.applyNiuPreset(preset)
@@ -11941,6 +11993,7 @@ extension ReceiverViewController {
                 row.subtitle = { preset.detail }
                 row.checked = {
                     let current = NiuVideoSettings.load()
+                    if current == current.niuFxProVideo() { return false }
                     if current.model == .nxPro2025 || current.model == .fxPro2025 { return current.resolution == preset.resolution }
                     return current.preset == preset
                 }
@@ -11952,10 +12005,12 @@ extension ReceiverViewController {
             custom.subtitle = { CWL("当前 {1}；未知屏幕可自行填写", [NiuVideoSettings.load().resolution.title]) }
             custom.checked = {
                 let current = NiuVideoSettings.load()
+                if current == current.niuFxProVideo() { return false }
                 return current.preset == .custom || ((current.model == .nxPro2025 || current.model == .fxPro2025) &&
                     !NiuResolution.androidPresets.contains(current.resolution))
             }
             let sections = [
+                SettingsSection(CWL("视频参数"), [fxVideo]),
                 SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
@@ -15214,15 +15269,22 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
 }
 
 #if !targetEnvironment(macCatalyst)
-private final class InstrumentQRScannerViewController: UIViewController, DataScannerViewControllerDelegate {
-    private let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+private final class InstrumentQRScannerViewController: UIViewController, DataScannerViewControllerDelegate, PHPickerViewControllerDelegate {
+    private lazy var scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
                                                     isGuidanceEnabled: true)
+    private var wifiOnly = false
+    private var cameraEnabled = true
+    private var importing = false
+    private let importButton = UIButton(type: .system)
+    private let hint = UILabel()
     private let handler: (String) -> (() -> Void)?
     private let scannerTitle: String
     private let onUnavailable: () -> Void
     private var finished = false
 
-    init(wifiOnly: Bool = false, onRead: @escaping (EasyConnInstrumentQR) -> Void, onUnavailable: @escaping () -> Void) {
+    init(wifiOnly: Bool = false, camera: Bool = true, onRead: @escaping (EasyConnInstrumentQR) -> Void, onUnavailable: @escaping () -> Void) {
+        self.wifiOnly = wifiOnly
+        self.cameraEnabled = camera
         self.handler = { text in
             guard let qr = EasyConnInstrumentQR(text: text) else { return nil }
             return { onRead(qr) }
@@ -15247,7 +15309,39 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
     override func viewDidLoad() {
         super.viewDidLoad()
         title = scannerTitle
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
+        if wifiOnly {
+            navigationItem.largeTitleDisplayMode = .never
+            navigationItem.hidesBackButton = true
+        }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: wifiOnly ? .close : .cancel,
+                                                            target: self, action: #selector(cancel))
+        view.backgroundColor = .systemBackground
+        if wifiOnly {
+            var config = UIButton.Configuration.tinted()
+            config.title = CWL("从相册导入")
+            config.image = UIImage(systemName: "photo.on.rectangle")
+            config.imagePadding = 8
+            config.cornerStyle = .large
+            importButton.configuration = config
+            importButton.addTarget(self, action: #selector(pickPhoto), for: .touchUpInside)
+            hint.font = .preferredFont(forTextStyle: .footnote)
+            hint.textColor = .secondaryLabel
+            hint.textAlignment = .center
+            hint.numberOfLines = 0
+            hint.text = cameraEnabled ? CWL("扫描或选择 Wi-Fi 分享二维码截图") : CWL("相机不可用，请选择 Wi-Fi 二维码截图")
+            let footer = UIStackView(arrangedSubviews: [hint, importButton])
+            footer.axis = .vertical
+            footer.spacing = 10
+            footer.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(footer)
+            NSLayoutConstraint.activate([
+                footer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+                footer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+                footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+                importButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+            ])
+        }
+        guard cameraEnabled else { return }
         scanner.delegate = self
         addChild(scanner)
         view.addSubview(scanner.view)
@@ -15256,24 +15350,88 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
             scanner.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scanner.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scanner.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scanner.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            scanner.view.bottomAnchor.constraint(equalTo: wifiOnly ? hint.topAnchor : view.bottomAnchor,
+                                                constant: wifiOnly ? -12 : 0)
         ])
         scanner.didMove(toParent: self)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard !finished else { return }
+        resumeCamera()
+    }
+
+    private func resumeCamera() {
+        guard !finished, !importing, cameraEnabled, !scanner.isScanning else { return }
         do { try scanner.startScanning() }
-        catch { finish(onUnavailable) }
+        catch { cameraUnavailable() }
+    }
+
+    private func cameraUnavailable() {
+        guard wifiOnly else { finish(onUnavailable); return }
+        if cameraEnabled { scanner.stopScanning() }
+        cameraEnabled = false
+        hint.text = CWL("相机不可用，请选择 Wi-Fi 二维码截图")
+    }
+
+    @objc private func pickPhoto() {
+        guard !finished, !importing else { return }
+        importing = true
+        if cameraEnabled { scanner.stopScanning() }
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self, !self.finished else { return }
+            guard let provider = results.first?.itemProvider else {
+                self.importing = false
+                self.resumeCamera()
+                return
+            }
+            self.importButton.isEnabled = false
+            self.hint.text = CWL("正在识别…")
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] url, _ in
+                let texts = url.map { Self.decodeQRImage($0) } ?? []
+                DispatchQueue.main.async {
+                    guard let self, !self.finished, self.viewIfLoaded?.window != nil else { return }
+                    self.importing = false
+                    self.importButton.isEnabled = true
+                    let actions = texts.compactMap(self.handler)
+                    if actions.count == 1 { self.finish(actions[0]); return }
+                    self.hint.text = actions.isEmpty ? CWL("未识别到 Wi-Fi 二维码，请换一张图片或裁剪后重试。")
+                        : CWL("图片包含多个 Wi-Fi 二维码，请裁剪后重试。")
+                    self.resumeCamera()
+                }
+            }
+        }
+    }
+
+    nonisolated private static func decodeQRImage(_ url: URL) -> [String] {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 2560]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return [] }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) }
+        catch { return [] }
+        return (request.results ?? []).compactMap(\.payloadStringValue)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        scanner.stopScanning()
+        if cameraEnabled { scanner.stopScanning() }
         super.viewWillDisappear(animated)
     }
 
     func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+        guard !importing, cameraEnabled else { return }
         for item in addedItems {
             guard case .barcode(let barcode) = item, let text = barcode.payloadStringValue,
                   let action = handler(text) else { continue }
@@ -15283,7 +15441,7 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
     }
 
     func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
-        finish(onUnavailable)
+        cameraUnavailable()
     }
 
     @objc private func cancel() { finish() }
@@ -15291,7 +15449,19 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
     private func finish(_ completion: (() -> Void)? = nil) {
         guard !finished else { return }
         finished = true
-        scanner.stopScanning()
+        if cameraEnabled { scanner.stopScanning() }
+        if wifiOnly, let nav = navigationController, nav.viewControllers.first !== self {
+            guard nav.topViewController === self else { return }
+            nav.popViewController(animated: true)
+            if let transition = nav.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { context in
+                    if !context.isCancelled { completion?() }
+                }
+            } else {
+                completion?()
+            }
+            return
+        }
         dismiss(animated: true, completion: completion)
     }
 }

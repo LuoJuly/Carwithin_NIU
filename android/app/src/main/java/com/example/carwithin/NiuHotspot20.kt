@@ -70,6 +70,7 @@ internal class NiuHotspot20 private constructor(
     }
 
     private var pending21 = byteArrayOf()
+    internal val hasPartialReply: Boolean get() = pending21.isNotEmpty()
     private var received = byteArrayOf()
     private var terminal = false
     var result: NiuHotspotResult = NiuHotspotResult.Pending

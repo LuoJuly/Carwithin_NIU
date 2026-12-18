@@ -24,6 +24,34 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class NiuConnectionTest {
+    @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
+        java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
+        NiuStreamOptions options = new NiuStreamOptions(true, true, 0, 0, false, 2, 22,
+            true, false, 3, 15, true, false, 30, false, false, false, false, false,
+            false, false, false, 0, 0, 0, false, false, true, false);
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.STOP);
+            out.write(reply(6, 8, 1, new byte[]{0}, true));
+            out.write(reply(6, 8, 0, new byte[]{0}, false));
+            out.flush();
+            assertFalse(confirmed.await(60, java.util.concurrent.TimeUnit.MILLISECONDS));
+            out.write(reply(6, 8, 0, new byte[]{0}, true));
+            out.flush();
+            assertTrue(confirmed.await(2, java.util.concurrent.TimeUnit.SECONDS));
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 2000)) {
+                connection.setReplyLogger(message -> {
+                    if (message.contains("已收到 06/08")) confirmed.countDown();
+                });
+                connection.start();
+            }
+        });
+    }
+
     @Test public void oversizedFrameWarningIsRateLimitedPerConnection() {
         NiuConnection.LargeFrameWarning gate = new NiuConnection.LargeFrameWarning();
         int limit = 32 * 1024;

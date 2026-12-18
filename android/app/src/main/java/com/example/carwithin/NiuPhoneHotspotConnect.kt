@@ -8,7 +8,7 @@ import java.net.SocketTimeoutException
 
 /** Shared phone-hotspot first TCP connection wait policy and redacted UI/diagnostic text. */
 internal object NiuPhoneHotspotTcpWait {
-    const val BUDGET_MS = 45_000L
+    const val BUDGET_MS = 90_000L
     const val CONNECT_TIMEOUT_MS = 4_000L
 
     fun gapAfterFailure(failedAttempts: Int): Long = when (failedAttempts) {
@@ -70,7 +70,7 @@ internal object NiuPhoneHotspotTcpWait {
     }
 
     fun timeoutMessage(): String =
-        "等待仪表投屏服务超时（45 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；" +
+        "等待仪表投屏服务超时（90 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；" +
             "请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
 
     fun nonTransientMessage(error: Throwable): String =

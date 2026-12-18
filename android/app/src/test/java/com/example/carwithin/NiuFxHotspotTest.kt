@@ -35,7 +35,7 @@ class NiuFxHotspotTest {
     }
 
     @Test fun networkFrameUsesExactTlvOrderNoTag13AndFixedQueryEvenForCanModel() {
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         assertArrayEquals(
             hex("5aa50023133c333334343f333334343d33333919e8be1be2c83e33333b9495969798999a9b4796"),
             plan.setupFrame,
@@ -77,16 +77,28 @@ class NiuFxHotspotTest {
     }
 
     @Test fun preparationFramesMatchExactReadOnlyVectorsAndChecksums() {
-        val plan = NiuFxHotspotProtocol.plan(profile)
-        assertEquals(4, plan.prepFrames.size)
+        val vectorKey = "000102030405060708090a0b0c0d0e0f"
+        val plan = NiuFxHotspotProtocol.plan(profile, vectorKey, 1700000000L)
+        assertEquals(6, plan.prepFrames.size)
+        assertArrayEquals(hex("0105009e98b116ae651b655a58a6476a046f889a"), plan.prepFrames[0])
+        assertArrayEquals(hex("5aa5000a0273338298862433a896"), plan.prepFrames[1])
+        assertArrayEquals(hex("010500be95528ed397feca0f00ced8058d19ad78"), plan.prepFrames[2])
+        val next = NiuFxHotspotProtocol.plan(profile, vectorKey, 1700000001L)
+        for (i in 0..2) assertFalse(plan.prepFrames[i].contentEquals(next.prepFrames[i]))
+        next.wipe()
+        for (invalid in listOf("", "0123456789abcde中", "z".repeat(32))) {
+            assertTrue(runCatching { NiuFxHotspotProtocol.plan(profile, invalid) }.isFailure)
+        }
+        for (invalid in listOf(-1L, 0xffff_ffffL - 59)) {
+            assertTrue(runCatching { NiuFxHotspotProtocol.plan(profile, key, invalid) }.isFailure)
+        }
         val expected = listOf(
-            Triple(2, "40004f6b1677c5", 14),
             Triple(1, "44000541001d", 13),
             Triple(1, "40004d40010941000810000010000610000710000c", 28),
             Triple(1, "40004d40010941000810000010000610000710000c", 28),
         )
         expected.forEachIndexed { i, (command, payloadHex, total) ->
-            val frame = plan.prepFrames[i]
+            val frame = plan.prepFrames[i + 3]
             assertEquals(total, frame.size)
             assertEquals(0x5a, frame[0].toInt() and 0xFF)
             assertEquals(0xa5, frame[1].toInt() and 0xFF)
@@ -100,7 +112,7 @@ class NiuFxHotspotTest {
             for (j in 0 until frame.size - 2) sum += frame[j].toInt() and 0xFF
             assertEquals(sum.toByte(), frame[frame.size - 2])
         }
-        assertArrayEquals(plan.prepFrames[2], plan.prepFrames[3])
+        assertArrayEquals(plan.prepFrames[4], plan.prepFrames[5])
         assertEquals(200L, NIU_FX_HOTSPOT_PREP_SPACING_MS)
         assertEquals(1_000L, NIU_FX_HOTSPOT_POLL_INTERVAL_MS)
         assertEquals(18_000L, NIU_FX_HOTSPOT_POLL_BUDGET_MS)
@@ -172,7 +184,7 @@ class NiuFxHotspotTest {
     private fun readyForSetup(plan: NiuFxHotspotPlan, permitted: () -> Boolean = { true }, keySource: () -> String? = { key }): Driver {
         val driver = Driver(plan, keySource, permitted)
         driver.start()
-        repeat(3) {
+        repeat(5) {
             driver.writeComplete()
             assertTrue("prep delayed write should be scheduled", driver.pending != null)
             assertEquals(NiuFxHotspotWriteKind.PREPARATION, driver.pending?.kind)
@@ -188,7 +200,7 @@ class NiuFxHotspotTest {
     }
 
     @Test fun preparationIsSpacedIgnoredThenExactlyOneSetupWriteAndAckCompletes() {
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         val driver = Driver(plan, { key }, { true })
         driver.start()
         assertEquals(1, driver.writes.size)
@@ -203,19 +215,19 @@ class NiuFxHotspotTest {
         driver.notify(ack)
         assertNull(driver.outcome)
         assertTrue(driver.fireDelayed())
-        repeat(2) {
+        repeat(4) {
             driver.writeComplete()
             assertEquals(200L, driver.pending?.delayMs)
             assertTrue(driver.fireDelayed())
         }
-        assertEquals(4, driver.writes.count { it.first == NiuFxHotspotWriteKind.PREPARATION })
+        assertEquals(6, driver.writes.count { it.first == NiuFxHotspotWriteKind.PREPARATION })
         assertEquals(0, driver.writes.count { it.first == NiuFxHotspotWriteKind.SETUP })
         driver.writeComplete()
         assertNotNull(driver.pending)
         assertEquals(NiuFxHotspotWriteKind.SETUP, driver.pending?.kind)
         assertEquals(200L, driver.pending?.delayMs)
         assertTrue(driver.fireDelayed())
-        assertEquals(4, driver.writes.count { it.first == NiuFxHotspotWriteKind.PREPARATION })
+        assertEquals(6, driver.writes.count { it.first == NiuFxHotspotWriteKind.PREPARATION })
         assertEquals(1, driver.writes.count { it.first == NiuFxHotspotWriteKind.SETUP })
         driver.writeComplete()
         assertNull(driver.outcome)
@@ -240,7 +252,7 @@ class NiuFxHotspotTest {
             frame21(0xd3, 7) to NiuFxHotspotOutcome.Abnormal(7),
             badChecksum to NiuFxHotspotOutcome.Rejected,
         )) {
-            val plan = NiuFxHotspotProtocol.plan(profile)
+            val plan = NiuFxHotspotProtocol.plan(profile, key)
             val driver = readyForSetup(plan)
             driver.writeComplete(true)
             driver.notify(frame)
@@ -248,7 +260,7 @@ class NiuFxHotspotTest {
             assertEquals(1, driver.writes.count { it.first == NiuFxHotspotWriteKind.SETUP })
             plan.wipe()
         }
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         val failedWrite = readyForSetup(plan)
         failedWrite.writeComplete(false)
         assertEquals(NiuFxHotspotOutcome.Rejected, failedWrite.outcome)
@@ -256,7 +268,7 @@ class NiuFxHotspotTest {
         plan.wipe()
 
         // Timeout without a successful setup write is rejected, never unacknowledged success.
-        val earlyPlan = NiuFxHotspotProtocol.plan(profile)
+        val earlyPlan = NiuFxHotspotProtocol.plan(profile, key)
         val early = Driver(earlyPlan, { key }, { true })
         early.start()
         early.handle(early.session.onTimeout())
@@ -265,7 +277,7 @@ class NiuFxHotspotTest {
     }
 
     @Test fun timeoutAfterSuccessfulGattWriteIsOnlyUnacknowledgedReadOnlyAndCancellationStillRejects() {
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         val driver = readyForSetup(plan)
         driver.writeComplete(true)
         driver.handle(driver.session.onTimeout())
@@ -274,7 +286,15 @@ class NiuFxHotspotTest {
         assertEquals(NiuNetworkReply.WriteUnacknowledged, NiuFxHotspotOutcome.AckAbsentAfterWrite.toNetworkReply())
         plan.wipe()
 
-        val cancelPlan = NiuFxHotspotProtocol.plan(profile)
+        val partialPlan = NiuFxHotspotProtocol.plan(profile, key)
+        val partial = readyForSetup(partialPlan)
+        partial.writeComplete(true)
+        partial.notify(ack.copyOf(6))
+        partial.handle(partial.session.onTimeout())
+        assertEquals(NiuFxHotspotOutcome.Rejected, partial.outcome)
+        partialPlan.wipe()
+
+        val cancelPlan = NiuFxHotspotProtocol.plan(profile, key)
         var allowed = true
         val cancel = readyForSetup(cancelPlan, { allowed })
         cancel.writeComplete(true)
@@ -290,7 +310,7 @@ class NiuFxHotspotTest {
         val expectedResponse = expectedBody + hex(NiuKqiCrypto.checksum(hexString(expectedBody)))
         val challenge = challengeFrame("11223344556677889900aabbccddeeff")
 
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         val driver = readyForSetup(plan)
         // Challenge before setup write completion is queued and answered only after GATT write success.
         driver.notify(challenge)
@@ -308,7 +328,7 @@ class NiuFxHotspotTest {
         plan.wipe()
 
         // Duplicate challenge never produces a second response and fails closed during setup.
-        val duplicatePlan = NiuFxHotspotProtocol.plan(profile)
+        val duplicatePlan = NiuFxHotspotProtocol.plan(profile, key)
         val duplicate = readyForSetup(duplicatePlan)
         duplicate.writeComplete(true)
         duplicate.notify(challenge)
@@ -325,7 +345,7 @@ class NiuFxHotspotTest {
         val distinctExpectedPlain = "55667788" + "00".repeat(12)
         val distinctExpectedBody = hex("01a500" + NiuKqiCrypto.aesEncryptHex(distinctExpectedPlain, key))
         val distinctExpected = distinctExpectedBody + hex(NiuKqiCrypto.checksum(hexString(distinctExpectedBody)))
-        val secondPlan = NiuFxHotspotProtocol.plan(profile)
+        val secondPlan = NiuFxHotspotProtocol.plan(profile, key)
         val second = readyForSetup(secondPlan)
         second.writeComplete(true)
         second.notify(challenge)
@@ -340,7 +360,7 @@ class NiuFxHotspotTest {
         assertEquals(2, second.writes.count { it.first == NiuFxHotspotWriteKind.CHALLENGE })
         secondPlan.wipe()
 
-        val thirdPlan = NiuFxHotspotProtocol.plan(profile)
+        val thirdPlan = NiuFxHotspotProtocol.plan(profile, key)
         val third = readyForSetup(thirdPlan)
         third.writeComplete(true)
         third.notify(challenge)
@@ -354,7 +374,7 @@ class NiuFxHotspotTest {
 
         // Bad checksum/size and missing session key never produce a response.
         for (badFrame in listOf(challenge.copyOf().also { it[19]++ }, challenge.copyOf(19))) {
-            val badPlan = NiuFxHotspotProtocol.plan(profile)
+            val badPlan = NiuFxHotspotProtocol.plan(profile, key)
             val badDriver = readyForSetup(badPlan)
             badDriver.writeComplete(true)
             badDriver.notify(badFrame)
@@ -362,7 +382,7 @@ class NiuFxHotspotTest {
             assertEquals(0, badDriver.writes.count { it.first == NiuFxHotspotWriteKind.CHALLENGE })
             badPlan.wipe()
         }
-        val missingKeyPlan = NiuFxHotspotProtocol.plan(profile)
+        val missingKeyPlan = NiuFxHotspotProtocol.plan(profile, key)
         var keyNow: String? = key
         val missingKey = readyForSetup(missingKeyPlan, keySource = { keyNow })
         missingKey.writeComplete(true)
@@ -373,7 +393,7 @@ class NiuFxHotspotTest {
         missingKeyPlan.wipe()
 
         // Not permitted any more: never answer or write again.
-        val deniedPlan = NiuFxHotspotProtocol.plan(profile)
+        val deniedPlan = NiuFxHotspotProtocol.plan(profile, key)
         var allowed = true
         val denied = readyForSetup(deniedPlan, { allowed })
         allowed = false
@@ -381,6 +401,25 @@ class NiuFxHotspotTest {
         assertEquals(NiuFxHotspotOutcome.Rejected, denied.outcome)
         assertEquals(0, denied.writes.count { it.first == NiuFxHotspotWriteKind.CHALLENGE })
         deniedPlan.wipe()
+    }
+
+    @Test fun recoveredSessionResumesOnlyPollingAndNeverSubmitsAnotherPassword() {
+        fun session(generation: Long): NiuNetworkSetupAttempt {
+            val adapter = NiuHotspotAdapter(FakeLegacy(fxSupported = true, generation = generation))
+            return NiuNetworkSetupAttempt(NiuProjectionSessionCoordinator(adapter, generation),
+                NiuConnectionMode.PHONE_HOTSPOT, InstrumentModel.NIU_FX_PRO_2025, adapter)
+        }
+        val first = session(7)
+        val next = session(8)
+        assertFalse(next.resumePhonePolling(first, next.session))
+        assertNotNull(first.request(first.session, profile))
+        assertTrue(first.accept(first.session, NiuNetworkReply.WriteUnacknowledged))
+        assertFalse(next.resumePhonePolling(first, first.session))
+        assertTrue(next.resumePhonePolling(first, next.session))
+        assertFalse(first.fxPhoneCompatibility)
+        assertTrue(next.fxPhoneCompatibility)
+        assertNull(next.request(next.session, profile))
+        next.endFxPolling()
     }
 
     private class FakeLegacy(
@@ -727,7 +766,7 @@ class NiuFxHotspotTest {
     }
 
     @Test fun malformedSetupReplyAndFailedWriteStayRejectedAcrossTimeout() {
-        val malformedPlan = NiuFxHotspotProtocol.plan(profile)
+        val malformedPlan = NiuFxHotspotProtocol.plan(profile, key)
         val malformed = readyForSetup(malformedPlan)
         malformed.writeComplete(true)
         malformed.notify(hex("5aa500059333c996"))
@@ -736,7 +775,7 @@ class NiuFxHotspotTest {
         assertEquals(NiuFxHotspotOutcome.Rejected, malformed.outcome)
         malformedPlan.wipe()
 
-        val failedPlan = NiuFxHotspotProtocol.plan(profile)
+        val failedPlan = NiuFxHotspotProtocol.plan(profile, key)
         val failed = readyForSetup(failedPlan)
         failed.writeComplete(false)
         failed.handle(failed.session.onTimeout())
@@ -746,7 +785,7 @@ class NiuFxHotspotTest {
 
     @Test fun headbeatFirstAndLateRotationChallengeGuardsAcrossPollingAttempt() {
         // A 06 09 heartbeat/publication before the setup acknowledgement is ignored; strict start remains.
-        val plan = NiuFxHotspotProtocol.plan(profile)
+        val plan = NiuFxHotspotProtocol.plan(profile, key)
         val driver = readyForSetup(plan)
         driver.writeComplete(true)
         assertEquals(1, driver.writes.count { it.first == NiuFxHotspotWriteKind.SETUP })
@@ -762,11 +801,11 @@ class NiuFxHotspotTest {
         // Setup response consumes one challenge; polling shares the same guard and answers only
         // one additional distinct valid challenge, ignoring malformed/duplicate/foreign frames.
         val guard = NiuFxHotspotChallengeGuard()
-        val sharedPlan = NiuFxHotspotProtocol.plan(profile)
+        val sharedPlan = NiuFxHotspotProtocol.plan(profile, key)
         val sharedSession = NiuFxHotspotSetupSession(sharedPlan, { key }, { true }, challengeGuard = guard)
         val sharedDriver = DriverWithGuard(sharedPlan, sharedSession)
         sharedDriver.start()
-        repeat(3) { sharedDriver.writeComplete(); sharedDriver.fireDelayed() }
+        repeat(5) { sharedDriver.writeComplete(); sharedDriver.fireDelayed() }
         sharedDriver.writeComplete(); sharedDriver.fireDelayed()
         sharedDriver.writeComplete()
         val first = challengeFrame("11223344556677889900aabbccddeeff")

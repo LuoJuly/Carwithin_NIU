@@ -22,6 +22,9 @@ final class NiuAccountController: UIViewController {
     private let status = UILabel()
     private let saved = UILabel()
     private let summary = UIStackView()
+    private let updateCard = UIStackView()
+    private let removeCard = UIStackView()
+    private let updateHint = UILabel()
     private let features = UIStackView()
     private let reveal = UIButton(type: .system)
     private let login = UIButton(type: .system)
@@ -189,7 +192,13 @@ final class NiuAccountController: UIViewController {
         update.setTitle(CWL("更新票据"), for: .normal)
         update.setTitleColor(.systemBlue, for: .normal)
         update.addAction(UIAction { [weak self] _ in self?.updateTicket() }, for: .touchUpInside)
-        summary.addArrangedSubview(update)
+        card(updateCard)
+        updateCard.addArrangedSubview(update)
+        updateHint.font = .preferredFont(forTextStyle: .footnote)
+        updateHint.textColor = .secondaryLabel
+        updateHint.numberOfLines = 0
+        updateHint.isHidden = true
+        updateCard.addArrangedSubview(updateHint)
         remove.setTitle(CWL("移除"), for: .normal)
         remove.setTitleColor(.systemRed, for: .normal)
         remove.addAction(UIAction { [weak self] _ in
@@ -209,7 +218,13 @@ final class NiuAccountController: UIViewController {
             })
             self.present(alert, animated: true)
         }, for: .touchUpInside)
-        summary.addArrangedSubview(remove)
+        card(removeCard)
+        removeCard.addArrangedSubview(remove)
+        for (section, button) in [(updateCard, update), (removeCard, remove)] {
+            section.directionalLayoutMargins = .init(top: 4, leading: 16, bottom: 4, trailing: 16)
+            section.spacing = 4
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
         refresh()
     }
 
@@ -247,6 +262,9 @@ final class NiuAccountController: UIViewController {
         let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
         saved.text = vehicle?.label
         summary.isHidden = vehicle == nil
+        updateCard.isHidden = vehicle == nil
+        removeCard.isHidden = vehicle == nil
+        updateHint.isHidden = true
         features.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard let vehicle else { return }
         features.addArrangedSubview(recommendationCard(vehicle))
@@ -412,11 +430,15 @@ final class NiuAccountController: UIViewController {
     private func updateTicket() {
         guard !busy else { return }
         view.endEditing(true)
+        updateHint.isHidden = true
         guard let target = NiuKqiCredentialVault.shared.refreshTarget() else {
             refresh()
             status.isHidden = false
             status.text = CWL("本机没有已保存车辆凭据，无法更新票据。")
             return
+        }
+        if NiuKqiCloudMemorySession.current() == nil {
+            NiuKqiCloudKeepLogin.restore(mac: target.normalizedMac)
         }
         if let memory = NiuKqiCloudMemorySession.current() {
             if memory.isUsable() {
@@ -438,7 +460,8 @@ final class NiuAccountController: UIViewController {
             resetSelection()
             status.isHidden = false
             status.text = CWL("登录已失效或未登录。请填写小牛账号、密码并选择区域，再点“更新票据”。")
-            if user.isEmpty { account.becomeFirstResponder() } else { password.becomeFirstResponder() }
+            updateHint.text = status.text
+            updateHint.isHidden = false
             return
         }
         let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
@@ -528,6 +551,8 @@ final class NiuAccountController: UIViewController {
                     self.resetSelection()
                     self.status.isHidden = false
                     self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+                    self.updateHint.text = self.status.text
+                    self.updateHint.isHidden = false
                 } else {
                     self.status.isHidden = false
                     self.status.text = CWL("车辆凭据获取失败，原凭据已保留。请重试。")
@@ -585,6 +610,8 @@ final class NiuAccountController: UIViewController {
             onChange?()
             status.isHidden = false
             status.text = CWL("票据已更新，连接对应车辆后可启动授权。")
+            updateHint.text = status.text
+            updateHint.isHidden = false
         case .missing, .vehicleChanged:
             finishUpdateFailure(CWL("已保存车辆已变化或已移除，未更新票据。"),
                                 resettingSelection: true, reload: true)

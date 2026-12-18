@@ -32,6 +32,7 @@ final class NiuConnection implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 4_000;
     private static final long HANDSHAKE_GAP_MS = 350;
     private static final long STOP_WAIT_MS = 250;
+    private static final long STOP_ACK_MS = 6_000L;
     static final long ACK_TIMEOUT_MS = 10_000;
 
     /**
@@ -148,6 +149,9 @@ final class NiuConnection implements AutoCloseable {
     private final Object logLock = new Object();
     private final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
     private final CountDownLatch ack = new CountDownLatch(1);
+    private final CountDownLatch stopReply = new CountDownLatch(1);
+    private volatile int stopStatus = -1;
+    private volatile boolean stopWritten;
     private volatile OutputStream out;
     private volatile InputStream input;
     private volatile CountingInputStream countedInput;
@@ -488,7 +492,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     /**
-     * Phone-hotspot first TCP connection phase: monotonic 45 s total budget including
+     * Phone-hotspot first TCP connection phase: monotonic 90 s total budget including
      * connect time, transient-only retries at 1/2/3/5 s gaps, timely cancel/socket close.
      */
     private void connectPhoneHotspot() throws IOException {
@@ -933,12 +937,19 @@ final class NiuConnection implements AutoCloseable {
         // would race the final stop write on the same socket.
         try {
             InputStream in = input != null ? input : socket.getInputStream();
-            while (!closed && !cancelled) {
+            while (!closed && (!cancelled || (phoneHotspot && ackReceived && !writeFailed))) {
                 long before = countedInput != null ? countedInput.bytes() : 0L;
                 try {
                     NiuProtocol.Reply reply = strict
                         ? NiuProtocol.readFrame(in)
                         : NiuProtocol.parseReply(NiuProtocol.readReply(in));
+                    if (cancelled) {
+                        if (stopAttempted && reply.isStopReply()) {
+                            stopStatus = reply.payload[0] & 0xff;
+                            return;
+                        }
+                        continue;
+                    }
                     watchdog.noteInboundData(System.nanoTime());
                     replies++;
                     handleReply(reply);
@@ -999,6 +1010,8 @@ final class NiuConnection implements AutoCloseable {
                 }
                 fail(error);
             }
+        } finally {
+            stopReply.countDown();
         }
     }
 
@@ -1231,6 +1244,7 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void fail(IOException error) {
+        if (cancelled || closed) return;
         if (failure == null) failure = new IOException("小牛仪表连接中断：" + message(error), error);
         ack.countDown();
         // A protocol/parser error can leave the write side usable. Never reconnect
@@ -1291,7 +1305,31 @@ final class NiuConnection implements AutoCloseable {
                 logStop("小牛 TCP 停止请求等待旧写入超时，已强制关闭仪表连接，未插入结束请求，未确认仪表恢复");
             }
         }
+        if (finished && stopWritten && phoneHotspot && ackReceived && reader != Thread.currentThread()) {
+            Thread wait = new Thread(this::waitForStopReply, "NIU stop confirmation");
+            wait.setDaemon(true);
+            wait.start();
+            return;
+        }
         closeSocket();
+    }
+
+    private void waitForStopReply() {
+        try {
+            if (!stopReply.await(STOP_ACK_MS, TimeUnit.MILLISECONDS)) {
+                logStop("小牛 TCP 结束确认超时，未收到有效 06/08");
+            } else if (stopStatus == 0) {
+                logStop("小牛 TCP 已收到 06/08 结束确认，仪表画面恢复待核实");
+            } else if (stopStatus > 0) {
+                logStop("小牛 TCP 结束请求被拒绝，状态 " + stopStatus);
+            } else {
+                logStop("小牛 TCP 在 06/08 结束确认前断开");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            closeSocket();
+        }
     }
 
     private void writeStop() {
@@ -1322,6 +1360,7 @@ final class NiuConnection implements AutoCloseable {
             try {
                 out.write(NiuProtocol.stop());
                 out.flush();
+                stopWritten = true;
                 logStop("小牛 TCP 停止请求已写入，仪表恢复待核实");
             } catch (IOException error) {
                 writeFailed = true;

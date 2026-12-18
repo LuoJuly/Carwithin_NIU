@@ -367,9 +367,31 @@ internal fun NiuKqiCredentialDialog(
                                 }
                                 Text("云端配置仅供参考。仪表蓝牙仅为车辆级声明，不能指认附近广播设备；已配置网络标记不代表手机热点可用或不可用，手机热点需单独验证，改装仪表以实测为准。",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(onClick = { confirmRemove = true }, enabled = !busy) {
-                                    Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)
-                                }
+                            }
+                        }
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth(), enabled = !busy,
+                                onClick = {
+                                    focus.clearFocus()
+                                    busy = true
+                                    failed = false
+                                    message = "正在更新票据…"
+                                    NiuKqiCredentialVault.refreshBoundVehicle(loginContext, vehicle) { result, success ->
+                                        scope.launch {
+                                            saved = NiuKqiCredentialVault.current()
+                                            busy = false
+                                            failed = !success
+                                            message = result
+                                            if (success) saved?.let(onLoaded)
+                                        }
+                                    }
+                                },
+                            ) { Text("更新票据") }
+                        }
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                            TextButton(modifier = Modifier.fillMaxWidth(), onClick = { confirmRemove = true }, enabled = !busy) {
+                                Text("移除", color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }

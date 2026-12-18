@@ -2274,7 +2274,7 @@ enum NiuScreenIPC {
 
 /// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
 enum NiuPhoneHotspotTcpWait {
-    static let budget: TimeInterval = 45
+    static let budget: TimeInterval = 90
     static let connectTimeout: TimeInterval = 4
     static let phaseGaps: [TimeInterval] = [1, 2, 3, 5]
 
@@ -2318,7 +2318,7 @@ enum NiuPhoneHotspotTcpWait {
         return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（45 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
+    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
 
     static func nonTransientMessage(_ error: Error) -> String {
         "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"

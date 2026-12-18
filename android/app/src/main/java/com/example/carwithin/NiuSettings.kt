@@ -740,6 +740,17 @@ internal data class NiuSettings(
             )
         }
 
+        /** Video only. Never switch the vehicle, Wi-Fi mode or saved addresses. */
+        fun niuFxProVideo(current: NiuSettings): NiuSettings = current.copy(
+            preset = NiuPresetKind.CUSTOM, width = 800, height = 336,
+            fps = 15, sourceFrameRate = NiuSourceFrameRate.FPS30,
+            autoBitrate = false, fixedMbps = 1, gopSeconds = 2, spsLevel = 22,
+            packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN, checksum = true,
+            fragmentedWrite = true, fragmentDelayMs = 0,
+            phoneHotspotLowBitrateAdaptive = false, encodingStrategyEnabled = false,
+            adaptiveFragmentPacing = false, keyframeMergeEnabled = false,
+        )
+
         fun standardFor(model: InstrumentModel, current: NiuSettings): NiuSettings =
             defaultFor(model).copy(
                 ipOverride = current.ipOverride,

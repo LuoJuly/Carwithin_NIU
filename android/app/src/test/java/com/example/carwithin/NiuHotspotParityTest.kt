@@ -4,9 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuHotspotParityTest {
+    @Test fun fxVideoPresetPreservesVehicleAndConnectionSettings() {
+        for (model in listOf(InstrumentModel.NIU_FX_PRO_2025, InstrumentModel.NIU_NX_PRO_2025)) {
+            val current = NiuSettings.defaultFor(model).copy(hotspotIpOverride = "192.168.45.2")
+            val fx = NiuSettings.niuFxProVideo(current).sanitizedFor(model)
+            assertEquals(800 to 336, fx.width to fx.height)
+            assertEquals(15, fx.effectiveFps())
+            assertEquals(1_000_000, fx.effectiveBitrate)
+            assertEquals(2, fx.gopSeconds)
+            assertEquals(22, fx.effectiveSpsLevel)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, fx.effectivePacketFormat)
+            assertEquals(current.connectionMode, fx.connectionMode)
+            assertEquals(current.hotspotIpOverride, fx.hotspotIpOverride)
+            assertEquals(current.nxPro2025, fx.nxPro2025)
+            assertEquals(current.fxPro2025, fx.fxPro2025)
+            assertEquals(fx, NiuSettings.niuFxProVideo(fx))
+        }
+    }
+
     @Test fun serviceStartupRetriesAreBoundedAndDiagnosticsRedactAddresses() {
         val wait = NiuPhoneHotspotTcpWait
-        assertEquals(45_000L, wait.BUDGET_MS)
+        assertEquals(90_000L, wait.BUDGET_MS)
         assertEquals(listOf(1000L, 2000L, 3000L, 5000L, 5000L), (0..4).map(wait::gapAfterFailure))
         assertEquals(175L, wait.connectTimeoutMs(175))
         assertTrue(wait.isTransientConnectError(java.net.ConnectException()))

@@ -1274,6 +1274,15 @@ internal fun NiuVideoSettingsPage(
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val standard = NiuSettings.defaultFor(model)
+            val fxVideo = NiuSettings.niuFxProVideo(draft)
+            val fxSelected = draft == fxVideo && parsedWidth == 800 && parsedHeight == 336
+            NiuChoiceRow(
+                title = "NiuFxPro 原版视频参数",
+                subtitle = "800×336 · 15 FPS · 1 Mbps · 2 秒关键帧 · H.264 2.2 · 时间戳＋倒计数",
+                selected = fxSelected,
+                enabled = !locked,
+                onClick = { usePreset(fxVideo) },
+            )
             NiuChoiceRow(
                 title = "标准/恢复默认 · ${standard.width}×${standard.height}",
                 subtitle = if (niuDashboardHotspotCompatModel(model)) {
@@ -1311,7 +1320,7 @@ internal fun NiuVideoSettingsPage(
                     } else {
                         "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距"
                     },
-                    selected = draft.preset == NiuPresetKind.CUSTOM &&
+                    selected = !fxSelected && draft.preset == NiuPresetKind.CUSTOM &&
                         draft.width == width && draft.height == height,
                     enabled = !locked,
                     onClick = { usePreset(NiuSettings.officialSizeFor(model, width, height, draft)) },

@@ -1950,6 +1950,26 @@ class ProjectionService : Service() {
     }
 
     /** The confirmed one-shot setup target replaces stale manual input for that launch only. */
+    private val phoneRouteCache by lazy { getSharedPreferences("niu.phone.lastRoute", MODE_PRIVATE) }
+
+    private fun phoneRouteScope(model: InstrumentModel): String? {
+        val digest = currentNiuVehicleDigest() ?: return null
+        val name = (niuTempHotspotController?.profile() ?: niuPhoneHotspotProfile(model))?.name ?: return null
+        return niuBleDeviceDigest("${model.name}|$digest|$name")
+    }
+
+    private fun cachedPhoneCandidate(niu: NiuSettings): String {
+        // A candidate only. A live setup/vehicle report always owns its own address.
+        if (niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT || niuSetupMode != null ||
+            niuValidatedProvider() != null) return ""
+        val scope = phoneRouteScope(state.value.model) ?: return ""
+        if (phoneRouteCache.getString("scope", null) != scope ||
+            System.currentTimeMillis() - phoneRouteCache.getLong("time", 0) !in 0L..86_400_000L) return ""
+        val ip = phoneRouteCache.getString("ip", null) ?: return ""
+        val link = niuHotspotRoute(ip).route ?: return ""
+        return ip.takeIf { link.local().hostAddress == phoneRouteCache.getString("local", null) }.orEmpty()
+    }
+
     private fun niuModeTarget(niu: NiuSettings): String {
         val setupMode = niuSetupMode
         if (setupMode != null && setupMode != NiuConnectionMode.DASHBOARD_WIFI) {
@@ -1968,7 +1988,7 @@ class ProjectionService : Service() {
             if (target.valid(niu)) return target.ip.toString()
             discoveredNiuTarget = null
         }
-        if (!learnedNiuTargetValid(niu)) return ""
+        if (!learnedNiuTargetValid(niu)) return cachedPhoneCandidate(niu)
         return niuLearnedTarget?.toString().orEmpty()
     }
 
@@ -4189,6 +4209,13 @@ class ProjectionService : Service() {
             else -> preset
         }
         val niuOptions = niu?.toStreamOptions()
+        val cacheScope = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+            phoneRouteScope(model) else null
+        if (cacheScope != null && phoneRouteCache.getString("scope", null) == cacheScope &&
+            phoneRouteCache.getString("ip", null) == target.remote().hostAddress) {
+            // Consume once. A failed TCP handshake cannot keep reviving a stale address.
+            phoneRouteCache.edit().clear().apply()
+        }
         val niuAspect = niu?.aspectCompensation ?: NiuAspectCompensation.NONE
         val wheelZoom = niu?.let { NiuWheelZoomState(it.wheelZoomEnabled, it.wheelInvert) }
         val wheelIntegration = wheelZoom?.let { zoom ->
@@ -4296,6 +4323,13 @@ class ProjectionService : Service() {
             onLinkReady = {
                 main.post {
                     if (output === session) {
+                        if (cacheScope != null && cacheScope == phoneRouteScope(model) &&
+                            niuHotspotRoute(target.remote().hostAddress.orEmpty()).route?.local() == target.local()) {
+                            phoneRouteCache.edit().putString("scope", cacheScope)
+                                .putString("ip", target.remote().hostAddress)
+                                .putString("local", target.local().hostAddress)
+                                .putLong("time", System.currentTimeMillis()).apply()
+                        }
                         // A short connect/drop loop must not refill the retry budget.
                         if (model.usesNiu) main.postDelayed({
                             if (output === session) niuReconnectAttempts = 0

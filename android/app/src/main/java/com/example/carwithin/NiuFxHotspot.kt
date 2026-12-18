@@ -85,10 +85,31 @@ internal object NiuFxHotspotProtocol {
     private const val CHALLENGE_TYPE = 0x25
     private const val CHALLENGE_REPLY_TYPE = 0xa5
 
-    fun plan(profile: NiuJoinProfile): NiuFxHotspotPlan {
+    fun plan(
+        profile: NiuJoinProfile,
+        sessionKey: String,
+        nowSeconds: Long = System.currentTimeMillis() / 1_000L,
+    ): NiuFxHotspotPlan {
         require(profile.valid() && profile.password.isNotEmpty())
+        require(nowSeconds in 0L..(0xffff_ffffL - 60L))
+        require((sessionKey.length == 16 && sessionKey.all { it.code < 128 }) ||
+            (sessionKey.length == 32 && sessionKey.all { it in "0123456789abcdefABCDEF" }))
+
+        // Match iOS fxPro2025PreparationFrames. Both status requests and the clock
+        // sync must use the same unsigned 32-bit timestamp, in network byte order.
+        val seconds = nowSeconds.toInt()
+        fun statusFrame(code: Int): ByteArray {
+            val plain = java.nio.ByteBuffer.allocate(16)
+                .putInt(code).putInt(seconds).putInt((nowSeconds + 60L).toInt()).putInt(code).array()
+            val body = "010500" + NiuKqiCrypto.aesEncryptHex(NiuKqiCrypto.bytesToHex(plain), sessionKey)
+            return NiuKqiCrypto.hexToBytes(body + NiuKqiCrypto.checksum(body))
+        }
+        val timestamp = java.nio.ByteBuffer.allocate(7)
+            .put(byteArrayOf(0x40, 0, 0x4f)).putInt(seconds).array()
         val prep = listOf(
-            NiuHotspot20.bigFrameBytes(2, NiuKqiCrypto.hexToBytes("40004f6b1677c5")),
+            statusFrame(0x0000000f), // HID status
+            NiuHotspot20.bigFrameBytes(2, timestamp),
+            statusFrame(0x00167224), // Multimedia status
             NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("44000541001d")),
             NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("40004d40010941000810000010000610000710000c")),
             NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("40004d40010941000810000010000610000710000c")),
@@ -353,7 +374,7 @@ internal class NiuFxHotspotSetupSession(
             outstanding = NiuFxHotspotWriteKind.CHALLENGE
             return listOf(NiuFxHotspotAction.Write(NiuFxHotspotWriteKind.CHALLENGE, response))
         }
-        val reply = runCatching { plan.setup.receive(bytes) }.getOrNull()
+        val reply = runCatching { plan.setup.receive(bytes) }.getOrElse { return fail() }
         val mapped = when (val setupResult = plan.setup.result) {
             NiuHotspotResult.Pending -> return emptyList()
             NiuHotspotResult.Success ->
@@ -378,7 +399,7 @@ internal class NiuFxHotspotSetupSession(
             if (pending == NiuFxHotspotOutcome.Acked) return fail()
             return finish(pending)
         }
-        if (setupFrameSent && setupWriteSucceeded && outstanding == null) {
+        if (setupFrameSent && setupWriteSucceeded && outstanding == null && !plan.setup.hasPartialReply) {
             return finish(NiuFxHotspotOutcome.AckAbsentAfterWrite)
         }
         return fail()
@@ -422,16 +443,16 @@ internal class NiuFxPhoneHotspot(
         val rejected = NiuNetworkReply.Rejected
         if (timeoutMs <= 0 || !profile.valid() || profile.password.isEmpty()) return rejected
         if (!current(generation) || !stillValid()) return rejected
-        if (sessionKey() == null) return rejected
-        val plan = runCatching { NiuFxHotspotProtocol.plan(profile) }.getOrNull() ?: return rejected
+        val key = sessionKey() ?: return rejected
+        val plan = runCatching { NiuFxHotspotProtocol.plan(profile, key) }.getOrNull() ?: return rejected
         val outcome = try {
-            exchangeSetup(plan, timeoutMs) { stillValid() && current(generation) }
+            exchangeSetup(plan, timeoutMs) { stillValid() && current(generation) && sessionKey() == key }
         } catch (_: Exception) {
             NiuFxHotspotOutcome.Rejected
         } finally {
             plan.wipe()
         }
-        if (!current(generation) || !stillValid()) return rejected
+        if (!current(generation) || !stillValid() || sessionKey() != key) return rejected
         return outcome.toNetworkReply()
     }
 

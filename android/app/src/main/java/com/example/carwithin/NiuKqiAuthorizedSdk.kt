@@ -58,14 +58,28 @@ internal object NiuKqiCredentialVault {
         runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
     }
 
-    fun refreshBoundVehicle(context: android.content.Context) {
+    fun refreshBoundVehicle(
+        context: android.content.Context,
+        expected: NiuKqiCredentials? = null,
+        completion: ((String, Boolean) -> Unit)? = null,
+    ) {
         val app = context.applicationContext
-        if (!queued.compareAndSet(false, true)) return
+        if (!queued.compareAndSet(false, true)) {
+            completion?.invoke("正在更新票据，请稍后再试。", false)
+            return
+        }
         refreshExecutor.execute {
+            var message = "票据更新失败，原凭据已保留。请检查网络或重新登录。"
+            var success = false
             try {
                 install(app)
                 val (previous, login, generation) = synchronized(lock) {
                     val current = credentials ?: return@execute
+                    if (expected != null && current !== expected) {
+                        message = "已保存车辆已变化，请重新打开登录页。"
+                        return@execute
+                    }
+                    message = "登录已失效或未登录，请在上方重新登录后更新票据。"
                     val pair = account ?: storage?.restoreLogin(current.normalizedMac)?.also {
                         account = it
                         NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
@@ -77,6 +91,7 @@ internal object NiuKqiCredentialVault {
                     Triple(current, pair, revision)
                 }
                 NiuDashPrefs.ensureLoaded(app)
+                message = "票据更新失败，原凭据已保留。请检查网络或重新登录。"
                 if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
                 val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
                 synchronized(lock) {
@@ -88,11 +103,16 @@ internal object NiuKqiCredentialVault {
                         credentials = merged
                         revision++
                     }
+                    success = true
+                    message = "票据已更新，连接对应车辆后可启动授权。"
                 }
             } catch (_: Exception) {
                 // A network or keystore failure must leave the selected vehicle usable offline.
             } finally {
                 queued.set(false)
+                if (completion != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    completion(message, success)
+                }
             }
         }
     }

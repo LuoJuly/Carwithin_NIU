@@ -420,6 +420,11 @@ final class NiuProtocol {
 
         boolean isAck() { return type == 0x06 && subtype == 0x07 && sequence == 0; }
 
+        boolean isStopReply() {
+            return type == 0x06 && subtype == 0x08 && sequence == 0 && payload.length == 1
+                && checksumValid && tailValid;
+        }
+
         boolean isHeartbeat() { return type == 0x06 && subtype == 0x09 && sequence == 0; }
 
         /** Valid {@code 05 09 seq=0} handshake echo carrying {@code 00 00 00 01}. */

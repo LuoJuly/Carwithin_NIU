@@ -1910,6 +1910,15 @@ internal fun niuReplyClass(mode: NiuConnectionMode, reply: NiuNetworkReply): Niu
     }
 }
 
+internal fun niuSetupReplyAllowsStart(
+    reply: NiuReplyClass, mode: NiuConnectionMode, fxPhoneCompatibility: Boolean, freshReady: Boolean,
+): Boolean = when (reply) {
+    NiuReplyClass.ACCEPTED, NiuReplyClass.REUSED -> true
+    NiuReplyClass.UNACKNOWLEDGED ->
+        mode == NiuConnectionMode.PHONE_HOTSPOT && fxPhoneCompatibility && freshReady
+    else -> false
+}
+
 /** Every condition must be rechecked immediately before the single post-setup launch. */
 internal data class NiuAutoStartCheck(
     val requested: Boolean,
@@ -1922,7 +1931,7 @@ internal data class NiuAutoStartCheck(
     val samePreset: Boolean,
     val sameGeneration: Boolean,
     val noConflict: Boolean,
-    val replyAcceptedOrReused: Boolean,
+    val replyAllowsStart: Boolean,
     val freshStatusReady: Boolean,
     val ipMatchesLocalSubnet: Boolean,
     val routeMatches: Boolean,
@@ -1933,7 +1942,7 @@ internal data class NiuAutoStartCheck(
 internal fun niuAutoStartAllowed(check: NiuAutoStartCheck): Boolean =
     check.requested && check.userConfirmed && check.pageActive && check.live && check.sameVehicle &&
         check.sameModel && check.sameMode && check.samePreset && check.sameGeneration &&
-        check.noConflict && check.replyAcceptedOrReused && check.freshStatusReady &&
+        check.noConflict && check.replyAllowsStart && check.freshStatusReady &&
         check.ipMatchesLocalSubnet && check.routeMatches && check.dashboardPresetJoined &&
         !check.alreadyStarted
 
@@ -2049,6 +2058,23 @@ internal class NiuNetworkSetupAttempt(
         val token = fxPollToken
         fxPollToken = 0L
         if (token > 0L) setup.endFxPhoneAttempt(token)
+    }
+
+    /** Reauthorization may resume status reads only. No credential request is created. */
+    fun resumePhonePolling(previous: NiuNetworkSetupAttempt, current: NiuAuthorizedVehicleProjectionSession?): Boolean {
+        if (submitted || !fxCompatibility || !previous.accepted || !previous.fxPhoneCompatibility ||
+            previous.mode != mode || previous.model != model || previous.vehicle != vehicle ||
+            previous.setup.setupDeviceDigest == null || previous.setup.setupDeviceDigest != setup.setupDeviceDigest ||
+            previous.session === session || !live(current)) return false
+        val token = setup.beginFxPhoneAttempt()
+        if (token <= 0L) return false
+        fxPollToken = token
+        requestedTempHotspotId = previous.requestedTempHotspotId
+        submitted = true
+        completed = true
+        accepted = true
+        previous.endFxPolling()
+        return true
     }
 
     /** Attempt-scoped projection query: FX uses its fixed frame only while this attempt token lives. */
@@ -2487,24 +2513,70 @@ internal fun NiuNetworkSetupDialog(
         service.niuBleLog.record("蓝牙配网：发起（" + mode.name + " · " + joinLabel +
             (if (startRequested) " · 本次成功后启动投屏" else "") + "）")
         diag.detail("流程发起：" + joinLabel + (if (startRequested) " · 本次成功后启动投屏" else ""))
+        val initialSetup = setup
+        val initialCredentials = NiuKqiCredentialVault.current()
+        val initialPreset = NiuBlePresets.selected(appContext)?.digest
         scope.launch {
+            var setup = initialSetup
             var pendingJoin: NiuDashboardJoinSnapshot? = null
             var autoStartedLocal = false
             var succeeded = false
             var unacknowledged = false
+            var recoveryCount = 0
+            suspend fun recoverPhonePoll(): Boolean {
+                val credentials = initialCredentials ?: return false
+                val address = niuSetupBleAddress(credentials) ?: return false
+                val digest = niuBleDeviceDigest(address)
+                if (!setup.fxPhoneCompatibility || !setup.accepted || setup.setup.setupDeviceDigest != digest ||
+                    bleLink == null) return false
+                fun stillBound() = pageActive && lifecycleResumed && service.state.value.model == model &&
+                    service.niuSettings(model).connectionMode == mode &&
+                    NiuKqiCredentialVault.current() === credentials &&
+                    NiuBlePresets.selected(appContext)?.digest == initialPreset &&
+                    (!usingTemp || service.niuTempHotspotIdentityCurrent(tempHotspotIdentity))
+                while (recoveryCount < 4 && stillBound()) {
+                    recoveryCount++
+                    bleLink?.cancel("蓝牙连接中断，准备重新授权")
+                    status = "蓝牙已断开，正在重连（$recoveryCount/4），仅恢复查询，不重发密码。"
+                    service.niuBleLog.record(status)
+                    delay(800L)
+                    if (!stillBound()) return false
+                    var ready = false
+                    val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound) { phase, _ ->
+                        blePhase = phase
+                        bleMessage = "重连 $recoveryCount/4 · " + phase.text
+                    }
+                    bleLink = link
+                    link.onReady = { ready = true }
+                    if (!link.begin(address, digest)) {
+                        link.cancel("未能建立蓝牙重连")
+                        return false
+                    }
+                    val authorized = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                        while (!ready && !link.isReleased && stillBound()) delay(100L)
+                        ready && !link.isReleased && stillBound()
+                    } == true
+                    if (!authorized) continue
+                    val replacement = service.newNiuNetworkSetup(model, mode) ?: return false
+                    if (!replacement.resumePhonePolling(setup, service.setupSession(replacement))) return false
+                    setup = replacement
+                    attempt = replacement
+                    status = "蓝牙已重新授权，正在复核仪表 IP 与 TCP…"
+                    diag.detail(status)
+                    return true
+                }
+                return false
+            }
             suspend fun tryAutoStartAfterSetup(
                 replyClass: NiuReplyClass,
                 presetSame: Boolean,
                 freshReady: Boolean,
             ) {
                 if (!startRequested || autoStartedLocal) return
-                if (replyClass == NiuReplyClass.UNACKNOWLEDGED) {
-                    diag.fail("未收到 0x93 回执，仅只读核实到网络与 TCP，未自动启动投屏")
-                    status = "只读核实到仪表已入网且 TCP 就绪，但未收到 0x93 回执，未自动启动投屏；请手动确认后启动。"
-                    return
-                }
-                if (replyClass != NiuReplyClass.ACCEPTED && replyClass != NiuReplyClass.REUSED) {
+                if (!niuSetupReplyAllowsStart(replyClass, mode, setup.fxPhoneCompatibility, freshReady)) {
                     status = when (replyClass) {
+                        NiuReplyClass.UNACKNOWLEDGED ->
+                            "未收到 0x93 回执，本次手机热点的 IP 或 TCP 尚未核实，未启动投屏。"
                         NiuReplyClass.PREFLIGHT_ONLY ->
                             "仪表仍在入网或仅返回可查询状态，未自动启动投屏；请确认后手动启动。"
                         NiuReplyClass.UNKNOWN ->
@@ -2578,8 +2650,8 @@ internal fun NiuNetworkSetupDialog(
                     samePreset = presetSameNow,
                     sameGeneration = runCatching { setup.session.generation() }.getOrNull() == setup.generation,
                     noConflict = plan.noConflict,
-                    replyAcceptedOrReused = replyClass == NiuReplyClass.ACCEPTED ||
-                        replyClass == NiuReplyClass.REUSED,
+                    replyAllowsStart = niuSetupReplyAllowsStart(
+                        replyClass, mode, setup.fxPhoneCompatibility, freshReadyNow),
                     freshStatusReady = freshReadyNow,
                     ipMatchesLocalSubnet = plan.addressMatches,
                     routeMatches = plan.routeMatches,
@@ -2948,14 +3020,20 @@ internal fun NiuNetworkSetupDialog(
                         val route = setup.waitRoute
                         withTimeout(route.budgetMs) waitStatus@{
                             var first = true
-                            while (setup.live(service.setupSession(setup)) && pageActive && lifecycleResumed) {
+                            while (pageActive && lifecycleResumed) {
+                                if (!setup.live(service.setupSession(setup))) {
+                                    if (replyClass !in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) ||
+                                        !recoverPhonePoll()) break
+                                }
                                 delay(route.delayMs(first))
                                 first = false
-                                if (!setup.live(service.setupSession(setup)) || !pageActive || !lifecycleResumed) break
+                                if (!pageActive || !lifecycleResumed) break
+                                if (!setup.live(service.setupSession(setup))) continue
                                 val info = runInterruptible(Dispatchers.IO) {
                                     setup.queryProjectionStatus(1_500L)
                                 }
-                                if (!setup.live(service.setupSession(setup)) || !pageActive || !lifecycleResumed) break
+                                if (!pageActive || !lifecycleResumed) break
+                                if (!setup.live(service.setupSession(setup))) continue
                                 val phase = (setup.session as? NiuProjectionSessionCoordinator)?.state
                                 if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
                                     info?.hotspotState == NiuVehicleHotspotState.FAILED) {
@@ -3009,7 +3087,7 @@ internal fun NiuNetworkSetupDialog(
                                     }
                                     service.niuBleLog.record(
                                         if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
-                                            "蓝牙配网：只读核实到 TCP 与 IP 有效（未收到 0x93 回执，不视为自动成功）"
+                                            "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP，启动前将再次核验"
                                         else "蓝牙配网：成功（TCP 已确认）",
                                     )
                                     if (replyClass != NiuReplyClass.REUSED) {
@@ -3020,24 +3098,16 @@ internal fun NiuNetworkSetupDialog(
                                         diag.stage(NiuWifiDiagnosticStage.TCP, "TCP 服务已就绪（本次会话确认）")
                                     }
                                     val freshReady = info?.tcpReady == true &&
-                                        info.hotspotState == NiuVehicleHotspotState.CONNECTED
-                                    if (replyClass == NiuReplyClass.UNACKNOWLEDGED) {
-                                        if (startRequested) {
-                                            tryAutoStartAfterSetup(
-                                                replyClass = replyClass,
-                                                presetSame = profile != null && !dashboard,
-                                                freshReady = freshReady,
-                                            )
-                                        } else {
-                                            diag.finish("仅只读核实到新 IP/路由/TCP；未收到 0x93 回执，未视为自动成功，未启动投屏")
-                                            status = "只读核实到仪表已入网且 TCP 就绪（本次仅只读验证，未收到 0x93 回执）；未自动启动投屏，请手动确认后启动。"
-                                        }
-                                    } else if (startRequested) {
+                                        info.hotspotState == NiuVehicleHotspotState.CONNECTED && info.serverAddress != null
+                                    if (startRequested) {
                                         tryAutoStartAfterSetup(
                                             replyClass = replyClass,
                                             presetSame = profile != null && !dashboard,
                                             freshReady = freshReady,
                                         )
+                                    } else if (unacknowledged) {
+                                        diag.finish("未收到 0x93 回执，已核实本次 IP、路由和 TCP，未请求启动投屏")
+                                        status = "仪表已入网，TCP 服务就绪。未收到 0x93 回执，本次仅核实网络。"
                                     } else {
                                         diag.finish("本次流程已确认到 IP 与 TCP；未请求自动启动投屏")
                                         status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
@@ -3230,8 +3300,10 @@ internal fun NiuNetworkSetupDialog(
                     diag.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "通知已开启，等待车辆授权")
                 NiuSetupBlePhase.READY ->
                     diag.stage(NiuWifiDiagnosticStage.AUTHORIZATION, "车辆授权与当前设备会话已验证")
-                NiuSetupBlePhase.FAILED -> diag.fail(message.ifBlank { "蓝牙连接或授权失败" })
-                NiuSetupBlePhase.CANCELLED -> diag.cancel(message.ifBlank { "蓝牙连接或授权已取消" })
+                NiuSetupBlePhase.FAILED -> if (!sent || mode != NiuConnectionMode.PHONE_HOTSPOT)
+                    diag.fail(message.ifBlank { "蓝牙连接或授权失败" })
+                NiuSetupBlePhase.CANCELLED -> if (!sent || mode != NiuConnectionMode.PHONE_HOTSPOT)
+                    diag.cancel(message.ifBlank { "蓝牙连接或授权已取消" })
                 else -> Unit
             }
             if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED) {
