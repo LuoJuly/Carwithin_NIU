@@ -176,6 +176,17 @@ struct NiuDisplaySmoke {
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxPro2025, mode: .instrumentWiFi))
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .fxPro2025, mode: .joinedNetwork))
         precondition(!NiuPhoneHotspotCompatibility.applies(model: .nxWindPro2026, mode: .wifiDirectP2P))
+        func phoneFollowUp(_ decision: NiuNetworkReplyDecision, mode: NiuWifiLinkMode = .phoneHotspot,
+                           start: Bool = true) -> TimeInterval {
+            NiuPhoneHotspotCompatibility.followUpBudget(mode: mode, decision: decision,
+                                                        startRequested: start, discoveryBudget: 90)
+        }
+        precondition(phoneFollowUp(.accepted) == 90 && phoneFollowUp(.observing) == 18)
+        precondition(phoneFollowUp(.observing, start: false) == 0 && phoneFollowUp(.accepted, start: false) == 0)
+        precondition(phoneFollowUp(.accepted, mode: .instrumentWiFi) == 0)
+        precondition(phoneFollowUp(.observing, mode: .joinedNetwork) == 0)
+        precondition(phoneFollowUp(.busy(.vehicle)) == 0 && phoneFollowUp(.unknownStatus(7)) == 0)
+        precondition(phoneFollowUp(.rejected) == 0 && phoneFollowUp(.abnormal(2)) == 0)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .phoneHotspot)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)

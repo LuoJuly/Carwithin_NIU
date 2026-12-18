@@ -6083,7 +6083,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// hands off to read-only polling. Disconnect callbacks then validate this
     /// snapshot instead of querying connected-only gate/session helpers.
     @discardableResult
-    func capturePhoneHotspotPollingRecoveryBinding(matches setup: NiuAuthorizedNetworkSetup?) -> Bool {
+    func capturePhoneHotspotPollingRecoveryBinding(matches setup: NiuAuthorizedNetworkSetup?,
+                                                   extraWait: TimeInterval) -> Bool {
         let settings = NiuVideoSettings.load()
         guard !isDisposed, presentationMode == .networkProvisioning,
               !phoneHotspotRecovery.isRecovering,
@@ -6138,7 +6139,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             generation: coordinator.projectionConnectionGeneration,
             adapterIdentity: ObjectIdentifier(adapter as AnyObject),
             coordinatorIdentity: ObjectIdentifier(coordinator as AnyObject),
-            deadline: now + NiuPhoneHotspotCompatibility.pollBudget)
+            deadline: now + NiuPhoneHotspotCompatibility.pollBudget + extraWait)
         phoneHotspotRecoveryNotificationRequested = false
         phoneHotspotRecoveryAuthRequested = false
         phoneHotspotRecoverySawConnecting = false
@@ -9121,6 +9122,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         if request.reply == nil {
                             request.reply = request.op.receive(frame)
                             if request.reply != nil {
+                                if owner.lastPhoneQueryResult != request.op.result {
+                                    owner.lastPhoneQueryResult = request.op.result
+                                    let detail: String
+                                    switch request.op.result {
+                                    case .abnormalCode(let code), .statusCode(let code): detail = "状态码 \(code)"
+                                    case .rejected: detail = "未解析到可用地址字段"
+                                    case .wifiOccupied, .bluetoothOccupied: detail = "通道占用"
+                                    case .success: detail = "收到地址或网络状态字段"
+                                    case .pending: detail = "等待完整响应"
+                                    }
+                                    appendDiagnosticLog(.photoStage("手机热点状态查询 · \(frame.count) 字节 · \(detail)"))
+                                }
                                 finishNetworkIfReady(request)
                             }
                         }
@@ -10837,6 +10850,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     private var fxChallengeGate = NiuHotspotChallengeGate()
     private var fxTimedOutWithoutResponse = false
     private(set) var phoneHotspotObservationInvalidated = false
+    fileprivate var lastPhoneQueryResult: NiuHotspotResult?
     private var phoneHotspotRejected = false
     fileprivate var phoneHotspotObservingReadOnly = false
     private var lateSetupResponseTracker = NiuHotspotSetupResponseTracker()
@@ -10951,6 +10965,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         fxChallengeGate.reset()
         fxTimedOutWithoutResponse = false
         phoneHotspotObservationInvalidated = false
+        lastPhoneQueryResult = nil
         phoneHotspotRejected = false
         phoneHotspotObservingReadOnly = false
         lateSetupResponseTracker.reset()

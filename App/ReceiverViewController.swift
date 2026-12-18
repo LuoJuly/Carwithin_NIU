@@ -3921,8 +3921,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             passwordStatus.text = CWL("已删除 Wi-Fi 预设“{1}”", [String(describing: ssid)])
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
-    private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
-        let saveWiFi = needsNetworkDetails && !config.usesBLELocalSession
+    private func saveSettings(_ config: ReceiverConfiguration, persistWiFi: Bool = true) -> Bool {
+        // Personal Hotspot is scoped to the vehicle. Never copy it into the ordinary WLAN store.
+        let saveWiFi = persistWiFi && needsNetworkDetails && !config.usesBLELocalSession
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
         catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
         if saveWiFi {
@@ -4107,7 +4108,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let bleAddress = localBLE ? ReceiverConfiguration.bluetoothCarPlayAddress() : nil
         let omitWiFi = localBLE && (bleAddress == nil || bleAddress != ReceiverConfiguration.wifiIPv4Address()
             || (ssidField.text ?? "").isEmpty || (!openNetworkSwitch.isOn && (passwordField.text ?? "").isEmpty))
-        let channel: UInt8 = omitWiFi ? 36 : (UInt8(channelField.text ?? "") ?? 36)
+        let localHotspot = modeControl.selectedSegmentIndex == 1 && outputMode == .niu &&
+            NiuWifiLinkSettings.load().mode == .phoneHotspot
+        let phoneProfile = localHotspot ? currentNiuPhoneHotspotProfile() : nil
+        if localHotspot && phoneProfile == nil {
+            failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
+                                         detail: "未载入当前车辆的手机热点资料")
+            stopVehicleProjection()
+            statusLabel.text = CWL("请先在 Wi-Fi 预设的「手机热点（仪表连手机）」填写热点名称和密码；开始投屏时会自动配网。")
+            return
+        }
+        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (UInt8(channelField.text ?? "") ?? 36)
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -4146,7 +4157,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         let requiresWiFiCredentials = needsNetworkDetails && !omitWiFi
-        guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
+        let ssid = phoneProfile?.name ?? (omitWiFi ? "" : (ssidField.text ?? ""))
+        let password = phoneProfile?.password ??
+            (!requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? ""))
+        guard !requiresWiFiCredentials || !password.isEmpty || openNetworkSwitch.isOn else {
             if outputMode == .niu {
                 failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
                                             detail: "启动前未载入 Wi-Fi 密码")
@@ -4156,7 +4170,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
             revealSettings(wifi: true); return
         }
-        let password = !requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? "")
         if modeControl.selectedSegmentIndex == 2 {
             guard let identity, let target = remoteTarget else {
                 statusLabel.text = CWL("请先选择 iPad 接收端，并确保两台设备位于同一 Wi-Fi。"); return
@@ -4185,6 +4198,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if outputMode == .niu {
                 let link = NiuWifiLinkSettings.load()
                 if (link.mode == .phoneHotspot || link.mode == .joinedNetwork),
+                   niuProvisioningTarget(for: link.mode) == nil,
                    link.target(for: link.mode).isEmpty, transientNiuAddress(for: link.mode) == nil {
                     if let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource {
                         if waitForNiuProjectionInfo(source, link: link) { return }
@@ -4217,7 +4231,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: omitWiFi ? "" : (ssidField.text ?? ""), password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
+                ssid: ssid, password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             config.usesBLELocalSession = omitWiFi
@@ -4257,7 +4271,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
                                       codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
-            guard saveSettings(config) else {
+            guard saveSettings(config, persistWiFi: !localHotspot) else {
                 if outputMode == .niu {
                     failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
                                                 detail: "Wi-Fi 配置保存失败")
@@ -4748,6 +4762,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let context = NiuAutoProvisionContext(
             token: UUID(), kind: kind, fromHome: true,
             profile: profile.networkProfile, profileScope: scope)
+        // A previous home attempt left its BLE owner bound to a dismissed setup page.
+        // A new user start needs its own gate. Never dispose a manual or running session.
+        if settingsNavigation == nil, niuSetup == nil, pendingNiuProvisioning == nil,
+           let previous = networkBluetooth, previous.presentationMode == .networkProvisioning,
+           previous.provisioningGate?.mode == .phoneHotspot {
+            networkBluetooth = nil
+            previous.releaseNetworkSession()
+            log("手机热点：上次配网页已关闭，本次启动重新授权所选仪表")
+        }
         activeNiuAutoProvisioning = context
         autoProvisioningCreatedNavigation = false
         autoNiuProvisioningPresenter = nil
@@ -5891,6 +5914,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 source = coordinator
                 setup = recoveredSetup
                 previousRevision = recoveredSetup.networkStatusRevision
+                recoveredAdapter.allowMissingPhoneTCP = startAfterProvisioning
                 observedPhoneHotspotRecovery = false
                 coordinator.invalidateNetworkSnapshot()
                 ReceiverViewController.logNiuNetworkSetup(
@@ -5935,6 +5959,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     finish(owner, NiuProvisioningStartBlock.alreadyStarted.message)
                     return
                 }
+                owner.networkBluetooth?.onPhoneHotspotPollingRecovered = nil
+                owner.networkBluetooth?.cancelPhoneHotspotPollingRecovery(nil)
                 let target = ProvisioningStartTarget(
                     address: address, mode: mode, generation: attempt.generation,
                     sourceIdentity: ObjectIdentifier(source as AnyObject), vehicle: vehicle,
@@ -5972,12 +5998,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
                         let now = ProcessInfo.processInfo.systemUptime
                         diagnostic.complete(.address, at: now)
-                        if discoveredLocal == nil {
+                        if mode == .phoneHotspot {
+                            if discoveredLocal == nil { diagnostic.complete(.networkJoin, at: now) }
+                            // A BLE address or a discovery probe is not the projection socket.
+                            diagnostic.pending(.tcp, detail: "等待实连 TCP 11119", at: now)
+                        } else {
                             diagnostic.complete(.networkJoin, at: now)
                             diagnostic.complete(.tcp, at: now)
+                            diagnostic.begin(.firstFrame, at: now)
+                            diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
                         }
-                        diagnostic.begin(.firstFrame, at: now)
-                        diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
                     }
                     @MainActor func launchStart() {
                         guard !owner.running, !owner.waitingForNetwork else { return }
@@ -6095,7 +6125,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         let failureDetail: String
                         switch decision {
                         case .busy(_): failureDetail = "车辆忙碌或通道占用"
-                        case .rejected: failureDetail = "车辆拒绝"
+                        case .rejected: failureDetail = mode == .phoneHotspot ? "配网提交未获确认或已被拒绝" : "车辆拒绝"
                         case .abnormal(_): failureDetail = "仪表异常回执"
                         case .incompatible: failureDetail = "能力或会话不匹配"
                         case .unknownStatus(_): failureDetail = "状态码未知"
@@ -6129,10 +6159,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                         return
                     }
+                    let extraWait = NiuPhoneHotspotCompatibility.followUpBudget(
+                        mode: mode, decision: decision, startRequested: startAfterProvisioning,
+                        discoveryBudget: NiuPhoneHotspotTcpWait.budget)
                     if mode == .phoneHotspot, hotspotCompatibility,
                        decision == .accepted || decision == .observing {
                         let captured = self.networkBluetooth?
-                            .capturePhoneHotspotPollingRecoveryBinding(matches: setup) ?? false
+                            .capturePhoneHotspotPollingRecoveryBinding(matches: setup, extraWait: extraWait) ?? false
                         if !captured {
                             ReceiverViewController.logNiuNetworkSetup(
                                 "蓝牙配网：手机热点兼容只读轮询未建立同设备恢复快照")
@@ -6193,7 +6226,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         submitted = false
                         waiting = mode == .instrumentWiFi
                             ? CWL("未重复请求，正在只读核实仪表 Wi-Fi 状态…")
-                            : CWL("车辆正在入网（观察中），仅复查状态，未重复发送密码…")
+                            : (hotspotCompatibility
+                                ? CWL("未收到配网确认，正在读取仪表状态，不会重发密码…")
+                                : CWL("车辆正在入网（观察中），仅复查状态，未重复发送密码…"))
                     case .reusing:
                         submitted = false
                         waiting = mode == .instrumentWiFi
@@ -6205,7 +6240,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     default:
                         submitted = true
                         waiting = hotspotCompatibility
-                            ? CWL("车辆已确认（0x93），正在等待车辆加入手机热点、上报当前 IPv4 与 TCP 11119 就绪（每 1 秒查询，共 18 秒，不会重发密码）…")
+                            ? CWL("仪表已确认收到热点资料，正在读取仪表 IP。请保持 App 在前台…")
                             : CWL("车辆已确认，等待连接网络和 TCP 服务…")
                     }
                     progress.message = waiting
@@ -6228,9 +6263,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     let settled = DispatchTime.now() + (submitted && !hotspotCompatibility ? 1.0 : 0.0)
                     let deadline = settled + route.budget
+                    var followUpMessage: String?
+                    var discoveredPeer: (address: String, local: String, expires: TimeInterval)?
                     DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                         guard let self, self.niuSetup === attempt, !autoJoinStarted else { return }
-                        self.networkBluetooth?.cancelPhoneHotspotPollingRecovery("等待网络超时")
                         if dashboard, decision == .observing {
                             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（只读核实仪表 Wi-Fi）")
                             self.logNiuBlocked(.timedOut, mode: mode)
@@ -6241,16 +6277,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 : CWL("未在时限内复查到仪表 Wi-Fi 状态；未重复请求，不会自动切网或投屏。请手动检查。"))
                             return
                         }
-                    if mode == .phoneHotspot, hotspotCompatibility, startAfterProvisioning,
-                       decision == .accepted, live(self),
-                       self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed {
-                        let bridges = NiuLocalLinkPolicy.eligibleCandidates(self.dashboardLinks()).filter {
-                            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-                        }
-                        if bridges.count == 1, let local = bridges.first?.address {
+                        if extraWait > 0, live(self),
+                           self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed {
+                            let bridges = NiuLocalLinkPolicy.eligibleCandidates(self.dashboardLinks()).filter {
+                                NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
+                            }
+                            guard bridges.count == 1, let local = bridges.first?.address else {
+                                let message = bridges.isEmpty
+                                    ? CWL("未检测到 iPhone 个人热点接口，请检查个人热点和仪表连接后重试。")
+                                    : CWL("检测到多个热点接口，无法确定仪表所在网络，请检查后重试。")
+                                self.failActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .networkJoin,
+                                                                 detail: message)
+                                finish(self, message)
+                                return
+                            }
+                            let accepted = decision == .accepted
+                            let message = accepted
+                                ? CWL("正在继续读取仪表 IP，同时查找手机热点内的仪表。请保持 App 在前台。")
+                                : CWL("未收到配网确认，正在继续读取仪表 IP。请保持 App 在前台，不会重发密码。")
+                            followUpMessage = message
+                            progress.message = message
+                            self.log(message)
+                            let expires = ProcessInfo.processInfo.systemUptime + extraWait
+                            DispatchQueue.main.asyncAfter(deadline: .now() + extraWait) { [weak self] in
+                                guard let self, self.niuSetup === attempt else { return }
+                                let reason = accepted
+                                    ? CWL("未取得可用的仪表 IP 或 TCP 11119 未响应，请检查仪表连接后重试。")
+                                    : CWL("仪表未确认热点配置，也未返回可用 IP。请核对个人热点名称和密码后重试。")
+                                self.failActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .address, detail: reason)
+                                finish(self, reason)
+                            }
+                            // Without a setup ACK only the authorized vehicle's fresh status can start projection.
+                            guard accepted else { return }
                             let history = self.phoneHistoryCandidate()
-                            progress.message = CWL("未取得可用 IP，正在尝试历史地址和手机热点内的仪表…")
-                            let expires = ProcessInfo.processInfo.systemUptime + NiuPhoneHotspotTcpWait.budget
                             let search = Task.detached(priority: .userInitiated) { () -> String? in
                                 var peers = NiuPhoneHotspotPeers()
                                 return peers.next(local: local, history: history, previous: nil,
@@ -6259,22 +6318,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             self.phoneSearch = search
                             Task { @MainActor [weak self] in
                                 let candidate = await search.value
-                                guard let self, self.niuSetup === attempt else { return }
-                                guard let candidate, live(self),
-                                      self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed,
-                                      self.dashboardLink(candidate, mode)?.address == local else {
-                                    self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
-                                        detail: "手机热点内未发现可用仪表或配网会话已结束")
-                                    finish(self, CWL("未找到可用仪表，请确认仪表已加入手机热点后重试。"))
-                                    return
-                                }
-                                startOnce(self, address: candidate, revision: setup.networkStatusRevision,
-                                          binding: bindingSnapshot, discoveredLocal: local, discoveryDeadline: expires)
+                                guard let self, self.niuSetup === attempt, let candidate else { return }
+                                discoveredPeer = (candidate, local, expires)
                             }
                             return
                         }
-                    }
-                    if hotspotCompatibility {
+                        if hotspotCompatibility {
                             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（手机热点兼容模式等待网络和 TCP）")
                             self.logNiuBlocked(.timedOut, mode: mode)
                             self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
@@ -6298,7 +6347,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         // Observe asynchronous replies between reads, including the last
                         // response before the deadline. Never resubmit the Wi-Fi profile.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak owner] in
-                            guard let owner, owner.niuSetup === attempt, DispatchTime.now() < deadline else { return }
+                            // The main-queue timeout either ends this attempt or starts the
+                            // bounded follow-up. Keep a single poll loop across that boundary.
+                            guard let owner, owner.niuSetup === attempt, !autoJoinStarted else { return }
+                            if extraWait > 0, UIApplication.shared.applicationState == .background {
+                                owner.cancelActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "配网期间切到后台")
+                                finish(owner, CWL("配网期间切到后台，已停止等待。请保持 App 在前台并重试。"))
+                                return
+                            }
                             if !live(owner) {
                                 let recoveryActive = mode == .phoneHotspot && hotspotCompatibility &&
                                     (owner.networkBluetooth?.phoneHotspotPollingRecoveryIsActive(
@@ -6586,9 +6642,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     finish(owner, CWL("车辆导航或投屏忙，已停止等待。"))
                                     return
                                 case .waitingForNetwork:
-                                    progress.message = hotspotCompatibility
-                                        ? CWL("车辆已收到手机热点资料，正在加入热点；每 1 秒读取状态，共 18 秒，未重发密码…")
-                                        : CWL("等待仪表加入网络（仅复查状态，未重发配置）…")
+                                    progress.message = followUpMessage ?? waiting
                                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
                                         let now = ProcessInfo.processInfo.systemUptime
@@ -6762,11 +6816,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     }
                                 }
                             }
+                            // Prefer a fresh BLE address. Drain any in-flight status read before
+                            // snapshotting the revision for a discovery result and dismissing the page.
+                            if let peer = discoveredPeer {
+                                if (setup as? NiuHotspotAdapter)?.phoneStatusReadPending == true {
+                                    poll(owner, requestAt: requestAt)
+                                    return
+                                }
+                                discoveredPeer = nil
+                                if ProcessInfo.processInfo.systemUptime < peer.expires,
+                                   owner.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed,
+                                   owner.dashboardLink(peer.address, mode)?.address == peer.local {
+                                    startOnce(owner, address: peer.address, revision: setup.networkStatusRevision,
+                                              binding: bindingSnapshot, discoveredLocal: peer.local,
+                                              discoveryDeadline: peer.expires)
+                                    return
+                                }
+                            }
                             if DispatchTime.now() >= requestAt {
                                 if hotspotCompatibility, !loggedCompatibilityPoll {
                                     loggedCompatibilityPoll = true
                                     ReceiverViewController.logNiuNetworkSetup(
-                                        "蓝牙配网：手机热点兼容只读轮询（1 秒间隔，18 秒预算，不重发密码）")
+                                        "蓝牙配网：手机热点兼容只读轮询（1 秒间隔，首轮 18 秒，不重发密码）")
                                 }
                                 setup.refreshNetworkStatus(generation: attempt.generation)
                                 poll(owner, requestAt: .now() + route.delay(first: false))

@@ -2898,8 +2898,20 @@ enum NiuPhoneHotspotCompatibility {
     static let pollBudget: TimeInterval = 18
     static let pollInterval: TimeInterval = 1
 
+    // Only a confirmed submission permits local discovery. A clean write without
+    // an ACK can only wait for fresh evidence from the same authorized peer.
+    static func followUpBudget(mode: NiuWifiLinkMode, decision: NiuNetworkReplyDecision,
+                               startRequested: Bool, discoveryBudget: TimeInterval) -> TimeInterval {
+        guard mode == .phoneHotspot, startRequested else { return 0 }
+        switch decision {
+        case .accepted: return discoveryBudget
+        case .observing: return pollBudget
+        default: return 0
+        }
+    }
+
     static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
-    static let pollNotice = CWL("兼容流程：确认后仅发送一次；每 1 秒查询车辆状态，共 18 秒。需已授权的蓝牙 v21 通道、有效 IPv4 与匹配的热点路由。仪表已接受但缺少 TCP 状态时，以实际连接 11119 为准；超时不会视为成功，也不会自动重发密码。")
+    static let pollNotice = CWL("热点资料只发送一次。前 18 秒每秒读取仪表状态。检测到个人热点后，若未收到确认，再只读核实最多 18 秒。收到确认后可同时在热点内查找仪表，最长 90 秒。")
     static let guidance = CWL("开启 iPhone 个人热点，在「Wi-Fi 预设」核对热点名称和密码。启动投屏时自动配网。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
@@ -6469,6 +6481,9 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     private var submittedBranch: SubmittedBranch?
     var allowMissingPhoneTCP = false
     var isPhoneHotspotCompatibilityAttempt: Bool { submittedBranch == .phoneHotspotCompatibility }
+    var phoneStatusReadPending: Bool {
+        isPhoneHotspotCompatibilityAttempt && activeRequest != nil && ProcessInfo.processInfo.systemUptime < expiresAt
+    }
     private func reserve(timeout: TimeInterval) -> UUID? {
         let now = ProcessInfo.processInfo.systemUptime
         guard activeRequest == nil || now >= expiresAt else { return nil }
