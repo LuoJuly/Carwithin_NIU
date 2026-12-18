@@ -74,6 +74,12 @@ public final class MirrorSession {
     private volatile ThinkerRideConnection thinkerRide;
     private volatile ShouquConnection shouqu;
     private volatile NiuConnection.Session niu;
+    private NiuPhonePeers niuPhonePeers;
+    void setNiuPhonePeers(NiuPhonePeers peers) { niuPhonePeers = peers; }
+    java.net.Inet4Address connectedPhoneHost() {
+        NiuConnection.Session active = niu;
+        return active == null ? null : active.connectedPhoneHost();
+    }
     private volatile NiuWheelZoomState niuWheelZoom;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
@@ -162,6 +168,7 @@ public final class MirrorSession {
             ? new NiuConnection.Session(route, niuFormat, niuOptions, niuDashboardWifi) : null;
         boolean niuMap = niuLink != null && profile.fps() == NiuSettingsKt.NIU_MAP_FPS;
         if (niuLink != null) {
+            niuLink.setPhonePeers(niuPhonePeers);
             niuLink.current().setReplyLogger(listener::log);
             niuLink.current().setLinkObserver(new NiuConnection.LinkObserver() {
                 @Override public void tcpConnected() { listener.niuTcpConnected(); }

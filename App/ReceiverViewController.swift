@@ -391,8 +391,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var niuJoinRequest: UUID?
     private var niuDashboardJoinRequest: UUID?
     private var niuDashboardJoinTask: Task<Void, Never>?
+    private var phoneSearch: Task<String?, Never>?
     private var niuSetup: NiuNetworkSetupAttempt? {
         didSet {
+            if niuSetup !== oldValue {
+                phoneSearch?.cancel()
+                phoneSearch = nil
+            }
             if niuSetup == nil {
                 niuSetupModel = nil
                 niuSetupPreset = nil
@@ -415,6 +420,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let vehicle: String
         let revision: UInt64
         let binding: String?
+        var discoveredLocal: String? = nil
+        var discoveryDeadline: TimeInterval? = nil
     }
     private var niuProvisioningStartTarget: ProvisioningStartTarget?
     private struct NiuProvisioningConfirmedAction {
@@ -3323,6 +3330,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // A one-shot post-provisioning start uses this session's fresh
             // verified address without rewriting or saving the manual field.
             let oneShot = niuProvisioningTarget(for: link.mode)
+            config.niuPhoneStartup = phoneStartup(for: link.mode)
             config.niuLinkTarget = oneShot ?? link.resolution(
                 for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
             // Kept for compatibility; the original dashboard target is never
@@ -4504,6 +4512,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       local != manual,
                       NiuIPv4.sameSubnet(local, manual) else { return nil }
             }
+        } else if mode == .phoneHotspot, let local = target.discoveredLocal {
+            guard dashboardLink(target.address, mode)?.address == local,
+                  ReceiverConfiguration.isBindable(local) else { return nil }
         } else {
             let locals = niuLocalCandidates(for: mode).map(\.address)
             guard case .usable(let server) = NiuWiFiProjectionGate.validate(
@@ -4601,7 +4612,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if NiuPhoneHotspotCompatibility.applies(model: NiuVideoSettings.load().model, mode: mode) {
             return timedOut
-                ? CWL("未获得手机热点地址。兼容模式只使用车辆本次上报的 IPv4 与本机热点路由；请在系统设置手动开启 iPhone「个人热点」并让仪表作为站点加入后重试，不会扫描网段或使用默认网关。")
+                ? CWL("未获得可用仪表地址。请打开 iPhone「个人热点」，确认仪表已加入后重试。")
                 : CWL("正在等待手机热点分配地址。请保持 iPhone「个人热点」开启并让仪表作为站点加入；不会在本机加入仪表热点 SSID。")
         }
         switch mode {
@@ -5262,10 +5273,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if mode == .phoneHotspot, let scope = phoneRouteScope(),
                let ip = info["phoneTarget"] as? String, let local = dashboardLink(ip, mode) {
                 pendingPhoneRoute = (scope, ip, local.address)
-                if let cache = UserDefaults.standard.dictionary(forKey: phoneRouteCacheKey),
-                   cache["scope"] as? String == scope, cache["ip"] as? String == ip {
-                    UserDefaults.standard.removeObject(forKey: phoneRouteCacheKey)
-                }
             }
             niuOutputDiagnosticToken = activeNiuSetupDiagnosticToken(for: mode)
         case .tcpConnected:
@@ -5281,8 +5288,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .firstFrameWritten:
             if sessionID == niuOutputSessionID, let route = pendingPhoneRoute,
                route.scope == phoneRouteScope(), NiuWifiLinkSettings.load().mode == .phoneHotspot,
-               dashboardLink(route.ip, .phoneHotspot)?.address == route.local {
-                UserDefaults.standard.set(["scope": route.scope, "ip": route.ip, "local": route.local,
+               let actual = info["phoneTarget"] as? String,
+               dashboardLink(actual, .phoneHotspot)?.address == route.local {
+                UserDefaults.standard.set(["scope": route.scope, "ip": actual, "local": route.local,
                                            "time": Date().timeIntervalSince1970] as [String: Any],
                                           forKey: phoneRouteCacheKey)
                 pendingPhoneRoute = nil
@@ -5912,7 +5920,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
             }
             @MainActor func startOnce(_ owner: ReceiverViewController, address: String,
-                                      revision: UInt64, binding: String?) {
+                                      revision: UInt64, binding: String?, discoveredLocal: String? = nil,
+                                      discoveryDeadline: TimeInterval? = nil) {
                 guard owner.niuSetup === attempt, owner.isNiuProvisioningUIActive(presenter),
                       !owner.running, !owner.waitingForNetwork, owner.niuAutoStartIdentityAvailable,
                       live(owner), let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource else {
@@ -5929,7 +5938,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let target = ProvisioningStartTarget(
                     address: address, mode: mode, generation: attempt.generation,
                     sourceIdentity: ObjectIdentifier(source as AnyObject), vehicle: vehicle,
-                    revision: revision, binding: binding)
+                    revision: revision, binding: binding, discoveredLocal: discoveredLocal,
+                    discoveryDeadline: discoveryDeadline)
                 let token = UUID()
                 owner.niuProvisioningStartToken = token
                 owner.niuSetup = nil
@@ -5961,9 +5971,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
                         let now = ProcessInfo.processInfo.systemUptime
-                        diagnostic.complete(.networkJoin, at: now)
                         diagnostic.complete(.address, at: now)
-                        diagnostic.complete(.tcp, at: now)
+                        if discoveredLocal == nil {
+                            diagnostic.complete(.networkJoin, at: now)
+                            diagnostic.complete(.tcp, at: now)
+                        }
                         diagnostic.begin(.firstFrame, at: now)
                         diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
                     }
@@ -6229,7 +6241,40 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                 : CWL("未在时限内复查到仪表 Wi-Fi 状态；未重复请求，不会自动切网或投屏。请手动检查。"))
                             return
                         }
-                        if hotspotCompatibility {
+                    if mode == .phoneHotspot, hotspotCompatibility, startAfterProvisioning,
+                       decision == .accepted, live(self),
+                       self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed {
+                        let bridges = NiuLocalLinkPolicy.eligibleCandidates(self.dashboardLinks()).filter {
+                            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
+                        }
+                        if bridges.count == 1, let local = bridges.first?.address {
+                            let history = self.phoneHistoryCandidate()
+                            progress.message = CWL("未取得可用 IP，正在尝试历史地址和手机热点内的仪表…")
+                            let expires = ProcessInfo.processInfo.systemUptime + NiuPhoneHotspotTcpWait.budget
+                            let search = Task.detached(priority: .userInitiated) { () -> String? in
+                                var peers = NiuPhoneHotspotPeers()
+                                return peers.next(local: local, history: history, previous: nil,
+                                                  deadline: expires, active: { !Task.isCancelled })
+                            }
+                            self.phoneSearch = search
+                            Task { @MainActor [weak self] in
+                                let candidate = await search.value
+                                guard let self, self.niuSetup === attempt else { return }
+                                guard let candidate, live(self),
+                                      self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed,
+                                      self.dashboardLink(candidate, mode)?.address == local else {
+                                    self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
+                                        detail: "手机热点内未发现可用仪表或配网会话已结束")
+                                    finish(self, CWL("未找到可用仪表，请确认仪表已加入手机热点后重试。"))
+                                    return
+                                }
+                                startOnce(self, address: candidate, revision: setup.networkStatusRevision,
+                                          binding: bindingSnapshot, discoveredLocal: local, discoveryDeadline: expires)
+                            }
+                            return
+                        }
+                    }
+                    if hotspotCompatibility {
                             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（手机热点兼容模式等待网络和 TCP）")
                             self.logNiuBlocked(.timedOut, mode: mode)
                             self.failActiveNiuSetupDiagnostic(token: diagnosticToken,
@@ -8875,7 +8920,7 @@ extension ReceiverViewController {
                                                stage: .networkJoin,
                                                detail: compatibility ? "兼容模式等待网络/TCP/地址超时" : "未收到车辆地址或入网状态")
             let fallback = compatibility
-                ? CWL("未收到车辆本次上报的可用 IPv4（兼容模式每 1 秒读取共 18 秒），不扫描网段、不使用默认网关；请确认 iPhone 个人热点已开启并手动重试。")
+                ? CWL("未收到车辆上报的可用 IPv4，请确认仪表已加入 iPhone 个人热点后重试。")
                 : CWL("未收到可用的仪表地址，请检查网络或手动填写 IPv4。")
             self?.failNiuJoin(link.mode == .phoneHotspot
                 ? (self?.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
@@ -8967,11 +9012,21 @@ extension ReceiverViewController {
 
     private func cachedPhoneCandidate() -> String? {
         guard niuProvisioningStartTarget == nil, activeNiuAutoProvisioning == nil,
-              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil,
-              let scope = phoneRouteScope(),
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource == nil else { return nil }
+        return phoneHistoryCandidate(maxAge: 86_400)
+    }
+
+    private func phoneStartup(for mode: NiuWifiLinkMode) -> NiuPhoneStartup? {
+        guard mode == .phoneHotspot else { return nil }
+        return NiuPhoneStartup(history: phoneHistoryCandidate(),
+                               discoveryDeadline: niuProvisioningStartTarget?.discoveryDeadline)
+    }
+
+    private func phoneHistoryCandidate(maxAge: TimeInterval = .infinity) -> String? {
+        guard let scope = phoneRouteScope(),
               let cache = UserDefaults.standard.dictionary(forKey: phoneRouteCacheKey),
               cache["scope"] as? String == scope, let time = cache["time"] as? Double,
-              (0...86_400).contains(Date().timeIntervalSince1970 - time),
+              (0...maxAge).contains(Date().timeIntervalSince1970 - time),
               let ip = cache["ip"] as? String, let local = cache["local"] as? String,
               dashboardLink(ip, .phoneHotspot)?.address == local else { return nil }
         return ip
@@ -9067,10 +9122,8 @@ extension ReceiverViewController {
             return
         }
         if compatibility {
-            // Compatibility flow only uses the current vehicle-reported IPv4 on
-            // the local hotspot route; do not fall back to LAN discovery scans.
             let message = niuPhoneHotspotStartupProblem()?.message
-                ?? CWL("手机热点兼容模式只使用车辆本次上报的 IPv4 与本机热点路由；请先完成蓝牙授权与车辆 Wi-Fi 配网，不扫描网段、不使用默认网关或缓存地址。")
+                ?? CWL("请先完成车辆授权与手机热点配网。仪表接受配网后，启动时会尝试历史地址和当前热点内的仪表。")
             if start {
                 updateNiuStatus(message)
                 statusLabel.text = message
@@ -12674,7 +12727,7 @@ extension ReceiverViewController {
                 guard let address = localCarPlayAddress else {
                     let message = CWL("无法启动小牛独立投屏：") +
                         (niuPhoneHotspotStartupProblem()?.message
-                         ?? CWL("手机热点兼容模式需要车辆本次上报的 IPv4 且本机热点路由匹配；不会扫描网段、使用默认网关或其他 Wi-Fi 地址。"))
+                         ?? CWL("请确认仪表已加入手机热点，并检查当前仪表地址。"))
                     statusLabel.text = message
                     updateNiuStatus(message)
                     updateIndependentPanelState(status: message)
@@ -12726,7 +12779,8 @@ extension ReceiverViewController {
                     heartbeatTimeoutSeconds: link.mode == .phoneHotspot && adapted.heartbeatTimeout.seconds > 0 ? 8 : Int(adapted.heartbeatTimeout.seconds),
                     heartbeatIntervalSeconds: adapted.heartbeatInterval.rawValue,
                     idleHeartbeat: adapted.idleHeartbeatCompat,
-                    responseLogging: adapted.responseLogging
+                    responseLogging: adapted.responseLogging,
+                phoneStartup: phoneStartup(for: link.mode)
                 )
             }
             let token = UUID()
@@ -12789,6 +12843,7 @@ extension ReceiverViewController {
             }
             if mode != .phoneScreen {
                 receiver.startNiuIndependent(localAddress: local, targetAddress: target, linkMode: link.mode,
+                                         phoneStartup: phoneStartup(for: link.mode),
                     onState: { [weak self] message in
                         guard let self, self.running, self.localStartupID == token, self.outputMode == .niu else { return }
                         // 独立来源时 NiuOutput 的连接状态只作为传输状态，不覆盖更具体的画面来源错误。

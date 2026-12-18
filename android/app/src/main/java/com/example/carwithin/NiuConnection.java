@@ -56,6 +56,12 @@ final class NiuConnection implements AutoCloseable {
             current = new NiuConnection(route, format, options, port, ackTimeoutMillis, -1, instrument);
         }
 
+        private NiuPhonePeers phonePeers;
+        void setPhonePeers(NiuPhonePeers peers) { phonePeers = peers; }
+        java.net.Inet4Address connectedPhoneHost() {
+            NiuConnection link = current;
+            return link.phoneHotspot && link.ackReceived ? link.route.remote() : null;
+        }
         NiuConnection current() { return current; }
 
         void prepareNetwork() throws IOException {
@@ -76,29 +82,44 @@ final class NiuConnection implements AutoCloseable {
         // the original TCP deadline. BLE setup is never repeated.
         private void startPhoneHotspot(NiuConnection first) throws IOException {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(NiuPhoneHotspotTcpWait.BUDGET_MS);
+            boolean fallback = phonePeers != null && phonePeers.getDiscoveryDeadline() != 0L;
+            if (fallback) deadline = phonePeers.getDiscoveryDeadline();
             for (int attempt = 1; ; attempt++) {
                 NiuConnection link = current;
                 link.phoneStartDeadlineNanos = deadline;
+                link.singlePhoneAttempt = phonePeers != null;
                 try {
                     link.start();
                     return;
                 } catch (IOException error) {
                     link.close();
-                    if (stopped || link.ackReceived || link.startRejected || !link.startSent ||
-                        Thread.currentThread().isInterrupted() || attempt >= 4) throw error;
-                    long retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                    if (retryAt >= deadline) throw error;
-                    if (first.replyLogger != null)
-                        first.replyLogger.accept("手机热点：未收到启动确认，2 秒后重试 " + (attempt + 1) + "/4");
-                    while (!stopped && System.nanoTime() < retryAt) {
-                        try { Thread.sleep(50); }
-                        catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                            throw error;
+                    if (stopped || link.ackReceived || link.startRejected || link.startupConnectFailed ||
+                            Thread.currentThread().isInterrupted())
+                        throw error;
+                    P2pController.Route nextRoute = first.route;
+                    if (fallback || attempt >= 4) {
+                        if (phonePeers == null) throw error;
+                        java.net.Inet4Address host = phonePeers.next(link.route.remote(), deadline, () -> stopped);
+                        if (host == null || stopped) throw error;
+                        fallback = true;
+                        nextRoute = new P2pController.Route(null, first.route.iface(), first.route.local(), host, first.route.network());
+                        if (first.replyLogger != null) first.replyLogger.accept("手机热点：尝试历史或同网段仪表地址，等待 06/07 确认");
+                    } else {
+                        if (!link.startSent && !link.singlePhoneAttempt) throw error;
+                        long retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                        if (retryAt >= deadline) throw error;
+                        if (first.replyLogger != null)
+                            first.replyLogger.accept("手机热点：TCP 或启动确认未就绪，2 秒后重试 " + (attempt + 1) + "/4");
+                        while (!stopped && System.nanoTime() < retryAt) {
+                            try { Thread.sleep(50); }
+                            catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw error;
+                            }
                         }
                     }
                     if (stopped) throw error;
-                    NiuConnection next = new NiuConnection(first.route, first.format, options, first.port, first.ackTimeoutMillis);
+                    NiuConnection next = new NiuConnection(nextRoute, first.format, options, first.port, first.ackTimeoutMillis);
                     next.setReplyLogger(first.replyLogger);
                     next.setLinkObserver(first.linkObserver);
                     current = next;
@@ -211,6 +232,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile long lastValidReplyLatencyMillis = -1;
     private volatile long lastHeartbeatSentNanos;
     private volatile long lastStartSentNanos;
+    private boolean singlePhoneAttempt;
     private long phoneStartDeadlineNanos;
     private volatile long ackDeadlineNanos;
     private volatile boolean firstOutboundHeartbeatLogged;
@@ -584,6 +606,7 @@ final class NiuConnection implements AutoCloseable {
                     startupConnectFailed = true;
                     throw new IOException(NiuPhoneHotspotTcpWait.INSTANCE.nonTransientMessage(error), error);
                 }
+                if (singlePhoneAttempt) throw error;
                 long after = System.nanoTime();
                 long leftMs = (deadlineNanos - after) / 1_000_000L;
                 if (leftMs <= 0L) {

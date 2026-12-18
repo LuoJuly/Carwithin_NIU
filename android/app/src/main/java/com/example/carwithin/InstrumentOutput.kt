@@ -364,6 +364,7 @@ internal class InstrumentOutput(
     niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     onNiuTcpConnected: () -> Unit = {},
     onNiuValidReply: (Long) -> Unit = {},
+    phonePeers: NiuPhonePeers? = null,
     onNiuConnectProgress: (String, String) -> Unit = { _, _ -> },
 ) {
     private val session = MirrorSession(
@@ -395,9 +396,11 @@ internal class InstrumentOutput(
     }, thinkerRideBle, niuOptions, niuDashboardWifi)
 
     init {
+        session.setNiuPhonePeers(phonePeers)
         session.setNiuWheelZoom(niuWheelZoom)
     }
 
+    fun connectedPhoneHost() = session.connectedPhoneHost()
     fun run() = session.run()
     fun stop() = session.stop()
     fun requestNiuRefresh() = session.requestNiuRefresh()

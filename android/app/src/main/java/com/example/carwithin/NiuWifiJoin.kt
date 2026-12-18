@@ -2105,6 +2105,7 @@ internal class NiuNetworkSetupAttempt(
     /** Opaque in-memory identity of the system-created hotspot used for this attempt, never credentials. */
     internal var requestedTempHotspotId: Long? = null
         private set
+    internal var discoveredPeers: NiuPhonePeers? = null
     internal var confirmedAddress: NiuIpv4? = null
     internal var confirmedInfo: NiuVehicleProjectionInfo? = null
     internal var dashboardJoined = false
@@ -3077,121 +3078,142 @@ internal fun NiuNetworkSetupDialog(
                         })
                         status = waiting
                         val route = setup.waitRoute
-                        withTimeout(route.budgetMs) waitStatus@{
-                            var first = true
-                            var lastPhoneStatus: String? = null
-                            while (pageActive && lifecycleResumed) {
-                                if (!setup.live(service.setupSession(setup))) {
-                                    if (replyClass !in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) ||
-                                        !recoverPhonePoll()) break
-                                }
-                                delay(route.delayMs(first))
-                                first = false
-                                if (!pageActive || !lifecycleResumed) break
-                                if (!setup.live(service.setupSession(setup))) continue
-                                val info = runInterruptible(Dispatchers.IO) {
-                                    setup.queryProjectionStatus(1_500L, allowProbe = startRequested &&
-                                        replyClass in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) &&
-                                        setup.fxPhoneCompatibility)
-                                }
-                                if (!pageActive || !lifecycleResumed) break
-                                if (!setup.live(service.setupSession(setup))) continue
-                                val coordinator = setup.session as? NiuProjectionSessionCoordinator
-                                val phase = coordinator?.state
-                                if (mode == NiuConnectionMode.PHONE_HOTSPOT && service.niuSettings(setup.model).effectiveReplyLogging) {
-                                    val summary = coordinator?.phoneStatusSummary ?: "未取得可用状态，阶段=$phase"
-                                    if (summary != lastPhoneStatus) {
-                                        service.niuBleLog.record("手机热点状态 · $summary")
-                                        lastPhoneStatus = summary
+                        try {
+                            withTimeout(route.budgetMs) waitStatus@{
+                                var first = true
+                                var lastPhoneStatus: String? = null
+                                while (pageActive && lifecycleResumed) {
+                                    if (!setup.live(service.setupSession(setup))) {
+                                        if (replyClass !in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) ||
+                                            !recoverPhonePoll()) break
                                     }
-                                }
-                                if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
-                                    info?.hotspotState == NiuVehicleHotspotState.FAILED) {
-                                    service.niuBleLog.record("蓝牙配网：失败（车辆忙或网络失败）")
-                                    diag.fail(if (phase == NiuProjectionSessionState.BUSY) {
-                                        "车辆导航忙，未确认网络与 TCP"
-                                    } else {
-                                        "仪表入网失败，未确认网络与 TCP"
-                                    })
-                                    status = when {
-                                        phase == NiuProjectionSessionState.BUSY ->
-                                            "车辆导航忙，未确认网络与 TCP；未启动投屏，请稍后手动重试。"
-                                        else -> "仪表入网失败，请检查热点名称与密码；未启动投屏。"
+                                    delay(route.delayMs(first))
+                                    first = false
+                                    if (!pageActive || !lifecycleResumed) break
+                                    if (!setup.live(service.setupSession(setup))) continue
+                                    val info = runInterruptible(Dispatchers.IO) {
+                                        setup.queryProjectionStatus(1_500L, allowProbe = startRequested &&
+                                            replyClass in setOf(NiuReplyClass.ACCEPTED, NiuReplyClass.UNACKNOWLEDGED) &&
+                                            setup.fxPhoneCompatibility)
                                     }
-                                    return@waitStatus
-                                }
-                                if (replyClass != NiuReplyClass.REUSED &&
-                                    info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
-                                    diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
-                                }
-                                when {
-                                    phase == NiuProjectionSessionState.WAITING_NETWORK ->
-                                        diag.once(
-                                            NiuWifiDiagnosticStage.INBOUND,
-                                            if (replyClass == NiuReplyClass.ACCEPTED) "等待仪表入网结果"
-                                            else "只读观测到仪表等待入网",
-                                        )
-                                    phase == NiuProjectionSessionState.WAITING_TCP ||
-                                        (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
-                                        diag.once(NiuWifiDiagnosticStage.TCP, "等待仪表 TCP 服务就绪")
-                                }
-                                status = when {
-                                    phase == NiuProjectionSessionState.WAITING_NETWORK ->
-                                        "仪表正在加入网络，等待入网结果…"
-                                    phase == NiuProjectionSessionState.WAITING_TCP ||
-                                        (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
-                                        "仪表已入网，等待 TCP 服务就绪…"
-                                    info?.tcpReady == true ->
-                                        "正在核对本次仪表 IP、本机网段与路由…"
-                                    else -> waiting
-                                }
-                                if (service.applyNiuSetupStatus(setup, info)) {
-                                    succeeded = true
-                                    if (niuSetupConfirmationEligible(
-                                            mode = mode,
-                                            replyClass = replyClass,
-                                            submittedProfilePresent = profile != null,
-                                            statusVerified = info?.tcpReady == true,
-                                        ) && service.markNiuNetworkConfirmed(setup, profile)) {
-                                        historyVersion++
+                                    if (!pageActive || !lifecycleResumed) break
+                                    if (!setup.live(service.setupSession(setup))) continue
+                                    val coordinator = setup.session as? NiuProjectionSessionCoordinator
+                                    val phase = coordinator?.state
+                                    if (mode == NiuConnectionMode.PHONE_HOTSPOT && service.niuSettings(setup.model).effectiveReplyLogging) {
+                                        val summary = coordinator?.phoneStatusSummary ?: "未取得可用状态，阶段=$phase"
+                                        if (summary != lastPhoneStatus) {
+                                            service.niuBleLog.record("手机热点状态 · $summary")
+                                            lastPhoneStatus = summary
+                                        }
                                     }
-                                    service.niuBleLog.record(
-                                        if (info?.phoneTcpCandidate == true) "已获得仪表地址，待实连 TCP 11119"
-                                        else if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
-                                            "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP"
-                                        else "蓝牙配网：成功（TCP 已确认）",
-                                    )
+                                    if (phase == NiuProjectionSessionState.BUSY || phase == NiuProjectionSessionState.NETWORK_FAILED ||
+                                        info?.hotspotState == NiuVehicleHotspotState.FAILED) {
+                                        service.niuBleLog.record("蓝牙配网：失败（车辆忙或网络失败）")
+                                        diag.fail(if (phase == NiuProjectionSessionState.BUSY) {
+                                            "车辆导航忙，未确认网络与 TCP"
+                                        } else {
+                                            "仪表入网失败，未确认网络与 TCP"
+                                        })
+                                        status = when {
+                                            phase == NiuProjectionSessionState.BUSY ->
+                                                "车辆导航忙，未确认网络与 TCP；未启动投屏，请稍后手动重试。"
+                                            else -> "仪表入网失败，请检查热点名称与密码；未启动投屏。"
+                                        }
+                                        return@waitStatus
+                                    }
                                     if (replyClass != NiuReplyClass.REUSED &&
                                         info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
                                         diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
                                     }
-                                    diag.stage(NiuWifiDiagnosticStage.IP, "仪表 IPv4、本机网段与路由校验通过（地址已隐藏）")
-                                    if (info?.tcpReady == true) {
-                                        diag.stage(NiuWifiDiagnosticStage.TCP, "TCP 服务已就绪（本次会话确认）")
+                                    when {
+                                        phase == NiuProjectionSessionState.WAITING_NETWORK ->
+                                            diag.once(
+                                                NiuWifiDiagnosticStage.INBOUND,
+                                                if (replyClass == NiuReplyClass.ACCEPTED) "等待仪表入网结果"
+                                                else "只读观测到仪表等待入网",
+                                            )
+                                        phase == NiuProjectionSessionState.WAITING_TCP ||
+                                            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
+                                            diag.once(NiuWifiDiagnosticStage.TCP, "等待仪表 TCP 服务就绪")
                                     }
-                                    val freshReady = info?.canTryTcp(mode) == true && info.serverAddress != null
-                                    if (startRequested) {
-                                        tryAutoStartAfterSetup(
-                                            replyClass = replyClass,
-                                            presetSame = profile != null && !dashboard,
-                                            freshReady = freshReady,
-                                            polledInfo = info,
+                                    status = when {
+                                        phase == NiuProjectionSessionState.WAITING_NETWORK ->
+                                            "仪表正在加入网络，等待入网结果…"
+                                        phase == NiuProjectionSessionState.WAITING_TCP ||
+                                            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && !info.tcpReady) ->
+                                            "仪表已入网，等待 TCP 服务就绪…"
+                                        info?.tcpReady == true ->
+                                            "正在核对本次仪表 IP、本机网段与路由…"
+                                        else -> waiting
+                                    }
+                                    if (service.applyNiuSetupStatus(setup, info)) {
+                                        succeeded = true
+                                        if (niuSetupConfirmationEligible(
+                                                mode = mode,
+                                                replyClass = replyClass,
+                                                submittedProfilePresent = profile != null,
+                                                statusVerified = info?.tcpReady == true,
+                                            ) && service.markNiuNetworkConfirmed(setup, profile)) {
+                                            historyVersion++
+                                        }
+                                        service.niuBleLog.record(
+                                            if (info?.phoneTcpCandidate == true) "已获得仪表地址，待实连 TCP 11119"
+                                            else if (replyClass == NiuReplyClass.UNACKNOWLEDGED)
+                                                "蓝牙配网：未收到 0x93 回执，已核实本次 IP 与 TCP"
+                                            else "蓝牙配网：成功（TCP 已确认）",
                                         )
-                                    } else if (unacknowledged) {
-                                        diag.finish("未收到 0x93 回执，已核实本次 IP、路由和 TCP，未请求启动投屏")
-                                        status = "仪表已入网，TCP 服务就绪。未收到 0x93 回执，本次仅核实网络。"
-                                    } else {
-                                        diag.finish("本次流程已确认到 IP 与 TCP；未请求自动启动投屏")
-                                        status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
+                                        if (replyClass != NiuReplyClass.REUSED &&
+                                            info?.hotspotState == NiuVehicleHotspotState.CONNECTED) {
+                                            diag.once(NiuWifiDiagnosticStage.INBOUND, "仪表已入网（本次会话确认）")
+                                        }
+                                        diag.stage(NiuWifiDiagnosticStage.IP, "仪表 IPv4、本机网段与路由校验通过（地址已隐藏）")
+                                        if (info?.tcpReady == true) {
+                                            diag.stage(NiuWifiDiagnosticStage.TCP, "TCP 服务已就绪（本次会话确认）")
+                                        }
+                                        val freshReady = info?.canTryTcp(mode) == true && info.serverAddress != null
+                                        if (startRequested) {
+                                            tryAutoStartAfterSetup(
+                                                replyClass = replyClass,
+                                                presetSame = profile != null && !dashboard,
+                                                freshReady = freshReady,
+                                                polledInfo = info,
+                                            )
+                                        } else if (unacknowledged) {
+                                            diag.finish("未收到 0x93 回执，已核实本次 IP、路由和 TCP，未请求启动投屏")
+                                            status = "仪表已入网，TCP 服务就绪。未收到 0x93 回执，本次仅核实网络。"
+                                        } else {
+                                            diag.finish("本次流程已确认到 IP 与 TCP；未请求自动启动投屏")
+                                            status = "仪表已入网，TCP 服务就绪。请启动投屏，手填 IP 仍优先。"
+                                        }
+                                        return@waitStatus
                                     }
-                                    return@waitStatus
                                 }
+                                service.niuBleLog.record("蓝牙配网：取消（会话已变化或离开页面）")
+                                diag.cancel("等待网络或 TCP 期间会话变化或离开页面")
+                                status = if (!pageActive || !lifecycleResumed)
+                                    "应用不在前台或已离开配网页，停止等待，未启动投屏。"
+                                else "车辆会话已变化，停止等待，未启动投屏。"
                             }
-                            service.niuBleLog.record("蓝牙配网：取消（会话已变化或离开页面）")
-                            diag.cancel("等待网络或 TCP 期间会话变化或离开页面")
-                            status = if (!pageActive || !lifecycleResumed)
-                                "应用不在前台或已离开配网页，停止等待，未启动投屏。"
-                            else "车辆会话已变化，停止等待，未启动投屏。"
+                        } catch (timeout: TimeoutCancellationException) {
+                            if (!startRequested || autoStartedLocal || mode != NiuConnectionMode.PHONE_HOTSPOT ||
+                                replyClass != NiuReplyClass.ACCEPTED || !setup.fxPhoneCompatibility ||
+                                !pageActive || !lifecycleResumed || !setup.live(service.setupSession(setup))) throw timeout
+                            val peers = service.phonePeers(setup.model) ?: throw timeout
+                            status = "未取得可用 IP，正在尝试历史地址和手机热点内的仪表…"
+                            diag.detail(status)
+                            peers.discoveryDeadline = System.nanoTime() + NiuPhoneHotspotTcpWait.BUDGET_MS * 1_000_000L
+                            val address = runInterruptible(Dispatchers.IO) {
+                                peers.next(null, peers.discoveryDeadline) {
+                                    !pageActive || !lifecycleResumed || Thread.currentThread().isInterrupted
+                                }
+                            } ?: throw timeout
+                            setup.discoveredPeers = peers
+                            val candidate = NiuVehicleProjectionInfo(
+                                NiuIpv4.of(address), NiuVehicleHotspotState.UNKNOWN, false, phoneTcpCandidate = true,
+                            )
+                            tryAutoStartAfterSetup(replyClass, profile != null, true, candidate)
+                            succeeded = autoStartedLocal
                         }
                     }
                 }

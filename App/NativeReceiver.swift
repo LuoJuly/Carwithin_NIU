@@ -148,11 +148,11 @@ final class NativeReceiver {
     }
 
     /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
-    func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
+    func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup? = nil,
                              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                              onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                              requestKeyframe: @escaping () -> Void) {
-        niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+        niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
                              onState: onState, onLog: onLog, onStatus: onStatus,
                              requestKeyframe: requestKeyframe)
     }
@@ -415,7 +415,7 @@ final class NativeReceiver {
                 let target = configuration.niuLinkMode == .instrumentWiFi && targetText.isEmpty
                     ? NiuWifiLinkSettings.defaultDashboardTarget : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
-                    linkMode: configuration.niuLinkMode,
+                    linkMode: configuration.niuLinkMode, phoneStartup: configuration.niuPhoneStartup,
                     onState: { [weak self] in
                         guard let self, self.generation == niuRun else { return }
                         self.onNiuState?($0)

@@ -2353,6 +2353,103 @@ enum NiuScreenIPC {
 
 // MARK: - 共享配置（App Group）与回环服务
 
+struct NiuPhoneStartup: Codable, Equatable, Sendable {
+    let history: String?
+    let discoveryDeadline: TimeInterval?
+}
+
+/// One phone-hotspot startup. Only the navigation handshake can confirm a candidate.
+struct NiuPhoneHotspotPeers {
+    var attempts = 0
+    private var tried = Set<String>()
+
+    static func addresses(local: String, prefix: Int) -> [String] {
+        var ip = in_addr()
+        guard (8...30).contains(prefix), inet_pton(AF_INET, local, &ip) == 1 else { return [] }
+        let source = UInt32(bigEndian: ip.s_addr)
+        guard source >> 24 == 10 || source >> 16 == 0xc0a8 || source >> 20 == 0xac1 else { return [] }
+        let mask = UInt32.max << (32 - max(24, prefix))
+        let base = source & mask
+        return (1..<(~mask)).compactMap { offset -> String? in
+            let host = base | offset
+            guard host != source else { return nil }
+            return [24, 16, 8, 0].map { String((host >> $0) & 255) }.joined(separator: ".")
+        }
+    }
+
+    private static func hotspotPrefix(_ local: String) -> Int? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        var ip = in_addr()
+        guard inet_pton(AF_INET, local, &ip) == 1, getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(first) }
+        for node in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let item = node.pointee
+            guard String(cString: item.ifa_name).hasPrefix("bridge"),
+                  let address = item.ifa_addr, address.pointee.sa_family == AF_INET,
+                  let mask = item.ifa_netmask else { continue }
+            let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            guard value == ip.s_addr else { continue }
+            return mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_addr.s_addr.nonzeroBitCount
+            }
+        }
+        return nil
+    }
+
+    mutating func next(local: String, history: String?, previous: String?, deadline: TimeInterval,
+                       active: () -> Bool) -> String? {
+        if let previous { tried.insert(previous) }
+        guard active(), ProcessInfo.processInfo.systemUptime < deadline,
+              let prefix = Self.hotspotPrefix(local) else { return nil }
+        let hosts = Self.addresses(local: local, prefix: prefix)
+        if let history, hosts.contains(history), tried.insert(history).inserted { return history }
+        guard !hosts.isEmpty else { return nil }
+        while active(), ProcessInfo.processInfo.systemUptime < deadline {
+            for host in hosts where !tried.contains(host) {
+                let left = deadline - ProcessInfo.processInfo.systemUptime
+                guard active(), left > 0, Self.hotspotPrefix(local) == prefix else { return nil }
+                if Self.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
+                    tried.insert(host)
+                    return host
+                }
+            }
+            for _ in 0..<8 {
+                guard active(), ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+        return nil
+    }
+
+    // Only test the projection port on the bound hotspot, without sending any data.
+    private static func available(local: String, host: String, milliseconds: Int32) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
+              inet_pton(AF_INET, local, &addr.sin_addr) == 1 else { return false }
+        let bound = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, size) }
+        }
+        addr.sin_port = UInt16(11119).bigEndian
+        guard bound == 0, inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return false }
+        let result = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, size) }
+        }
+        if result == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var event = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        var error: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        return Darwin.poll(&event, 1, milliseconds) > 0 && event.revents & Int16(POLLOUT) != 0
+            && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0
+    }
+}
+
 /// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
 enum NiuPhoneHotspotTcpWait {
     static let budget: TimeInterval = 90
@@ -2500,6 +2597,7 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var heartbeatIntervalSeconds: Int? = nil
     var idleHeartbeat: Bool? = nil
     var responseLogging: Bool? = nil
+    var phoneStartup: NiuPhoneStartup? = nil
 
     func heartbeatDue(phone: Bool, elapsedSinceWrite: TimeInterval, elapsedSinceBeat: TimeInterval) -> Bool {
         guard heartbeatEnabled == true else { return false }

@@ -1194,6 +1194,7 @@ class ProjectionService : Service() {
     private var niuLearnedProvider: NiuAuthorizedVehicleProjectionSession? = null
     private var niuLearnedGeneration: Long = -1L
     private var niuSetupTarget: NiuIpv4? = null
+    private var niuSetupPeers: NiuPhonePeers? = null
     private var niuSetupMode: NiuConnectionMode? = null
     private var niuSetupModel: InstrumentModel? = null
     private var niuSetupProvider: NiuAuthorizedVehicleProjectionSession? = null
@@ -1979,6 +1980,7 @@ class ProjectionService : Service() {
 
     private fun clearNiuSetupTarget() {
         niuSetupTarget = null
+        niuSetupPeers = null
         niuSetupMode = null
         niuSetupModel = null
         niuSetupProvider = null
@@ -1999,6 +2001,16 @@ class ProjectionService : Service() {
         val digest = currentNiuVehicleDigest() ?: return null
         val name = (niuTempHotspotController?.profile() ?: niuPhoneHotspotProfile(model))?.name ?: return null
         return niuBleDeviceDigest("${model.name}|$digest|$name")
+    }
+
+    internal fun phonePeers(model: InstrumentModel, local: Inet4Address? = null): NiuPhonePeers? {
+        if (model != state.value.model || niuSettings(model).connectionMode != NiuConnectionMode.PHONE_HOTSPOT) return null
+        val link = discoveryLinks(NiuConnectionMode.PHONE_HOTSPOT)
+            .filter { local == null || it.local.toInet4Address() == local }.singleOrNull() ?: return null
+        val scope = phoneRouteScope(model)
+        val history = if (scope != null && phoneRouteCache.getString("scope", null) == scope)
+            NiuIpv4.parse(phoneRouteCache.getString("ip", null).orEmpty()) else null
+        return NiuPhonePeers(link, history)
     }
 
     private fun cachedPhoneCandidate(niu: NiuSettings): String {
@@ -2536,6 +2548,7 @@ class ProjectionService : Service() {
                     return NiuSetupStartPlan(false, "本次仪表地址校验失败：$reason 未启动投屏。", noConflict = true)
                 }
                 niuSetupTarget = address
+                niuSetupPeers = attempt.discoveredPeers
                 niuSetupMode = attempt.mode
                 niuSetupModel = attempt.model
                 niuSetupProvider = attempt.session
@@ -4251,11 +4264,13 @@ class ProjectionService : Service() {
         val niuOptions = niu?.toStreamOptions()
         val cacheScope = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
             phoneRouteScope(model) else null
-        if (cacheScope != null && phoneRouteCache.getString("scope", null) == cacheScope &&
-            phoneRouteCache.getString("ip", null) == target.remote().hostAddress) {
-            // Consume once. A failed TCP handshake cannot keep reviving a stale address.
-            phoneRouteCache.edit().clear().apply()
-        }
+        val phonePeers = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+            val current = phonePeers(model, target.local())
+            val discovered = niuSetupPeers
+            niuSetupPeers = null
+            discovered?.takeIf { it.link == current?.link && niuSetupTarget?.toInet4Address() == target.remote() }
+                ?: current
+        } else null
         val niuAspect = niu?.aspectCompensation ?: NiuAspectCompensation.NONE
         val wheelZoom = niu?.let { NiuWheelZoomState(it.wheelZoomEnabled, it.wheelInvert) }
         val wheelIntegration = wheelZoom?.let { zoom ->
@@ -4273,6 +4288,7 @@ class ProjectionService : Service() {
         val niuLaunchIdentity = if (model.usesNiu) captureNiuRetryLaunchIdentity() else null
         session = InstrumentOutput(
             this, target, profile, if (testPattern) null else preview, displayArea(model),
+            phonePeers = phonePeers,
             thinkerRideBle = thinkerRideBle,
             onGeometry = { width, height ->
                 main.post {
@@ -4363,10 +4379,11 @@ class ProjectionService : Service() {
             onLinkReady = {
                 main.post {
                     if (output === session) {
-                        if (cacheScope != null && cacheScope == phoneRouteScope(model) &&
-                            niuHotspotRoute(target.remote().hostAddress.orEmpty()).route?.local() == target.local()) {
+                        val actualHost = session.connectedPhoneHost()
+                        if (actualHost != null && cacheScope != null && cacheScope == phoneRouteScope(model) &&
+                            niuHotspotRoute(actualHost.hostAddress.orEmpty()).route?.local() == target.local()) {
                             phoneRouteCache.edit().putString("scope", cacheScope)
-                                .putString("ip", target.remote().hostAddress)
+                                .putString("ip", actualHost.hostAddress)
                                 .putString("local", target.local().hostAddress)
                                 .putLong("time", System.currentTimeMillis()).apply()
                         }

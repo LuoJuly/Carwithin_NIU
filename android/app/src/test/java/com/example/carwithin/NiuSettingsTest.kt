@@ -8,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuSettingsTest {
+    @Test fun phoneDiscoveryIsConfinedToThePrivateHotspot() {
+        fun hosts(ip: String, prefix: Int) = NiuPhonePeers(
+            NiuSubnetInterface("ap0", requireNotNull(NiuIpv4.parse(ip)), prefix), null,
+        ).addresses().map { it.toString() }
+        assertEquals((2..14).map { "172.20.10.$it" }, hosts("172.20.10.1", 28))
+        assertEquals(253, hosts("192.168.43.1", 24).size)
+        assertEquals(253, hosts("10.3.4.1", 16).size)
+        assertTrue(hosts("192.168.1.1", 31).isEmpty())
+        assertTrue(hosts("203.0.113.1", 24).isEmpty())
+        val peers = NiuPhonePeers(NiuSubnetInterface("ap0", NiuIpv4.parse("192.168.43.1")!!, 24),
+            NiuIpv4.parse("192.168.43.2"))
+        assertNull(peers.next(null, Long.MAX_VALUE) { true })
+        assertNull(peers.next(null, System.nanoTime() - 1) { false })
+    }
+
     @Test fun hotspotStockDefaultsArePassiveAndLogReplies() {
         for (model in niuNewSessionModels + setOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
             val stock = NiuSettings.defaultFor(model)

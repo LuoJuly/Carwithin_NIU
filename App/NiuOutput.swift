@@ -307,28 +307,28 @@ final class NiuOutput: @unchecked Sendable {
         session?.setBMSOverlay(image, configuration: configuration)
     }
 
-    func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
+    func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
                onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void,
                onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
-        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
               independent: false, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
     /// 独立来源（手机整屏/地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
-    func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi,
+    func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
                           onState: @escaping (String) -> Void,
                           onLog: @escaping (String) -> Void,
                           onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                           requestKeyframe: @escaping () -> Void) {
-        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
               independent: true, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
-    private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
+    private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup?,
                        independent: Bool, onState: @escaping (String) -> Void,
                        onLog: @escaping (String) -> Void,
                        onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
@@ -338,6 +338,7 @@ final class NiuOutput: @unchecked Sendable {
                            linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)
+        next.phoneStartup = phoneStartup
         session = next
         let overlay = overlayLock.withLock { (storedBMSOverlay, storedBMSConfiguration) }
         next.setBMSOverlay(overlay.0, configuration: overlay.1)
@@ -382,7 +383,18 @@ final class NiuOutput: @unchecked Sendable {
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
         let localAddress: String
-        let targetAddress: String
+        private var targetAddress: String
+        var phoneStartup: NiuPhoneStartup?
+        private var phonePeers = NiuPhoneHotspotPeers()
+
+        private func advancePhoneTarget(local: String, deadline: TimeInterval) -> Bool {
+            let candidate = phonePeers.next(local: local, history: phoneStartup?.history, previous: targetAddress,
+                                            deadline: deadline, active: { self.active })
+            guard active, let candidate else { return false }
+            targetAddress = candidate
+            onLog("手机热点：尝试历史或同网段仪表地址，等待 06/07 确认")
+            return true
+        }
         /// 保存的连接方式；每次重连都按它重新选择本机地址，不会回退到其他方式。
         let linkMode: NiuWifiLinkMode
         let settings: NiuVideoSettings
@@ -593,8 +605,8 @@ final class NiuOutput: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var retry = 0
                 var lastProblem: String?
-                var phoneConnectDeadline: TimeInterval?
-                var phoneAckRetries = 0
+                var phoneConnectDeadline = phoneStartup?.discoveryDeadline
+                if phoneConnectDeadline != nil { phonePeers.attempts = 4 }
                 while active {
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
@@ -699,11 +711,17 @@ final class NiuOutput: @unchecked Sendable {
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
                         if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
                            refused == nil, framesSent == previousFrames,
-                           !lock.withLock({ startGate.acknowledged }), phoneAckRetries < 3,
+                           !lock.withLock({ startGate.acknowledged }),
                            let deadline = phoneConnectDeadline, ProcessInfo.processInfo.systemUptime + 2 < deadline {
-                            phoneAckRetries += 1
+                            if phonePeers.attempts >= 4 {
+                                finishNavigation()
+                                if advancePhoneTarget(local: local, deadline: deadline) { continue }
+                                report("手机热点内未找到其他可确认的仪表，请确认仪表已入网。")
+                                emitDiagnostic(.firstFrameFailed)
+                                return
+                            }
                             finishNavigation()
-                            report("未收到启动确认，2 秒后重新连接仪表（\(phoneAckRetries + 1)/4）")
+                            report("未收到启动确认，2 秒后重新连接仪表（\(phonePeers.attempts + 1)/4）")
                             let retryAt = ProcessInfo.processInfo.systemUptime + 2
                             while active && ProcessInfo.processInfo.systemUptime < retryAt {
                                 Thread.sleep(forTimeInterval: 0.05)
@@ -712,7 +730,7 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         if framesSent > previousFrames {
                             phoneConnectDeadline = nil
-                            phoneAckRetries = 0
+                            phonePeers = NiuPhoneHotspotPeers()
                         }
                         if (linkMode != .instrumentWiFi || refused != nil),
                            NiuOutputRetryPolicy.shouldStop(active: active, refreshing: isRefreshing,
@@ -818,6 +836,7 @@ final class NiuOutput: @unchecked Sendable {
                 let remaining = budgetDeadline - now
                 if remaining <= 0 { throw NiuPhoneHotspotConnectError.timeout }
                 attempt += 1
+                phonePeers.attempts += 1
                 let elapsed = now - budgetStart
                 report(NiuPhoneHotspotTcpWait.status(attempt: attempt, elapsed: elapsed,
                                                      remaining: remaining, retrying: false,
@@ -869,6 +888,12 @@ final class NiuOutput: @unchecked Sendable {
                     }
                     if !transient {
                         throw NiuPhoneHotspotConnectError.nonTransient(error)
+                    }
+                    if phonePeers.attempts >= 4 {
+                        guard advancePhoneTarget(local: local, deadline: budgetDeadline) else {
+                            throw NiuPhoneHotspotConnectError.timeout
+                        }
+                        continue
                     }
                     let after = ProcessInfo.processInfo.systemUptime
                     let left = budgetDeadline - after

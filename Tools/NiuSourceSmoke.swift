@@ -11,6 +11,10 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        expect(NiuPhoneHotspotPeers.addresses(local: "172.20.10.1", prefix: 28) ==
+               (2...14).map { "172.20.10.\($0)" }, "exclude hotspot, network and broadcast")
+        expect(NiuPhoneHotspotPeers.addresses(local: "203.0.113.1", prefix: 24).isEmpty, "private hotspot only")
+        expect(NiuPhoneHotspotPeers.addresses(local: "10.0.0.1", prefix: 16).count == 253, "bound discovery")
         precondition(NiuPhoneHotspotTcpWait.budget == 90 && NiuPhoneHotspotTcpWait.connectTimeout(remaining: 90) == 1.5)
         precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [2, 2, 2, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
