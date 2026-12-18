@@ -44,6 +44,7 @@ internal data class NiuNavigationState(
     /** Separate Open-Meteo weather switch for the independent map; defaults on once restored from prefs. */
     val mapWeatherConsent: Boolean = false,
     val mapZoomStep: Int = 0,
+    val showMapSpeed: Boolean = true,
     val weatherDownPx: Map<InstrumentModel, Int> = emptyMap(),
     val weatherLeftPx: Map<InstrumentModel, Int> = emptyMap(),
     /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
@@ -229,6 +230,16 @@ internal object NiuMapAppearancePrefs {
 
     private const val PREFS = "niu_map_appearance"
     private const val KEY_MODE = "mode"
+    private const val KEY_SHOW_SPEED = "show_speed"
+
+    fun showMapSpeed(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SHOW_SPEED, true)
+
+    fun setShowMapSpeed(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_SHOW_SPEED, enabled).apply()
+    }
     private const val KEY_INFO_BOX_TRANSPARENCY = "info_box_transparency_percent"
 
     fun mode(context: Context): NiuMapAppearanceMode =
@@ -1208,6 +1219,11 @@ internal object NiuNavigationStore {
         if (granted && context != null) refreshBasemap(context)
     }
 
+    fun setShowMapSpeed(context: Context, enabled: Boolean) {
+        NiuMapAppearancePrefs.setShowMapSpeed(context, enabled)
+        _state.update { it.copy(showMapSpeed = enabled) }
+    }
+
     fun setMapZoom(context: Context, step: Int) {
         _state.update { it.copy(mapZoomStep = step.coerceIn(-2, 2)) }
         refreshBasemap(context)
@@ -1267,6 +1283,7 @@ internal object NiuNavigationStore {
     fun restoreMapAppearance(context: Context, model: InstrumentModel) {
         val app = context.applicationContext
         val mode = NiuMapAppearancePrefs.mode(app)
+        val showSpeed = NiuMapAppearancePrefs.showMapSpeed(app)
         val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
         val leftPx = NiuMapAppearancePrefs.weatherLeftPx(app, model)
         val downPx = NiuMapAppearancePrefs.weatherDownPx(app, model)
@@ -1276,6 +1293,7 @@ internal object NiuNavigationStore {
                 weatherDownPx = it.weatherDownPx + (model to downPx),
                 mapAppearanceMode = mode,
                 mapInfoBoxTransparencyPercent = transparency,
+                showMapSpeed = showSpeed,
             )
         }
     }

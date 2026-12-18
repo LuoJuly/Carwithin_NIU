@@ -241,6 +241,11 @@ struct NiuSourceSmoke {
         let scale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / scale, height: output.height / scale)
         let hud = NiuNavigationHUDLayout.make(in: size)
+        let hidden = NiuNavigationHUDLayout.make(in: size, showSpeed: false)
+        expect(hidden.navigationCardRect.origin == hud.speedBadgeRect.origin &&
+               hidden.navigationCardRect.size == hud.navigationCardRect.size &&
+               hidden.progressTrackX == hud.progressTrackX,
+               "隐藏速度后转向卡左移至速度圆左上角，保持卡片大小和进度条位置")
         for width in [CGFloat(115), 155, 232] {
             let weather = hud.weatherFrame(in: size, measuredWidth: width,
                                            occupiedUntil: hud.navigationCardRect.maxX)
@@ -262,8 +267,8 @@ struct NiuSourceSmoke {
         }
     }
     let fullHDHUD = NiuNavigationHUDLayout.make(in: CGSize(width: 1280, height: 520))
-    expect(fullHDHUD.navigationCardRect.height == 50 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
-           "1280×520 导航卡片高 50 且不越界")
+    expect(fullHDHUD.navigationCardRect.height == 58 && fullHDHUD.navigationCardRect.maxX <= 1280 - fullHDHUD.inset,
+           "1280×520 导航卡片逻辑高度 58 且不越界")
 
     // 3e-1. Apple 导航跟随：快照超时/回退策略与本地 WGS84 示意投影（无 GCJ/高德服务）。
     expect(NiuAppleMapPolicy.reuseDistanceMeters(following: true) == 1.5 &&
@@ -1336,6 +1341,9 @@ struct NiuSourceSmoke {
            nightBox.accent != dayBox.accent && nightBox.warning != dayBox.warning, "信息框应按地图昼夜模式切换配色")
     // Independent map info-box transparency: default 34% transparent (alpha 0.66), clamp, persist.
     let infoBoxDefaults = UserDefaults(suiteName: "NiuMapInfoBoxSmoke-\(UUID().uuidString)")!
+    expect(NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图默认显示速度")
+    NiuMapInfoBoxSettings.setShowSpeed(false, defaults: infoBoxDefaults)
+    expect(!NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图记住隐藏速度设置")
     expect(NiuMapInfoBoxSettings.transparencyPercent(defaults: infoBoxDefaults) == 34,
            "信息框透明度默认 34%（底色 alpha 0.66）")
     expect(abs(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: 34) - 0.66) < 0.000001,

@@ -1625,6 +1625,21 @@ private fun NiuNavigationSections(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Text("显示速度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface, modifier = Modifier.weight(1f))
+            Switch(
+                checked = nav.showMapSpeed,
+                onCheckedChange = { NiuNavigationStore.setShowMapSpeed(context, it) },
+            )
+        }
+    }
+
+    NiuCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 "信息框透明度",
                 style = MaterialTheme.typography.bodyMedium,

@@ -1032,7 +1032,7 @@ struct NiuNavigationHUDLayout: Equatable {
         return min(progressTrackBottomY, weather.minY - 14)
     }
 
-    static func make(in size: CGSize) -> NiuNavigationHUDLayout {
+    static func make(in size: CGSize, showSpeed: Bool = true) -> NiuNavigationHUDLayout {
         let width: CGFloat = max(120, size.width.isFinite ? size.width : 345)
         let height: CGFloat = max(100, size.height.isFinite ? size.height : 255)
         let compact: Bool = width < 550
@@ -1043,7 +1043,7 @@ struct NiuNavigationHUDLayout: Equatable {
         let availableCardWidth: CGFloat = width - inset * 2 - badgeSize - gap
         let cardWidth: CGFloat = compact ? max(96, min(176, availableCardWidth)) : 198
         let badgeRect = CGRect(x: inset, y: inset, width: badgeSize, height: badgeSize)
-        let cardRect = CGRect(x: inset + badgeSize + gap,
+        let cardRect = CGRect(x: showSpeed ? badgeRect.maxX + gap : badgeRect.minX,
                               y: inset,
                               width: cardWidth, height: cardHeight)
         let trackTop: CGFloat = badgeRect.maxY + (compact ? 10 : 12)
@@ -1163,6 +1163,16 @@ struct NiuMapInfoBoxColors {
 
 /// 0...100 percent transparent; default 34% transparent => background alpha 0.66.
 enum NiuMapInfoBoxSettings {
+    private static let showSpeedKey = "niu.map.showSpeed"
+
+    static func showSpeed(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: showSpeedKey) as? Bool ?? true
+    }
+
+    static func setShowSpeed(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: showSpeedKey)
+    }
+
     static let key = "niu.map.infoBoxTransparency.v1"
     static let defaultTransparencyPercent: Double = 34.0
     static let minimumTransparencyPercent: Double = 0.0

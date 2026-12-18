@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuRideEtaTest {
+    @Test fun hidingMapSpeedMovesTurnCardToBadgeInsetWithoutResizingIt() {
+        assertTrue(NiuNavigationState().showMapSpeed)
+        for ((w, h) in listOf(345 to 255, 480 to 192, 800 to 260, 800 to 368, 800 to 448)) {
+            val normal = NiuMapHudLayout(w.toFloat(), h.toFloat())
+            val hidden = normal.copy(showSpeed = false)
+            assertEquals(80f * normal.scale, normal.turnLeft, 0.001f)
+            assertEquals(12f * normal.scale, hidden.turnLeft, 0.001f)
+            assertEquals(normal.topCardRight - normal.turnLeft, hidden.topCardRight - hidden.turnLeft, 0.001f)
+            assertTrue(hidden.weatherLeft(120f * hidden.scale, 240) > hidden.topCardRight)
+        }
+    }
+
     @Test fun navigationLineStartsAtMatchedPointWithoutChangingOriginalRoute() {
         val points = listOf(0.0, 0.001, 0.002, 0.003).map { NiuGeoPoint(31.0, 121 + it) }
         val route = NiuRoute(points, emptyList(), "终点", "路线", "测试", NiuRideVehicleMode.BICYCLE, 60)

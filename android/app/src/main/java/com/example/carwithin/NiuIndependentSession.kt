@@ -419,6 +419,7 @@ internal class NiuIndependentSession(
                                     navigationEtaAnchor = nav.navigationEtaAnchor,
                                     infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
                                     mapZoomStep = nav.mapZoomStep,
+                                    showMapSpeed = nav.showMapSpeed,
                                     weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
                                     weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
                                 )

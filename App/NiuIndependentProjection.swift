@@ -1817,6 +1817,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var lastNavigationModelSignature: NiuNavigationModelSignature?
     private var lastReuseStatusKey: String?
     private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
+    private(set) var showMapSpeed = NiuMapInfoBoxSettings.showSpeed()
+
+    func setShowMapSpeed(_ enabled: Bool) {
+        guard showMapSpeed != enabled else { return }
+        showMapSpeed = enabled
+        NiuMapInfoBoxSettings.setShowSpeed(enabled)
+        redrawCurrentMapInfoBoxes()
+    }
+
     private(set) var mapZoomStep = 0
     private var mapZoomFactor: Double { pow(2.0, Double(mapZoomStep)) }
 
@@ -1853,7 +1862,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard px != weatherDownPx else { return }
         weatherDownPx = px
         UserDefaults.standard.set(px, forKey: mapWeatherOffsetKey + ".down")
-        redrawCurrentMapInfoBoxesForTransparencyChange()
+        redrawCurrentMapInfoBoxes()
     }
 
     func setWeatherLeftPx(_ value: Int) {
@@ -1861,7 +1870,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard px != weatherLeftPx else { return }
         weatherLeftPx = px
         UserDefaults.standard.set(px, forKey: mapWeatherOffsetKey)
-        redrawCurrentMapInfoBoxesForTransparencyChange()
+        redrawCurrentMapInfoBoxes()
     }
     private var mapInterfaceStyle: UIUserInterfaceStyle = .light
     private var destination: MKMapItem?
@@ -3121,7 +3130,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard normalized != mapInfoBoxTransparencyPercent else { return }
         mapInfoBoxTransparencyPercent = normalized
         NiuMapInfoBoxSettings.setTransparencyPercent(normalized)
-        redrawCurrentMapInfoBoxesForTransparencyChange()
+        redrawCurrentMapInfoBoxes()
     }
 
     func configureRouteProvider(_ provider: NiuRouteProvider, vehicle: NiuAmapVehicleMode,
@@ -4620,7 +4629,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     /// Instant local redraw on transparency changes: no snapshot requests, backoff reset, navigation stop or cache loss.
-    private func redrawCurrentMapInfoBoxesForTransparencyChange() {
+    private func redrawCurrentMapInfoBoxes() {
         guard isRunning, !previewSuspended, mode == .liveMap else { return }
         if isNavigationFollowing {
             guard routeNavigationGeometry != nil else { return }
@@ -5246,7 +5255,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let output = targetSize
         let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
-        let layout = NiuNavigationHUDLayout.make(in: size)
+        let layout = NiuNavigationHUDLayout.make(in: size, showSpeed: showMapSpeed)
         let colors = mapInfoBoxColors
         let primaryText = niuDashColor(colors.text)
         let secondaryText = primaryText.withAlphaComponent(0.94)
@@ -5272,28 +5281,29 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 ])
             }
 
-            // 左上速度圆牌。
-            let badgeRect = layout.speedBadgeRect
-            fillInfoBox(UIBezierPath(ovalIn: badgeRect))
-            var speedFontSize = layout.speedFontSize
-            var speedFont = UIFont.monospacedDigitSystemFont(ofSize: speedFontSize, weight: .bold)
-            let speedMaxWidth = badgeRect.width - (layout.compact ? 10 : 12)
-            let measuredSpeedWidth = (model.speedText as NSString)
-                .size(withAttributes: [NSAttributedString.Key.font: speedFont]).width
-            if measuredSpeedWidth > speedMaxWidth, measuredSpeedWidth > 0 {
-                speedFontSize = max(13, speedFontSize * speedMaxWidth / measuredSpeedWidth)
-                speedFont = UIFont.monospacedDigitSystemFont(ofSize: speedFontSize, weight: .bold)
+            if self.showMapSpeed {
+                let badgeRect = layout.speedBadgeRect
+                fillInfoBox(UIBezierPath(ovalIn: badgeRect))
+                var speedFontSize = layout.speedFontSize
+                var speedFont = UIFont.monospacedDigitSystemFont(ofSize: speedFontSize, weight: .bold)
+                let speedMaxWidth = badgeRect.width - (layout.compact ? 10 : 12)
+                let measuredSpeedWidth = (model.speedText as NSString)
+                    .size(withAttributes: [NSAttributedString.Key.font: speedFont]).width
+                if measuredSpeedWidth > speedMaxWidth, measuredSpeedWidth > 0 {
+                    speedFontSize = max(13, speedFontSize * speedMaxWidth / measuredSpeedWidth)
+                    speedFont = UIFont.monospacedDigitSystemFont(ofSize: speedFontSize, weight: .bold)
+                }
+                let unitFont = UIFont.systemFont(ofSize: layout.speedUnitFontSize, weight: .semibold)
+                let customSpacing: CGFloat = layout.compact ? 0 : 1
+                let totalHeight = speedFont.lineHeight + customSpacing + unitFont.lineHeight
+                let startY = badgeRect.midY - totalHeight / 2
+                drawLine(model.speedText, in: CGRect(x: badgeRect.minX, y: startY,
+                                                     width: badgeRect.width, height: speedFont.lineHeight),
+                         font: speedFont, color: primaryText, alignment: .center, lineBreak: .byClipping)
+                drawLine("km/h", in: CGRect(x: badgeRect.minX, y: startY + speedFont.lineHeight + customSpacing,
+                                            width: badgeRect.width, height: unitFont.lineHeight),
+                         font: unitFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
             }
-            let unitFont = UIFont.systemFont(ofSize: layout.speedUnitFontSize, weight: .semibold)
-            let customSpacing: CGFloat = layout.compact ? 0 : 1
-            let totalHeight = speedFont.lineHeight + customSpacing + unitFont.lineHeight
-            let startY = badgeRect.midY - totalHeight / 2
-            drawLine(model.speedText, in: CGRect(x: badgeRect.minX, y: startY,
-                                                 width: badgeRect.width, height: speedFont.lineHeight),
-                     font: speedFont, color: primaryText, alignment: .center, lineBreak: .byClipping)
-            drawLine("km/h", in: CGRect(x: badgeRect.minX, y: startY + speedFont.lineHeight + customSpacing,
-                                        width: badgeRect.width, height: unitFont.lineHeight),
-                     font: unitFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
 
             // 左上转向/距离/指令短卡片。
             let cardRect = layout.navigationCardRect
@@ -6243,6 +6253,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let mapWeatherSwitch = UISwitch()
     private let mapWeatherRow = UIStackView()
     private let mapWeatherStatusLabel = UILabel()
+    private let mapSpeedSwitch = UISwitch()
     private let mapInfoBoxTransparencyRow = UIStackView()
     private let mapInfoBoxTransparencySlider = UISlider()
     private let mapInfoBoxTransparencyValueLabel = UILabel()
@@ -7150,6 +7161,21 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
+        let speedTitle = UILabel()
+        speedTitle.text = "显示速度"
+        speedTitle.font = .preferredFont(forTextStyle: .footnote)
+        speedTitle.adjustsFontForContentSizeCategory = true
+        mapSpeedSwitch.accessibilityLabel = speedTitle.text
+        mapSpeedSwitch.isOn = coordinator.producer.showMapSpeed
+        mapSpeedSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.coordinator.producer.setShowMapSpeed(self.mapSpeedSwitch.isOn)
+        }, for: .valueChanged)
+        let speedRow = UIStackView(arrangedSubviews: [speedTitle, mapSpeedSwitch])
+        speedRow.alignment = .center
+        speedRow.spacing = 8
+        routingSettingsStack.addArrangedSubview(speedRow)
+
         // 信息框透明度：仅影响独立地图预览/导航（Apple 与高德）的信息框底色透明度，默认 34% 透明。
         mapInfoBoxTransparencyRow.axis = .horizontal
         mapInfoBoxTransparencyRow.spacing = 8
@@ -7539,6 +7565,7 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             weatherVerticalSlider.value = Float(producer.weatherDownPx)
             weatherVerticalValue.text = "\(producer.weatherDownPx) px"
         }
+        mapSpeedSwitch.isOn = producer.showMapSpeed
         let transparencyPercent = producer.currentMapInfoBoxTransparencyPercent
         if abs(mapInfoBoxTransparencySlider.value - Float(transparencyPercent)) > 0.01 {
             mapInfoBoxTransparencySlider.setValue(Float(transparencyPercent), animated: false)

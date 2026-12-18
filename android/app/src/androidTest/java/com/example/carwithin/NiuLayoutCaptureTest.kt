@@ -253,6 +253,13 @@ class NiuLayoutCaptureTest {
                 }
                 File(edgeDir, "nx-$h-$shift.png").outputStream().use { nx.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
+            area.drawInside(nxCanvas, 800, h) { cw, ch ->
+                NiuNavRenderer.render(nxCanvas, cw, ch, route, stats, 0.0, "定位正常",
+                    NiuRideVehicleMode.ELECTRIC_BICYCLE, true, false, weather = weather,
+                    weatherDownPx = 96, showMapSpeed = false, navigationEtaAnchor =
+                        niuPlannedNavigationEtaAnchor(route, System.currentTimeMillis()))
+            }
+            File(edgeDir, "nx-$h-no-speed.png").outputStream().use { nx.compress(Bitmap.CompressFormat.PNG, 100, it) }
             nx.recycle()
         }
         val frame = Bitmap.createBitmap(800, 480, Bitmap.Config.ARGB_8888)

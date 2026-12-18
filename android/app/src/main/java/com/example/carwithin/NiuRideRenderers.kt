@@ -15,13 +15,14 @@ import kotlin.math.min
 
 private const val TOP_CARD_HEIGHT = 58f
 
-internal data class NiuMapHudLayout(val w: Float, val h: Float) {
+internal data class NiuMapHudLayout(val w: Float, val h: Float, val showSpeed: Boolean = true) {
     // Reserve room for both bottom cards and a clear lane around the vehicle.
     // Scale cards independently of the map and position marker. Target ~35% width
     // for the turn card, with a height cap on short displays.
     val mapScale = minOf(w / 390f, h / 230f, max(0.9f, min(w / 800f, h / 260f)))
     val scale = max(mapScale, min(w / 560f, h / 236f))
-    val topCardRight = (12f + TOP_CARD_HEIGHT + 10f + 198f) * scale
+    val turnLeft = (if (showSpeed) 12f + TOP_CARD_HEIGHT + 10f else 12f) * scale
+    val topCardRight = turnLeft + 198f * scale
     val bottomCardLimit = w * 0.5f - 30f * scale
     fun weatherBelow(width: Float) = w - 12f * scale - width < topCardRight + 8f * scale
     fun weatherLeft(width: Float, shiftPx: Int): Float =
@@ -195,10 +196,11 @@ internal object NiuNavRenderer {
         weatherLeftPx: Int = 0,
         weatherDownPx: Int = 0,
         mapZoomStep: Int = 0,
+        showMapSpeed: Boolean = true,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
-        val hud = NiuMapHudLayout(w, h)
+        val hud = NiuMapHudLayout(w, h, showMapSpeed)
         val s = hud.scale
         val palette = niuNavPalette(darkTheme)
         val infoCardAlpha = niuInfoBoxBackgroundAlpha(infoBoxTransparencyPercent)
@@ -221,8 +223,8 @@ internal object NiuNavRenderer {
             alternatives, if (basemapUsable) basemap else null, night = darkTheme, zoomStep = mapZoomStep.coerceIn(-2, 2),
         )
 
-        drawSpeedCard(canvas, w, h, s, stats, infoPalette)
-        drawNextCard(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette)
+        if (showMapSpeed) drawSpeedCard(canvas, w, h, s, stats, infoPalette)
+        drawNextCard(canvas, hud.turnLeft, s, route, stats, follow, navigationActive, infoPalette)
         val weatherRect = drawWeather(canvas, hud, weather, infoPalette, darkTheme, weatherLeftPx, weatherDownPx)
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
@@ -742,8 +744,7 @@ internal object NiuNavRenderer {
 
     private fun drawNextCard(
         canvas: Canvas,
-        w: Float,
-        h: Float,
+        left: Float,
         s: Float,
         route: NiuRoute?,
         stats: NiuRideStats,
@@ -751,7 +752,6 @@ internal object NiuNavRenderer {
         navigationActive: Boolean,
         palette: NiuNavPalette,
     ) {
-        val left = (12f + TOP_CARD_HEIGHT + 10f) * s
         val top = 12f * s
         val rect = RectF(left, top, left + 198f * s, top + TOP_CARD_HEIGHT * s)
         drawCard(canvas, rect, 14f * s, s, palette)
