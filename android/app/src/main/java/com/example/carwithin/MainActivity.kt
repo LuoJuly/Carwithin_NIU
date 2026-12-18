@@ -764,6 +764,20 @@ class MainActivity : ComponentActivity() {
         val previewVisible = inFullscreen ||
             (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
+        val otherDialogOpen = wifiManager || hasModal || editingArea || contactAuthor || presetPicker ||
+            bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale
+        val independentRunning = service?.niuIndependentState?.collectAsState()?.value?.running == true
+        val projecting = state.carLifeRunning || state.outputRunning || state.browserUrl != null || independentRunning
+        val canExplainKeepAlive = service != null && projecting && state.backgroundLocationKeepAlive &&
+            resumed && !otherDialogOpen
+        LaunchedEffect(canExplainKeepAlive) {
+            if (!canExplainKeepAlive || NiuRideTracker.hasPermission(this@MainActivity)) return@LaunchedEffect
+            val key = "niu.keepAliveRationaleShown.v1"
+            if (!hostPreferences.getBoolean(key, false)) {
+                hostPreferences.edit().putBoolean(key, true).apply()
+                showBackgroundKeepAliveRationale = true
+            }
+        }
         val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
         // Normal fullscreen stays focusable for Back even with the virtual IME; Home and fullscreen
         // use FLAG_ALT_FOCUSABLE_IM. PiP keeps the existing non-focusable overlay behavior.
@@ -1048,7 +1062,7 @@ class MainActivity : ComponentActivity() {
                                                     "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表；网络页可保存或使用当前 Wi-Fi 的已存预设（不会读取系统密码）。\n\n" +
                                                     "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。\n\n" +
                                                     "4. 小牛仪表热点兼容会话（NX Hyper / U3 Pro）可在输出设置的「高级投屏选项」中按需开启：主动延迟、逐片自适应、静止刷新（呼吸/水波/暗场/黑场，白圈默认关）、1.5.44 编码策略和链路卡顿重连；新功能默认关闭，修改下次启动生效，运行中不可改。\n\n" +
-                                                    "5. 后台定位保活与默认日志导出目录均为可选项，默认关闭；后台定位保活需主动开启并授权，不保存或上传坐标。日志默认目录仅在「设置-诊断与实验」手动导出时写入，目录失效会回退系统文件选择。"
+                                                    "5. 所有车型默认开启后台定位保活，授权后仅在投屏时生效，不保存或上传坐标。默认日志导出目录可自行选择。日志默认目录仅在「设置-诊断与实验」手动导出时写入，目录失效会回退系统文件选择。"
                                             } else state.model.usage)
                                         }
                                         Rule()
@@ -1197,7 +1211,10 @@ class MainActivity : ComponentActivity() {
                                                 Column(Modifier.weight(1f)) {
                                                     Text("后台定位保活")
                                                     Text(
-                                                        "全局设置，默认关闭，不按车型或小牛 P2P 限制。仅在你主动开启并确认后分步请求定位权限；投屏会话期间使用现有前台服务可见通知与低精度定位监听保活，坐标立即丢弃，不保存、不上传，兼容既有独立地图定位与后台音频；停止投屏、失去权限或关闭时立即释放。",
+                                                        if (state.backgroundLocationKeepAlive && !NiuRideTracker.hasPermission(this@MainActivity))
+                                                            "定位尚未授权，保活暂未生效。可在系统设置中允许大致位置。"
+                                                        else
+                                                            "所有车型默认开启。仅在投屏期间使用低精度定位，不保存、不上传坐标。停止投屏、关闭开关或失去权限时停止监听。",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
@@ -1453,8 +1470,12 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (showBackgroundKeepAliveRationale) {
+            fun declineKeepAlive() {
+                showBackgroundKeepAliveRationale = false
+                service?.setBackgroundLocationKeepAlive(false)
+            }
             AlertDialog(
-                onDismissRequest = { showBackgroundKeepAliveRationale = false },
+                onDismissRequest = { declineKeepAlive() },
                 title = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE) },
                 text = { Text(NIU_BACKGROUND_KEEPALIVE_RATIONALE) },
                 confirmButton = {
@@ -1467,7 +1488,7 @@ class MainActivity : ComponentActivity() {
                     }) { Text("继续授权") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showBackgroundKeepAliveRationale = false }) { Text("暂不开启") }
+                    TextButton(onClick = { declineKeepAlive() }) { Text("暂不开启") }
                 },
             )
         }

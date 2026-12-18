@@ -50,7 +50,7 @@ class NiuSettingsTest {
             assertTrue(settings.fragmentedWrite)
             assertEquals(1, settings.fragmentDelayMs)
             assertEquals(3000, settings.autoRefreshMs)
-            assertTrue(settings.refreshAfterMotion)
+            assertFalse(settings.refreshAfterMotion)
             assertTrue(settings.checksum)
             assertEquals(0, settings.spsLevel)
             assertEquals(NiuPacketFormat.COUNTDOWN, settings.packetFormat)
@@ -60,6 +60,58 @@ class NiuSettingsTest {
             assertEquals(0, settings.heartbeatTimeoutSeconds)
             assertFalse(settings.replyLogging)
             assertNull(settings.validationMessage(candidate))
+        }
+    }
+
+    @Test
+    fun motionRefreshDefaultsOffAndExplicitOptInSurvivesReload() {
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val defaults = NiuSettings.defaultFor(vehicle)
+            assertFalse(defaults.refreshAfterMotion)
+            assertFalse(defaults.toStreamOptions().refreshAfterMotion())
+            val enabled = defaults.copy(refreshAfterMotion = true)
+            val saved = NiuSettingsCodec.encode(enabled)
+            val restored = NiuSettingsCodec.decode(saved, defaults, vehicle)
+            assertTrue(restored.toStreamOptions().refreshAfterMotion())
+            assertFalse(NiuSettings.standardFor(vehicle, restored).refreshAfterMotion)
+            assertFalse(NiuSettingsCodec.decode("{}", defaults, vehicle).refreshAfterMotion)
+        }
+    }
+
+    @Test
+    fun nxAndFxOfficialSizesApplyStandardVideoAndKeepConnectionSettings() {
+        for (vehicle in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
+            val defaults = NiuSettings.defaultFor(vehicle)
+            for (rate in listOf(20, NIU_MAP_FPS, NIU_DYNAMIC_FPS)) {
+                val current = defaults.copy(
+                    fps = rate, autoBitrate = true, fixedMbps = 2, gopSeconds = 3,
+                    spsLevel = 30, checksum = false, hotspotIpOverride = "172.20.10.4",
+                    keyframeMergeEnabled = vehicle == InstrumentModel.NIU_FX_PRO_2025,
+                )
+                for ((width, height) in niuOfficialSizes) {
+                    val selected = NiuSettings.officialSizeFor(vehicle, width, height, current)
+                    val sizeOnly = current.copy(width = width, height = height, preset = NiuPresetKind.CUSTOM)
+                    assertEquals(sizeOnly, NiuSettings.customFor(vehicle, width, height, current))
+                    assertEquals(sizeOnly.copy(
+                        fps = if (rate == NIU_DYNAMIC_FPS) rate else 60,
+                        autoBitrate = false, fixedMbps = 6, packetFormat = NiuPacketFormat.COUNTDOWN,
+                    ), selected)
+                    assertEquals(StreamProfile.Transport.NIU_TCP, selected.toStreamProfile(vehicle).transport())
+                    assertEquals(6_000_000, selected.effectiveBitrate)
+                    assertEquals(selected, NiuSettingsCodec.decode(NiuSettingsCodec.encode(selected), defaults, vehicle))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun officialSizesKeepOtherModelsVideoSettings() {
+        for (vehicle in models) {
+            val current = NiuSettings.defaultFor(vehicle).copy(fps = 20, fixedMbps = 3)
+            for ((width, height) in niuOfficialSizes) {
+                assertEquals(NiuSettings.customFor(vehicle, width, height, current),
+                    NiuSettings.officialSizeFor(vehicle, width, height, current))
+            }
         }
     }
 
@@ -429,7 +481,7 @@ class NiuSettingsTest {
         assertEquals(2, settings.gopSeconds)
         assertEquals(1, settings.fragmentDelayMs)
         assertEquals(3000, settings.autoRefreshMs)
-        assertTrue(settings.refreshAfterMotion)
+        assertFalse(settings.refreshAfterMotion)
         assertEquals(NiuSourceFrameRate.FPS60, settings.sourceFrameRate)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
         assertTrue(settings.u3Pro2026)

@@ -252,7 +252,7 @@ internal data class ProjectionState(
     val vehicleLabel: String = "",
     val thinkerRideDevice: ThinkerRideBle.Device? = null,
     val easyConnBleDevice: EasyConnBleLink.Device? = null,
-    val backgroundLocationKeepAlive: Boolean = false,
+    val backgroundLocationKeepAlive: Boolean = NIU_BACKGROUND_KEEPALIVE_DEFAULT,
     /** Bumped when the selected Wi-Fi preset changes so visible labels recompose. */
     val niuPresetRevision: Int = 0,
     /** Active custom NIU Wi-Fi preset id/name; null when a built-in model is selected. */
@@ -756,7 +756,7 @@ class ProjectionService : Service() {
     private var lastResize = -10000L
     private var foreground = false
     private val backgroundKeepAlive by lazy {
-        NiuBackgroundKeepAlive(this) { syncBackgroundLocationKeepAlive() }
+        NiuBackgroundKeepAlive(this) { setBackgroundLocationKeepAlive(false) }
     }
     private val niuAutoMatchExecutor = Executors.newSingleThreadExecutor()
     private var niuAutoMatchGeneration = 0L
@@ -4344,6 +4344,7 @@ class ProjectionService : Service() {
                 }
             },
             niuOptions = niuOptions,
+            niuDashboardWifi = niu?.connectionMode == NiuConnectionMode.DASHBOARD_WIFI,
             niuWheelZoom = wheelZoom,
             niuAspectCompensation = niuAspect,
         )
@@ -4680,13 +4681,9 @@ class ProjectionService : Service() {
     internal fun syncBackgroundLocationKeepAlive() {
         val enabled = NiuBackgroundKeepAlivePrefs.enabled(this)
         val hasPermission = NiuRideTracker.hasPermission(this)
-        if (enabled && !hasPermission) {
-            // Permission revoked: release immediately and reflect the disabled state.
-            NiuBackgroundKeepAlivePrefs.setEnabled(this, false)
-            backgroundKeepAlive.stop()
-            if (mutableState.value.backgroundLocationKeepAlive) {
-                mutableState.update { it.copy(backgroundLocationKeepAlive = false) }
-            }
+        // Initial permission may still be pending. Only a lost active grant is a revocation.
+        if (backgroundKeepAlive.running && !hasPermission) {
+            setBackgroundLocationKeepAlive(false)
             return
         }
         val allowed = niuBackgroundKeepAliveAllowed(

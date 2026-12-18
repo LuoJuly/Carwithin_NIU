@@ -26,6 +26,26 @@ enum WiFiPresetStore {
         return values.sorted { $0.ssid.localizedStandardCompare($1.ssid) == .orderedAscending }
     }
 
+    /// 重装后本地清单缺失时从仍可访问的钥匙串重建。已保存的空清单表示用户主动清空。
+    static func restoreAfterReinstall() {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: presetsKey) == nil else { return }
+        let names = WiFiCredentials.savedSSIDs()
+        guard !names.isEmpty else { return }
+        var values = presets() // 优先保留旧版 wifiSSID 迁移的信道和选择。
+        let originalCount = values.count
+        for ssid in names where !values.contains(where: { $0.ssid == ssid }) {
+            guard let password = try? WiFiCredentials.password(for: ssid) else { continue }
+            values.append(WiFiPreset(ssid: ssid, channel: 36, isOpen: password.isEmpty))
+        }
+        guard values.count > originalCount else { return }
+        persist(values)
+        // 仅有一个可选项时恢复选择。多车不猜测绑定，不自动连接。
+        if values.count == 1, defaults.object(forKey: selectedKey) == nil {
+            defaults.set(values[0].ssid, forKey: selectedKey)
+        }
+    }
+
     static func selected() -> WiFiPreset? {
         let values = presets()
         guard !values.isEmpty,

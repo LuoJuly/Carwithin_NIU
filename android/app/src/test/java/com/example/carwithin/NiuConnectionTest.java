@@ -24,6 +24,16 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class NiuConnectionTest {
+    @Test public void oversizedFrameWarningIsRateLimitedPerConnection() {
+        NiuConnection.LargeFrameWarning gate = new NiuConnection.LargeFrameWarning();
+        int limit = 32 * 1024;
+        long window = TimeUnit.SECONDS.toNanos(10);
+        assertFalse(gate.shouldLog(limit, 0));
+        assertTrue(gate.shouldLog(limit + 1, 0));
+        assertFalse(gate.shouldLog(limit + 1, window - 1));
+        assertTrue(gate.shouldLog(limit + 1, window));
+    }
+
     private static final NiuStreamOptions STRICT = new NiuStreamOptions(
         true, false, 0, 0, false, 1, 0,
         true, false, 2, 0, false, false, 30);
@@ -825,6 +835,108 @@ public class NiuConnectionTest {
         assertTrue(logs.stream().noneMatch(line -> line.contains("SSID") || line.contains("password")));
     }
 
+    @Test public void dashboardWifiRetriesStrictTimeoutOnFreshSocketWithIosNxProfile() throws Exception {
+        Handler original = (socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            // Ignore START. The first socket must finish before the compatibility handshake.
+            assertFrame(in, NiuProtocol.stop());
+            assertEquals(-1, in.read());
+        };
+        Handler compatibility = (socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            for (byte[] packet : NiuProtocol.videoPackets(PICTURE, false)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.stop());
+        };
+        runPeers((route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(
+                route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT, true, port, 300)) {
+                NiuConnection originalLink = session.current();
+                int[] connected = {0};
+                originalLink.setLinkObserver(new NiuConnection.LinkObserver() {
+                    @Override public void tcpConnected() { connected[0]++; }
+                });
+                assertFalse(session.startWithFirstFrame(new byte[]{0,0,0,1,0x65,3}));
+                assertTrue(session.startWithFirstFrame(PICTURE));
+                assertEquals(2, connected[0]);
+                assertTrue(originalLink != session.current());
+                assertTrue(session.current().dashboardHotspotCompatConfigured());
+                assertFalse(session.current().checksumConfiguredForTest());
+                session.current().heartbeat();
+                assertFalse(session.current().heartbeatIfIdleDue());
+            }
+        }, original, compatibility);
+    }
+
+    @Test public void dashboardWifiKeepsSuccessfulOriginalConnection() throws Exception {
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            for (byte[] packet : NiuProtocol.videoPackets(PICTURE, true)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, true, port, 2000)) {
+                NiuConnection first = session.current();
+                assertTrue(session.startWithFirstFrame(PICTURE));
+                assertTrue(first == session.current());
+                assertFalse(first.dashboardHotspotCompatConfigured());
+            }
+        });
+    }
+
+    @Test public void dashboardRefusalAndOtherRoutesNeverSwitchProfiles() throws Exception {
+        for (boolean dashboard : new boolean[]{true, false}) {
+            runPeer((socket, in, out) -> {
+                socket.setSoTimeout(3000);
+                assertFrame(in, NiuProtocol.START);
+                if (dashboard) {
+                    out.write(reply(0x06, 0x07, 0, new byte[]{2}, true));
+                    out.flush();
+                }
+                assertFrame(in, NiuProtocol.stop());
+            }, (route, port) -> {
+                try (NiuConnection.Session session = new NiuConnection.Session(
+                    route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, dashboard, port, dashboard ? 2000 : 300)) {
+                    NiuConnection first = session.current();
+                    try {
+                        session.startWithFirstFrame(PICTURE);
+                        fail("unexpected startup");
+                    } catch (IOException expected) {
+                        assertTrue(first == session.current());
+                        assertEquals(dashboard, first.startRejected());
+                    }
+                }
+            });
+        }
+    }
+
+    @Test public void dashboardCancelDuringAckWaitDoesNotOpenFallbackSocket() throws Exception {
+        AtomicReference<NiuConnection.Session> active = new AtomicReference<>();
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            active.get().cancel();
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(
+                route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, true, port, 2000)) {
+                active.set(session);
+                NiuConnection first = session.current();
+                try {
+                    session.startWithFirstFrame(PICTURE);
+                    fail("cancelled session started");
+                } catch (IOException expected) {
+                    assertTrue(first == session.current());
+                }
+            }
+        });
+    }
+
     private static NiuStreamOptions hotspotCompat() {
         return new NiuStreamOptions(
             true, true, 1, 3000, true, 2, 0,
@@ -940,14 +1052,22 @@ public class NiuConnectionTest {
     }
 
     private static void runPeer(Handler handler, Client client) throws Exception {
+        runPeers(client, handler);
+    }
+
+    private static void runPeers(Client client, Handler... handlers) throws Exception {
         Inet4Address loopback = (Inet4Address) InetAddress.getByName("127.0.0.1");
         try (ServerSocket server = new ServerSocket(0, 1, loopback)) {
             AtomicReference<Throwable> problem = new AtomicReference<>();
             CountDownLatch done = new CountDownLatch(1);
             Thread peer = new Thread(() -> {
-                try (Socket socket = server.accept()) {
-                    DataInputStream in = new DataInputStream(socket.getInputStream());
-                    handler.handle(socket, in, socket.getOutputStream());
+                try {
+                    for (Handler handler : handlers) {
+                        try (Socket socket = server.accept()) {
+                            DataInputStream in = new DataInputStream(socket.getInputStream());
+                            handler.handle(socket, in, socket.getOutputStream());
+                        }
+                    }
                 } catch (Throwable error) {
                     problem.set(error);
                 } finally {

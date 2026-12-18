@@ -2023,6 +2023,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
+        else { syncNiuLocationKeepAlive() }
         runPendingProjectionCommand()
         requestInitialWiFiPermission()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -2084,6 +2085,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let legacyDefaults: Set<String> = ["TDS Car Kit", "CarPlays"]
         nameField.text = savedName.map { legacyDefaults.contains($0) ? "CarWithin" : $0 } ?? "CarWithin"
         ipField.text = ReceiverConfiguration.localIPv4Addresses().first
+        WiFiPresetStore.restoreAfterReinstall()
         let selectedPreset = WiFiPresetStore.selected()
         ssidField.text = selectedPreset?.ssid ?? UserDefaults.standard.string(forKey: "wifiSSID")
         ssidField.addTarget(self, action: #selector(networkNameChanged), for: .editingChanged)
@@ -8793,6 +8795,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
+        if running { syncNiuLocationKeepAlive() }
         refreshNetworkSummary()
         if let form = settingsReturnWiFiForm {
             settingsReturnWiFiForm = nil
@@ -10430,9 +10433,11 @@ extension ReceiverViewController {
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                 ]),
-                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n后台定位保活默认关，仅在主动开启后按系统分步申请定位权限；投屏会话运行中生效，不限小牛 P2P；停止/关闭/失权立即释放。只用于维持后台运行，不保存、不记录、不上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
+                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，首次投屏时按需申请权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。只用于维持后台运行，不保存、不记录、不上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
                     .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                     .control(CWL("后台定位保活"), icon: ("location.fill", .systemGreen), globalLocationKeepAliveSwitch),
+                    .info(CWL("定位权限"), Self.niuLocationAuthorizationSummary(niuLocationKeepAlive.authorizationStatus),
+                          icon: ("location.circle", .systemGray)),
                     .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
                 ]),
                 SettingsSection(CWL("支持"), [
@@ -11125,6 +11130,7 @@ extension ReceiverViewController {
         settings.preset = preset
         if modelSelection {
             settings.model = preset.modelIdentity
+            settings.refreshAfterMotion = false
             if settings.model == .nxPro2025 || settings.model == .fxPro2025 {
                 settings.fragmentedWrite = true
                 settings.fragmentDelayMs = 1
@@ -11171,15 +11177,13 @@ extension ReceiverViewController {
             // 选择内置车型时恢复 60 FPS。手动调整分辨率或加载自定义预设保留原源帧率。
             settings.sourceFrameRate = .fps60
         }
-        if let presetDefaults = settings.preset.standardVideoDefaults {
+        if let presetDefaults = settings.preset.videoDefaults(selecting: preset) {
             // 显式点选标准/车型预设：H.264、默认 60 FPS、固定 6,000,000 bit/s；
             // 用户已经选择「动态（10–60 FPS）」时保留动态帧率，其他独立设置同样保持不变。
             if settings.frameRate != .automatic {
                 settings.frameRate = NiuFrameRate(rawValue: presetDefaults.frameRate) ?? settings.frameRate
             }
             settings.bitrateLimit = NiuBitrate(rawValue: presetDefaults.bitrateMbps) ?? settings.bitrateLimit
-        }
-        if settings.preset.standardVideoDefaults != nil {
             // 预设选择允许把分片格式重置为默认倒计数；其他设置页不会改动格式。
             settings.format = .countdown
         }
@@ -11194,7 +11198,6 @@ extension ReceiverViewController {
             settings.fragmentedWrite = true
             settings.fragmentDelayMs = 1
             settings.autoRefresh = .ms3000
-            settings.refreshAfterMotion = true
             settings.format = .countdown
             settings.checksum = .crc16
             settings.spsLevel = .auto
@@ -11636,9 +11639,9 @@ extension ReceiverViewController {
                     .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
                 ]),
                 SettingsSection(CWL("投屏链路"), footer: CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
-                SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。呼吸/水波在真实静止达到设定秒数后按 10 Hz 时间相位连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),
+                SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。达到设定秒数后，呼吸和水波按 10 Hz 连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),
                 SettingsSection(CWL("编码与主动延迟"), footer: CWL("编码策略默认关：开启后按分辨率宏块数与帧率匹配 SPS level 2.2/3.0，动效期间按 60 秒长 GOP 抑制大 IDR，恢复运动/恢复原图强制关键帧；不影响其它输出。主动延迟默认关，0.1–2.0 秒步进 0.1（默认 0.5 秒），会缓冲压缩帧并严格保序，导航/操作反馈相应滞后；暂停周期/大变化刷新与静止动效，适用于 CarPlay 与独立地图/骑行仪表，手机整屏直播扩展不适用。"), codingRows + delayRows),
-                SettingsSection(CWL("后台定位保活"), footer: CWL("这是兼容旧版的按车 P2P 局部选项，默认关；全局“后台定位保活”在「设置 → 后台与画中画」，适用于任意投屏会话，两者独立。仅用户主动开启时按系统分步申请定位权限；只在小牛 P2P 兼容投屏运行中保持定位，停止/关闭/失权立即释放；不保存、不记录、不上传坐标。拒绝会提示，不影响原自动后台逻辑。"), locationRows),
+                SettingsSection(CWL("后台定位保活"), footer: CWL("这是兼容旧版的按车 P2P 局部选项，默认关；全局“后台定位保活”在「设置 → 后台与画中画」，默认开启，适用于任意投屏会话。旧按车选项独立生效，只在小牛 P2P 兼容投屏运行中保持定位，停止/关闭/失权立即释放；不保存、不记录、不上传坐标。拒绝会提示，不影响原自动后台逻辑。"), locationRows),
                 SettingsSection(CWL("便捷"), footer: CWL("这是兼容旧版的按车 P2P 独立绑定选项，默认关，与「Wi-Fi 预设」页最底部的全局“自动匹配当前 Wi-Fi”独立。启动时只匹配已保存预设且属于本车记录、与当前 Wi-Fi 同名的网络并写入 P2P 独立绑定；不读取系统密码，不改手机热点、普通仪表 Wi-Fi 或其它连接方式。"), convenienceRows)
             ]
         }
@@ -11646,7 +11649,7 @@ extension ReceiverViewController {
 
     private static func niuLocationAuthorizationSummary(_ status: CLAuthorizationStatus) -> String {
         switch status {
-        case .notDetermined: return CWL("尚未请求（仅在主动开启时申请）")
+        case .notDetermined: return CWL("尚未请求，首次投屏或手动开启时按需申请")
         case .authorizedWhenInUse: return CWL("仅使用期间允许；开启保活时需允许“始终”")
         case .authorizedAlways: return CWL("已允许“始终”")
         case .denied: return CWL("已拒绝；请在系统设置允许“始终”")
@@ -11683,7 +11686,7 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().advanced.staticRefreshInterval == interval }
                 return row
             }
-            return [SettingsSection(footer: CWL("关闭时不产生额外静止帧。开启后仅在真实静止达到所选间隔且无新运动时重绘：呼吸/水波按 10 Hz 相位连续刷新，暗场/黑场仅单帧后恢复；开启期间抑制周期软刷新（含等待静止期间），主动延迟开启时暂停。" ), rows)]
+            return [SettingsSection(footer: CWL("关闭时不产生额外静止帧。开启后，画面变化超过 18% 时重新计时。达到所选间隔后开始重绘。呼吸/水波按 10 Hz 相位连续刷新，暗场/黑场仅单帧后恢复；开启期间抑制周期软刷新（含等待静止期间），主动延迟开启时暂停。" ), rows)]
         }
     }
 
@@ -11725,6 +11728,7 @@ extension ReceiverViewController {
         let enabled = globalLocationKeepAliveSwitch.isOn
         NiuGlobalBackgroundLocationPolicy.setEnabled(enabled)
         if enabled {
+            UserDefaults.standard.set(true, forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey)
             switch niuLocationKeepAlive.authorizationStatus {
             case .authorizedAlways:
                 syncNiuLocationKeepAlive()
@@ -11786,13 +11790,28 @@ extension ReceiverViewController {
         let legacyLocal = outputMode == .niu &&
             isNiuP2PCompatActiveForKeepAlive(settings) &&
             settings.advanced.backgroundLocationKeepAlive
+        let enabled = NiuGlobalBackgroundLocationPolicy.isEnabled()
+        // 仅在投屏中首次需要权限时分步申请，避开 Wi-Fi 申请和其他弹窗。
+        let promptKey = NiuGlobalBackgroundLocationPolicy.permissionPromptKey
+        if running, enabled, !niuLocationKeepAlive.hasAlwaysAuthorization,
+           !UserDefaults.standard.bool(forKey: promptKey), !niuLocationKeepAlive.isRequesting,
+           !awaitingNetworkPermission,
+           !(presentedViewController is UIAlertController),
+           viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active {
+            switch niuLocationKeepAlive.authorizationStatus {
+            case .notDetermined, .authorizedWhenInUse:
+                UserDefaults.standard.set(true, forKey: promptKey)
+                niuLocationKeepAlive.requestAuthorization()
+            default: break
+            }
+        }
         let desired = NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
-            globalEnabled: NiuGlobalBackgroundLocationPolicy.isEnabled(),
+            globalEnabled: enabled,
             legacyLocalEnabled: legacyLocal,
             running: running,
             hasAlwaysAuthorization: niuLocationKeepAlive.hasAlwaysAuthorization)
         if desired {
-            niuLocationKeepAlive.start()
+            if !niuLocationKeepAlive.active { niuLocationKeepAlive.start() }
         } else {
             niuLocationKeepAlive.stop()
         }
@@ -11937,7 +11956,7 @@ extension ReceiverViewController {
                     !NiuResolution.androidPresets.contains(current.resolution))
             }
             let sections = [
-                SettingsSection(CWL("标准预设"), footer: CWL("NX Pro 2025 / FX Pro 2025 只调整尺寸，保留发送参数。其他车型选中后自动保存分辨率，套用默认 60 FPS、6 Mbps 和倒计数分片（已选「动态」时保留动态）；严格启动、心跳、超时和回包日志保持不变。关键帧、SPS 等级和校验保持原设置。车型预设请在上方「车型预设」里选择，这里不再重复列出。800×480 同时也是小牛 NX 风速 Pro 车型尺寸：这里只改尺寸，不会激活车型仪表热点兼容模式；已选车型后改尺寸也会保留车型身份。U3 Pro 默认 480×192，也可用上方修改当前车型尺寸。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.androidCases.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
             return sections
@@ -13463,9 +13482,14 @@ extension ReceiverViewController {
                 log(message)
                 return
             }
-            let target = niuProvisioningTarget(for: link.mode) ??
+            let resolvedTarget = niuProvisioningTarget(for: link.mode) ??
                 link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode),
                                 compatibleP2PPrimaryGateway: niuCompatibleP2PPrimaryGateway(for: link.mode))?.value ?? ""
+            // Match NativeReceiver's dashboard gateway handling for independent sources.
+            let target = link.mode == .instrumentWiFi && resolvedTarget.isEmpty
+                ? (ReceiverConfiguration.wifiIPv4Address().flatMap { PxcConnection.gateway(for: $0) }
+                    ?? NiuLinkTargetResolver.p2pFallback)
+                : resolvedTarget
             if let problem = NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target) {
                 let message = CWL("无法启动小牛独立投屏：") + problem
                 statusLabel.text = message
@@ -13530,7 +13554,10 @@ extension ReceiverViewController {
                     lowBitrateAdaptive: settings.phoneHotspotLowBitrateAdaptive && link.mode == .phoneHotspot,
                     phoneHotspotRuntime: link.mode == .phoneHotspot,
                     heartbeatEnabled: adapted.periodicHeartbeat,
-                    heartbeatTimeoutSeconds: Int(adapted.heartbeatTimeout.seconds)
+                    heartbeatTimeoutSeconds: Int(adapted.heartbeatTimeout.seconds),
+                    dashboardCompatibilityAllowed: link.mode == .instrumentWiFi &&
+                        NiuLocalLinkPolicy.select(niuLocalCandidates(for: .instrumentWiFi),
+                                                  for: .wifiDirectP2P, target: target).address == local
                 )
             }
             let token = UUID()
@@ -14107,6 +14134,7 @@ extension ReceiverViewController {
             ]
         case .niu:
             let niuSettings = NiuVideoSettings.load()
+            niuMotionRefreshSwitch.isOn = niuSettings.refreshAfterMotion
             let niuLink = NiuWifiLinkSettings.load()
             let niuEffective = niuSettings.adapted(for: niuLink.mode)
             let nxDirectPolicy = niuSettings.usesNXDirectP2PProfile(for: niuLink.mode)

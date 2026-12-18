@@ -444,6 +444,13 @@ struct NiuDisplaySmoke {
             precondition(preset.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6),
                          "\(preset) must default to 60 FPS / 6 Mbps")
         }
+        for model in [NiuPreset.nxPro2025, .fxPro2025] {
+            for size in NiuPreset.androidCases {
+                precondition(model.videoDefaults(selecting: size) == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
+            }
+            precondition(model.videoDefaults(selecting: .custom) == nil)
+            precondition(model.videoDefaults(selecting: model) == nil)
+        }
         precondition(NiuPreset.custom.standardVideoDefaults == nil)
         precondition(NiuPreset.u3All2026.standardVideoDefaults == nil)
         precondition(NiuPreset.nxPro2025.standardVideoDefaults == nil &&
@@ -1708,9 +1715,22 @@ struct NiuDisplaySmoke {
         precondition(NiuStaticRefreshPolicy.allowsPeriodicSoftRefresh(
             staticEnabled: false, interval: .off, activeDelayEnabled: true, due: true) == false)
         precondition(NiuStaticRefreshPolicy.pausesStaticEffects(activeDelayEnabled: true, paused: false))
+        for count in [96, 97, 216, 217] {
+            let sample = NiuMotionSample(changedRatio: Double(count) / 1200)
+            precondition(sample.needsSettledRefresh == (count > 96))
+            precondition(sample.resetsStillTimer == (count > 216))
+        }
+        var warning = NiuLargeFrameWarning()
+        precondition(!warning.shouldLog(bytes: 32768, at: 0))
+        precondition(warning.shouldLog(bytes: 32769, at: 0))
+        precondition(!warning.shouldLog(bytes: 32769, at: 9.99))
+        precondition(warning.shouldLog(bytes: 32769, at: 10))
         var conflictState = NiuStaticRefreshState()
         _ = conflictState.notePicture(changed: false, at: 0)
         for tick in stride(from: 3.0, through: 12.0, by: 3.0) {
+            let localUpdate = NiuMotionSample(changedRatio: 0.18)
+            precondition(localUpdate.needsSettledRefresh)
+            _ = conflictState.notePicture(changed: localUpdate.resetsStillTimer, at: tick)
             precondition(conflictState.nextAction(interval: .seconds15, transient: false,
                                                    paused: false, at: tick) == .none,
                          "3 s soft refresh ticks must not trigger or reset the 15 s still timer")
@@ -1860,8 +1880,8 @@ struct NiuDisplaySmoke {
             ] {
                 precondition(!blocked)
             }
-            // 全局“后台定位保活”：默认关、持久化独立、兼容旧按车局部选项、仅运行且始终授权时启动。
-            precondition(!NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
+            // 全局“后台定位保活”：默认开、持久化独立、兼容旧按车局部选项、仅运行且始终授权时启动。
+            precondition(NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
             NiuGlobalBackgroundLocationPolicy.setEnabled(true, defaults: globalDefaults)
             precondition(NiuGlobalBackgroundLocationPolicy.isEnabled(defaults: globalDefaults))
             NiuGlobalBackgroundLocationPolicy.setEnabled(false, defaults: globalDefaults)

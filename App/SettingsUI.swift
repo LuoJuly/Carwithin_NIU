@@ -161,7 +161,7 @@ enum SettingsIcon {
                     let ring = UIBezierPath(arcCenter: center, radius: radius,
                                             startAngle: .pi * 2 / 3, endAngle: .pi * 7 / 3, clockwise: true)
                     ring.lineWidth = 1.8
-                    ring.lineCap = .round
+                    ring.lineCapStyle = .round
                     ring.stroke()
                 }
                 UIBezierPath(ovalIn: CGRect(x: 12.7, y: 12.7, width: 3.6, height: 3.6)).fill()

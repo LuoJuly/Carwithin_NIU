@@ -890,19 +890,11 @@ internal fun NiuVideoSettingsPage(
     val timestampOffsetFormat = effectiveFormat == NiuPacketFormat.TIMESTAMP
     val timestampCountdownFormat = effectiveFormat == NiuPacketFormat.TIMESTAMP_COUNTDOWN
 
-    fun usePreset(next: NiuSettings) {
+    fun usePreset(next: NiuSettings, clearArea: Boolean = false) {
         draft = next
         widthText = next.width.toString()
         heightText = next.height.toString()
-        resetArea = true
-        error = null
-    }
-
-    fun useSize(width: Int, height: Int) {
-        draft = NiuSettings.customFor(model, width, height, draft)
-        widthText = width.toString()
-        heightText = height.toString()
-        resetArea = false
+        resetArea = clearArea
         error = null
     }
 
@@ -1074,13 +1066,13 @@ internal fun NiuVideoSettingsPage(
                     touched()
                 }
                 Text(
-                    "方式提示：呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
+                    "画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 NiuSwitchRow(
                     "后台定位保活（全局旧入口）",
-                    "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；默认关，不按车型或小牛 P2P 限制，仅主动开启并确认后才分步请求定位权限。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
+                    "与「设置 → 后台与保活」共用同一个全局开关（切换即刻生效，不随本页保存/放弃）；所有车型默认开启，获得定位权限后生效。投屏会话期间使用现有前台服务通知与低精度定位保活；不保存或上传坐标，停止投屏、关闭或失权立即释放；不影响独立地图已有定位与后台音频。",
                     icon = SettingsSymbols.Wave,
                     accent = IconBlue,
                     checked = state.backgroundLocationKeepAlive,
@@ -1291,7 +1283,7 @@ internal fun NiuVideoSettingsPage(
                 },
                 selected = draft.preset == NiuPresetKind.STANDARD,
                 enabled = !locked,
-                onClick = { usePreset(NiuSettings.standardFor(model, draft)) },
+                onClick = { usePreset(NiuSettings.standardFor(model, draft), clearArea = true) },
             )
             if (model in niuNewSessionModels) {
                 Text("建议尺寸，未实车验证；可继续在下方编辑宽度和高度。",
@@ -1304,7 +1296,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.primary)
             }
             if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
-                Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化刷新；已保存旧设置保留。",
+                Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化后刷新默认关闭。保留已保存的设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
@@ -1313,11 +1305,16 @@ internal fun NiuVideoSettingsPage(
             niuOfficialSizes.forEach { (width, height) ->
                 NiuChoiceRow(
                     title = "${width}×${height}",
-                    subtitle = "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距",
+                    subtitle = if (niuUsesOfficialVideoDefaults(model)) {
+                        val rate = if (draft.dynamicFps) "保留动态帧率" else "60 FPS"
+                        "$rate · 固定 6 Mbps · 标准倒计数分片 · 保留已保存边距"
+                    } else {
+                        "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距"
+                    },
                     selected = draft.preset == NiuPresetKind.CUSTOM &&
                         draft.width == width && draft.height == height,
                     enabled = !locked,
-                    onClick = { useSize(width, height) },
+                    onClick = { usePreset(NiuSettings.officialSizeFor(model, width, height, draft)) },
                 )
             }
             Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080；480×192 例外）",
@@ -1655,7 +1652,7 @@ internal fun NiuVideoSettingsPage(
                 refreshExpanded = false
                 touched()
             }
-            NiuSwitchRow("大变化后刷新画面", "拖动地图等大幅变化结束后请求一次新关键帧",
+            NiuSwitchRow("大变化后刷新画面", "默认关闭。开启后，拖动地图等大幅变化结束时请求一次新关键帧。",
                 icon = SettingsSymbols.Wave, accent = IconTeal,
                 checked = draft.refreshAfterMotion, enabled = !locked) {
                 draft = draft.copy(refreshAfterMotion = it)
@@ -1688,7 +1685,7 @@ internal fun NiuVideoSettingsPage(
                     "当前生效：" + if (draft.dashboardHotspotCompatActive)
                         "仪表热点兼容已开启（自适应分片 ${if (draft.effectiveAdaptiveFragmentPacing) "开" else "关"} · 卡顿重连 ${if (draft.effectiveAutoReconnectOnStall) "开" else "关"}）"
                     else if (draft.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
-                        "仪表热点兼容已关闭，沿用原保存参数"
+                        "首次连接使用已保存的参数，启动失败时自动尝试兼容连接"
                     else
                         "仅仪表 Wi-Fi 生效，当前连接方式未启用",
                     style = MaterialTheme.typography.bodySmall,

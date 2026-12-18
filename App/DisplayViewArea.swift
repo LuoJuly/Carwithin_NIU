@@ -457,7 +457,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case nxtMaster2025 = "ios.nxt-master-2025"
     case fxtUltra2025 = "ios.fxt-ultra-2025"
     case u3All2026 = "ios.u3-2026"
-    /// 小牛 NX Hyper 2024 5 寸（用户所称 NX 赛道版）的独立车型预设。
+    /// 小牛 NX Hyper 2024 5 寸的独立车型预设。
     case nxHyper2026 = "ios.nx-hyper-2026"
     case custom = "custom"
 
@@ -889,6 +889,16 @@ extension NiuPreset {
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
         case .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026, .custom:
             return nil
+        }
+    }
+
+    /// NX/FX 2025 保留车型存档键，但标准尺寸的发送参数取自用户点选的行。
+    func videoDefaults(selecting row: NiuPreset) -> NiuPresetVideoDefaults? {
+        switch self {
+        case .nxPro2025, .fxPro2025:
+            return row.isAndroidOfficial ? row.standardVideoDefaults : nil
+        default:
+            return standardVideoDefaults
         }
     }
 }
@@ -7078,6 +7088,23 @@ enum NiuEncodingStrategyPolicy {
     }
 }
 
+/// 小范围动画可触发拖动结束刷新，但只有大范围运动才中断静止动效。
+struct NiuMotionSample {
+    let changedRatio: Double
+    var needsSettledRefresh: Bool { changedRatio > 0.08 }
+    var resetsStillTimer: Bool { changedRatio > 0.18 }
+}
+
+struct NiuLargeFrameWarning {
+    private var lastWarning = -Double.infinity
+
+    mutating func shouldLog(bytes: Int, at now: TimeInterval) -> Bool {
+        guard bytes > 32 * 1024, now - lastWarning >= 10 else { return false }
+        lastWarning = now
+        return true
+    }
+}
+
 /// 静止动态刷新状态机（计时全部由调用方注入单调秒，不读系统时间）。
 enum NiuStaticRefreshAction: Equatable, Sendable {
     case none
@@ -7153,7 +7180,7 @@ struct NiuStaticRefreshState: Equatable, Sendable {
         lastAnimationPhase = nil
     }
 
-    /// 记录源画面是否变化；若变化时正处于动效或等待恢复状态，返回 true，
+    /// 记录是否出现大范围变化；若此时正处于动效或等待恢复状态，返回 true，
     /// 调用方必须立刻恢复原图并强制关键帧，同时可向源请求关键帧。
     mutating func notePicture(changed: Bool, at now: TimeInterval) -> Bool {
         if changed {
@@ -7297,12 +7324,13 @@ enum NiuGlobalWiFiAutoMatch {
 }
 
 /// 全局“后台定位保活”开关（设置 → 后台与画中画）与旧的按车 P2P 局部选项互相兼容。
-/// 默认关闭；只有投屏会话运行且用户已授予“始终”定位权限时才允许启动。
+/// 全车型默认开启，显式关闭优先。仅会话运行且已授权“始终”时启动。
 enum NiuGlobalBackgroundLocationPolicy {
     static let defaultsKey = "backgroundLocationKeepAlive"
+    static let permissionPromptKey = "backgroundLocationKeepAlive.prompted.v1"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: defaultsKey)
+        defaults.object(forKey: defaultsKey) as? Bool ?? true
     }
 
     static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {

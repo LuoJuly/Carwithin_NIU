@@ -141,7 +141,7 @@ class NiuFiveAdaptationTest {
         assertTrue(defaults.fragmentedWrite)
         assertEquals(1, defaults.fragmentDelayMs)
         assertEquals(3000, defaults.autoRefreshMs)
-        assertTrue(defaults.refreshAfterMotion)
+        assertFalse(defaults.refreshAfterMotion)
         assertTrue(defaults.dashboardHotspotCompatEnabled)
         assertTrue(defaults.dashboardHotspotCompatActive)
         assertTrue(defaults.effectiveAdaptiveFragmentPacing)

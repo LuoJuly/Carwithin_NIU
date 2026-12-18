@@ -20,6 +20,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".bletest"
+            versionNameSuffix = "-ble-test"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

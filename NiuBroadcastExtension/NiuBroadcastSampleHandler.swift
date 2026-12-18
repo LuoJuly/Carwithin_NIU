@@ -696,6 +696,7 @@ private final class NiuBroadcastWifiSender {
     private var nextConnectAt: TimeInterval = 0
     private var connectAttempts = 0
     private var frameIndex: Int64 = 0
+    private var lastLargeFrameWarning = -Double.infinity
     private var waitingForStartAck = false
     private var startAcknowledged = false
     private var startRefused: UInt8?
@@ -708,6 +709,8 @@ private final class NiuBroadcastWifiSender {
     private var phoneConnectFailedAttempts = 0
     private var phoneConnectAttempt = 0
     private var terminalFailure = false
+    private var dashboardCompatibility = false
+    private var sentDashboardFrame = false
     private var adaptivePolicy: NiuPhoneHotspotAdaptivePolicy?
     private var phoneHotspotRuntime: Bool {
         // linkModeRaw == 1 is the phone-hotspot case; keep extension free of App-only types.
@@ -782,6 +785,19 @@ private final class NiuBroadcastWifiSender {
         }
     }
 
+    /// Called on the writer queue. The next sample opens a fresh socket and forces an IDR.
+    private func retryDashboardStartup() -> Bool {
+        guard NiuDashboardStartup.shouldTryCompatibility(
+            dashboardWiFi: configuration.linkModeRaw == 0 && !phoneHotspotRuntime &&
+                configuration.dashboardCompatibilityAllowed == true,
+            alreadyCompatible: dashboardCompatibility, sentFrame: sentDashboardFrame,
+            refused: startRefused != nil, stopping: terminalFailure || !runningNow) else { return false }
+        closeConnection(sendStop: false)
+        dashboardCompatibility = true
+        nextConnectAt = 0
+        return true
+    }
+
     private func processFrame(_ pixelBuffer: CVPixelBuffer) {
         guard runningNow, !paused, let encoder else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -796,6 +812,7 @@ private final class NiuBroadcastWifiSender {
         }
         if waitingForStartAck && !startAcknowledged {
             if now - ackStartedAt > 10 {
+                if retryDashboardStartup() { return }
                 if phoneHotspotRuntime || configuration.strictStart {
                     terminalFailure = true
                     onStatus?("error", "启动确认失败：仪表未在 10 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
@@ -840,11 +857,12 @@ private final class NiuBroadcastWifiSender {
         ) else { return }
         lastEncodedAt = now
         frameIndex += 1
-        let format = configuration.fragmentFormat ?? (configuration.useTimestampCountdown ? 2 : 0)
+        let format = dashboardCompatibility ? 0 :
+            (configuration.fragmentFormat ?? (configuration.useTimestampCountdown ? 2 : 0))
         let timestampMs = UInt64(Date().timeIntervalSince1970 * 1000)
         let packets = NiuBroadcastWire.packets(
             for: annexB, timestampSeconds: timestampMs / 1000, timestampMilliseconds: timestampMs,
-            format: format, useChecksum: configuration.useChecksum ?? true
+            format: format, useChecksum: !dashboardCompatibility && (configuration.useChecksum ?? true)
         )
         guard !packets.isEmpty else { return }
         do {
@@ -856,7 +874,13 @@ private final class NiuBroadcastWifiSender {
                 }
             }
             let wroteAt = ProcessInfo.processInfo.systemUptime
+            sentDashboardFrame = true
             lastWriteAt = wroteAt
+            // ReplayKit 在独立进程发送。告警只写系统日志，不修改直播连接状态。
+            if annexB.count > 32 * 1024, wroteAt - lastLargeFrameWarning >= 10 {
+                lastLargeFrameWarning = wroteAt
+                NSLog("小牛 ReplayKit H.264 大帧：%ld 字节，超过 32 KiB，可能增加仪表缓冲压力", annexB.count)
+            }
             if var policy = adaptivePolicy, policy.enabled {
                 policy.recordWrite(writeMillis: max(0, wroteAt - writeStarted) * 1000,
                                    pendingBytes: 0, now: wroteAt)
@@ -868,6 +892,7 @@ private final class NiuBroadcastWifiSender {
             }
         } catch {
             lastWriteAt = 0
+            if retryDashboardStartup() { return }
             onStatus?("error", "扩展 Wi-Fi 写入失败，将丢弃旧帧并在下一帧有限重连：\(error.localizedDescription)")
             closeConnection(sendStop: false)
         }
@@ -1050,6 +1075,7 @@ private final class NiuBroadcastWifiSender {
                     if NiuPhoneHotspotTcpWait.isTransientErrno(code) { return retryPhoneConnect(now: now) }
                     return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(code)))
                 }
+                if retryDashboardStartup() { return false }
                 onStatus?("error", "扩展 Wi-Fi 无法连接仪表 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
                 return false
             }
@@ -1058,6 +1084,7 @@ private final class NiuBroadcastWifiSender {
             guard poll(&pfd, 1, timeoutMs) > 0 else {
                 Darwin.close(fd)
                 if phone { return retryPhoneConnect(now: now) }
+                if retryDashboardStartup() { return false }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表超时 \(configuration.targetAddress):\(NiuBroadcastWire.port)")
                 return false
             }
@@ -1070,6 +1097,7 @@ private final class NiuBroadcastWifiSender {
                     if NiuPhoneHotspotTcpWait.isTransientErrno(socketError) { return retryPhoneConnect(now: now) }
                     return failPhoneConnect(NSError(domain: NSPOSIXErrorDomain, code: Int(socketError)))
                 }
+                if retryDashboardStartup() { return false }
                 onStatus?("error", "扩展 Wi-Fi 连接仪表失败（errno \(socketError)）")
                 return false
             }
@@ -1097,7 +1125,7 @@ private final class NiuBroadcastWifiSender {
                 self?.readReplies(fd: rx, generation: generation)
             }
         }
-        let strictStart = phone || configuration.strictStart
+        let strictStart = phone || (!dashboardCompatibility && configuration.strictStart)
         do {
             if strictStart {
                 try write(NiuBroadcastWire.start)
@@ -1111,6 +1139,7 @@ private final class NiuBroadcastWifiSender {
             } else {
                 try write(NiuBroadcastWire.handshake)
                 Thread.sleep(forTimeInterval: 0.35)
+                guard runningNow else { closeConnection(sendStop: false); return false }
                 try write(NiuBroadcastWire.start)
                 lastWriteAt = ProcessInfo.processInfo.systemUptime
                 waitingForStartAck = false
@@ -1119,6 +1148,7 @@ private final class NiuBroadcastWifiSender {
             }
             return true
         } catch {
+            if retryDashboardStartup() { return false }
             closeConnection(sendStop: false)
             onStatus?("error", "扩展 Wi-Fi 启动写入失败：\(error.localizedDescription)")
             if phone { terminalFailure = true }
@@ -1182,6 +1212,7 @@ private final class NiuBroadcastWifiSender {
         }
         queue.async { [weak self] in
             guard let self, self.readerGeneration == generation, self.descriptor >= 0 else { return }
+            if self.retryDashboardStartup() { return }
             if self.startRefused == nil {
                 self.onStatus?("error", "仪表连接已断开（未收到结束确认），等待下一帧重试。")
             }
@@ -1223,6 +1254,10 @@ private final class NiuBroadcastWifiSender {
             } else {
                 startRefused = status
                 waitingForStartAck = false
+                if configuration.linkModeRaw == 0 {
+                    terminalFailure = true
+                    closeConnection(sendStop: false)
+                }
                 onStatus?("error", "启动确认失败：仪表拒绝导航启动（06/07 状态 \(status)），未报告出画。")
             }
         }

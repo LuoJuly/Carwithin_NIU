@@ -136,8 +136,9 @@ class NiuParityRegressionTest {
 
     @Test fun backgroundKeepAliveRationaleDocumentsOptionalPrivacyAndLimits() {
         val rationale = NIU_BACKGROUND_KEEPALIVE_RATIONALE
-        assertTrue(rationale.contains("默认关闭"))
-        assertTrue(rationale.contains("主动开启"))
+        assertTrue(rationale.contains("默认开启"))
+        assertTrue(rationale.contains("需先授权定位"))
+        assertTrue(rationale.contains("可在「设置 → 后台与保活」关闭"))
         assertTrue(rationale.contains("不保存"))
         assertTrue(rationale.contains("不上传"))
         assertTrue(rationale.contains("不影响普通投屏"))

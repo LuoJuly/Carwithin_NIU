@@ -39,7 +39,7 @@ internal class NiuIndependentSession(
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private var worker: Thread? = null
-    @Volatile private var connection: NiuConnection? = null
+    @Volatile private var connection: NiuConnection.Session? = null
     @Volatile private var lastStatus = ""
 
     fun start() {
@@ -69,7 +69,7 @@ internal class NiuIndependentSession(
         var codec: MediaCodec? = null
         var gpu: GpuEncoderSurface? = null
         var bitmap: Bitmap? = null
-        var localConnection: NiuConnection? = null
+        var localConnection: NiuConnection.Session? = null
         var projectionThread: android.os.HandlerThread? = null
         var delayQueue: NiuFrameDelayQueue? = null
         try {
@@ -162,13 +162,14 @@ internal class NiuIndependentSession(
                 profile.isNiuNx2025 -> NiuProtocol.FORMAT_TIMESTAMP_OFFSET
                 else -> NiuProtocol.FORMAT_COUNTDOWN
             }
-            val conn = NiuConnection(route, niuFormat, options)
+            val conn = NiuConnection.Session(route, niuFormat, options,
+                settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
             localConnection = conn
             connection = conn
-            conn.setReplyLogger { message ->
+            conn.current().setReplyLogger { message ->
                 if (message.isNotBlank()) runCatching { onLog(message) }
             }
-            conn.setLinkObserver(object : NiuConnection.LinkObserver {
+            conn.current().setLinkObserver(object : NiuConnection.LinkObserver {
                 override fun tcpConnectProgress(status: String, diagnostic: String) {
                     runCatching { onLog(diagnostic) }
                     state(false, status, diagnostic)
@@ -208,7 +209,11 @@ internal class NiuIndependentSession(
                 it.configure(began, options.staticFlashSeconds(), options.staticFlashStyle(),
                     options.staticFlashGlow(), options.activeDelayMs())
             }
-            val staticMotionDetector = if (options.staticFlashSeconds() > 0 && options.activeDelayMs() <= 0) {
+            val refreshAfterMotion = options.refreshAfterMotion() && options.activeDelayMs() <= 0
+            var lastMotionAt = -1L
+            var lastMotionRefreshAt = began - 1_000L
+            var nextSampleAt = began
+            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion) {
                 NiuMotionDetector()
             } else null
             val staticSamples = if (staticMotionDetector != null) {
@@ -230,7 +235,7 @@ internal class NiuIndependentSession(
                     if (!conn.startWithFirstFrame(frame)) return
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
-                        conn.pendingOutputBytesForAdaptive(),
+                        conn.current().pendingOutputBytesForAdaptive(),
                         SystemClock.elapsedRealtime(),
                     )
                     firstSent = true
@@ -245,10 +250,10 @@ internal class NiuIndependentSession(
                             (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
-                    conn.send(frame)
+                    conn.current().send(frame)
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
-                        conn.pendingOutputBytesForAdaptive(),
+                        conn.current().pendingOutputBytesForAdaptive(),
                         SystemClock.elapsedRealtime(),
                     )
                     framesSent++
@@ -330,7 +335,7 @@ internal class NiuIndependentSession(
             state(false, "正在准备可独立解码的首帧…", gateNotice)
             while (running.get() && !stopping.get()) {
                 val now = SystemClock.elapsedRealtime()
-                conn.checkHealth()
+                conn.current().checkHealth()
                 if (now >= nextNetworkCheck) {
                     nextNetworkCheck = now + 1_000L
                     if (!routeStillAvailable()) {
@@ -415,14 +420,17 @@ internal class NiuIndependentSession(
                     if (ready) {
                         val frameNow = SystemClock.elapsedRealtime()
                         var staticAnimation = false
-                        if (staticMotionDetector != null && staticSamples != null) {
+                        if (staticMotionDetector != null && staticSamples != null && frameNow >= nextSampleAt) {
+                            // Without static effects, limit bitmap reads to 10 Hz.
+                            nextSampleAt = if (staticRefresh.enabled()) frameNow else frameNow + 100L
                             sampleNiuIndependentMotion(frameBitmap, width, height, staticSamples)
                             val changed = staticMotionDetector.observe(staticSamples)
                             if (!staticPictureSeen) {
                                 staticPictureSeen = true
                                 staticRefresh.noteFirstPicture(frameNow)
                             }
-                            if (changed) staticRefresh.noteActivity(frameNow)
+                            if (changed && refreshAfterMotion) lastMotionAt = frameNow
+                            if (staticMotionDetector.resetsStillTimer()) staticRefresh.noteActivity(frameNow)
                         }
                         staticAnimation = staticRefresh.update(frameNow, true)
                         val staticEffect = staticRefresh.beginFrame(frameNow, staticAnimation)
@@ -432,13 +440,18 @@ internal class NiuIndependentSession(
                         }
                         val staticKey = staticRefresh.isKeyframeRequested()
                         val periodicAllowed = !(options.encodingStrategy() && staticAnimation)
-                        if (staticKey || (periodicAllowed && now >= nextSync)) {
+                        val settled = lastMotionAt >= 0 && FramePacing.niuMotionSettled(frameNow, lastMotionAt, lastMotionRefreshAt)
+                        if (settled) {
+                            lastMotionAt = -1L
+                            lastMotionRefreshAt = frameNow
+                        }
+                        if (staticKey || settled || (periodicAllowed && now >= nextSync)) {
                             requestSyncNow(frameNow)
                             if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }
                         val ptsUs = (now - began) * 1000L
                         gpu!!.submit(frameBitmap, ptsUs, true)
-                        conn.noteSourceActivity()
+                        conn.current().noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
                         val targetFps = adaptive.effectiveFps(fps)
@@ -456,14 +469,14 @@ internal class NiuIndependentSession(
                             firstSent, beatEnabled, idleBeatEnabled, nextBeat, afterDrain,
                         )
                     ) {
-                        conn.heartbeat()
+                        conn.current().heartbeat()
                         nextBeat = SystemClock.elapsedRealtime() + beatMs
                     } else if (NiuIdleHeartbeatPolicy.idleHeartbeatEligible(
                             firstSent, beatEnabled, idleBeatEnabled,
                         )
                     ) {
                         // Same compatibility gate as MirrorSession: NX direct uses write idle >2s / read idle >10s.
-                        conn.heartbeatIfIdleDue()
+                        conn.current().heartbeatIfIdleDue()
                     }
                 }
                 if (!firstSent && now - began > 15_000L) {
@@ -491,7 +504,7 @@ internal class NiuIndependentSession(
             }
         } catch (error: Exception) {
             val raw = error.message ?: error.javaClass.simpleName
-            val startupFailed = localConnection?.startupConnectFailed() == true
+            val startupFailed = localConnection?.current()?.startupConnectFailed() == true
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"
                 startupFailed -> "独立发送启动失败：$raw 未自动重试，须检查热点与仪表投屏服务后手动重新启动独立源。"

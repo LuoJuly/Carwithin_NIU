@@ -359,6 +359,7 @@ internal class InstrumentOutput(
     onTransportLost: (String) -> Unit,
     onLinkReady: () -> Unit = {},
     niuOptions: NiuStreamOptions? = null,
+    niuDashboardWifi: Boolean = false,
     niuWheelZoom: NiuWheelZoomState? = null,
     niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     onNiuTcpConnected: () -> Unit = {},
@@ -391,7 +392,7 @@ internal class InstrumentOutput(
         override fun niuValidReply(latencyMillis: Long) = onNiuValidReply(latencyMillis)
         override fun niuTcpConnectProgress(status: String, diagnostic: String) =
             onNiuConnectProgress(status, diagnostic)
-    }, thinkerRideBle, niuOptions)
+    }, thinkerRideBle, niuOptions, niuDashboardWifi)
 
     init {
         session.setNiuWheelZoom(niuWheelZoom)

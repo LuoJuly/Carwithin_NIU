@@ -62,6 +62,7 @@ public final class MirrorSession {
     private final FrameSource source;
     private final ThinkerRideBle thinkerRideBle;
     private final NiuStreamOptions niuOptions;
+    private final boolean niuDashboardWifi;
     private final java.util.concurrent.atomic.AtomicBoolean niuRefreshPending = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean stopped;
     private volatile Thread jpegSender;
@@ -72,24 +73,25 @@ public final class MirrorSession {
     private volatile Kove450RRConnection kove450RR;
     private volatile ThinkerRideConnection thinkerRide;
     private volatile ShouquConnection shouqu;
-    private volatile NiuConnection niu;
+    private volatile NiuConnection.Session niu;
     private volatile NiuWheelZoomState niuWheelZoom;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context, route, capture, repeatKey, profile, source, listener, null, null);
+        this(context, route, capture, repeatKey, profile, source, listener, null, null, false);
     }
 
     MirrorSession(android.content.Context context, P2pController.Route route, File capture, boolean repeatKey,
                   StreamProfile profile, FrameSource source, Listener listener, ThinkerRideBle thinkerRideBle) {
-        this(context, route, capture, repeatKey, profile, source, listener, thinkerRideBle, null);
+        this(context, route, capture, repeatKey, profile, source, listener, thinkerRideBle, null, false);
     }
 
     MirrorSession(android.content.Context context, P2pController.Route route, File capture, boolean repeatKey,
                   StreamProfile profile, FrameSource source, Listener listener, ThinkerRideBle thinkerRideBle,
-                  NiuStreamOptions niuOptions) {
+                  NiuStreamOptions niuOptions, boolean niuDashboardWifi) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.thinkerRideBle = thinkerRideBle;
         this.niuOptions = niuOptions;
+        this.niuDashboardWifi = niuDashboardWifi;
         this.source=source!=null?source:(canvas,paint,frame)->{
             canvas.save();canvas.scale(canvas.getWidth()/848f,canvas.getHeight()/480f);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
         };
@@ -99,8 +101,8 @@ public final class MirrorSession {
     void requestNiuRefresh() {
         niuRefreshPending.set(true);
         // 仅启用参数集去重的车型（FX Pro）在本次同步帧重发一次相同 SPS/PPS。
-        NiuConnection connection = niu;
-        if (connection != null) connection.resendParameterSetsOnNextIdr();
+        NiuConnection.Session connection = niu;
+        if (connection != null) connection.current().resendParameterSetsOnNextIdr();
     }
 
     /** Optional local wheel zoom for the outgoing NIU mirror only. */
@@ -112,7 +114,7 @@ public final class MirrorSession {
         LockSupport.unpark(jpegSender);
         ShouquConnection shouquSession=shouqu;
         if(shouquSession!=null)shouquSession.close();
-        NiuConnection niuSession=niu;
+        NiuConnection.Session niuSession=niu;
         if(niuSession!=null)niuSession.cancel();
         Kove450RRConnection koveSession = kove450RR;
         if (koveSession != null) koveSession.close();
@@ -156,12 +158,12 @@ public final class MirrorSession {
             ? new ShouquConnection(context,route,profile) : null;
         int niuFormat = profile.isNiuTimestampCountdown() ? NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN
             : profile.isNiuNx2025() ? NiuProtocol.FORMAT_TIMESTAMP_OFFSET : NiuProtocol.FORMAT_COUNTDOWN;
-        NiuConnection niuLink = profile.niuTcp() && route!=null
-            ? new NiuConnection(route, niuFormat, niuOptions) : null;
+        NiuConnection.Session niuLink = profile.niuTcp() && route!=null
+            ? new NiuConnection.Session(route, niuFormat, niuOptions, niuDashboardWifi) : null;
         boolean niuMap = niuLink != null && profile.fps() == NiuSettingsKt.NIU_MAP_FPS;
         if (niuLink != null) {
-            niuLink.setReplyLogger(listener::log);
-            niuLink.setLinkObserver(new NiuConnection.LinkObserver() {
+            niuLink.current().setReplyLogger(listener::log);
+            niuLink.current().setLinkObserver(new NiuConnection.LinkObserver() {
                 @Override public void tcpConnected() { listener.niuTcpConnected(); }
                 @Override public void validReply(long latencyMillis) { listener.niuValidReply(latencyMillis); }
                 @Override public void tcpConnectProgress(String status, String diagnostic) {
@@ -356,14 +358,14 @@ public final class MirrorSession {
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
                 if(niuLink!=null) {
-                    niuLink.checkHealth();
+                    niuLink.current().checkHealth();
                     if (packets[0] == 0 && now - began >= 15_000L)
                         throw new IllegalStateException("15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源");
                 }
                 long nowNs=SystemClock.elapsedRealtimeNanos();
                 boolean niuFrame=niuLink!=null;
                 boolean sourceFresh=source.hasFreshFrame();
-                if(niuFrame && sourceFresh && niuLink!=null) niuLink.noteSourceActivity();
+                if(niuFrame && sourceFresh && niuLink!=null) niuLink.current().noteSourceActivity();
                 boolean hasPicture=niuFrame && (sourceFresh || lastSubmittedAt>=0 || source.freshFrames()<0);
                 boolean manualRefreshRequested=niuFrame && niuRefreshPending.get();
                 if(niuFrame) {
@@ -405,7 +407,6 @@ public final class MirrorSession {
                         FramePacing.niuMotionSettled(now,lastMotionAt,lastMotionRefreshAt)) {
                         motionActive=false;
                         lastMotionRefreshAt=now;
-                        staticRefresh.noteActivity(now);
                         lastAutoRefresh=now;
                         niuForceRefresh=true;
                     }
@@ -454,7 +455,7 @@ public final class MirrorSession {
                         if(motionDetector!=null && !animationRedraw && source.freshFrame()) {
                             sampleNiuMotion(bitmap,width,height,motionSamples);
                             boolean changed=motionDetector.observe(motionSamples);
-                            if(changed && niuFrame) staticRefresh.noteActivity(now);
+                            if(niuFrame && motionDetector.resetsStillTimer()) staticRefresh.noteActivity(now);
                             if(niuDynamic) niuSchedule.record(changed,now);
                             if(niuMotionRefresh && changed) {
                                 motionActive=true;
@@ -556,11 +557,11 @@ public final class MirrorSession {
                                 nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                                 listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
                                 listener.linkReady();
-                            } else niuLink.send(frame.data);
+                            } else niuLink.current().send(frame.data);
                             packets[0]++;bytes[0]+=frame.data.length;frames++;
                             long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                             if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                                niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                                niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                             if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                             lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                             sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -597,7 +598,7 @@ public final class MirrorSession {
                             nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                             listener.log("小牛 TCP 首帧已写入，共 "+data.length+" 字节，等待仪表显示");
                             listener.linkReady();
-                        } else niuLink.send(data);
+                        } else niuLink.current().send(data);
                         packets[0]++;
                         bytes[0]+=data.length;
                     } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
@@ -607,7 +608,7 @@ public final class MirrorSession {
                     });frames++;
                     long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                     if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                        niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                        niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                     if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                     lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
                     sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -626,11 +627,11 @@ public final class MirrorSession {
                             nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                             listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
                             listener.linkReady();
-                        } else niuLink.send(frame.data);
+                        } else niuLink.current().send(frame.data);
                         packets[0]++;bytes[0]+=frame.data.length;frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                         if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                            niuLink.pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                            niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                         lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                         sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -641,10 +642,10 @@ public final class MirrorSession {
                 }
                 now=SystemClock.elapsedRealtime();
                 if(niuPeriodicHeartbeat && packets[0]>0 && now>=nextNiuBeat) {
-                    niuLink.heartbeat();
+                    niuLink.current().heartbeat();
                     nextNiuBeat=now+niuBeatMs;
                 }
-                if(niuIdleHeartbeat && packets[0]>0) niuLink.heartbeatIfIdleDue();
+                if(niuIdleHeartbeat && packets[0]>0) niuLink.current().heartbeatIfIdleDue();
                 long fresh=source.freshFrames();sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh);
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
@@ -676,7 +677,7 @@ public final class MirrorSession {
                     long elapsed=Math.max(1,now-lastStatsAt);
                     String rates=String.format(Locale.US,"来源 %.1f FPS · 编码 %.1f FPS",(sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed);
                     listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(tcp?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
-                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":niuLink!=null?"小牛 TCP 已发送 "+packets[0]+" 帧 / 有效回包 "+niuLink.validReplies()+" 次"+(niuLink.lastValidReplyAgeMillis() < 0 ? "；尚无有效回复" : "；最近有效回复 "+niuLink.lastValidReplyAgeMillis()+" ms 前，耗时 "+niuLink.lastValidReplyLatencyMillis()+" ms")+"；画面显示未知":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
+                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":niuLink!=null?"小牛 TCP 已发送 "+packets[0]+" 帧 / 有效回包 "+niuLink.current().validReplies()+" 次"+(niuLink.current().lastValidReplyAgeMillis() < 0 ? "；尚无有效回复" : "；最近有效回复 "+niuLink.current().lastValidReplyAgeMillis()+" ms 前，耗时 "+niuLink.current().lastValidReplyLatencyMillis()+" ms")+"；画面显示未知":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+fps+" FPS");
                     if(niuDynamic) {
                         int dynamicTarget=NiuAutoFrameRateSchedule.capped(niuSchedule.target(now),niuMaxFps);
@@ -705,11 +706,11 @@ public final class MirrorSession {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
-                    if (niuLink.startupConnectFailed()) {
-                        closeReason = (niuLink.startRejected()
+                    if (niuLink.current().startupConnectFailed()) {
+                        closeReason = (niuLink.current().startRejected()
                             ? "启动确认失败：仪表拒绝导航启动（06/07 非 0），已停止自动重试："
                             : "手机热点启动失败，已停止自动重试：") + e.getMessage();
-                    } else if (niuLink.startRejected() || (niuLink.navigationRequested() && packets[0] == 0))
+                    } else if (niuLink.current().startRejected() || (niuLink.current().navigationRequested() && packets[0] == 0))
                         closeReason="导航启动或首帧写入失败，已停止自动重试："+e.getMessage();
                     else if(e instanceof IOException)
                         transportFailure="小牛投屏连接中断："+e.getClass().getSimpleName()+" / "+e.getMessage();

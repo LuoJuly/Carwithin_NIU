@@ -34,6 +34,68 @@ final class NiuConnection implements AutoCloseable {
     private static final long STOP_WAIT_MS = 250;
     static final long ACK_TIMEOUT_MS = 10_000;
 
+    /**
+     * One writer, one active socket. On dashboard Wi-Fi only, retry an unsuccessful
+     * startup once using the iOS NX wire profile on the exact same Network and IP.
+     * A fresh connection isolates the ACK latch, reader, watchdog and SPS/PPS state.
+     */
+    static final class Session implements AutoCloseable {
+        private final NiuStreamOptions options;
+        private final boolean dashboardWifi;
+        private volatile NiuConnection current;
+        private volatile boolean stopped;
+
+        Session(P2pController.Route route, int format, NiuStreamOptions options, boolean dashboardWifi) {
+            this(route, format, options, dashboardWifi, NiuProtocol.PORT, ACK_TIMEOUT_MS);
+        }
+
+        Session(P2pController.Route route, int format, NiuStreamOptions options, boolean dashboardWifi,
+                int port, long ackTimeoutMillis) {
+            this.options = options;
+            // Native Wi-Fi Direct routes carry a peer target and must stay on their own path.
+            this.dashboardWifi = dashboardWifi && route != null && route.target() == null;
+            current = new NiuConnection(route, format, options, port, ackTimeoutMillis);
+        }
+
+        NiuConnection current() { return current; }
+
+        boolean startWithFirstFrame(byte[] frame) throws IOException {
+            NiuConnection first = current;
+            try {
+                return first.startWithFirstFrame(frame);
+            } catch (IOException error) {
+                if (!dashboardWifi || first.hotspotCompatibility ||
+                    first.phoneHotspot || first.nxCompatibleStartup || first.runtimeStarted ||
+                    first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
+                first.close();
+                if (first.startRejected || stopped || Thread.currentThread().isInterrupted()) throw error;
+                NiuConnection retry = new NiuConnection(first.route, NiuProtocol.FORMAT_COUNTDOWN,
+                    options, first.port, first.ackTimeoutMillis, -1, true);
+                retry.setReplyLogger(first.replyLogger);
+                retry.setLinkObserver(first.linkObserver);
+                current = retry;
+                // cancel() either sees retry, or we see stopped after publishing retry.
+                if (stopped) {
+                    retry.close();
+                    throw error;
+                }
+                if (retry.replyLogger != null)
+                    retry.replyLogger.accept("小牛仪表 Wi-Fi：首次启动未完成，使用 P2P 兼容握手重试（仅本次连接）");
+                return retry.startWithFirstFrame(frame);
+            }
+        }
+
+        void cancel() {
+            stopped = true;
+            current.cancel();
+        }
+
+        @Override public void close() {
+            stopped = true;
+            current.close();
+        }
+    }
+
     private volatile Socket socket = new Socket();
     private volatile Socket connectingSocket;
     private final Object socketLock = new Object();
@@ -128,6 +190,20 @@ final class NiuConnection implements AutoCloseable {
     private volatile long lastReplyLogNanos;
     private volatile int suppressedReplyLogs;
     private volatile Consumer<String> replyLogger;
+    private final LargeFrameWarning largeFrameWarning = new LargeFrameWarning();
+
+    static final class LargeFrameWarning {
+        private boolean warned;
+        private long lastWarningNanos;
+
+        boolean shouldLog(int bytes, long nowNanos) {
+            if (bytes <= 32 * 1024 ||
+                (warned && nowNanos - lastWarningNanos < TimeUnit.SECONDS.toNanos(10))) return false;
+            warned = true;
+            lastWarningNanos = nowNanos;
+            return true;
+        }
+    }
     private volatile LinkObserver linkObserver;
     private Thread reader;
 
@@ -152,9 +228,15 @@ final class NiuConnection implements AutoCloseable {
     /** Package-private test seam: override heartbeat-timeout detection in milliseconds. */
     NiuConnection(P2pController.Route route, int format, NiuStreamOptions options,
                   int port, long ackTimeoutMillis, long heartbeatTimeoutOverrideMillis) {
+        this(route, format, options, port, ackTimeoutMillis, heartbeatTimeoutOverrideMillis, false);
+    }
+
+    private NiuConnection(P2pController.Route route, int format, NiuStreamOptions options,
+                          int port, long ackTimeoutMillis, long heartbeatTimeoutOverrideMillis,
+                          boolean dashboardFallback) {
         NiuStreamOptions settings = options != null ? options : NiuStreamOptions.defaults();
         this.route = route;
-        this.hotspotCompatibility = settings.dashboardHotspotCompat();
+        this.hotspotCompatibility = dashboardFallback || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
         // Compatibility mode always uses the standard countdown framing and zero checksum;
         // it must never be overridden by a forced timestamp format or CRC option.
@@ -609,6 +691,7 @@ final class NiuConnection implements AutoCloseable {
             packets = NiuProtocol.videoPackets(framed, checksum);
         }
         if (packets.isEmpty()) throw new IOException("视频分片为空，未写入仪表");
+        boolean warn;
         Boolean fragmentedOverride = fragmentedWriteForTest;
         boolean fragmented = fragmentedOverride != null ? fragmentedOverride : fragmentedWrite;
         synchronized (writeLock) {
@@ -639,6 +722,11 @@ final class NiuConnection implements AutoCloseable {
                 if (nxCompatibleStartup) lastValidActivityNanos = lastSuccessfulWriteNanos;
                 watchdog.markRuntimeStarted(lastSuccessfulWriteNanos);
             }
+            warn = largeFrameWarning.shouldLog(framed.length, lastSuccessfulWriteNanos);
+        }
+        Consumer<String> logger = replyLogger;
+        if (warn && logger != null) {
+            logger.accept("小牛 H.264 大帧：" + framed.length + " 字节，超过 32 KiB，可能增加仪表缓冲压力");
         }
     }
 

@@ -90,6 +90,10 @@ internal val niuSpsLevels = listOf(0, 22, 30, 31, 32, 40, 42)
 /** Four Android official sizes; the NXT Hyper model default is 800×260. */
 internal val niuOfficialSizes = listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600)
 
+/** Only explicit official-size choices on these models also select the standard video settings. */
+internal fun niuUsesOfficialVideoDefaults(model: InstrumentModel): Boolean =
+    model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025
+
 internal const val NIU_MIN_SIDE = 240
 internal const val NIU_MAX_SIDE = 1920
 internal const val NIU_MAX_AREA = 1920 * 1080
@@ -257,7 +261,7 @@ internal data class NiuSettings(
     val fragmentedWrite: Boolean = true,
     val fragmentDelayMs: Int = 1,
     val autoRefreshMs: Int = 3000,
-    val refreshAfterMotion: Boolean = true,
+    val refreshAfterMotion: Boolean = false,
     val checksum: Boolean = true,
     val spsLevel: Int = 0,
     val packetFormat: NiuPacketFormat = NiuPacketFormat.COUNTDOWN,
@@ -666,7 +670,6 @@ internal data class NiuSettings(
                     fragmentedWrite = true,
                     fragmentDelayMs = 1,
                     autoRefreshMs = 3000,
-                    refreshAfterMotion = true,
                     checksum = false,
                     spsLevel = 0,
                     packetFormat = NiuPacketFormat.COUNTDOWN,
@@ -709,7 +712,6 @@ internal data class NiuSettings(
                 fragmentedWrite = true,
                 fragmentDelayMs = 1,
                 autoRefreshMs = 3000,
-                refreshAfterMotion = true,
                 checksum = true,
                 spsLevel = 0,
                 packetFormat = if (strict) {
@@ -747,6 +749,17 @@ internal data class NiuSettings(
                 wheelZoomEnabled = current.wheelZoomEnabled,
                 wheelInvert = current.wheelInvert,
             )
+
+        fun officialSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
+            val sized = customFor(model, width, height, current)
+            if (!niuUsesOfficialVideoDefaults(model) || (width to height) !in niuOfficialSizes) return sized
+            return sized.copy(
+                fps = if (current.dynamicFps) NIU_DYNAMIC_FPS else 60,
+                autoBitrate = false,
+                fixedMbps = 6,
+                packetFormat = NiuPacketFormat.COUNTDOWN,
+            )
+        }
 
         fun customFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings =
             current.copy(

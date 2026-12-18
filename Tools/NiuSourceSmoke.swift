@@ -11,6 +11,13 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        // The app and ReplayKit must only switch protocols during dashboard Wi-Fi startup.
+        for mask in 0..<32 {
+            let retry = NiuDashboardStartup.shouldTryCompatibility(
+                dashboardWiFi: mask & 1 != 0, alreadyCompatible: mask & 2 != 0,
+                sentFrame: mask & 4 != 0, refused: mask & 8 != 0, stopping: mask & 16 != 0)
+            precondition(retry == (mask == 1))
+        }
         precondition(NiuPhoneHotspotTcpWait.budget == 45)
         precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [1, 2, 3, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)

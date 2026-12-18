@@ -10,10 +10,10 @@ import android.os.Looper
 
 internal const val NIU_BACKGROUND_KEEPALIVE_PREFS = "niu_background_keepalive"
 internal const val NIU_BACKGROUND_KEEPALIVE_KEY = "enabled"
-internal const val NIU_BACKGROUND_KEEPALIVE_DEFAULT = false
+internal const val NIU_BACKGROUND_KEEPALIVE_DEFAULT = true
 internal const val NIU_BACKGROUND_KEEPALIVE_RATIONALE_TITLE = "后台定位保活需要定位权限"
 internal const val NIU_BACKGROUND_KEEPALIVE_RATIONALE =
-    "后台定位保活默认关闭，只有你主动开启并确认后才请求定位权限。投屏会话期间将复用现有前台服务通知和低精度定位监听保活；坐标读取后立即丢弃，不保存、不记录、不上传，也不改变独立地图/骑行仪表自己的定位订阅。可仅授予大致位置；拒绝或稍后撤销不影响普通投屏。"
+    "所有车型默认开启后台定位保活，需先授权定位。可在「设置 → 后台与保活」关闭。投屏会话期间将复用现有前台服务通知和低精度定位监听保活；坐标读取后立即丢弃，不保存、不记录、不上传，也不改变独立地图/骑行仪表自己的定位订阅。可仅授予大致位置；拒绝或稍后撤销不影响普通投屏。"
 internal const val NIU_BACKGROUND_KEEPALIVE_ACTIVE_NOTICE =
     "后台定位保活已开启：仅在投屏会话期间低精度保活，坐标立即丢弃，不保存或上传。"
 internal const val NIU_BACKGROUND_KEEPALIVE_DENIED_NOTICE =
@@ -33,7 +33,7 @@ internal object NiuBackgroundKeepAlivePrefs {
 }
 
 /**
- * Global opt-in setting: default false; active only during an active projection session
+ * Global default-on preference, active only during a projection session
  * with granted location permission. Not restricted to a NIU model, link mode or P2P.
  */
 internal fun niuBackgroundKeepAliveAllowed(

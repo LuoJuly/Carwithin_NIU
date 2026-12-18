@@ -2391,6 +2391,14 @@ struct NiuPhoneHotspotAdaptivePolicy: Equatable, Sendable {
     }
 }
 
+/// Shared by the app and ReplayKit. Only the wire protocol changes, never the Wi-Fi binding.
+enum NiuDashboardStartup {
+    static func shouldTryCompatibility(dashboardWiFi: Bool, alreadyCompatible: Bool,
+                                       sentFrame: Bool, refused: Bool, stopping: Bool) -> Bool {
+        dashboardWiFi && !alreadyCompatible && !sentFrame && !refused && !stopping
+    }
+}
+
 struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var targetAddress: String
     var localAddress: String
@@ -2416,6 +2424,8 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     /// 手机热点扩展运行期：心跳开关与读端有效回包超时（秒）；缺省关闭。
     var heartbeatEnabled: Bool? = nil
     var heartbeatTimeoutSeconds: Int? = nil
+    /// The app validated the dashboard target against this Wi-Fi interface's actual prefix.
+    var dashboardCompatibilityAllowed: Bool? = nil
 }
 
 struct NiuBroadcastStatus: Codable, Equatable, Sendable {
