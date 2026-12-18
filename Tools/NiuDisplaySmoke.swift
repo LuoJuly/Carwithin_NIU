@@ -5347,12 +5347,25 @@ struct NiuDisplaySmoke {
         precondition(link.target(for: .instrumentWiFi) == "192.168.1.77", "dashboard target untouched")
         precondition(NiuWifiLinkMode.allCases == [.instrumentWiFi, .phoneHotspot])
         for legacy in [NiuWifiLinkMode.joinedNetwork, .wifiDirectP2P] {
-            defaults.set(legacy.rawValue, forKey: NiuWifiLinkSettings.modeKey)
-            let migrated = NiuWifiLinkSettings.load(defaults: defaults)
+            // Each legacy upgrade starts from a different installation, independent
+            // of the fresh-install and manual resolution cases below.
+            let legacySuite = suite + ".legacy." + String(legacy.rawValue)
+            guard let old = UserDefaults(suiteName: legacySuite) else { preconditionFailure("legacy defaults") }
+            old.removePersistentDomain(forName: legacySuite)
+            defer { old.removePersistentDomain(forName: legacySuite) }
+            old.set(legacy.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            for route in [NiuWifiLinkMode.instrumentWiFi, .phoneHotspot, legacy] {
+                link.saveTarget(for: route, defaults: old)
+            }
+            let migrated = NiuWifiLinkSettings.load(defaults: old)
             precondition(migrated.mode == .instrumentWiFi)
             precondition(migrated.target(for: .instrumentWiFi) == "192.168.1.77")
             precondition(migrated.target(for: .phoneHotspot) == "172.20.10.2")
-            precondition(defaults.integer(forKey: NiuWifiLinkSettings.modeKey) == 0)
+            precondition(old.integer(forKey: NiuWifiLinkSettings.modeKey) == 0)
+            let resolvedModel = NiuModelStore.resolve(defaults: old, preset: .niuOS800x480, linkMode: migrated.mode)
+            precondition(resolvedModel == (legacy == .wifiDirectP2P ? NiuModelIdentity.nxWindPro2026 : nil))
+            precondition(old.object(forKey: NiuModelStore.legacyDirectSelectionKey) == nil)
+            precondition(NiuModelStore.resolve(defaults: old, preset: .niuOS800x480, linkMode: migrated.mode) == resolvedModel)
             precondition(NiuCustomPresetModelMapping.mode(for: NiuCustomPresetModelMapping.modeKey(for: legacy)) == .instrumentWiFi)
         }
 
