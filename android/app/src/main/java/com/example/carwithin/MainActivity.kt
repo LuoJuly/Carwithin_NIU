@@ -498,7 +498,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
@@ -511,6 +511,7 @@ class MainActivity : ComponentActivity() {
         }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var niuNetworkParent by rememberSaveable { mutableStateOf(Page.OUTPUT) }
+        var niuAccountParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var independentParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var niuPresetParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
@@ -523,7 +524,7 @@ class MainActivity : ComponentActivity() {
         fun depth(destination: Page) = when (destination) {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
-            Page.NIU_NETWORK -> if (niuNetworkParent == Page.HOME) 1 else if (outputParent == Page.SETTINGS) 3 else 2
+            Page.NIU_NETWORK -> if (niuNetworkParent == Page.HOME) 1 else if (niuNetworkParent == Page.NIU_GUIDE || outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_VIDEO -> if (outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_INDEPENDENT -> when (independentParent) {
                 Page.HOME -> 1
@@ -532,8 +533,9 @@ class MainActivity : ComponentActivity() {
                 else -> 1
             }
             Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_ACCOUNT -> 2
-            Page.NIU_PRESETS -> if (niuPresetParent == Page.OUTPUT) (if (outputParent == Page.SETTINGS) 3 else 2) else 2
+            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> 2
+            Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE) 3 else 2
+            Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
             Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY, Page.LOGS -> 3
             Page.BATTERY_FIELDS -> 4
@@ -807,7 +809,8 @@ class MainActivity : ComponentActivity() {
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
-                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_ACCOUNT -> Page.SETTINGS
+                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> Page.SETTINGS
+                Page.NIU_ACCOUNT -> niuAccountParent
                 Page.LOGS -> Page.DIAGNOSTICS
                 Page.NIU_PRESETS -> niuPresetParent
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
@@ -943,6 +946,7 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
+                            Page.NIU_GUIDE -> "使用说明"
                             Page.NIU_ACCOUNT -> "小牛账号"
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
@@ -1119,6 +1123,24 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
+                                Page.NIU_GUIDE -> {
+                                    val ble = state.model == InstrumentModel.NIU_BLE
+                                    val label = when {
+                                        state.needsNiuModelSelection || service == null -> "未选择"
+                                        ble -> niuPresetSummaryLabel(selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE)).title)
+                                        else -> state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
+                                    }
+                                    NiuUsageGuide(
+                                        model = label, ble = ble, firstUse = state.needsNiuModelSelection,
+                                        mode = if (ble) null else service?.niuSettings(state.model)?.connectionMode,
+                                        editable = service != null && !state.carLifeRunning && !state.outputRunning &&
+                                            !state.connected && !state.connecting,
+                                        openModels = { niuPresetParent = Page.NIU_GUIDE; page = Page.NIU_PRESETS },
+                                        openAccount = { niuAccountParent = Page.NIU_GUIDE; page = Page.NIU_ACCOUNT },
+                                        openBle = { bleConnection = false; presetPicker = true },
+                                        openWifi = { niuNetworkParent = Page.NIU_GUIDE; page = Page.NIU_NETWORK },
+                                    )
+                                }
                                 Page.NIU_ACCOUNT -> NiuKqiCredentialScreen(
                                     standalone = true,
                                     onVehicleListFailure = { service?.record("小牛账户 · $it") },
@@ -1137,17 +1159,12 @@ class MainActivity : ComponentActivity() {
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
                                         Setting(SettingsSymbols.Book, Orange, "使用说明") {
-                                            document = UpdateResult("使用说明", if (state.model.usesNiu) {
-                                                niuUsageNotes + "\n\n" +
-                                                "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
-                                                    "2. 在「当前输出」选择局域网浏览器或仪表车型。使用仪表时，在输出设置中连接自己的仪表；网络页可保存或使用当前 Wi-Fi 的已存预设（不会读取系统密码）。\n\n" +
-                                                    "3. 回首页启动本机 CarLife。浏览器模式下，把首页显示的地址在同一 Wi-Fi 的接收设备中打开。仪表可以用动态测试图检查。\n\n" +
-                                                    "4. 小牛仪表热点兼容会话（NX Hyper / U3 Pro）可在输出设置的「高级投屏选项」中按需开启：主动延迟、逐片自适应、静止刷新（呼吸/水波/暗场/黑场，白圈默认关）、1.5.44 编码策略和链路卡顿重连；新功能默认关闭，修改下次启动生效，运行中不可改。\n\n" +
-                                                    "5. 所有车型默认开启后台定位保活，授权后仅在投屏时生效，不保存或上传坐标。默认日志导出目录可自行选择。日志默认目录仅在「设置-诊断与实验」手动导出时写入，目录失效会回退系统文件选择。"
-                                            } else state.model.usage)
+                                            if (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE) {
+                                                page = Page.NIU_GUIDE
+                                            } else document = UpdateResult("使用说明", state.model.usage)
                                         }
                                         Rule()
-                                        NiuAccountSetting { page = Page.NIU_ACCOUNT }
+                                        NiuAccountSetting { niuAccountParent = Page.SETTINGS; page = Page.NIU_ACCOUNT }
                                         Rule()
                                         val selectedSsid = if (service != null && state.model.usesNiu) {
                                             val mode = service.niuSettings(state.model).connectionMode
@@ -2572,7 +2589,8 @@ class MainActivity : ComponentActivity() {
                     subtitle = when {
                         model.needsVerification -> "蓝牙图片导航 · 待实车验证"
                         model == NiuPhotoModel.WIND -> "蓝牙图片导航 · 非 Pro 版"
-                        else -> "蓝牙图片导航 · 已验证"
+                        model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
+                        else -> "蓝牙图片导航"
                     }) { modelOpen = true }
                 Rule()
                 val aspect = options.compensation

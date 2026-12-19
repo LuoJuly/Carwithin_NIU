@@ -10728,17 +10728,17 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 
 enum NiuPhotoModel: String, CaseIterable {
     case wind, mtSport2026, fxtSport, play
-    var needsVerification: Bool { self == .play || self == .fxtSport }
+    var needsVerification: Bool { self == .play }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
     var title: String {
         switch self {
-        case .wind: return "小牛 NX 风速 2025 4.3 寸"
+        case .wind: return "小牛 NX 风速 2026 4.3 寸"
         case .play: return "小牛 NXT Play 2024 5 寸"
         case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
-        case .fxtSport: return "小牛 FXT Sport"
+        case .fxtSport: return "小牛 FXT Sport 2025 5 寸"
         }
     }
     var repeatsByDefault: Bool { self != .wind }

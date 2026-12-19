@@ -16,7 +16,7 @@ struct NiuDisplaySmoke {
     static func carPlayRouteRecovery() {
         precondition(NiuCarPlayControlRoute.network.requestedPort(7000) == 7000)
         precondition(!NiuCarPlayControlRoute.network.canRetrySetup(attempt: 1, wasReady: false))
-        for route in [NiuCarPlayControlRoute.hotspotLoopback, .bluetoothLoopback, .bluetoothRetry] {
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge, .bluetoothLoopback, .bluetoothRetry] {
             precondition(route.requestedPort(7000) == nil)
             precondition(route.canRetrySetup(attempt: 1, wasReady: false))
             precondition(!route.canRetrySetup(attempt: 2, wasReady: false))
@@ -25,17 +25,38 @@ struct NiuDisplaySmoke {
             checkLoopbackListener(route)
             #endif
         }
-        for route in [NiuCarPlayControlRoute.hotspotLoopback, .bluetoothLoopback] {
-            precondition(route.loopback && route.retryDelays == [3, 6])
-            precondition(!route.shouldRebind(after: 3, verified: false, video: false))
-            precondition(!route.shouldRebind(after: 6, verified: true, video: false))
-            precondition(!route.shouldRebind(after: 6, verified: false, video: true))
-            precondition(route.shouldRebind(after: 6, verified: false, video: false))
-            guard let next = route.recovery else { preconditionFailure("missing recovery") }
-            precondition(next.recovery == nil && next.retryDelays == [3, 6, 9])
-            precondition(!next.shouldRebind(after: 6, verified: false, video: false))
-            precondition(next.loopback == (route == .bluetoothLoopback))
+        let paths: [[NiuCarPlayControlRoute]] = [
+            [.hotspotLoopback, .hotspotBridge, .hotspotConfigured],
+            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothRetry],
+            [.network]
+        ]
+        for path in paths {
+            for (index, route) in path.enumerated() {
+                let next = path.dropFirst(index + 1).first
+                precondition(route.recovery == next)
+                precondition(route.retryDelays == (next == nil ? [3, 6, 9] : [3, 6]))
+                precondition(!route.shouldRebind(after: 3, verified: false, video: false))
+                precondition(!route.shouldRebind(after: 6, verified: true, video: false))
+                precondition(!route.shouldRebind(after: 6, verified: false, video: true))
+                precondition(route.shouldRebind(after: 6, verified: false, video: false) == (next != nil))
+                for other in paths.flatMap({ $0 }) {
+                    precondition(route.canResume(on: other) == path.dropFirst(index + 1).contains(other))
+                }
+                let configured = route == .network || route == .hotspotConfigured || route == .bluetoothNetwork
+                precondition(route.sendsWiFi(localBLE: false) == configured)
+                precondition(!route.sendsWiFi(localBLE: true))
+                precondition((route.requestedPort(7000) == 7000) == configured)
+                precondition(route.loopback == (!configured && route != .hotspotBridge))
+            }
         }
+        #if canImport(Network)
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            precondition(NiuCarPlayControlRoute.loopbackPeer(NWEndpoint.Host(ip)) != nil)
+        }
+        for ip in ["172.20.10.3", "127.0.0.2", "::ffff:172.20.10.3"] {
+            precondition(NiuCarPlayControlRoute.loopbackPeer(NWEndpoint.Host(ip)) == nil)
+        }
+        #endif
     }
     #if canImport(Network)
     private static func checkLoopbackListener(_ route: NiuCarPlayControlRoute) {
@@ -47,7 +68,7 @@ struct NiuDisplaySmoke {
         listener.newConnectionHandler = { peer in
             defer { peer.cancel() }
             if case .hostPort(let host, _) = peer.endpoint,
-               host == NWEndpoint.Host(NiuCarPlayControlRoute.localAddress) { accepted.signal() }
+               NiuCarPlayControlRoute.loopbackPeer(host) != nil { accepted.signal() }
         }
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.start(queue: queue)

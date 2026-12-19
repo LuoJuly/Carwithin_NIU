@@ -22,20 +22,53 @@ final class SameDeviceProbe {
     private var receivedVideo = false
     private var expectsLocalControl = true
     private var awaitingListener = false
-    var onLoopbackTimeout: (() -> Void)?
+    private var startupDeadline = DispatchTime.now()
+    private var sawStartupTCP = false
+    var onControlTimeout: ((NiuCarPlayControlRoute) -> Void)?
     var hasControlOrVideo: Bool { controlVerified || receivedVideo }
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
-        stop(); active = true; self.identity = identity; self.configuration = configuration
+        startupDeadline = .now() + 45
+        sawStartupTCP = false
+        beginSession(configuration: configuration, identity: identity, expectsLocalControl: expectsLocalControl, restarting: false)
+    }
+
+    private func beginSession(configuration: ReceiverConfiguration, identity: AccessoryIdentity,
+                              expectsLocalControl: Bool, restarting: Bool) {
+        stop()
+        active = true
+        self.identity = identity
+        self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
+        let run = generation
+        if restarting {
+            stage(CWL("正在重建本机 iAP2 会话（{1}），保留仪表连接", [configuration.niuControlRoute.label]))
+            // Let iOS retire the previous endpoint. A stop or another rebind invalidates this job.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.active, self.generation == run else { return }
+                self.openTransport(configuration: configuration)
+            }
+        } else {
+            openTransport(configuration: configuration)
+        }
+    }
+
+    private func openTransport(configuration: ReceiverConfiguration) {
+        guard DispatchTime.now() < startupDeadline else {
+            finish(CWL("本机 CarPlay 启动超时，请重试。"))
+            return
+        }
         if configuration.niuControlRoute.loopback {
             onLog?(CWL("本机 CarPlay 仅监听回环，不发布网络服务，不下发 Wi-Fi 配置"))
         }
         let run = generation
-        transport.onData = { [weak self] data in self?.receive(data) }
+        transport.onData = { [weak self] data in
+            guard let self, self.active, self.generation == run else { return }
+            self.receive(data)
+        }
         do {
             // Use transport type 2 for a Wi-Fi accessory connection.
             try transport.start(withIdentifier: configuration.deviceID, transportType: 2)
@@ -56,14 +89,20 @@ final class SameDeviceProbe {
                 if self.linked && self.authenticated && self.identified { return }
                 self.finish(CWL("会话启动超时（链路={1}，认证={2}，识别={3}）", [String(describing: self.linked), String(describing: self.authenticated), String(describing: self.identified)]))
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: startupDeadline) { [weak self] in
                 guard let self, self.active, self.generation == run else { return }
                 if self.receivedVideo { return }
-                if !self.requested && !self.controlVerified {
+                if !self.identified && !self.controlVerified {
+                    self.finish(CWL("本机 CarPlay 启动超时，配件识别尚未完成。"))
+                } else if !self.requested && !self.controlVerified {
                     self.finish(CWL("配件识别已完成，iPhone 尚未允许启动 CarPlay。"))
                 } else if self.expectsLocalControl && !self.controlVerified {
-                    if configuration.usesBLELocalSession {
+                    if configuration.niuControlRoute.isBluetooth || configuration.usesBLELocalSession {
                         self.finish(CWL("本机 CarPlay 在 45 秒内未通过控制验证。请让 iPhone 连接可用 Wi-Fi 后重试，仪表仍使用蓝牙。"))
+                    } else if configuration.niuControlRoute != .network {
+                        self.finish(!self.sawStartupTCP
+                            ? CWL("仪表已连接，但未收到本机 CarPlay 回连。可让 iPhone 和仪表加入同一外部热点后重试。")
+                            : CWL("已收到本机 CarPlay 回连，但控制验证未完成。请重试或导出日志。"))
                     } else if configuration.usesLocalIOS16Compatibility && self.milestone == nil {
                         self.finish(CWL("已请求启动 CarPlay，45 秒内未收到控制连接。请检查 Wi-Fi 后重试。"))
                     } else {
@@ -96,6 +135,7 @@ final class SameDeviceProbe {
         guard active, expectsLocalControl, !receivedVideo,
               next.rawValue > (milestone?.rawValue ?? -1) else { return }
         milestone = next
+        if next == .controlTCP { sawStartupTCP = true }
     }
     func didVerifyControl() {
         guard active, !controlVerified else { return }
@@ -106,18 +146,12 @@ final class SameDeviceProbe {
         guard active else { return }
         receivedVideo = true
     }
-    /// Reuse the authenticated transport only after the replacement listener is actually ready.
+    /// The listener has changed. Start a fresh endpoint, including identification
+    /// and authentication; never carry a prior session's 0x4300 into this attempt.
     func resumeControl(on live: ReceiverConfiguration) {
-        guard active, !hasControlOrVideo, let previous = configuration,
-              previous.niuControlRoute.recovery == live.niuControlRoute else { return }
-        configuration = live
-        awaitingListener = false
-        guard requested else { return }
-        do {
-            try requestSession(live)
-            scheduleControlRetries(live)
-            stage(CWL("已在端口 {1} 重试 CarPlay，等待控制连接", [String(live.port)]))
-        } catch { finish(CWL("会话重试失败：{1}", [error.localizedDescription])) }
+        guard active, expectsLocalControl, !hasControlOrVideo, let previous = configuration, let identity,
+              previous.niuControlRoute.canResume(on: live.niuControlRoute) else { return }
+        beginSession(configuration: live, identity: identity, expectsLocalControl: true, restarting: true)
     }
 
     private func scheduleControlRetries(_ live: ReceiverConfiguration) {
@@ -128,10 +162,10 @@ final class SameDeviceProbe {
                 guard let self, self.active, self.generation == run, !self.hasControlOrVideo,
                       !self.awaitingListener, self.configuration?.niuControlRoute == route else { return }
                 if route.shouldRebind(after: delay, verified: self.controlVerified, video: self.receivedVideo),
-                   let recover = self.onLoopbackTimeout {
+                   let recover = self.onControlTimeout {
                     self.awaitingListener = true
-                    self.stage(CWL("本机回环 6 秒内未通过控制验证，正在恢复 CarPlay 监听"))
-                    recover()
+                    self.stage(CWL("{1} 6 秒内未通过控制验证，正在切换监听方式", [route.label]))
+                    recover(route)
                     return
                 }
                 do { try self.requestSession(live) }
@@ -142,10 +176,15 @@ final class SameDeviceProbe {
 
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
         let wifi: AccessoryMessages.WiFi?
-        if configuration.niuControlRoute.loopback || (expectsLocalControl && configuration.usesBLELocalSession) {
+        let route = configuration.niuControlRoute
+        if !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+        }
+        if route != .network {
+            onLog?(CWL("本机 CarPlay 请求 · {1} · 端口 {2} · {3}",
+                       [route.label, String(configuration.port), wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
         }
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))

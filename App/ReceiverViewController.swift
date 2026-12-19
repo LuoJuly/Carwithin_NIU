@@ -4340,10 +4340,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     config.niuControlRoute = .hotspotLoopback
                     log(CWL("iPhone 个人热点：优先使用本机回环启动 CarPlay"))
                 } else {
+                    config.niuControlRoute = .hotspotBridge
                     log(CWL("个人热点：本机回环地址不可用，使用热点地址启动 CarPlay"))
                 }
-            } else if omitWiFi && address == NiuCarPlayControlRoute.localAddress {
-                config.niuControlRoute = .bluetoothLoopback
+            } else if localBLE {
+                config.niuControlRoute = address == NiuCarPlayControlRoute.localAddress ? .bluetoothLoopback : .bluetoothNetwork
             }
             if omitWiFi {
                 let route = address == "127.0.0.1" ? "本机回环" :
@@ -4417,16 +4418,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.didReceiveVideo()
                 self.updateProjectionActivity("video")
             }
-            sameDevice.onLoopbackTimeout = { [weak self] in
+            sameDevice.onControlTimeout = { [weak self] route in
                 guard let self, self.running, self.localStartupID == startupID, !self.displayedVideo else { return }
-                self.receiver.retryLoopbackControl()
+                self.receiver.retryControl(from: route)
             }
             var probeStarted = false
             receiver.onListening = { [weak self] live in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
-                if !live.niuControlRoute.loopback { self.controlBrowser.start() }
+                if live.niuControlRoute.loopback { self.controlBrowser.stop() }
+                else { self.controlBrowser.start() }
                 if probeStarted {
                     self.sameDevice.resumeControl(on: live)
                 } else {
@@ -8066,7 +8068,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         localStartupID = nil
         pendingCarPlayBLEStart = nil
-        sameDevice.onLoopbackTimeout = nil
+        sameDevice.onControlTimeout = nil
         receiver.onProjectionVideoReady = nil
         networkStartupTask?.cancel()
         networkStartupTask = nil
@@ -9901,7 +9903,10 @@ extension ReceiverViewController {
     }
 
     private func usagePage() -> SettingsPageController {
-        page(CWL("使用说明")) {
+        if outputMode == .niu || outputMode == .niuBLE {
+            return page(CWL("使用说明")) { [unowned self] in self.niuUsageSections() }
+        }
+        return page(CWL("使用说明")) {
             [
                 SettingsSection(CWL("1. 先连 Wi-Fi"), [
                     .guide(CWL("让 iPhone 加入 Wi-Fi"), icon: ("wifi", .systemBlue),
@@ -9925,6 +9930,70 @@ extension ReceiverViewController {
                 ])
             ]
         }
+    }
+
+    private func niuUsageSections() -> [SettingsSection] {
+        let ble = outputMode == .niuBLE
+        let firstUse = needsNiuModelSelection
+        let hotspot = !ble && NiuWifiLinkSettings.load().mode.currentMode == .phoneHotspot
+        let mode = ble ? CWL("蓝牙投屏") : (hotspot ? CWL("手机热点") : CWL("仪表 Wi-Fi"))
+        let model = SettingsSection(CWL("1. 确认车型"),
+            footer: CWL("请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"), [
+                .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue),
+                      detail: { [unowned self] in self.vehiclePresetDetailTitle() }) { [unowned self] in
+                    self.vehiclePresetsPage()
+                }
+            ])
+        let pairing: [SettingsRow] = [
+            SettingsRow(title: CWL("登录小牛账号"), icon: ("person.crop.circle.fill", .systemIndigo),
+                kind: .page({ [unowned self] in self.niuAccountPage() }),
+                subtitle: { CWL("选择账号区域，输入账号和密码，点「登录并获取车辆」。有多辆车时，选中本次投屏的车辆。") }),
+            SettingsRow(title: CWL("连接蓝牙"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                kind: .page({ [unowned self] in self.makeNiuBluetoothController(.presets) }),
+                subtitle: { CWL("打开仪表和手机蓝牙，在「蓝牙预设」点「扫描附近仪表」。选中自己的仪表，点「保存并自动连接」。") })
+        ]
+        let showPairing = firstUse || hotspot || ble
+        var steps: [SettingsRow] = showPairing ? pairing : []
+        if ble {
+            steps.append(.guide(CWL("启动时自动授权"), icon: ("checkmark.shield.fill", .systemTeal),
+                CWL("回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启个人热点。")))
+        } else if firstUse {
+            steps.append(.guide(CWL("按车型选择连接方式"), icon: ("wifi", .systemTeal),
+                CWL("仪表 Wi-Fi 可跳过账号和蓝牙步骤。手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")))
+        } else if hotspot {
+            steps.append(SettingsRow(title: CWL("设置手机热点"), icon: ("personalhotspot", .systemTeal),
+                kind: .page({ [unowned self] in self.presetsPage() }),
+                subtitle: { CWL("开启个人热点，在「Wi-Fi 预设」选同名网络，核对密码。开始投屏时会通过蓝牙自动配网。") }))
+            steps.append(.guide(CWL("使用另一部手机的热点"), icon: ("wifi", .systemTeal),
+                CWL("让 iPhone 先加入外部热点，再选对应的 Wi-Fi 预设，让仪表加入同一网络。")))
+        } else {
+            steps.append(SettingsRow(title: CWL("加入仪表 Wi-Fi"), icon: ("wifi", .systemBlue),
+                kind: .page({ [unowned self] in self.presetsPage() }),
+                subtitle: { CWL("打开仪表热点，在 iPhone「设置」中加入该网络。回到「Wi-Fi 预设」选择同名网络，无需登录小牛账号或连接蓝牙。") }))
+        }
+        let connection = SettingsSection(firstUse ? CWL("2. 连接仪表") : CWL("2. 连接仪表 · {1}", [mode]),
+            footer: firstUse ? CWL("手机热点和蓝牙投屏需要完成账号授权。") : nil, steps)
+        let sources = SettingsSection(CWL("3. 回首页选择画面"), [
+            .guide(CWL("本机 CarPlay"), icon: ("car.fill", .systemBlue),
+                   CWL("在「小牛独立投屏来源」选 CarPlay，点「启动本机 CarPlay」。首次使用请先检查「MFi 身份」。")),
+            .guide(CWL("地图与仪表"), icon: ("location.fill", .systemGreen),
+                   CWL("选「地图」或「仪表」，打开设置预览画面，再点「开始投屏」。这两种来源无需启动 CarPlay。")),
+            .guide(CWL("手机画面"), icon: ("rectangle.on.rectangle", .systemPurple),
+                   CWL("选「投屏」，在系统「屏幕录制」中选择 CarWithin 并开始直播。此功能需要直播扩展和共享容器授权。"))
+        ])
+        let issues = SettingsSection(CWL("常见问题"), [
+            .guide(CWL("找不到仪表"), icon: ("antenna.radiowaves.left.and.right", .systemOrange),
+                   ble || hotspot || firstUse
+                    ? CWL("核对账号里的车辆和蓝牙预设，允许蓝牙访问。断开其他手机与仪表的连接，再重新扫描。")
+                    : CWL("确认 iPhone 仍连着仪表热点，允许 CarWithin 访问本地网络，再核对仪表 IP。")),
+            .guide(CWL("已连接但没有画面"), icon: ("arrow.clockwise", .systemOrange),
+                   CWL("先点「刷新画面」。若地图能显示，只有 CarPlay 卡住，请检查「MFi 身份」并重新启动 CarPlay。")),
+            .guide(CWL("导出日志"), icon: ("doc.text", .systemGray),
+                   CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。"))
+        ])
+        var sections = [model, connection, sources]
+        if !showPairing { sections.append(SettingsSection(CWL("账号与蓝牙（可选）"), pairing)) }
+        return sections + [issues]
     }
 
     private func httpsHelpPage() -> SettingsPageController {
@@ -10023,6 +10092,20 @@ extension ReceiverViewController {
 
     // MARK: Root
 
+    private func niuAccountPage() -> NiuAccountController {
+        let page = NiuAccountController()
+        page.canSwitchVehicle = { [weak self] in self?.canSwitchAccountVehicle == true }
+        page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
+        page.onChange = { [weak self] in
+            guard let self else { return }
+            self.reloadVisibleSettings()
+            if self.outputMode == .niuBLE, self.running || self.waitingForNetwork, self.warnIfWifiOnly() {
+                self.stop()
+            }
+        }
+        return page
+    }
+
     fileprivate func rootSettingsPage() -> SettingsPageController {
         page(CWL("设置")) { [unowned self] in
             var connection: [SettingsRow] = [
@@ -10030,19 +10113,7 @@ extension ReceiverViewController {
             ]
             connection.append(.page(CWL("小牛账号"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
                 NiuKqiCredentialVault.shared.selectedVehicle()
-            }) { [weak self] in
-                let page = NiuAccountController()
-                page.canSwitchVehicle = { [weak self] in self?.canSwitchAccountVehicle == true }
-                page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
-                page.onChange = { [weak self] in
-                    guard let self else { return }
-                    self.reloadVisibleSettings()
-                    if self.outputMode == .niuBLE, self.running || self.waitingForNetwork, self.warnIfWifiOnly() {
-                        self.stop()
-                    }
-                }
-                return page
-            })
+            }) { [unowned self] in self.niuAccountPage() })
             if needsNetworkDetails {
                 connection.append(.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
                     self.selectedSharedWiFiSSID(for: self.outputMode == .niu ? self.selectedNiuLinkMode : nil)
@@ -13710,9 +13781,16 @@ extension ReceiverViewController {
                     field == .limit ? NiuPhotoField.sizeLabel(field.read()) : "\(field.read()) \(field.spec.unit)"
                 }) { [weak self] in self?.editPhotoField(field) }
             }
+            let modelNote: String
+            switch model {
+            case .wind: modelNote = CWL("普通版，非 Pro 版。")
+            case .mtSport2026: modelNote = CWL("已验证。")
+            case .fxtSport: modelNote = ""
+            case .play: modelNote = CWL("参数待实车验证。")
+            }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model.needsVerification ? CWL("参数待实车验证。") : model == .wind ? CWL("普通版，非 Pro 版。") : CWL("已验证。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
+                    footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },

@@ -1544,7 +1544,9 @@ struct NiuBLEProjectionSmoke {
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
             check(NiuPhotoModel.allCases == [.wind, .mtSport2026, .fxtSport, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxtSport, .play], "BLE preset order and verification")
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.play], "BLE preset order and verification")
+            check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
+            check(NiuPhotoModel.fxtSport.title == "小牛 FXT Sport 2025 5 寸", "FXT Sport preset title")
             check(NiuPhotoModel.allCases.allSatisfy {
                 $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
             }, "common BLE image size and interval")

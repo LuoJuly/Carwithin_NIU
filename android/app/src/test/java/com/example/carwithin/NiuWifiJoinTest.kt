@@ -101,13 +101,14 @@ class NiuWifiJoinTest {
 
     @Test fun modelTitlesIncludeVerifiedScreens() {
         assertEquals("小牛 FX Pro 2025 5 寸（实验）", InstrumentModel.NIU_FX_PRO_2025.title)
-        assertEquals("小牛 NX 风速 2025 4.3 寸", NiuPhotoModel.WIND.title)
+        assertEquals("小牛 NX 风速 2026 4.3 寸", NiuPhotoModel.WIND.title)
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
     @Test fun mtSportPhotoDefaults() {
         assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
-        assertEquals(listOf(NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
         assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
         assertEquals(345, options[NiuPhotoField.WIDTH])

@@ -2936,17 +2936,46 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
 
 /// Only controls the same-device CarPlay listener. The instrument keeps its own transport.
 enum NiuCarPlayControlRoute: Equatable {
-    case network, hotspotLoopback, bluetoothLoopback, bluetoothRetry
+    case network
+    case hotspotLoopback, hotspotBridge, hotspotConfigured
+    case bluetoothNetwork, bluetoothLoopback, bluetoothRetry
 
     static let localAddress = "127.0.0.1"
-    var loopback: Bool { self != .network }
+    var loopback: Bool { self == .hotspotLoopback || self == .bluetoothLoopback || self == .bluetoothRetry }
+    var usesDynamicPort: Bool { loopback || self == .hotspotBridge }
+    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry }
+    func sendsWiFi(localBLE: Bool) -> Bool { !loopback && self != .hotspotBridge && !localBLE }
+    var label: String {
+        switch self {
+        case .network: return CWL("网络地址")
+        case .hotspotLoopback: return CWL("个人热点 · 本机回环")
+        case .hotspotBridge: return CWL("个人热点 · 桥接地址")
+        case .hotspotConfigured: return CWL("个人热点 · 桥接地址与热点配置")
+        case .bluetoothNetwork: return CWL("蓝牙 · 本机网络地址")
+        case .bluetoothLoopback: return CWL("蓝牙 · 本机回环")
+        case .bluetoothRetry: return CWL("蓝牙 · 更换回环端口")
+        }
+    }
     // Keep the configured service port for network discovery only. The probe
     // passes the actual bound loopback port to iOS after the listener is ready.
-    func requestedPort(_ configured: UInt16?) -> UInt16? { loopback ? nil : configured }
+    func requestedPort(_ configured: UInt16?) -> UInt16? { usesDynamicPort ? nil : configured }
     func canRetrySetup(attempt: Int, wasReady: Bool) -> Bool {
-        loopback && attempt == 1 && !wasReady
+        usesDynamicPort && attempt == 1 && !wasReady
     }
     #if canImport(Network)
+    // A scoped address (e.g. %lo0) may not compare equal to an unscoped host.
+    static func loopbackPeer(_ host: NWEndpoint.Host) -> String? {
+        switch host {
+        case .ipv4(let ip):
+            return ip.rawValue == Data([127, 0, 0, 1]) ? localAddress : nil
+        case .ipv6(let ip):
+            let bytes = ip.rawValue
+            if bytes == Data(repeating: 0, count: 15) + Data([1]) { return "::1" }
+            if bytes == Data(repeating: 0, count: 10) + Data([255, 255, 127, 0, 0, 1]) { return localAddress }
+            return nil
+        default: return nil
+        }
+    }
     func makeControlListener(port: UInt16?) throws -> NWListener {
         let parameters = NWParameters.tcp
         if loopback {
@@ -2957,19 +2986,20 @@ enum NiuCarPlayControlRoute: Equatable {
     }
     #endif
     var retryDelays: [TimeInterval] {
-        switch self {
-        case .hotspotLoopback, .bluetoothLoopback: return [3, 6]
-        case .network, .bluetoothRetry: return [3, 6, 9]
-        }
+        recovery == nil ? [3, 6, 9] : [3, 6]
     }
     var recovery: Self? {
         switch self {
-        case .hotspotLoopback: return .network
+        case .hotspotLoopback: return .hotspotBridge
+        case .hotspotBridge: return .hotspotConfigured
+        case .bluetoothNetwork: return .bluetoothLoopback
         // A newly available Wi-Fi/bridge IP is handled by watchStartupAddress.
         case .bluetoothLoopback: return .bluetoothRetry
-        case .network, .bluetoothRetry: return nil
+        case .network, .hotspotConfigured, .bluetoothRetry: return nil
         }
     }
+    // A failed listener can be skipped before its probe ever starts.
+    func canResume(on next: Self) -> Bool { recovery == next || recovery?.recovery == next }
     func shouldRebind(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
         recovery != nil && delay >= 6 && !verified && !video
     }

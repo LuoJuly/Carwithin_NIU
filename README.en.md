@@ -41,7 +41,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
 | --- | --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
+| 小牛 NX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
 | 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on iOS and Android |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
 
