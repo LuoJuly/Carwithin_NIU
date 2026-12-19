@@ -260,6 +260,7 @@ final class NiuConnection implements AutoCloseable {
     private final boolean strict;
     private final boolean phoneHotspot;
     private final boolean doubleStart;
+    private final boolean connectionKeepAlive;
     private volatile boolean startupConnectFailed;
     private final boolean checksum;
     private final int spsLevel;
@@ -407,6 +408,8 @@ final class NiuConnection implements AutoCloseable {
         this.phoneHotspot = settings.phoneHotspot();
         // Share the capture-based video protocol, keeping socket routing independent.
         this.doubleStart = phoneHotspot || settings.dashboardAP();
+        NiuLatencyOptions tuning = settings.frames().latency(settings.dashboardAP(), phoneHotspot);
+        this.connectionKeepAlive = tuning == null || tuning.getKeepAlive();
         this.format = settings.dashboardAP() ? NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN
             : hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
         // Older session callers may pass unrelated options with only the route flag.
@@ -573,7 +576,7 @@ final class NiuConnection implements AutoCloseable {
                 socket.bind(new InetSocketAddress(route.local(), 0));
                 socket.connect(new InetSocketAddress(route.remote(), port), CONNECT_TIMEOUT_MS);
                 socket.setTcpNoDelay(true);
-                socket.setKeepAlive(true);
+                socket.setKeepAlive(connectionKeepAlive);
                 // Blocking exact reads: timeout checks must never interrupt a partial frame.
                 socket.setSoTimeout(0);
                 socket.setSendBufferSize(256 * 1024);
@@ -725,7 +728,7 @@ final class NiuConnection implements AutoCloseable {
                 candidate.bind(new InetSocketAddress(route.local(), 0));
                 candidate.connect(new InetSocketAddress(route.remote(), port), timeoutMs);
                 candidate.setTcpNoDelay(true);
-                candidate.setKeepAlive(true);
+                candidate.setKeepAlive(connectionKeepAlive);
                 // Blocking exact reads: timeout checks must never interrupt a partial frame.
                 candidate.setSoTimeout(0);
                 candidate.setSendBufferSize(256 * 1024);

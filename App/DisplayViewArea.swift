@@ -8371,9 +8371,20 @@ enum NiuActiveDelayPolicy {
     }
 }
 
+struct NiuLatencyOptions: Codable, Equatable, Sendable {
+    var enabled = true
+    var trigger = 64
+    var target = 48
+    var retries = 1
+    var adaptive = true
+    var coalesce = true
+    var latest = true
+    var keepAlive = true
+}
+
 struct NiuFrameOptions: Codable, Equatable, Sendable {
-    static let triggers = [32, 48, 60, 80, 96, 128, 160, 192, 256]
-    static let targets = [24, 32, 40, 48, 60, 80, 96, 128, 160, 192, 256]
+    static let triggers = [32, 48, 60, 64, 80, 96, 128, 160, 192, 256]
+    static let targets = [24, 32, 40, 48, 60, 64, 80, 96, 128, 160, 192, 256]
     static let sizes = [10, 15, 20, 25, 30, 40, 50, 60, 70]
     static let speeds = [40, 60, 80, 100, 140, 180, 240, 320]
     var enabled = true
@@ -8383,6 +8394,51 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
     var sticker = false
     var size = 30
     var speed = 80
+    // Optional so existing model settings and .cwprofile snapshots still decode.
+    var compatible: NiuLatencyOptions?
+
+    var latency: NiuLatencyOptions {
+        if var saved = compatible {
+            if !Self.triggers.contains(saved.trigger) { saved.trigger = 64 }
+            saved.target = min(saved.trigger, Self.targets.contains(saved.target) ? saved.target : 48)
+            if !(1...2).contains(saved.retries) { saved.retries = 1 }
+            return saved
+        }
+        if trigger == 128 && target == 60 && retries == 2 {
+            return NiuLatencyOptions(enabled: enabled)
+        }
+        return NiuLatencyOptions(enabled: enabled, trigger: trigger, target: target, retries: retries)
+    }
+
+    func resolved(forDashboardAP ap: Bool) -> Self {
+        var result = bounded
+        if ap {
+            let values = result.latency
+            result.enabled = values.enabled
+            result.trigger = values.trigger
+            result.target = values.target
+            result.retries = values.retries
+        }
+        return result
+    }
+
+    mutating func editProtection(forDashboardAP ap: Bool, change: (inout Self) -> Void) {
+        var result = resolved(forDashboardAP: ap)
+        change(&result)
+        result = result.bounded
+        if ap {
+            var values = latency
+            values.enabled = result.enabled
+            values.trigger = result.trigger
+            values.target = result.target
+            values.retries = result.retries
+            compatible = values
+        } else {
+            // Freeze the old per-model fallback before changing ordinary Wi-Fi.
+            result.compatible = latency
+            self = result
+        }
+    }
 
     var bounded: Self {
         var value = self

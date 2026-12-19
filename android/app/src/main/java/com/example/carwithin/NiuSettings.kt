@@ -424,13 +424,18 @@ internal data class NiuSettings(
      * Dashboard preferences are independent of all other modes.
      * Other models/routes keep their configured heartbeat switch.
      */
+    val connectionKeepAlive: Boolean get() =
+        frames.latency(dashboardCompatibility, connectionMode == NiuConnectionMode.PHONE_HOTSPOT)?.keepAlive != false
+
     val effectiveHeartbeatEnabled: Boolean get() = when {
+        !connectionKeepAlive -> false
         wifiDirect || dashboardCompatibility -> true
         dashboardHotspotCompatActive -> dashboardInterop.effective.heartbeat
         else -> heartbeatEnabled
     }
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
+        !connectionKeepAlive -> false
         wifiDirect || dashboardCompatibility -> false
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
         dashboardHotspotCompatActive -> dashboardInterop.effective.idle
@@ -446,6 +451,7 @@ internal data class NiuSettings(
         }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
+        !connectionKeepAlive -> 0
         wifiDirect -> NiuIdleHeartbeatPolicy.P2P_REPLY_TIMEOUT_SECONDS
         dashboardHotspotCompatActive -> dashboardInterop.effective.timeout
         else -> heartbeatTimeoutSeconds

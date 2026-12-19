@@ -480,6 +480,9 @@ final class NiuOutput: @unchecked Sendable {
         private var refreshing = false
         private var pausedUntil = 0.0
         private var lastAutoRefresh = ProcessInfo.processInfo.systemUptime
+        private let latency: NiuLatencyOptions?
+        private var writeFeedback: NiuWriteFeedback?
+        private var newestOnly: Bool { latency?.latest == true && !advanceDelayActive }
         private var adaptivePolicy: NiuPhoneHotspotAdaptivePolicy
         private var motionActive = false
         private var lastMotionAt = 0.0
@@ -550,7 +553,7 @@ final class NiuOutput: @unchecked Sendable {
         private var encoder: H264Encoder?
         private lazy var peak: NiuPeakController? = {
             let frame = advanced.frames.bounded
-            guard frame.enabled else { return nil }
+            guard frame.enabled || latency?.adaptive == true else { return nil }
             return NiuPeakController(cap: adaptivePolicy.bitrate, trigger: frame.trigger,
                                      target: frame.target, retries: frame.retries)
         }()
@@ -607,7 +610,12 @@ final class NiuOutput: @unchecked Sendable {
                 enabled: linkMode == .phoneHotspot && adaptedSettings.phoneHotspotLowBitrateAdaptive,
                 userFps: adaptedSettings.effectiveFrameRate,
                 userBitrate: adaptedSettings.bitrate)
+            let tuning = useAP ? adaptedSettings.advanced.frames.bounded.latency : nil
+            self.latency = tuning
+            self.writeFeedback = tuning?.adaptive == true
+                ? NiuWriteFeedback(maxFps: adaptedSettings.effectiveFrameRate, maxRate: adaptedSettings.bitrate) : nil
             var advancedOptions = adaptedSettings.advanced
+            advancedOptions.frames = advancedOptions.frames.resolved(forDashboardAP: useAP)
             if advancedOptions.frames.sticker {
                 advancedOptions.staticRefreshEffect = .breathe
                 advancedOptions.showBreathingRing = false
@@ -677,6 +685,9 @@ final class NiuOutput: @unchecked Sendable {
 
         func start() {
             emitDiagnostic(.sessionStarted)
+            if let tuning = latency {
+                onLog("兼容 Wi-Fi · 大帧保护 \(tuning.enabled) \(tuning.trigger)/\(tuning.target) KiB ×\(tuning.retries) · 动态码率和帧率 \(tuning.adaptive) · 合并关键帧 \(tuning.coalesce) · 优先最新 \(newestOnly) · 连接保活 \(tuning.keepAlive)")
+            }
             // 缺少或非法仪表地址时直接给出可执行提示，不启动连接、不猜测设备。
             if let problem = NiuWifiLinkStartup.targetProblem(mode: linkMode, target: targetAddress) {
                 report(problem)
@@ -1010,8 +1021,10 @@ final class NiuOutput: @unchecked Sendable {
         private func openNiuSocket(local: String, deadline: inout TimeInterval?) throws -> TailingSocket? {
             if linkMode != .phoneHotspot {
                 let socket = try TailingSocket.create()
-                do { try socket.enableKeepAlive() }
-                catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
+                if latency?.keepAlive != false {
+                    do { try socket.enableKeepAlive() }
+                    catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
+                }
                 try socket.connect(localIP: local, remoteIP: targetAddress,
                                    port: NiuProtocol.port, timeout: 4)
                 return socket
@@ -1884,16 +1897,14 @@ final class NiuOutput: @unchecked Sendable {
                         activeDelayEnabled: delayEnabled, due: autoDue) {
                         lastAutoRefresh = now
                         // 自动计时刷新不主动停顿；手动刷新仍按原有 pause 行为。
-                        requestSoftRefresh(pause: 0, resetSource: false, quiet: true)
-                        continue
+                        if requestAutomaticRefresh(at: now, pause: 0) { continue }
                     }
                     if settings.refreshAfterMotion {
                         let (active, lastAt) = lock.withLock { (motionActive, lastMotionAt) }
                         if active, now - lastAt >= 0.3, now - lastMotionRefreshAt >= 0.8 {
                             lock.withLock { motionActive = false }
                             lastMotionRefreshAt = now
-                            requestSoftRefresh(pause: 0.15, resetSource: false, quiet: true)
-                            continue
+                            if requestAutomaticRefresh(at: now, pause: 0.15) { continue }
                         }
                     }
                 }
@@ -1997,11 +2008,18 @@ final class NiuOutput: @unchecked Sendable {
                     // 若本周期已超时则从 updated 继续，不累积过期节拍或突发。
                     next = max(updated, now + 1.0 / Double(target))
                 }
+                if let feedback = writeFeedback, feedback.level > 0 {
+                    next = max(next, now + 1.0 / Double(feedback.fps))
+                }
+                if newestOnly && !automatic && settings.frameRate != .map {
+                    // Skip missed ticks instead of submitting a burst after a blocked write.
+                    next = max(next, now + 1.0 / Double(max(1, settings.frameRate.rawValue)))
+                }
                 if now - lastReport >= 5 {
                     reportProgress(at: now, automatic: automatic,
                                    target: adaptivePolicy.enabled
                                      ? adaptivePolicy.effectiveFps(base: automatic ? target : settings.frameRate.rawValue)
-                                     : target)
+                                     : min(target, writeFeedback?.fps ?? target))
                 }
             }
             delayQueue.clear()
@@ -2074,6 +2092,11 @@ final class NiuOutput: @unchecked Sendable {
             let writeFinished = ProcessInfo.processInfo.systemUptime
             if dashboardAP {
                 peakWriteMilliseconds = max(peakWriteMilliseconds, Int((writeFinished - writeStarted) * 1000))
+            }
+            if !isFirstFrame, writeFeedback?.record(ms: (writeFinished - writeStarted) * 1000,
+                                                    now: writeFinished) == true, let feedback = writeFeedback {
+                queue.sync { peak?.setCeiling(feedback.rate) }
+                onLog("小牛写入调节 · \(Int((writeFinished - writeStarted) * 1000)) ms · 上限 \(feedback.fps) FPS / \(feedback.rate / 1000) kbps")
             }
             if adaptivePolicy.enabled {
                 adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
@@ -2351,7 +2374,7 @@ final class NiuOutput: @unchecked Sendable {
             // 同一张画面不重复编码/发送；但拖动结束刚静止时先补一个 IDR，
             // 尽快清掉上一帧残留的块效应/马赛克，之后按关键帧间隔补一个 IDR。
             if action == .none, !forceRestore, hash == lastSentHash, now - lastSentAt < keepAlive {
-                if now - lastSentAt < 0.6 || lastSentWasKeyframe {
+                if now - lastSentAt < 0.6 || lastSentWasKeyframe || (latency?.coalesce == true && now - lastKeyframe < 0.8) {
                     lock.withLock { skippedStatic += 1 }
                     return nil
                 }
@@ -2413,7 +2436,7 @@ final class NiuOutput: @unchecked Sendable {
                     return value
                 }
                 var frame = try encodeOnce(current, force: forceKeyframe)
-                if let peak {
+                if advanced.frames.enabled, let peak {
                     // Keep a valid reference chain until the replacement IDR is complete.
                     var lastGood = frame
                     do {
@@ -2459,6 +2482,8 @@ final class NiuOutput: @unchecked Sendable {
         /// 独立地图、仪表和 CarPlay 共用同一次源帧采样，排除本机叠加的动效与 BMS。
         private func acceptSourceImage(_ image: CVPixelBuffer) {
             latest = image
+            // Decode every reference frame, but skip stale motion analysis when a newer input is queued.
+            if newestOnly && lock.withLock({ queued > 1 || incomingPixelBuffer != nil }) { return }
             let checksStillness = advanced.staticRefreshInterval != .off
             guard !advanceDelayActive, settings.refreshAfterMotion || checksStillness,
                   let motion = detectMotion(image) else { return }
@@ -2693,6 +2718,18 @@ final class NiuOutput: @unchecked Sendable {
                 guard let self, self.active else { return }
                 self.onState(message)
             }
+        }
+
+        private func requestAutomaticRefresh(at now: TimeInterval, pause: TimeInterval) -> Bool {
+            if latency?.coalesce == true {
+                // Only replace an automatic refresh. Preserve decoder recovery and explicit user requests.
+                let recent = lock.withLock { now - lastKeyframeRequest < 0.8 }
+                if recent || queue.sync(execute: { now - lastKeyframe < 0.8 || pendingForcedRecoveryKeyframe }) {
+                    return false
+                }
+            }
+            requestSoftRefresh(pause: pause, resetSource: false, quiet: true)
+            return true
         }
 
         /// 内部刷新：暂停发送 0.45 秒 + 重建源解码器/编码器 + 请求 CarPlay 关键帧。
@@ -3142,6 +3179,10 @@ struct NiuVideoSettings: Equatable {
     func adapted(for linkMode: NiuWifiLinkMode, dashboardAP: Bool = NiuDashboardAP.selected()) -> NiuVideoSettings {
         var copy = self
         copy.transport = transport.adapted(for: linkMode, model: model, dashboardAP: dashboardAP)
+        if linkMode == .instrumentWiFi && dashboardAP && !advanced.frames.latency.keepAlive {
+            copy.periodicHeartbeat = false
+            copy.heartbeatTimeout = .off
+        }
         if linkMode == .instrumentWiFi {
             copy.format = dashboardAP ? .timestampCountdown : .countdown
             copy.checksum = (dashboardAP || transport.dashboard.effective.crc16) ? .crc16 : .zero

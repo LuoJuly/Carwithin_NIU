@@ -1903,6 +1903,20 @@ struct NiuDisplaySmoke {
         custom.linkWatchdogReconnect = false
         precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
                      defaultsExpected.frames.target == 60 && !defaultsExpected.frames.sticker)
+        var compatibleFrames = NiuFrameOptions()
+        precondition(NiuFrameOptions.triggers.contains(64) && NiuFrameOptions.targets.contains(64))
+        let compatibleDefaults = compatibleFrames.resolved(forDashboardAP: true)
+        precondition(compatibleDefaults.trigger == 64 && compatibleDefaults.target == 48 &&
+                     compatibleDefaults.retries == 1 && compatibleDefaults.enabled)
+        let tuning = compatibleFrames.latency
+        precondition(tuning.keepAlive && tuning.adaptive && tuning.latest && tuning.coalesce)
+        compatibleFrames.editProtection(forDashboardAP: true) { $0.target = 64 }
+        compatibleFrames.compatible?.keepAlive = false
+        precondition(compatibleFrames.resolved(forDashboardAP: false).trigger == 128)
+        precondition(compatibleFrames.resolved(forDashboardAP: true).target == 64)
+        custom.frames = compatibleFrames
+        NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)
         custom.frames = NiuFrameOptions(enabled: false, trigger: 48, target: 96, retries: 1,
                                         sticker: true, size: 40, speed: 100).bounded
         precondition(custom.frames.target == 48)

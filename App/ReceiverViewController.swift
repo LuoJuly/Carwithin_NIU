@@ -5651,7 +5651,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, let runtime else { return false }
             return self.dashboardRuntime === runtime && self.running && self.niuOutputSessionID == id
         }
-        log("兼容 Wi-Fi：周期心跳 3 秒，" + (owner == nil ? "无可用的已授权蓝牙，仅保留 TCP 重试" : "保留已授权仪表蓝牙"))
+        let keepAlive = NiuVideoSettings.load().advanced.frames.latency.keepAlive
+        log((keepAlive ? "兼容 Wi-Fi：周期心跳 3 秒，" : "兼容 Wi-Fi：连接保活关闭，") + (owner == nil ? "无可用的已授权蓝牙，仅保留 TCP 重试" : "保留已授权仪表蓝牙"))
     }
 
     private func endDashboardRuntime() {
@@ -11918,7 +11919,7 @@ extension ReceiverViewController {
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let dashboardAP = NiuDashboardAP.selected()
         let detail = dashboardAP
-            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。投屏期间每 3 秒发送一次 05/09，并保留本车已授权蓝牙连接。")
+            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。投屏期间保留本车已授权蓝牙连接。开启「连接保活」后每 3 秒发送一次 05/09。")
             : link.mode == .instrumentWiFi
             ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
             : CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
@@ -12063,8 +12064,9 @@ extension ReceiverViewController {
             let settings = NiuVideoSettings.load()
             let mode = NiuWifiLinkSettings.load().mode
             let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
-            let scopeText = CWL("当前连接方式：{1}", [mode.title])
-            let linkRows: [SettingsRow] = [
+            let ap = mode == .instrumentWiFi && NiuDashboardAP.selected()
+            let scopeText = CWL("当前连接方式：{1}", [ap ? NiuDashboardAP.title : mode.title])
+            var linkRows: [SettingsRow] = [
                 niuToggleRow(CWL("自适应分片"), icon: ("square.stack.3d.up", .systemBlue),
                              value: settings.advanced.adaptiveFragmentPacing, enabled: editable) { [unowned self] value in
                     self.saveNiuAdvanced { $0.adaptiveFragmentPacing = value }
@@ -12077,16 +12079,33 @@ extension ReceiverViewController {
                 },
                 .info(CWL("BMS 悬浮窗"), CWL("保留合成，不提供关闭"), icon: ("battery.100", .systemGreen))
             ]
-            let frame = settings.advanced.frames
+            if ap {
+                let tuning = settings.advanced.frames.bounded.latency
+                func option(_ title: String, _ icon: String, _ key: WritableKeyPath<NiuLatencyOptions, Bool>) -> SettingsRow {
+                    self.niuToggleRow(title, icon: (icon, .systemTeal), value: tuning[keyPath: key],
+                                      enabled: editable) { [unowned self] value in
+                        self.saveNiuAdvanced { advanced in
+                            var options = advanced.frames.latency
+                            options[keyPath: key] = value
+                            advanced.frames.compatible = options
+                        }
+                    }
+                }
+                linkRows.append(option(CWL("动态码率和帧率"), "speedometer", \.adaptive))
+                linkRows.append(option(CWL("减少重复关键帧"), "rectangle.on.rectangle", \.coalesce))
+                linkRows.append(option(CWL("优先最新画面"), "bolt.fill", \.latest))
+                linkRows.append(option(CWL("连接保活"), "heart.fill", \.keepAlive))
+            }
+            let frame = settings.advanced.frames.resolved(forDashboardAP: ap)
             var compression = [niuToggleRow(CWL("大帧动态压缩"), icon: ("arrow.down.right.and.arrow.up.left", .systemTeal),
                 value: frame.enabled, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.frames.enabled = value }
+                    self.saveNiuAdvanced { $0.frames.editProtection(forDashboardAP: ap) { $0.enabled = value } }
                 }]
             if frame.enabled {
-                compression.append(self.frameChoice(CWL("触发阈值"), \.trigger, NiuFrameOptions.triggers, " KiB"))
+                compression.append(self.frameChoice(CWL("触发阈值"), \.trigger, NiuFrameOptions.triggers, " KiB", ap: ap))
                 compression.append(self.frameChoice(CWL("压缩后目标"), \.target,
-                    NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB"))
-                compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], " 次"))
+                    NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB", ap: ap))
+                compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], " 次", ap: ap))
             }
             var stickers = [niuToggleRow(CWL("自定义弹跳图案"), icon: ("photo", .systemPurple),
                 value: frame.sticker, enabled: editable) { [unowned self] value in
@@ -12151,7 +12170,7 @@ extension ReceiverViewController {
                     .info(CWL("当前车型"), Self.niuPresetSummary(settings), icon: ("car.fill", .systemIndigo)),
                     .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
                 ]),
-                SettingsSection(CWL("投屏链路"), footer: CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
+                SettingsSection(CWL("投屏链路"), footer: ap ? CWL("连续写入过慢时下调码率和帧率，稳定后逐步恢复。合并重复自动刷新，保留手动刷新。开启主动延迟时暂停最新画面优先。连接保活启用 TCP 保活和 3 秒周期心跳，关闭后仪表热点可能休眠。修改后下次投屏生效。") : CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
                 SettingsSection(CWL("大帧保护"), footer: CWL("适用于所有小牛 Wi-Fi 模式。超限时临时降码率重编当前画面，稳定 6 秒后逐步恢复。目标为尽力压缩，重编可能增加延迟。"), compression),
                 SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。"), stickers),
                 SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。达到设定秒数后，呼吸和水波按 10 Hz 连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),
@@ -12172,19 +12191,18 @@ extension ReceiverViewController {
     }
 
     private func frameChoice(_ title: String, _ field: WritableKeyPath<NiuFrameOptions, Int>,
-                             _ values: [Int], _ unit: String) -> SettingsRow {
+                             _ values: [Int], _ unit: String, ap: Bool = false) -> SettingsRow {
         .page(title, icon: ("slider.horizontal.3", .systemBlue), detail: {
-            "\(NiuVideoSettings.load().advanced.frames[keyPath: field])\(unit)"
+            "\(NiuVideoSettings.load().advanced.frames.resolved(forDashboardAP: ap)[keyPath: field])\(unit)"
         }) { [unowned self] in
             self.page(title) { [unowned self] in
                 let rows = values.map { value -> SettingsRow in
                     var row = SettingsRow.action("\(value)\(unit)", icon: ("slider.horizontal.3", .systemBlue)) { [unowned self] in
                         self.saveNiuAdvanced {
-                            $0.frames[keyPath: field] = value
-                            $0.frames = $0.frames.bounded
+                            $0.frames.editProtection(forDashboardAP: ap) { $0[keyPath: field] = value }
                         }
                     }
-                    row.checked = { NiuVideoSettings.load().advanced.frames[keyPath: field] == value }
+                    row.checked = { NiuVideoSettings.load().advanced.frames.resolved(forDashboardAP: ap)[keyPath: field] == value }
                     return row
                 }
                 return [SettingsSection(footer: CWL("按车型保存，下次启动生效。"), rows)]

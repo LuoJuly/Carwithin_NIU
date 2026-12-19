@@ -101,6 +101,22 @@ struct NiuSourceSmoke {
                    pixels[corner + 24] == road && pixels[corner + 3] == land && pixels[47] == land,
                    "高德底图只平滑阶梯转折，保留直线、填充字节和行尾")
         }
+        var linkFeedback = NiuWriteFeedback(maxFps: 60, maxRate: 6_000_000)
+        precondition(!linkFeedback.record(ms: 700, now: 0))
+        precondition(!linkFeedback.record(ms: 5, now: 0.1))
+        precondition(!linkFeedback.record(ms: 65, now: 0.2))
+        precondition(linkFeedback.record(ms: 70, now: 0.3))
+        precondition(linkFeedback.fps == 45 && linkFeedback.rate == 4_500_000)
+        precondition(!linkFeedback.record(ms: 100, now: 0.4))
+        precondition(!linkFeedback.record(ms: 100, now: 0.5))
+        precondition(!linkFeedback.record(ms: 3, now: 1))
+        precondition(!linkFeedback.record(ms: 3, now: 4.99))
+        precondition(linkFeedback.record(ms: 3, now: 5))
+        precondition(linkFeedback.fps == 60 && linkFeedback.rate == 6_000_000)
+        let limited = NiuPeakController(cap: 6_000_000, trigger: 64, target: 48, retries: 1)
+        limited.setCeiling(4_500_000)
+        limited.restore(at: 1, apply: { _ in true }, log: { _ in })
+        precondition(limited.rate == 4_500_000)
         let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
         var peakAttempts = 0
         let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in

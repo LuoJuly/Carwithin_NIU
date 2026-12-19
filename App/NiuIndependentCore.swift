@@ -2802,10 +2802,45 @@ struct NiuPhoneHotspotAdaptivePolicy: Equatable, Sendable {
     }
 }
 
+/// Send-thread controller. Only complete video writes count, never startup or heartbeats.
+struct NiuWriteFeedback {
+    let maxFps: Int
+    let maxRate: Int
+    private(set) var level = 0
+    private var slow = 0
+    private var stableSince: TimeInterval?
+    private var changedAt = -Double.infinity
+
+    init(maxFps: Int, maxRate: Int) {
+        self.maxFps = max(1, maxFps)
+        self.maxRate = max(1, maxRate)
+    }
+    var fps: Int { min(maxFps, max(5, maxFps * (4 - level) / 4)) }
+    var rate: Int { min(maxRate, max(200_000, maxRate * (4 - level) / 4)) }
+
+    mutating func record(ms: Double, now: TimeInterval) -> Bool {
+        if ms > max(40, 1500 / Double(fps)) {
+            stableSince = nil
+            slow += 1
+            guard slow >= 2, level < 3, now - changedAt >= 0.5 else { return false }
+            level += 1
+        } else {
+            slow = 0
+            if stableSince == nil { stableSince = now }
+            guard level > 0, now - (stableSince ?? now) >= 4 else { return false }
+            level -= 1
+            stableSince = now
+        }
+        slow = 0
+        changedAt = now
+        return true
+    }
+}
+
 /// One controller per encoder session. Never persist the temporary rate to the preset.
 final class NiuPeakController {
     private(set) var rate: Int
-    private let cap: Int
+    private(set) var cap: Int
     private let trigger: Int
     private let target: Int
     private let retries: Int
@@ -2824,7 +2859,13 @@ final class NiuPeakController {
         self.retries = min(2, max(1, retries))
     }
 
+    func setCeiling(_ value: Int) { cap = value }
+
     func restore(at now: Double, apply: (Int) -> Bool, log: (String) -> Void) {
+        if rate > cap {
+            if apply(cap) { rate = cap }
+            return
+        }
         guard rate < cap, now - lastPeak >= 6, now - lastRaise >= 2 else { return }
         lastRaise = now
         let candidate = min(cap, rate + max(250_000, (cap - rate + 1) / 2))

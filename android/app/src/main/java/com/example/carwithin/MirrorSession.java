@@ -345,7 +345,9 @@ public final class MirrorSession {
             boolean niuStaticGlow=niuOptions!=null && niuOptions.staticFlashGlow();
             int niuActiveDelayMs=niuOptions==null?0:niuOptions.activeDelayMs();
             NiuFrameOptions tuning = niuOptions == null ? new NiuFrameOptions() : niuOptions.frames();
-            NiuFrameProtection guard = niuLink == null ? null : new NiuFrameProtection(tuning, bitrate);
+            NiuFrameProtection guard = niuLink == null ? null : new NiuFrameProtection(
+                niuOptions == null ? NiuStreamOptions.defaults() : niuOptions, bitrate, fps);
+            if (guard != null && guard.getSummary() != null) listener.log(guard.getSummary());
             NiuSticker sticker = niuLink != null && tuning.getSticker() && niuStaticFlashSeconds > 0 &&
                 niuActiveDelayMs == 0 ? new NiuSticker(context, tuning) : null;
             NiuStaticRefresh staticRefresh=new NiuStaticRefresh();
@@ -435,9 +437,11 @@ public final class MirrorSession {
                         lastAutoRefresh=now;
                         niuForceRefresh=true;
                     }
+                    if (niuForceRefresh && !guard.needsAutoSync(now)) niuForceRefresh=false;
                     niuForce=niuForceRefresh || niuRefreshPending.get();
                 }
                 int niuTargetFps=fps;
+                if(niuFrame) niuTargetFps = guard.effectiveFps(niuTargetFps);
                 if(niuFrame && niuAdaptive != null) niuTargetFps = niuAdaptive.effectiveFps(niuTargetFps);
                 if(niuFrame && niuDynamic) {
                     niuTargetFps=Math.min(niuTargetFps,
@@ -498,7 +502,7 @@ public final class MirrorSession {
                         boolean staticKeyframe=niuFrame && staticRefresh.isKeyframeRequested();
                         boolean periodicSyncAllowed=!(niuEncodingStrategy && staticAnimationActive);
                         if(niuFrame && (niuForce || staticKeyframe || staticKeepAlive ||
-                            (periodicSyncAllowed && now>=nextSync))) {
+                            (periodicSyncAllowed && now>=nextSync && guard.needsAutoSync(now)))) {
                             // Consume UI and refresh requests only when this frame actually reaches the codec.
                             Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);
                             nextSync=now+niuGopMs;
@@ -530,11 +534,11 @@ public final class MirrorSession {
                         inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame()));submitted++;
                         source.submitted();lastSubmittedAt=now;
                         if (niuFrame) niuNextFrameNs = niuMap
-                            ? nowNs + (niuAdaptive != null
+                            ? nowNs + (niuAdaptive != null || guard.getAdaptive()
                                 ? Math.max(NiuMapSpeed.INSTANCE.intervalNanos(),
                                     1_000_000_000L / Math.max(1, niuTargetFps))
                                 : NiuMapSpeed.INSTANCE.intervalNanos())
-                            : FramePacing.niuNextDeadline(nowNs,niuNextFrameNs,niuTargetFps);
+                            : FramePacing.niuNextDeadline(nowNs, guard.getLatest() ? nowNs : niuNextFrameNs, niuTargetFps);
                         else nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
                 }
@@ -614,6 +618,10 @@ public final class MirrorSession {
                                 } else niuLink.send(frame.data);
                                 packets[0]++;bytes[0]+=frame.data.length;frames++;
                                 long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                                if (guard != null && packets[0] > 1) {
+                                    String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
+                                    if (adjustment != null) listener.log(adjustment);
+                                }
                                 if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
                                     niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                                 if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
@@ -661,6 +669,10 @@ public final class MirrorSession {
                             else{if(video!=null)video.send(new DatagramPacket(p,p.length));packets[0]++;bytes[0]+=p.length;}
                         });frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                        if (guard != null && packets[0] > 1) {
+                            String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
+                            if (adjustment != null) listener.log(adjustment);
+                        }
                         if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
                             niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
@@ -685,6 +697,10 @@ public final class MirrorSession {
                         } else niuLink.send(frame.data);
                         packets[0]++;bytes[0]+=frame.data.length;frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                        if (guard != null && packets[0] > 1) {
+                            String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
+                            if (adjustment != null) listener.log(adjustment);
+                        }
                         if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
                             niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);

@@ -552,7 +552,7 @@ internal fun NiuNetworkSettingsPage(
                         showDashboardSetup = true
                     }
                 }) { Text("开启仪表热点") }
-                Text("开始投屏时自动连接已选蓝牙，开启仪表热点并加入绑定的 Wi-Fi。兼容模式每 3 秒发送一次心跳。",
+                Text("开始投屏时自动连接已选蓝牙，开启仪表热点并加入绑定的 Wi-Fi。开启连接保活后每 3 秒发送一次心跳。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -855,7 +855,8 @@ internal fun NiuVideoSettingsPage(
                     draft = draft.copy(adaptiveFragmentPacing = it)
                     touched()
                 }
-                NiuFrameControls(draft.frames, !locked) { frames ->
+                NiuFrameControls(draft.frames, !locked, draft.dashboardCompatibility,
+                    draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) { frames ->
                     draft = draft.copy(frames = frames,
                         staticFlashSeconds = if (frames.sticker && !draft.frames.sticker && draft.staticFlashSeconds == 0)
                             5 else draft.staticFlashSeconds)
@@ -1563,7 +1564,7 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (draft.dashboardCompatibility) {
-                    Text("兼容 Wi-Fi 在首帧后每 3 秒发送心跳。断开后检查仪表状态，等待下一关键帧恢复。停止时仅断开 TCP。",
+                    Text("开启连接保活后，兼容 Wi-Fi 在首帧后每 3 秒发送心跳。断开后检查仪表状态，等待下一关键帧恢复。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 } else if (draft.wifiDirect) {
                     Text("Wi-Fi 直连在首帧后每 2 秒主动发送心跳，连续 30 秒无有效回包断开。其他连接方式的心跳设置单独保留。",
@@ -1572,11 +1573,11 @@ internal fun NiuVideoSettingsPage(
                     val phoneMode = draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
                     NiuSwitchRow(
                         if (phoneMode) "空闲心跳" else "周期心跳",
-                        if (phoneMode) "开启后仅在写空闲超过 3 秒时补发 05/09。" else "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
+                        if (phoneMode) "需开启「连接保活」。仅在写空闲超过 3 秒时补发 05/09。" else "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
                         icon = SettingsSymbols.Heart,
                         accent = IconRed,
                         checked = draft.effectiveHeartbeatEnabled,
-                        enabled = !locked,
+                        enabled = !locked && draft.connectionKeepAlive,
                     ) {
                             draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(heartbeat = it))
                                 else draft.copy(heartbeatEnabled = it)
@@ -1601,7 +1602,7 @@ internal fun NiuVideoSettingsPage(
                         NiuSwitchRow(
                             "仪表心跳超时检测", "8 秒未收到有效 06/09 时断开，不主动发送心跳。",
                             icon = SettingsSymbols.Stopwatch, accent = IconOrange,
-                            checked = draft.effectiveHeartbeatTimeoutSeconds > 0, enabled = !locked,
+                            checked = draft.effectiveHeartbeatTimeoutSeconds > 0, enabled = !locked && draft.connectionKeepAlive,
                         ) {
                             draft = draft.copy(heartbeatTimeoutSeconds = if (it) 10 else 0)
                             touched()
@@ -1956,7 +1957,22 @@ private fun NiuDropdownRow(
 }
 
 @Composable
-private fun NiuFrameControls(value: NiuFrameOptions, editable: Boolean, change: (NiuFrameOptions) -> Unit) {
+private fun NiuFrameControls(value: NiuFrameOptions, editable: Boolean, ap: Boolean, hotspot: Boolean,
+                             change: (NiuFrameOptions) -> Unit) {
+    val latency = value.latency(ap, hotspot)
+    val protection = value.resolved(latency)
+    fun save(tuning: NiuLatencyOptions) {
+        change(if (ap) value.copy(dashboard = tuning) else value.copy(phone = tuning))
+    }
+    fun setProtection(updated: NiuFrameOptions) {
+        if (latency == null) {
+            // Resolve old per-model values once before changing ordinary Wi-Fi.
+            change(updated.copy(dashboard = value.latency(true, false), phone = value.latency(false, true)))
+        } else {
+            save(latency.copy(enabled = updated.enabled, trigger = updated.trigger,
+                target = updated.target, retries = updated.retries))
+        }
+    }
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -1977,18 +1993,40 @@ private fun NiuFrameControls(value: NiuFrameOptions, editable: Boolean, change: 
             }
         }
     }
-    NiuSwitchRow("大帧动态压缩", "所有小牛 Wi-Fi 模式独立生效，超限时重编当前帧，稳定 6 秒后逐步恢复码率。",
-        icon = SettingsSymbols.Sliders, accent = IconTeal, checked = value.enabled, enabled = editable) {
-        change(value.copy(enabled = it))
+    NiuSwitchRow("大帧动态压缩", "超限时尝试重编当前帧。目标大小无法保证，重编可能增加延迟。",
+        icon = SettingsSymbols.Sliders, accent = IconTeal, checked = protection.enabled, enabled = editable) {
+        setProtection(protection.copy(enabled = it))
     }
-    if (value.enabled) {
-        NiuFrameChoice("触发阈值", value.trigger, NiuFrameOptions.triggers, " KiB", editable) {
-            change(value.copy(trigger = it, target = minOf(it, value.target)))
+    if (protection.enabled) {
+        NiuFrameChoice("触发阈值", protection.trigger, NiuFrameOptions.triggers, " KiB", editable) {
+            setProtection(protection.copy(trigger = it, target = minOf(it, protection.target)))
         }
-        NiuFrameChoice("压缩后目标", value.target, NiuFrameOptions.targets.filter { it <= value.trigger }, " KiB", editable) {
-            change(value.copy(target = it))
+        NiuFrameChoice("压缩后目标", protection.target, NiuFrameOptions.targets.filter { it <= protection.trigger }, " KiB", editable) {
+            setProtection(protection.copy(target = it))
         }
-        NiuFrameChoice("最大重编码次数", value.retries, listOf(1, 2), " 次", editable) { change(value.copy(retries = it)) }
+        NiuFrameChoice("最大重编码次数", protection.retries, listOf(1, 2), " 次", editable) {
+            setProtection(protection.copy(retries = it))
+        }
+    }
+    if (latency != null) {
+        NiuSwitchRow("动态码率和帧率", "连续写入过慢时降档，稳定后逐步恢复。",
+            icon = SettingsSymbols.Sliders, accent = IconTeal, checked = latency.adaptive, enabled = editable) {
+            save(latency.copy(adaptive = it))
+        }
+        NiuSwitchRow("减少重复关键帧", "合并短时间内的自动刷新，保留手动刷新和断线恢复。",
+            icon = SettingsSymbols.Wave, accent = IconBlue, checked = latency.coalesce, enabled = editable) {
+            save(latency.copy(coalesce = it))
+        }
+        NiuSwitchRow("优先最新画面", "减少编码前的排队。开启主动延迟时暂停。",
+            icon = SettingsSymbols.Clock, accent = IconPurple, checked = latency.latest, enabled = editable) {
+            save(latency.copy(latest = it))
+        }
+        NiuSwitchRow("连接保活",
+            if (ap) "启用 TCP 保活和 3 秒周期心跳。关闭后仪表热点可能休眠。"
+            else "启用 TCP 保活，空闲心跳沿用原设置。关闭后暂停心跳及其超时检测。",
+            icon = SettingsSymbols.Heart, accent = IconRed, checked = latency.keepAlive, enabled = editable) {
+            save(latency.copy(keepAlive = it))
+        }
     }
     NiuSwitchRow("自定义弹跳图案", "静止刷新时优先使用本机素材，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。",
         icon = SettingsSymbols.Photo, accent = IconPurple, checked = value.sticker, enabled = editable) {

@@ -221,7 +221,8 @@ internal class NiuIndependentSession(
             val codecStallMs = 5_000L
             delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
             val delayedQueue = delayQueue
-            val protection = NiuFrameProtection(options.frames(), bitrate)
+            val protection = NiuFrameProtection(options, bitrate, fps)
+            protection.summary?.let(onLog)
             val sticker = if (options.frames().sticker && options.staticFlashSeconds() > 0 &&
                 options.activeDelayMs() == 0) NiuSticker(context, options.frames()) else null
             val staticRefresh = NiuStaticRefresh().also {
@@ -271,6 +272,8 @@ internal class NiuIndependentSession(
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
                     conn.send(frame)
+                    protection.recordWrite(encoder, (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
+                        SystemClock.elapsedRealtime())?.let(onLog)
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
                         conn.current().pendingOutputBytesForAdaptive(),
@@ -471,7 +474,7 @@ internal class NiuIndependentSession(
                             lastMotionAt = -1L
                             lastMotionRefreshAt = frameNow
                         }
-                        if (staticKey || settled || (periodicAllowed && now >= nextSync)) {
+                        if (staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
                             requestSyncNow(frameNow)
                             if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }
@@ -480,7 +483,7 @@ internal class NiuIndependentSession(
                         conn.current().noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
-                        val targetFps = adaptive.effectiveFps(fps)
+                        val targetFps = protection.effectiveFps(adaptive.effectiveFps(fps))
                         nextFrame = now + 1000L / targetFps
                     }
                 }
