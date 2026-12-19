@@ -4299,7 +4299,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                 }
             }
-            guard let address = (localBLE ? bleAddress : localCarPlayAddress) else {
+            // Select the local address and control route from the same interface snapshot.
+            let hotspotLink = localHotspot ? niuPreflight : nil
+            let startupAddress: String?
+            if let hotspotLink {
+                startupAddress = hotspotLink.address.flatMap { ReceiverConfiguration.isBindable($0) ? $0 : nil }
+            } else {
+                startupAddress = localBLE ? bleAddress : localCarPlayAddress
+            }
+            guard let address = startupAddress else {
                 if outputMode == .niu {
                     if let phoneProblem = niuPhoneHotspotStartupProblem() {
                         log(CWL("无法启动小牛投屏：") + phoneProblem.message)
@@ -4325,8 +4333,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             config.usesBLELocalSession = omitWiFi
-            if localHotspot && ReceiverConfiguration.isBindable(NiuCarPlayControlRoute.localAddress) {
-                config.niuControlRoute = .hotspotLoopback
+            if let hotspotLink {
+                if !hotspotLink.usesPersonalHotspot {
+                    log(CWL("外部热点：使用当前 Wi-Fi 地址启动 CarPlay，跳过回环"))
+                } else if ReceiverConfiguration.isBindable(NiuCarPlayControlRoute.localAddress) {
+                    config.niuControlRoute = .hotspotLoopback
+                    log(CWL("iPhone 个人热点：优先使用本机回环启动 CarPlay"))
+                } else {
+                    log(CWL("个人热点：本机回环地址不可用，使用热点地址启动 CarPlay"))
+                }
             } else if omitWiFi && address == NiuCarPlayControlRoute.localAddress {
                 config.niuControlRoute = .bluetoothLoopback
             }

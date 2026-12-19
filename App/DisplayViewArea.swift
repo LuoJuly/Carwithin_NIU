@@ -2940,14 +2940,20 @@ enum NiuCarPlayControlRoute: Equatable {
 
     static let localAddress = "127.0.0.1"
     var loopback: Bool { self != .network }
+    // Keep the configured service port for network discovery only. The probe
+    // passes the actual bound loopback port to iOS after the listener is ready.
+    func requestedPort(_ configured: UInt16?) -> UInt16? { loopback ? nil : configured }
+    func canRetrySetup(attempt: Int, wasReady: Bool) -> Bool {
+        loopback && attempt == 1 && !wasReady
+    }
     #if canImport(Network)
     func makeControlListener(port: UInt16?) throws -> NWListener {
         let parameters = NWParameters.tcp
-        let listenPort = port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any
         if loopback {
-            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(Self.localAddress), port: listenPort)
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(Self.localAddress), port: .any)
+            return try NWListener(using: parameters)
         }
-        return try NWListener(using: parameters, on: listenPort)
+        return try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
     }
     #endif
     var retryDelays: [TimeInterval] {
@@ -3452,6 +3458,10 @@ enum NiuLinkPreflight {
         let mode: NiuWifiLinkMode
         let selection: NiuLocalAddressSelection
 
+        var usesPersonalHotspot: Bool {
+            guard mode == .phoneHotspot, case .selected(let link) = selection else { return false }
+            return NiuLocalLinkPolicy.role(forInterface: link.interface) == .tethering
+        }
         var address: String? { selection.address }
         var isReady: Bool { address != nil }
         var problem: String? { address == nil ? selection.message : nil }

@@ -14,6 +14,17 @@ import Network
 @main
 struct NiuDisplaySmoke {
     static func carPlayRouteRecovery() {
+        precondition(NiuCarPlayControlRoute.network.requestedPort(7000) == 7000)
+        precondition(!NiuCarPlayControlRoute.network.canRetrySetup(attempt: 1, wasReady: false))
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .bluetoothLoopback, .bluetoothRetry] {
+            precondition(route.requestedPort(7000) == nil)
+            precondition(route.canRetrySetup(attempt: 1, wasReady: false))
+            precondition(!route.canRetrySetup(attempt: 2, wasReady: false))
+            precondition(!route.canRetrySetup(attempt: 1, wasReady: true))
+            #if canImport(Network)
+            checkLoopbackListener(route)
+            #endif
+        }
         for route in [NiuCarPlayControlRoute.hotspotLoopback, .bluetoothLoopback] {
             precondition(route.loopback && route.retryDelays == [3, 6])
             precondition(!route.shouldRebind(after: 3, verified: false, video: false))
@@ -25,12 +36,14 @@ struct NiuDisplaySmoke {
             precondition(!next.shouldRebind(after: 6, verified: false, video: false))
             precondition(next.loopback == (route == .bluetoothLoopback))
         }
-        #if canImport(Network)
-        // Exercise a real replacement listener using an OS-assigned port on loopback.
+    }
+    #if canImport(Network)
+    private static func checkLoopbackListener(_ route: NiuCarPlayControlRoute) {
+        // Start with the production service port and connect to the actual bound port.
         let queue = DispatchQueue(label: "CarWithin.test.localControl")
         let ready = DispatchSemaphore(value: 0)
         let accepted = DispatchSemaphore(value: 0)
-        let listener = try! NiuCarPlayControlRoute.bluetoothRetry.makeControlListener(port: nil)
+        let listener = try! route.makeControlListener(port: route.requestedPort(7000))
         listener.newConnectionHandler = { peer in
             defer { peer.cancel() }
             if case .hostPort(let host, _) = peer.endpoint,
@@ -40,13 +53,13 @@ struct NiuDisplaySmoke {
         listener.start(queue: queue)
         defer { listener.cancel() }
         precondition(ready.wait(timeout: .now() + 5) == .success)
-        guard let port = listener.port else { preconditionFailure("no loopback port") }
+        guard let port = listener.port, port.rawValue != 0 else { preconditionFailure("no loopback port") }
         let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
         client.start(queue: queue)
         defer { client.cancel() }
         precondition(accepted.wait(timeout: .now() + 5) == .success)
-        #endif
     }
+    #endif
 
     static func main() {
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
@@ -3338,8 +3351,8 @@ struct NiuDisplaySmoke {
         precondition(coordinator.state == .waitingForNetwork,
                      "only hotspot/joined modes can use a projection address")
 
-        // Startup preflight: tethering must work without en0; en0 is never a
-        // hotspot fallback; prefix-aware matching is shared with the output.
+        // Only iPhone tethering needs local loopback. A shared external hotspot
+        // uses its Wi-Fi address even when the user selected phone hotspot.
         let bridgeOnly = [NiuLocalLinkCandidate(interface: "bridge100",
                                                 address: "172.20.10.1",
                                                 prefixLength: 28)]
@@ -3349,6 +3362,14 @@ struct NiuDisplaySmoke {
                      "bridge100 alone must pass hotspot preflight")
         let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
         let bothInterfaces = bridgeOnly + en0Only
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
+                                               candidates: bothInterfaces).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                                candidates: en0Only).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
+                                                candidates: en0Only).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .instrumentWiFi, target: "192.168.1.1",
+                                                candidates: en0Only).usesPersonalHotspot)
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
                                                candidates: en0Only).address == "192.168.1.20")
         for target in ["192.168.1.20", "192.168.1.255", "192.168.2.3"] {

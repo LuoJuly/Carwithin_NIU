@@ -518,10 +518,14 @@ final class NativeReceiver {
         queue.async { [weak self] in self?.retryLoopback?() }
     }
 
-    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?,
-                        onReady: ((ReceiverConfiguration) -> Void)?) {
+    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port configuredPort: UInt16?,
+                        setupAttempt: Int = 1, onReady: ((ReceiverConfiguration) -> Void)?) {
         let generation = self.generation
         let route = configuration.niuControlRoute
+        let port = route.requestedPort(configuredPort)
+        if route.loopback {
+            log(CWL("本机回环：申请动态监听端口（第 {1} 次）", [String(setupAttempt)]))
+        }
         // Rebind only the control listener. Keep NIU, video output and iAP2 alive.
         retryLoopback = nil
         if let next = route.recovery {
@@ -539,6 +543,29 @@ final class NativeReceiver {
                 self.log(next.loopback ? CWL("蓝牙投屏：更换本机回环端口") : CWL("手机热点：恢复网络监听，保留仪表连接"))
                 self.listen(configuration: retry, identity: identity, port: next.loopback ? nil : configuration.port,
                             onReady: onReady)
+            }
+        }
+        // Setup errors happen before the iAP2 probe exists. Give the same route
+        // one fresh listener before consuming its control-session fallback.
+        let setupFailed: (String, Error?, Bool) -> Void = { [weak self] stage, error, wasReady in
+            guard let self, self.generation == generation else { return }
+            let detail = error.map { String(describing: $0) } ?? CWL("未获得可用端口")
+            let message = CWL("控制监听失败（{1}，{2}，第 {3} 次）：{4}",
+                              [String(describing: route), stage, String(setupAttempt), detail])
+            if route.canRetrySetup(attempt: setupAttempt, wasReady: wasReady) {
+                self.log(message)
+                self.listener?.cancel()
+                self.listener = nil
+                self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, self.generation == generation, self.listener == nil else { return }
+                    self.listen(configuration: configuration, identity: identity, port: nil,
+                                setupAttempt: setupAttempt + 1, onReady: onReady)
+                }
+            } else if let retry = self.retryLoopback {
+                self.log(message)
+                retry()
+            } else {
+                self.fail(message)
             }
         }
         do {
@@ -559,8 +586,11 @@ final class NativeReceiver {
                 switch state {
                 case .ready:
                     guard !didListen else { return }
+                    guard let actualPort = candidate.port?.rawValue, actualPort != 0 else {
+                        setupFailed(CWL("读取端口"), nil, false)
+                        return
+                    }
                     didListen = true
-                    guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
                     let advertiseDiscovery = !route.loopback && self.airPlayIdentity != nil
                     DispatchQueue.main.async { [weak self, weak candidate] in
@@ -582,10 +612,7 @@ final class NativeReceiver {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
                         self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-                    } else if let retry = self.retryLoopback {
-                        self.log(CWL("回环监听失败，尝试恢复：{1}", [error.localizedDescription]))
-                        retry()
-                    } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
+                    } else { setupFailed(CWL("启动监听"), error, didListen) }
                 default: break
                 }
             }
@@ -630,19 +657,16 @@ final class NativeReceiver {
                 queue.asyncAfter(deadline: .now() + 4) { [weak self, weak candidate] in
                     guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                     guard !didListen else { return }
-                    if let retry = self.retryLoopback { retry() }
-                    else { self.fail(CWL("本机回环监听未就绪，请让 iPhone 连接 Wi-Fi 后重试。")) }
+                    setupFailed(CWL("等待就绪超时（4 秒）"), nil, false)
                 }
             }
         } catch let error as NWError {
             if port != nil, case .posix(.EADDRINUSE) = error {
                 log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                 listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-            } else if let retry = retryLoopback { retry() }
-            else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
+            } else { setupFailed(CWL("创建监听器"), error, false) }
         } catch {
-            if let retry = retryLoopback { retry() }
-            else { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
+            setupFailed(CWL("创建监听器"), error, false)
         }
     }
     private func expireInstrumentRecovery(_ instrument: ReconnectingInstrument, run: UUID) {
