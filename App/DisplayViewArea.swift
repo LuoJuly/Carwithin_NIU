@@ -3599,6 +3599,51 @@ enum NiuDashboardAP {
     static let joinAttempts = 3
     static let restartChecks = 4
 
+    enum JoinAction { case cancel, verify, manual }
+    static func joinAction(hotspotError: Int?) -> JoinAction {
+        // NEHotspotConfigurationError raw values, after validating the error domain.
+        switch hotspotError {
+        case 7: return .cancel                 // userDenied
+        case 9, 13: return .verify             // pending, alreadyAssociated
+        default: return .manual               // includes internal (8), never apply again
+        }
+    }
+
+    // A manual check is valid only for this BLE status revision and Wi-Fi route.
+    // Do not turn a missing SSID into a verified network name.
+    struct ManualRoute: Equatable, Sendable {
+        let local: String
+        let server: String
+        let revision: UInt64
+
+        static func verified(firstLocal: String?, secondLocal: String?, server: String?,
+                             revision: UInt64, previousRevision: UInt64, ready: Bool,
+                             candidates: [NiuLocalLinkCandidate]) -> ManualRoute? {
+            guard ready, revision != previousRevision, let server, let local = firstLocal,
+                  secondLocal == local, NiuDashboardAP.link(server, candidates: candidates)?.address == local
+            else { return nil }
+            return Self(local: local, server: server, revision: revision)
+        }
+    }
+
+    enum JoinEvidence {
+        case observed(String)
+        case manual(ManualRoute)
+    }
+
+    // Only a known dashboard endpoint is eligible. Do not enable discovery on this mode.
+    static func link(_ server: String, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
+        guard NiuIPv4.isValid(server), let ip = NiuIPv4.octets(server),
+              !candidates.contains(where: { $0.address == server }) else { return nil }
+        let matches = NiuLocalLinkPolicy.routes(candidates, for: .instrumentWiFi).filter {
+            NiuIPv4.sameSubnet($0.address, server, prefixLength: $0.prefixLength)
+        }
+        guard matches.count == 1, let route = matches.first else { return nil }
+        let mask = (1 << (32 - route.prefixLength)) - 1
+        let host = ip.reduce(0) { ($0 << 8) | $1 } & mask
+        return host == 0 || host == mask ? nil : route
+    }
+
     enum RestartAction: Equatable { case open, wait, resume, stop }
     static func restartAction(status: UInt8?, ready: Bool, server: String?) -> RestartAction {
         switch status {
@@ -6002,7 +6047,9 @@ enum NiuProvisioningStartGate {
                                 boundSSID: String?,
                                 confirmedLocal: String?,
                                 active: Bool,
-                                sessionMatches: Bool) -> NiuProvisioningStartResult {
+                                sessionMatches: Bool,
+                                manualRoute: NiuDashboardAP.ManualRoute? = nil,
+                                currentRevision: UInt64? = nil) -> NiuProvisioningStartResult {
         guard active else { return .failure(.inactiveUI) }
         guard sessionMatches, providerReady, expectedGeneration > 0,
               generation == expectedGeneration else { return .failure(.sessionChanged) }
@@ -6016,8 +6063,16 @@ enum NiuProvisioningStartGate {
             default: return .failure(.notAccepted)
             }
         }
-        guard let joined = joinedSSID, !joined.isEmpty else { return .failure(.notJoined) }
-        guard joined.utf8.elementsEqual(bound.utf8) else { return .failure(.stalePreset) }
+        if let joined = joinedSSID {
+            guard !joined.isEmpty else { return .failure(.notJoined) }
+            guard joined.utf8.elementsEqual(bound.utf8) else { return .failure(.stalePreset) }
+        } else {
+            guard let manualRoute else { return .failure(.notJoined) }
+            guard manualRoute.revision == currentRevision, manualRoute.server == serverIPv4,
+                  manualRoute.local == confirmedLocal,
+                  NiuDashboardAP.link(manualRoute.server, candidates: candidates)?.address == manualRoute.local
+            else { return .failure(.routeMismatch) }
+        }
         guard freshTCP else { return .failure(.waitingTCP) }
         guard let raw = serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return .failure(.missingAddress)

@@ -186,7 +186,49 @@ struct NiuDisplaySmoke {
         precondition(NiuDashboardAP.status(bad) == nil)
     }
 
+    static func dashboardManualJoin() {
+        precondition(NiuDashboardAP.joinAction(hotspotError: 7) == .cancel)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 8) == .manual)
+        precondition(NiuDashboardAP.joinAction(hotspotError: nil) == .manual)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 9) == .verify)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 13) == .verify)
+
+        let local = "192.168.1.12", server = "192.168.1.1"
+        let wifi = NiuLocalLinkCandidate(interface: "en0", address: local)
+        let cellular = NiuLocalLinkCandidate(interface: "pdp_ip0", address: local)
+        precondition(NiuDashboardAP.link(server, candidates: [wifi]) == wifi)
+        precondition(NiuDashboardAP.link(server, candidates: [cellular]) == nil)
+        precondition(NiuDashboardAP.link(server, candidates: [wifi, wifi]) == nil)
+        for ip in [local, "192.168.1.0", "192.168.1.255", "192.168.2.1", "169.254.0.1"] {
+            precondition(NiuDashboardAP.link(ip, candidates: [wifi]) == nil)
+        }
+        func proof(_ address: String?, _ second: String?, _ previous: UInt64, _ ready: Bool) -> NiuDashboardAP.ManualRoute? {
+            NiuDashboardAP.ManualRoute.verified(firstLocal: local, secondLocal: second, server: address,
+                revision: 42, previousRevision: previous, ready: ready, candidates: [wifi])
+        }
+        precondition(proof(nil, local, 41, true) == nil)
+        precondition(proof(server, "192.168.1.42", 41, true) == nil)
+        precondition(proof(server, local, 42, true) == nil)
+        precondition(proof(server, local, 41, false) == nil)
+        let route = proof(server, local, 41, true)
+        func gate(_ name: String?, _ manual: NiuDashboardAP.ManualRoute?, _ revision: UInt64,
+                  _ address: String, _ active: Bool = true) -> NiuProvisioningStartResult {
+            NiuProvisioningStartGate.dashboardTarget(decision: .accepted, freshTCP: true,
+                providerReady: true, generation: 5, expectedGeneration: 5, serverIPv4: address,
+                candidates: [wifi], joinedSSID: name, boundSSID: "dash", confirmedLocal: local,
+                active: active, sessionMatches: true, manualRoute: manual, currentRevision: revision)
+        }
+        precondition(gate("dash", nil, 42, server) == .success(server))
+        precondition(gate(nil, nil, 42, server) == .failure(.notJoined))
+        precondition(gate(nil, route, 42, server) == .success(server))
+        precondition(gate("other", route, 42, server) == .failure(.stalePreset))
+        precondition(gate(nil, route, 43, server) == .failure(.routeMismatch))
+        precondition(gate(nil, route, 42, "192.168.1.2") == .failure(.routeMismatch))
+        precondition(gate(nil, route, 42, server, false) == .failure(.inactiveUI))
+    }
+
     static func main() {
+        dashboardManualJoin()
         dashboardAPCompatibility()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==

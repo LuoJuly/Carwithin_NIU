@@ -2581,7 +2581,7 @@ struct NiuPhoneHotspotPeers {
                 cursor = (cursor + 1) % hosts.count
                 if tried.contains(host) { continue }
                 guard Self.hotspotPrefix(local) == prefix else { return nil }
-                if Self.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
+                if NiuProjectionPort.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
                     tried.insert(host)
                     return host
                 }
@@ -2593,9 +2593,11 @@ struct NiuPhoneHotspotPeers {
         }
         return nil
     }
+}
 
-    // Only test the projection port on the bound hotspot, without sending any data.
-    private static func available(local: String, host: String, milliseconds: Int32) -> Bool {
+enum NiuProjectionPort {
+    // Only test the projection port on the bound Wi-Fi interface, without sending any data.
+    static func available(local: String, host: String, milliseconds: Int32) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
