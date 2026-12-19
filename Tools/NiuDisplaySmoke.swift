@@ -93,6 +93,16 @@ struct NiuDisplaySmoke {
         do {
             let ready = NiuWiFiJoin.DashboardJoinAvailability.ready(ssid: "dash")
             precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: true, availability: ready) == .connected)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash",
+                localReady: true, availability: ready, recheck: true) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.restartAction(status: 0, ready: false, server: nil) == .open)
+            precondition(NiuDashboardAP.restartAction(status: 1, ready: false, server: nil) == .wait)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: true, server: "192.168.1.1") == .resume)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: true, server: nil) == .stop)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: false, server: "192.168.1.1") == .stop)
+            precondition(NiuDashboardAP.restartAction(status: nil, ready: false, server: nil) == .stop)
+            precondition(NiuNetworkReply.dashboardResumed.decision(for: .instrumentWiFi) == .reuse)
+            precondition(NiuNetworkReply.dashboardResumed.decision(for: .phoneHotspot) == .incompatible)
             precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: false, availability: ready) == .openAndJoin("dash"))
             precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "other", localReady: true, availability: ready) == .openAndJoin("dash"))
             precondition(NiuDashboardAP.startPlan(boundSSID: nil, currentSSID: "other", localReady: true, availability: .unbound) == .openOnly)
@@ -3353,6 +3363,16 @@ struct NiuDisplaySmoke {
             let dashboardCompatSession = NiuProjectionSessionCoordinator()
             dashboardCompatSession.activate(provider: dashboardCompatAdapter, mode: .instrumentWiFi,
                                             localAddresses: ["192.168.1.20"])
+            var restartAction: NiuDashboardAP.RestartAction?
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .resume && dashboardCompat.events.last == "tcp1")
+            dashboardCompatAdapter.readDashboardForRestart(generation: 8) { restartAction = $0 }
+            precondition(restartAction == .stop)
+            dashboardCompat.status = nil
+            restartAction = nil
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .stop && !dashboardCompatAdapter.dashboardTCPReady)
+            dashboardCompat.status = named
             let dashboardCompatAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
             guard let dashboardCompatRequest = dashboardCompatAttempt.request(nil, active: 7) else {
                 preconditionFailure("dashboard compatibility request")
@@ -5368,6 +5388,9 @@ struct NiuDisplaySmoke {
 
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         var dashboardReply: NiuNetworkReply = .dashboardRequested
+        func beginDashboardStatusCheck(generation: UInt32) -> Bool {
+            self.generation == generation && authorized && navigationIdle
+        }
         func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("dashboard")
             completion(dashboardReply)

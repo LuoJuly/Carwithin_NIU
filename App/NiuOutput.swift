@@ -495,7 +495,8 @@ final class NiuOutput: @unchecked Sendable {
         private var didLogRuntimeHeartbeat = false
 
         private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind,
-                                    recheck: NiuPhoneAddressRecheck? = nil) {
+                                    recheck: NiuPhoneAddressRecheck? = nil,
+                                    dashboardFailure: String? = nil) {
             let session = diagnosticSessionID
             let phoneTarget = linkMode == .phoneHotspot ? targetAddress : ""
             DispatchQueue.main.async { [weak self] in
@@ -503,6 +504,7 @@ final class NiuOutput: @unchecked Sendable {
                 var info: [String: Any] = [NiuOutput.diagnosticKindKey: kind.rawValue,
                                            NiuOutput.diagnosticSessionKey: session, "phoneTarget": phoneTarget]
                 info["recheck"] = recheck
+                info["dashboardFailure"] = dashboardFailure
                 if self.linkMode == .phoneHotspot && (kind == .firstFrameFailed || kind == .stoppedWithoutRecovery) {
                     info["phoneFailure"] = self.lock.withLock { self.status }
                 }
@@ -788,9 +790,25 @@ final class NiuOutput: @unchecked Sendable {
                         return
                     } catch {
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
-                        if dashboardAP, active, !isRefreshing, navigationRequested,
-                           let transportError = error as? TailingError, case .timeout = transportError {
-                            checkDashboardWiFiAfterTimeout(local: local)
+                        if dashboardAP, active, !isRefreshing, refused == nil,
+                           let transportError = error as? TailingError {
+                            if navigationRequested, case .timeout = transportError {
+                                checkDashboardWiFiAfterTimeout(local: local)
+                            }
+                            // Hand off to the owning UI once. Do not race its BLE/AP
+                            // recheck with the ordinary instrument TCP reconnect loop.
+                            switch transportError {
+                            case .closed, .timeout:
+                                if framesSent == 0, dashboardSSID != nil {
+                                    finishNavigation()
+                                    let message = CWL("仪表首帧前连接中断：") + error.localizedDescription
+                                    onLog(message)
+                                    report(message)
+                                    emitDiagnostic(.firstFrameFailed, dashboardFailure: message)
+                                    return
+                                }
+                            default: break
+                            }
                         }
                         if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
                            refused == nil, framesSent == previousFrames,

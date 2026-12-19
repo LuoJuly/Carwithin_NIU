@@ -11529,6 +11529,14 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         submit(profile, generation: generation, completion: completion)
     }
 
+    func beginDashboardStatusCheck(generation: UInt32) -> Bool {
+        guard NiuDashboardAP.selected(), authorized, navigationIdle, generation == self.generation,
+              host != nil, protocolVersion == 21, UIApplication.shared.isProtectedDataAvailable else { return false }
+        clearPhoneHotspotAttempt()
+        dashboardAPAttempt = true
+        return true
+    }
+
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
         guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
         clearPhoneHotspotAttempt()

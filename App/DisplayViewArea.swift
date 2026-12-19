@@ -3594,6 +3594,21 @@ enum NiuPhoneHotspotStartupDiagnosis {
 /// An explicit AP preparation option. Once the iPhone has
 /// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
 enum NiuDashboardAP {
+    static let joinAttempts = 3
+    static let restartChecks = 4
+
+    enum RestartAction: Equatable { case open, wait, resume, stop }
+    static func restartAction(status: UInt8?, ready: Bool, server: String?) -> RestartAction {
+        switch status {
+        case 0: return .open
+        case 1: return .wait
+        case 2:
+            guard ready, let server, NiuIPv4.isValid(server) else { return .stop }
+            return .resume
+        default: return .stop
+        }
+    }
+
     enum StartPlan: Equatable {
         case connected
         case openAndJoin(String)
@@ -3601,11 +3616,11 @@ enum NiuDashboardAP {
     }
 
     static func startPlan(boundSSID: String?, currentSSID: String?, localReady: Bool,
-                          availability: NiuWiFiJoin.DashboardJoinAvailability) -> StartPlan {
+                          availability: NiuWiFiJoin.DashboardJoinAvailability, recheck: Bool = false) -> StartPlan {
         guard let boundSSID, !boundSSID.isEmpty, boundSSID != NiuNetworkProfile.exampleSSID else {
             return .openOnly
         }
-        if localReady, currentSSID?.utf8.elementsEqual(boundSSID.utf8) == true {
+        if !recheck, localReady, currentSSID?.utf8.elementsEqual(boundSSID.utf8) == true {
             return .connected
         }
         guard case .ready(let name) = availability, name.utf8.elementsEqual(boundSSID.utf8) else {
@@ -4157,6 +4172,9 @@ enum NiuExternalNetworkPreflightDecision: Equatable, Sendable {
 enum NiuNetworkReply {
     case dashboardReady(NiuNetworkProfile)
     case dashboardRequested
+    // Explicit restart of a bound AP. The initial read must include its server,
+    // and the caller must still poll again before joining or starting video.
+    case dashboardResumed
     case observing, reusing
     case channelOccupied
     case bluetoothOccupied
@@ -4207,7 +4225,7 @@ extension NiuNetworkReply {
         case (.instrumentWiFi, .dashboardRequested),
              (.phoneHotspot, .accepted), (.joinedNetwork, .accepted):
             return .accepted
-        case (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
+        case (.instrumentWiFi, .dashboardResumed), (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
             return .reuse
         case (.phoneHotspot, .observing), (.joinedNetwork, .observing),
              // Dashboard pre-read: existing service / joining only enters
@@ -6392,6 +6410,7 @@ protocol NiuProjectionEventSource: AnyObject {
 /// Typed, authorized SDK calls only. The owner checks the generation and navigation
 /// slot at the write and delivers matching vehicle replies on the main queue.
 protocol NiuDashboardHotspotBusiness: AnyObject {
+    func beginDashboardStatusCheck(generation: UInt32) -> Bool
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void)
 }
 
@@ -6837,6 +6856,23 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         refreshNetworkStatus(generation: generation) { _ in }
     }
 
+    func readDashboardForRestart(generation: UInt32,
+                                 completion: @escaping (NiuDashboardAP.RestartAction) -> Void) {
+        guard generation == projectionSessionGeneration, supportsSetup(.instrumentWiFi),
+              handler != nil, let ap = link as? NiuDashboardHotspotBusiness,
+              ap.beginDashboardStatusCheck(generation: generation) else { completion(.stop); return }
+        submittedBranch = .dashboard
+        let previous = networkStatusRevision
+        refreshNetworkStatus(generation: generation) { [weak self] fresh in
+            guard let self, fresh, previous != self.networkStatusRevision,
+                  self.supportsSetup(.instrumentWiFi) else { completion(.stop); return }
+            completion(NiuDashboardAP.restartAction(status: self.dashboardTCPState,
+                                                   ready: self.dashboardTCPReady,
+                                                   server: self.dashboardServerIPv4))
+        }
+    }
+
+    private var dashboardTCPState: UInt8?
     private(set) var dashboardTCPReady = false
     private(set) var dashboardServerIPv4: String?
     private(set) var dashboardHotspotState: NiuHotspotState = .unknown
@@ -6854,6 +6890,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         dashboardTCPReady = false
         dashboardServerIPv4 = nil
         dashboardHotspotState = .unknown
+        dashboardTCPState = nil
         let reply: (Data?) -> Void = { [weak self] data in
             guard let self else { completion(false); return }
             let tokenIsCurrent = self.finish(token)
@@ -6874,6 +6911,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
                     // Dashboard AP readiness is independent from vehicle external
                     // WLAN provisioning: a structurally valid TCP=2 field is
                     // enough without IP/hotspot success unless hotspot failed.
+                    self.dashboardTCPState = partial.tcpStatusRaw
                     self.dashboardTCPReady = partial.reportsAPTCPReady
                 } else {
                     // Phone hotspot / joined network still require the complete
