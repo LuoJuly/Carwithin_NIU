@@ -6586,22 +6586,48 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapWaitingLabel = waiting
         let zoomTitle = UILabel()
         zoomTitle.text = "地图缩放"
+        zoomTitle.font = .preferredFont(forTextStyle: .subheadline)
+        zoomTitle.adjustsFontForContentSizeCategory = true
+        zoomTitle.numberOfLines = 0
         mapZoomRow.alignment = .center
+        mapZoomRow.spacing = 8
         mapZoomRow.addArrangedSubview(zoomTitle)
+        let stepper = UIStackView()
+        stepper.alignment = .center
+        stepper.backgroundColor = .secondarySystemGroupedBackground
+        stepper.layer.cornerRadius = 22
+        stepper.layer.cornerCurve = .continuous
+        mapZoomRow.addArrangedSubview(stepper)
         for (index, button) in zoomButtons.enumerated() {
             button.accessibilityLabel = ["缩小地图", "恢复自动缩放", "放大地图"][index]
-            button.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            button.widthAnchor.constraint(equalToConstant: index == 1 ? 68 : 46).isActive = true
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            if index == 1 {
+                button.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+                let highlight = UIView()
+                highlight.isUserInteractionEnabled = false
+                highlight.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.12)
+                highlight.layer.cornerRadius = 16
+                highlight.translatesAutoresizingMaskIntoConstraints = false
+                button.insertSubview(highlight, at: 0)
+                NSLayoutConstraint.activate([
+                    highlight.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+                    highlight.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+                    highlight.topAnchor.constraint(equalTo: button.topAnchor, constant: 6),
+                    highlight.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -6)
+                ])
+            } else {
+                let symbol = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+                button.setImage(UIImage(systemName: index == 0 ? "minus" : "plus", withConfiguration: symbol), for: .normal)
+            }
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 let producer = self.coordinator.producer
                 producer.setMapZoom(index == 1 ? 0 : producer.mapZoomStep + index - 1)
                 self.refreshLiveMapSection()
             }, for: .touchUpInside)
-            mapZoomRow.addArrangedSubview(button)
+            stepper.addArrangedSubview(button)
         }
-        zoomButtons[0].setTitle("−", for: .normal)
-        zoomButtons[2].setTitle("＋", for: .normal)
         stack.addArrangedSubview(mapZoomRow)
         statusLabel.font = .preferredFont(forTextStyle: .callout)
         statusLabel.textColor = .systemBlue
@@ -8146,7 +8172,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         mapZoomRow.isHidden = !isLiveMap
         let step = producer.mapZoomStep
         zoomButtons[0].isEnabled = step > -2
-        zoomButtons[1].setTitle(["0.25×", "0.5×", "自动", "2×", "4×"][step + 2], for: .normal)
+        let zoomValue = ["0.25×", "0.5×", "自动", "2×", "4×"][step + 2]
+        zoomButtons[1].setTitle(zoomValue, for: .normal)
+        zoomButtons[1].accessibilityValue = zoomValue
         zoomButtons[2].isEnabled = step < 2
         mapControls.isHidden = !running
         routeSummaryContainer.isHidden = !(running && routeReady && summary != nil)

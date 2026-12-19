@@ -57,7 +57,7 @@ final class SameDeviceProbe {
                     self.finish(CWL("配件识别已完成，iPhone 尚未允许启动 CarPlay。"))
                 } else if self.expectsLocalControl && !self.controlVerified {
                     if configuration.usesBLELocalSession {
-                        self.finish(CWL("本机 CarPlay 实验连接未通过验证，请加入 Wi-Fi 并选择对应预设后重试。"))
+                        self.finish(CWL("本机 CarPlay 在 45 秒内未通过控制连接验证。请连接 Wi-Fi 并选择对应预设后重试，或使用蓝牙独立地图。"))
                     } else if configuration.usesLocalIOS16Compatibility && self.milestone == nil {
                         self.finish(CWL("已请求启动 CarPlay，45 秒内未收到控制连接。请检查 Wi-Fi 后重试。"))
                     } else {

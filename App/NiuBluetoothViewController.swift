@@ -20,7 +20,15 @@ final class NiuAccountController: UIViewController {
     private let stack = UIStackView()
     private let vehicles = UIStackView()
     private let status = UILabel()
+    var canSwitchVehicle: () -> Bool = { true }
     private let saved = UILabel()
+    private let savedRow = UIButton(type: .custom)
+    private let savedDetail = UILabel()
+    private let switchHint = UILabel()
+    private let switchStatus = UILabel()
+    private let retryVehicles = UIButton(type: .system)
+    private var vehicleListTask: Task<Void, Never>?
+    private var loginVehicles: [NiuKqiBoundVehicle] = []
     private let summary = UIStackView()
     private let updateCard = UIStackView()
     private let removeCard = UIStackView()
@@ -190,7 +198,37 @@ final class NiuAccountController: UIViewController {
         stack.addArrangedSubview(note)
         card(summary)
         summary.addArrangedSubview(caption(CWL("本机已保存"), symbol: "checkmark.shield"))
-        summary.addArrangedSubview(saved)
+        switchHint.text = CWL("切换") + " ›"
+        switchHint.font = .preferredFont(forTextStyle: .subheadline)
+        switchHint.textColor = .systemBlue
+        switchHint.setContentHuggingPriority(.required, for: .horizontal)
+        switchHint.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let titleLine = UIStackView(arrangedSubviews: [saved, switchHint])
+        titleLine.alignment = .firstBaseline
+        titleLine.spacing = 8
+        savedDetail.font = saved.font
+        savedDetail.numberOfLines = 0
+        let labels = UIStackView(arrangedSubviews: [titleLine, savedDetail])
+        labels.axis = .vertical
+        labels.isUserInteractionEnabled = false
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        savedRow.addSubview(labels)
+        NSLayoutConstraint.activate([
+            labels.topAnchor.constraint(equalTo: savedRow.topAnchor),
+            labels.leadingAnchor.constraint(equalTo: savedRow.leadingAnchor),
+            labels.trailingAnchor.constraint(equalTo: savedRow.trailingAnchor),
+            labels.bottomAnchor.constraint(equalTo: savedRow.bottomAnchor)
+        ])
+        savedRow.showsMenuAsPrimaryAction = true
+        summary.addArrangedSubview(savedRow)
+        switchStatus.numberOfLines = 0
+        switchStatus.font = .preferredFont(forTextStyle: .footnote)
+        switchStatus.textColor = .secondaryLabel
+        switchStatus.isHidden = true
+        summary.addArrangedSubview(switchStatus)
+        retryVehicles.setTitle(CWL("车辆列表读取失败，点此重试"), for: .normal)
+        retryVehicles.addAction(UIAction { [weak self] _ in self?.loadVehicleMenu() }, for: .touchUpInside)
+        summary.addArrangedSubview(retryVehicles)
         summary.addArrangedSubview(caption(CWL("账号车辆配置"), symbol: "list.bullet"))
         features.axis = .vertical
         features.spacing = 10
@@ -240,8 +278,14 @@ final class NiuAccountController: UIViewController {
         refresh()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        loadVehicleMenu()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        clearVehicleMenu()
         task?.cancel()
         task = nil
         operationSequence &+= 1
@@ -265,14 +309,89 @@ final class NiuAccountController: UIViewController {
         } else if NiuKqiCloudKeepLogin.isMemoryOnly() {
             keepNotice.text = CWL("已尝试保持登录，但当前签名无法访问钥匙串：会话仅本次有效，不会落明文；请使用有钥匙串权限的签名后重试。")
         } else {
-            keepNotice.text = CWL("保持登录已开启：使用本机钥匙串加密保存令牌、车辆标识、区域及有效期；不保存账号密码。关闭、过期、移除凭据或切换车辆会清理，冷启动仅在仍有效且与当前车辆严格匹配时恢复。")
+            keepNotice.text = CWL("开启后，登录令牌保存在本机钥匙串中。登录有效时可直接切换绑定车辆，无需再次输入密码。关闭后清除已存令牌。")
         }
+    }
+
+    private func clearVehicleMenu() {
+        vehicleListTask?.cancel()
+        vehicleListTask = nil
+        savedRow.menu = nil
+        savedRow.isUserInteractionEnabled = false
+        savedRow.accessibilityTraits = .staticText
+        switchHint.isHidden = true
+        savedDetail.isHidden = true
+        switchStatus.isHidden = true
+        retryVehicles.isHidden = true
+        saved.text = NiuKqiCredentialVault.shared.selectedVehicle().map { NiuKqiBoundVehicle.savedSummary($0) }
+        savedRow.accessibilityLabel = saved.text
+    }
+
+    private func loadVehicleMenu(known: [NiuKqiBoundVehicle]? = nil) {
+        clearVehicleMenu()
+        guard !busy, let target = NiuKqiCredentialVault.shared.refreshTarget() else { return }
+        if NiuKqiCloudMemorySession.current() == nil {
+            NiuKqiCloudKeepLogin.restore(mac: target.normalizedMac)
+        }
+        guard let login = NiuKqiCloudMemorySession.current(), login.isUsable() else { return }
+        vehicleListTask = Task { @MainActor [weak self] in
+            do {
+                let list: [NiuKqiBoundVehicle]
+                if let known { list = known }
+                else { list = try await NiuKqiCloud.fetchBoundVehicles(login.session) }
+                guard let self, !Task.isCancelled, !self.busy,
+                      login.generation == NiuKqiCloudMemorySession.currentGeneration(),
+                      target.normalizedMac == NiuKqiCredentialVault.shared.refreshTarget()?.normalizedMac else { return }
+                let fleet = NiuKqiBoundVehicle.switchable(list, currentSN: login.sn)
+                guard !fleet.isEmpty else { return }
+                let lines = self.saved.text?.split(separator: "\n", maxSplits: 1) ?? []
+                if lines.count == 2 {
+                    self.saved.text = String(lines[0])
+                    self.savedDetail.text = String(lines[1])
+                    self.savedDetail.isHidden = false
+                }
+                self.switchHint.isHidden = false
+                self.savedRow.accessibilityTraits = .button
+                self.savedRow.accessibilityLabel = [self.savedRow.accessibilityLabel, CWL("切换车辆")].compactMap { $0 }.joined(separator: "，")
+                self.savedRow.menu = UIMenu(title: CWL("我的车辆"), children: fleet.map { car in
+                    let current = car.sn == login.sn
+                    let action = UIAction(title: car.selectionLabel, attributes: current ? .disabled : [],
+                                          state: current ? .on : .off) { [weak self] _ in
+                        guard !current else { return }
+                        self?.switchVehicle(car, login: login, fleet: fleet)
+                    }
+                    return action
+                })
+                self.savedRow.isUserInteractionEnabled = true
+            } catch {
+                guard let self, !Task.isCancelled, !self.busy,
+                      login.generation == NiuKqiCloudMemorySession.currentGeneration() else { return }
+                self.retryVehicles.isHidden = false
+            }
+        }
+    }
+
+    private func switchVehicle(_ car: NiuKqiBoundVehicle, login: NiuKqiCloudMemorySnapshot,
+                               fleet: [NiuKqiBoundVehicle]) {
+        guard !busy, car.sn != login.sn, fleet.contains(car) else { return }
+        view.endEditing(true)
+        switchStatus.isHidden = false
+        guard canSwitchVehicle() else {
+            switchStatus.text = CWL("请先停止投屏并断开仪表，再切换车辆。")
+            return
+        }
+        guard login.isUsable(), login.generation == NiuKqiCloudMemorySession.currentGeneration(),
+              let target = NiuKqiCredentialVault.shared.refreshTarget() else {
+            switchStatus.text = CWL("登录状态已变化，请重新打开账号页或登录。")
+            return
+        }
+        saveVehicle(car, cloud: login.session, fleet: fleet, switchingFrom: target, generation: login.generation)
     }
 
     private func refresh() {
         updateKeepLoginNotice()
         let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
-        saved.text = vehicle.map { NiuKqiBoundVehicle.savedSummary($0.label) }
+        clearVehicleMenu()
         summary.isHidden = vehicle == nil
         updateCard.isHidden = vehicle == nil
         removeCard.isHidden = vehicle == nil
@@ -360,6 +479,7 @@ final class NiuAccountController: UIViewController {
 
     @objc private func resetSelection() {
         session = nil
+        loginVehicles = []
         selectionMode = .signIn
         vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
         vehicles.isHidden = true
@@ -384,12 +504,15 @@ final class NiuAccountController: UIViewController {
             control.isEnabled = !value
         }
         vehicles.isUserInteractionEnabled = !value
+        savedRow.isUserInteractionEnabled = !value && savedRow.menu != nil
+        retryVehicles.isEnabled = !value
     }
 
     private func signIn() {
         guard !busy else { return }
         view.endEditing(true)
         resetSelection()
+        clearVehicleMenu()
         NiuKqiCloudMemorySession.clear()
         let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password.text ?? ""
@@ -415,6 +538,7 @@ final class NiuAccountController: UIViewController {
                 }
                 self.session = cloud
                 self.selectionMode = .signIn
+                self.loginVehicles = list
                 if list.count == 1 { self.chooseVehicle(first); return }
                 self.vehicles.isHidden = false
                 self.status.text = CWL("按车型和 SN 尾号选择车辆")
@@ -484,6 +608,7 @@ final class NiuAccountController: UIViewController {
         }
         let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
         resetSelection()
+        clearVehicleMenu()
         NiuKqiCloudMemorySession.clear()
         password.text = ""
         password.isSecureTextEntry = true
@@ -625,6 +750,7 @@ final class NiuAccountController: UIViewController {
             resetSelection()
             setBusy(false)
             refresh()
+            loadVehicleMenu()
             onChange?()
             status.isHidden = false
             status.text = CWL("票据已更新，连接对应车辆后可启动授权。")
@@ -670,7 +796,14 @@ final class NiuAccountController: UIViewController {
         case .signIn:
             break
         }
+        saveVehicle(vehicle, cloud: session, fleet: loginVehicles)
+    }
+
+    private func saveVehicle(_ vehicle: NiuKqiBoundVehicle, cloud session: NiuKqiCloudSession,
+                             fleet: [NiuKqiBoundVehicle], switchingFrom target: NiuKqiCredentialRefreshTarget? = nil,
+                             generation: UInt64? = nil) {
         setBusy(true)
+        if target != nil { switchStatus.text = CWL("正在切换车辆…") }
         status.text = CWL("正在保存车辆凭据…")
         let operation = beginOperation()
         task = Task { @MainActor [weak self] in
@@ -682,22 +815,42 @@ final class NiuAccountController: UIViewController {
                 credentials.panelSize = info.panel
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 credentials.vehicleLabel = vehicle.selectionLabel
+                if let generation {
+                    guard self.canSwitchVehicle(), !session.isExpired(), credentials.validForStorage,
+                          generation == NiuKqiCloudMemorySession.currentGeneration(),
+                          target == NiuKqiCredentialVault.shared.refreshTarget() else {
+                        self.setBusy(false)
+                        self.switchStatus.text = CWL("登录或车辆状态已变化，未切换。请重新打开账号页。")
+                        self.status.isHidden = true
+                        return
+                    }
+                }
+                let oldPreset = target == nil ? nil : NiuKqiCredentialVault.shared.boundPeerDigest()
+                let oldIdentity = target == nil ? nil : NiuKqiCredentialVault.shared.savedCloudSOCIdentity()
                 self.beforeChange?()
-                guard NiuKqiCredentialVault.shared.store(credentials) else {
+                guard NiuKqiCredentialVault.shared.store(credentials, switchingFrom: target) else {
+                    if target != nil { self.switchStatus.text = CWL("切换失败，已保留原车。") }
                     self.status.text = CWL("保存失败，请检查钥匙串权限或车辆信息。")
                     self.setBusy(false)
                     return
+                }
+                if target != nil {
+                    NiuBLEPreset.switchVehicle(previousIdentity: oldIdentity, previousDigest: oldPreset)
                 }
                 NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn)
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()
+                self.loadVehicleMenu(known: fleet)
                 self.onChange?()
                 self.status.isHidden = false
                 self.status.text = CWL("凭据已保存，连接对应车辆后可启动授权。")
             } catch {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
+                if target != nil {
+                    self.switchStatus.text = CWL("切换失败，已保留原车。请检查网络、登录和车辆绑定状态。")
+                }
                 self.status.text = CWL("车辆凭据获取失败，请确认车辆和账号绑定状态。")
             }
         }
@@ -1010,6 +1163,20 @@ struct NiuBLEPreset: Codable {
     static func select(_ item: Self?) {
         UserDefaults.standard.set(item?.digest, forKey: activeKey)
     }
+    // Restore only a previously bound preset. A preset alone never grants BLE authorization.
+    static func switchVehicle(previousIdentity: String?, previousDigest: String?) {
+        let key = "niu.ble.vehicleSelections.v1"
+        let presets = all
+        var selections: [String: String] = (UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:])
+            .filter { entry in presets.contains { $0.digest == entry.value } }
+        if let previousIdentity, let previousDigest, presets.contains(where: { $0.digest == previousDigest }) {
+            selections[previousIdentity] = previousDigest
+        }
+        UserDefaults.standard.set(selections, forKey: key)
+        let digest = NiuKqiCredentialVault.shared.savedCloudSOCIdentity().flatMap { selections[$0] }
+        select(presets.first { $0.digest == digest })
+    }
+
     func save(select: Bool = true) {
         let items = [self] + Self.all.filter { $0.digest != digest }
         guard let data = try? JSONEncoder().encode(items) else { return }
@@ -1494,6 +1661,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var lastCapture: TimeInterval = 0
     private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
     private var preparedImage: NiuBLEPreparedNavigationImage?
+    private var testImageNote: String?
     private var imagePreview: UIImage?
     private let imagePickerButton = UIButton(type: .system)
     private let imageContinuousButton = UIButton(type: .system)
@@ -5881,6 +6049,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var text: String
         if presentationMode == .singleImageTest, let image = preparedImage {
             text = CWL("JPEG \(image.width)×\(image.height) · \(image.byteCount) / \(imageProfile.maximumFileBytes) 字节")
+            if let testImageNote { text += "\n" + testImageNote }
             if !image.inspection.isCompatible {
                 text += "\n" + (image.inspection.reason ?? image.inspection.detail)
             } else if liveSessionController.state.isAuthorized && readiness.usableBytes == nil {
@@ -5889,7 +6058,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } else if let image = preparedImage {
             text = CWL("已准备图片（单张预检，尚未发送）：") + "\n" + imageSizeSummary(image, readiness: readiness)
         } else {
-            text = (presentationMode == .singleImageTest ? CWL("测试图准备失败，请检查尺寸与单图上限。") : CWL("尚未选择图片。")) + "\n" + CWL("发送通道：{1}", [readiness.detail])
+            text = (presentationMode == .singleImageTest ? (testImageNote ?? CWL("正在准备测试图…")) : CWL("尚未选择图片。")) + "\n" + CWL("发送通道：{1}", [readiness.detail])
         }
         if authorizedIntegration.isTransferActive {
             text += "\n" + CWL("图片传输进行中…")
@@ -5938,8 +6107,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func prepareHyperTest() {
         let profile = imageProfile
         let quality = Double(NiuPhotoField.first.read()) / 100
+        preparedImage = nil
+        testImageNote = nil
+        imagePreviewView.isHidden = true
         guard let source = UIImage(named: "niu_hyper_test") else {
-            imageStatusLabel.text = CWL("无法读取 NXT Hyper 测试图。")
+            testImageNote = CWL("无法读取 NXT Hyper 测试图。")
+            imageStatusLabel.text = testImageNote
             return
         }
         let size = CGSize(width: profile.width, height: profile.height)
@@ -5954,13 +6127,41 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                    width: side, height: side))
         }
         do {
-            let photo = try NiuAdaptiveNavigationImagePreparer.prepare(image: rendered, profile: profile,
-                                                                        initialQuality: quality)
+            let photo: NiuBLEPreparedNavigationImage
+            do {
+                photo = try NiuAdaptiveNavigationImagePreparer.prepare(image: rendered, profile: profile,
+                                                                      initialQuality: quality)
+            } catch NiuBLEImagePreparationError.tooLarge(let bytes) where bytes > profile.maximumFileBytes {
+                // Only the bundled static test may change artwork. Keep dimensions and byte cap.
+                let simple = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                    let colors: [UIColor] = [.red, .white, .blue]
+                    for (index, color) in colors.enumerated() {
+                        color.setFill()
+                        let left = floor(size.width * CGFloat(index) / 3)
+                        let right = floor(size.width * CGFloat(index + 1) / 3)
+                        ctx.fill(CGRect(x: left, y: 0, width: right - left, height: size.height))
+                    }
+                }
+                photo = try NiuAdaptiveNavigationImagePreparer.prepare(image: simple, profile: profile,
+                                                                      initialQuality: quality)
+                testImageNote = CWL("原测试图超出上限，已换用同尺寸三色测试图。")
+                appendDiagnosticLog(.photoStage("蓝牙测试图超限 · \(bytes) 字节 · 改用同尺寸三色图"))
+            }
             preparedImage = photo
             imagePreviewView.image = UIImage(data: photo.jpegData)
             imagePreviewView.isHidden = false
+            appendDiagnosticLog(.photoStage("测试图已准备 · \(photo.width)×\(photo.height) · \(photo.byteCount)/\(profile.maximumFileBytes) 字节 · 尚未发送"))
         } catch {
-            appendDiagnosticLog(.photoStage("NXT Hyper 测试图准备失败"))
+            let reason: String
+            if case NiuBLEImagePreparationError.tooLarge(let bytes) = error {
+                reason = bytes > 0 ? "JPEG \(bytes) 字节超出上限" : "JPEG 编码失败"
+            } else {
+                reason = (error as? NiuBLEImagePreparationError)?.description ?? "图片处理失败"
+            }
+            let detail = "测试图准备失败 · \(reason) · \(profile.width)×\(profile.height) · 上限 \(profile.maximumFileBytes) 字节"
+            testImageNote = detail
+            imageStatusLabel.text = detail
+            appendDiagnosticLog(.photoStage(detail))
         }
     }
 

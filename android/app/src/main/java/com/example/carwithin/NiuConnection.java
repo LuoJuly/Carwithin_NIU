@@ -84,6 +84,7 @@ final class NiuConnection implements AutoCloseable {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(NiuPhoneHotspotTcpWait.BUDGET_MS);
             boolean fallback = phonePeers != null && phonePeers.getDiscoveryDeadline() != 0L;
             if (fallback) deadline = phonePeers.getDiscoveryDeadline();
+            P2pController.Route primary = first.route;
             for (int attempt = 1; ; attempt++) {
                 NiuConnection link = current;
                 link.phoneStartDeadlineNanos = deadline;
@@ -100,13 +101,24 @@ final class NiuConnection implements AutoCloseable {
                     long now = System.nanoTime();
                     long gapMs = NiuPhoneHotspotTcpWait.INSTANCE.gapAfterFailure(attempt - 1);
                     long retryAt = Math.min(deadline, now + TimeUnit.MILLISECONDS.toNanos(gapMs));
-                    P2pController.Route nextRoute = first.route;
-                    if (fallback || attempt >= 4) {
+                    boolean recheck = phonePeers != null &&
+                        NiuPhoneHotspotTcpWait.INSTANCE.shouldRecheckAddress(attempt, (deadline - now) / 1_000_000L);
+                    if (recheck) {
+                        java.net.Inet4Address fresh = phonePeers.recheck(retryAt, () -> stopped);
+                        if (fresh != null && !fresh.equals(primary.remote())) {
+                            primary = new P2pController.Route(null, first.route.iface(), first.route.local(), fresh, first.route.network());
+                            if (first.replyLogger != null) first.replyLogger.accept("手机热点：仪表地址已更新，使用新地址重连 TCP 11119");
+                        } else if (first.replyLogger != null) {
+                            first.replyLogger.accept(fresh == null ? "手机热点：未获取新的有效蓝牙地址，保留当前仪表地址" :
+                                "手机热点：蓝牙复查地址未变，继续重连");
+                        }
+                    }
+                    P2pController.Route nextRoute = primary;
+                    if (!recheck && (fallback || attempt >= 4)) {
                         if (phonePeers == null) throw error;
-                        // Use only the retry interval to look for alternates. After an alternate
-                        // fails, retry the original address even if discovery marked it tried.
-                        long until = NiuPhoneHotspotTcpWait.INSTANCE.discoveryUntil(now, deadline);
-                        if (until > now && first.route.remote().equals(link.route.remote())) {
+                        // An alternate never replaces the most recent validated primary.
+                        long until = Math.min(retryAt, NiuPhoneHotspotTcpWait.INSTANCE.discoveryUntil(now, deadline));
+                        if (until > now && primary.remote().equals(link.route.remote())) {
                             java.net.Inet4Address host = phonePeers.next(link.route.remote(), until, () -> stopped);
                             if (host != null) {
                                 nextRoute = new P2pController.Route(null, first.route.iface(), first.route.local(), host, first.route.network());
@@ -114,8 +126,8 @@ final class NiuConnection implements AutoCloseable {
                             }
                         }
                     }
-                    if (nextRoute == first.route) {
-                        if (first.replyLogger != null) first.replyLogger.accept("手机热点：保留原仪表地址，继续等待 TCP 或启动确认");
+                    if (nextRoute == primary) {
+                        if (!recheck && first.replyLogger != null) first.replyLogger.accept("手机热点：保留当前仪表地址，继续等待 TCP 或启动确认");
                         while (!stopped && System.nanoTime() < retryAt) {
                             try { Thread.sleep(50); }
                             catch (InterruptedException interrupted) {
@@ -578,7 +590,7 @@ final class NiuConnection implements AutoCloseable {
             attempt++;
             long elapsedMs = Math.max(0L, NiuPhoneHotspotTcpWait.BUDGET_MS - remainingMs);
             notifyConnectProgress(phoneAttemptOffset + attempt, elapsedMs, remainingMs, false, 0L);
-            int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs);
+            int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs, phoneAttemptOffset + attempt);
             Socket candidate = new Socket();
             synchronized (socketLock) {
                 if (closed || cancelled) {

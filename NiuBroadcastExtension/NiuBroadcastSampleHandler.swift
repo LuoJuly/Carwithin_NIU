@@ -1092,7 +1092,7 @@ private final class NiuBroadcastWifiSender {
             onStatus?("waiting", NiuPhoneHotspotTcpWait.status(attempt: phoneConnectAttempt,
                                                               elapsed: elapsed, remaining: remaining,
                                                               retrying: false, gap: 0, address: nil))
-            connectTimeoutSeconds = NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining)
+            connectTimeoutSeconds = NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining, attempt: phoneConnectAttempt)
         } else {
             nextConnectAt = now + 2.0
             guard connectAttempts < 30 else {

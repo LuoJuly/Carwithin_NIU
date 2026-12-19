@@ -2644,8 +2644,13 @@ enum NiuPhoneHotspotTcpWait {
         phaseGaps[min(max(0, failureIndex), phaseGaps.count - 1)]
     }
 
-    static func connectTimeout(remaining: TimeInterval) -> TimeInterval {
-        max(0.001, min(connectTimeout, remaining))
+    // Keep initial attempts quick, then allow a slow hotspot more time for each handshake.
+    static func connectTimeout(remaining: TimeInterval, attempt: Int = 1) -> TimeInterval {
+        max(0.001, min(attempt >= 4 ? 4 : connectTimeout, remaining))
+    }
+
+    static func shouldRecheckAddress(failures: Int, remaining: TimeInterval) -> Bool {
+        failures >= 2 && (failures - 2) % 3 == 0 && remaining >= 3
     }
 
     static func isTransientErrno(_ code: Int32) -> Bool {
@@ -2680,7 +2685,7 @@ enum NiuPhoneHotspotTcpWait {
         return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
+    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点并开启投屏，再点启动重试。"
 
     static func nonTransientMessage(_ error: Error) -> String {
         "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"

@@ -9651,6 +9651,12 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
         return "\(display[..<separator.lowerBound])\n\(display[separator.upperBound...]) · \(serial)"
     }
 
+    static func switchable(_ vehicles: [Self], currentSN: String) -> [Self] {
+        let list = unique(vehicles)
+        guard list.count > 1, list.contains(where: { $0.sn == currentSN }) else { return [] }
+        return list
+    }
+
     static func unique(_ vehicles: [Self]) -> [Self] {
         var seen = Set<String>()
         return vehicles.filter { !$0.sn.isEmpty && seen.insert($0.sn).inserted }
@@ -10125,9 +10131,16 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return SecItemAdd(query.merging(attributes) { _, b in b } as CFDictionary, nil) == errSecSuccess
     }
 
-    func store(_ value: NiuKqiCredentials) -> Bool {
+    func store(_ value: NiuKqiCredentials, switchingFrom target: NiuKqiCredentialRefreshTarget? = nil) -> Bool {
         lock.lock()
         let previous = read().0
+        if let target {
+            guard revision == target.revision, previous?.credential.normalizedMac == target.normalizedMac,
+                  value.normalizedMac != target.normalizedMac else {
+                lock.unlock()
+                return false
+            }
+        }
         let peer = previous?.credential.normalizedMac == value.normalizedMac ? previous?.peer : nil
         let saved = write(NiuSavedVehicle(credential: value, peer: peer))
         if saved { revision &+= 1 }
@@ -10714,8 +10727,8 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, mtSport2026, play
-    var needsVerification: Bool { self == .play }
+    case wind, mtSport2026, fxtSport, play
+    var needsVerification: Bool { self == .play || self == .fxtSport }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -10725,13 +10738,14 @@ enum NiuPhotoModel: String, CaseIterable {
         case .wind: return "小牛 NX 风速 2025 4.3 寸"
         case .play: return "小牛 NXT Play 2024 5 寸"
         case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
+        case .fxtSport: return "小牛 FXT Sport"
         }
     }
     var repeatsByDefault: Bool { self != .wind }
     func initial(_ field: NiuPhotoField) -> Int {
         switch (self, field) {
         case (.play, .limit): return 3500
-        case (.play, .first), (.mtSport2026, .first): return 50
+        case (.play, .first), (.mtSport2026, .first), (.fxtSport, .first): return 50
         case (.mtSport2026, .next): return 70
         default: return field.spec.initial
         }

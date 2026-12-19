@@ -625,6 +625,11 @@ struct NiuBLEProjectionSmoke {
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
+        let twin = NiuKqiBoundVehicle(sn: "OTHER0001", name: carA.name, model: carA.model)
+        precondition(twin.selectionLabel == carA.selectionLabel)
+        precondition(NiuKqiBoundVehicle.switchable([carA, carA], currentSN: carA.sn).isEmpty)
+        precondition(NiuKqiBoundVehicle.switchable([carA, twin], currentSN: "0001").isEmpty)
+        precondition(NiuKqiBoundVehicle.switchable([carA, twin, carA], currentSN: twin.sn) == [carA, twin])
         precondition(carB.selectionLabel.contains("0002") && !carB.selectionLabel.contains("TEST"))
         let summaryCar = NiuKqiBoundVehicle(sn: "TEST1234", name: "U MAX", model: "U MAX 动力版 哑光珍珠白")
         precondition(NiuKqiBoundVehicle.savedSummary(summaryCar.selectionLabel) == "U MAX\nU MAX 动力版 哑光珍珠白 · SN …1234")
@@ -1536,8 +1541,11 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .mtSport2026, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases == [.wind, .mtSport2026, .fxtSport, .play] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxtSport, .play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases.allSatisfy {
+                $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
+            }, "common BLE image size and interval")
             check(mtSport.title == "小牛 MT Sport 2026 4.3 寸" &&
                   mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
                   mtSport.initial(.first) == 50 && mtSport.initial(.next) == 70 &&

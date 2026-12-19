@@ -40,6 +40,10 @@ struct NiuSourceSmoke {
         precondition(NiuPhoneHotspotTcpWait.budget == 90 && NiuPhoneHotspotTcpWait.connectTimeout(remaining: 90) == 1.5)
         precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [2, 2, 2, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
+        precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 12, attempt: 4) == 4)
+        precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.5, attempt: 7) == 0.5)
+        precondition((1...9).filter { NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: $0, remaining: 10) } == [2, 5, 8])
+        precondition(!NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: 5, remaining: 2))
         expect(NiuPhoneHotspotTcpWait.searchUntil(now: 10, deadline: 90) == 13 &&
                NiuPhoneHotspotTcpWait.searchUntil(now: 88, deadline: 90) == 88.5,
                "候选搜索留出原地址重试时间")

@@ -2097,7 +2097,23 @@ class ProjectionService : Service() {
         val scope = phoneRouteScope(model)
         val history = if (scope != null && phoneRouteCache.getString("scope", null) == scope)
             NiuIpv4.parse(phoneRouteCache.getString("ip", null).orEmpty()) else null
-        return NiuPhonePeers(link, history)
+        val session = niuValidatedProvider() as? NiuProjectionSessionCoordinator
+        val adapter = session?.networkSetup as? NiuHotspotAdapter
+        val mode = NiuConnectionMode.PHONE_HOTSPOT
+        if (session == null || adapter == null || scope == null || niuSettings(model).targetOverride(mode).isNotBlank()) {
+            return NiuPhonePeers(link, history)
+        }
+        val generation = session.generation()
+        return NiuPhonePeers(link, history) { timeout ->
+            fun stillBound() = state.value.model == model && niuSettings(model).connectionMode == mode &&
+                niuSettings(model).targetOverride(mode).isBlank() && phoneRouteScope(model) == scope &&
+                niuValidatedProvider() === session && session.generation() == generation && session.networkSetup === adapter
+            if (!stillBound()) return@NiuPhonePeers null
+            val info = adapter.recheckPhoneStatus(session, timeout) ?: return@NiuPhonePeers null
+            if (!stillBound()) return@NiuPhonePeers null
+            (niuValidateVehicleProjection(info, mode, generation, session.generation(), listOf(link))
+                as? NiuVehicleAddressResult.Valid)?.address
+        }
     }
 
     private fun rememberPhoneHost(

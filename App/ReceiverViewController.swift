@@ -408,6 +408,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var niuSetupPreset: NiuPreset?
     private var niuSetupDiagnostic: NiuWiFiSetupDiagnostic?
     private var niuOutputSessionID: UUID?
+    private weak var phoneRetrySource: NiuProjectionSessionCoordinator?
+    private var phoneRetryGeneration: UInt32?
     private var pendingPhoneRoute: (scope: String, ip: String, local: String)?
     private let phoneRouteCacheKey = "niu.phone.lastRoute.v1"
     private var niuOutputDiagnosticToken: UUID?
@@ -5323,9 +5325,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(line)
     }
 
-    /// Responds only to dedicated redacted events from the actual NIU TCP
-    /// output session. The Wi-Fi diagnostic token is captured when that session
-    /// starts, and every later event must match that same local session UUID.
+    /// Keep both sides of the asynchronous read bound to the same vehicle and hotspot.
+    private func recheckPhoneAddress(_ request: NiuPhoneAddressRecheck, sessionID: UUID) {
+        guard running, outputMode == .niu, niuOutputSessionID == sessionID,
+              let route = pendingPhoneRoute, route.scope == phoneRouteScope(),
+              let source = phoneRetrySource, let generation = phoneRetryGeneration,
+              NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
+              source.projectionConnectionGeneration == generation,
+              let adapter = source.networkSetup as? NiuHotspotAdapter,
+              adapter.supportsSetup(.phoneHotspot), !adapter.phoneStatusReadPending else { return }
+        let link = NiuWifiLinkSettings.load()
+        guard link.mode == .phoneHotspot, link.target(for: .phoneHotspot).isEmpty else { return }
+        adapter.refreshNetworkStatus(generation: generation) { [weak self, weak source] fresh in
+            guard fresh, let self, let source, self.running, self.outputMode == .niu,
+                  self.niuOutputSessionID == sessionID, self.phoneRetrySource === source,
+                  self.phoneRouteScope() == route.scope, NiuWifiLinkSettings.load() == link,
+                  NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource === source,
+                  source.projectionConnectionGeneration == generation,
+                  case .usable(let ip) = NiuWiFiProjectionGate.validate(
+                    info: source.currentWiFiProjectionInfo(), providerReady: source.projectionInfoReady,
+                    generation: source.projectionConnectionGeneration, expectedGeneration: generation,
+                    mode: .phoneHotspot, localAddresses: self.niuLocalCandidates(for: .phoneHotspot).map(\.address)),
+                  self.dashboardLink(ip, .phoneHotspot)?.address == route.local else { return }
+            request.publish(ip)
+        }
+    }
+
     @objc private func niuOutputDiagnosticEvent(_ notification: Notification) {
         guard let info = notification.userInfo,
               let rawKind = info[NiuOutput.diagnosticKindKey] as? String,
@@ -5338,11 +5363,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             niuOutputSessionID = sessionID
             let mode = NiuWifiLinkSettings.load().mode
             pendingPhoneRoute = nil
+            phoneRetrySource = nil
+            phoneRetryGeneration = nil
             if mode == .phoneHotspot, let scope = phoneRouteScope(),
                let ip = info["phoneTarget"] as? String, let local = dashboardLink(ip, mode) {
                 pendingPhoneRoute = (scope, ip, local.address)
+                phoneRetrySource = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource as? NiuProjectionSessionCoordinator
+                phoneRetryGeneration = phoneRetrySource?.projectionConnectionGeneration
             }
             niuOutputDiagnosticToken = activeNiuSetupDiagnosticToken(for: mode)
+        case .phoneAddressRecheck:
+            if let request = info["recheck"] as? NiuPhoneAddressRecheck {
+                recheckPhoneAddress(request, sessionID: sessionID)
+            }
         case .tcpConnected:
             guard sessionID == niuOutputSessionID,
                   let token = niuOutputDiagnosticToken else { return }
@@ -5375,8 +5408,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 updateNiuStatus(CWL("小牛 TCP 首帧已写入，实车画面待确认"))
             }
         case .firstFrameFailed, .stoppedWithoutRecovery:
-            guard sessionID == niuOutputSessionID,
-                  let token = niuOutputDiagnosticToken else { return }
+            guard sessionID == niuOutputSessionID else { return }
+            // A manual startup may have no setup diagnostic. Clean up the actual
+            // output independently of the diagnostic token, only for its own session.
+            defer {
+                if let message = info["phoneFailure"] as? String, running, outputMode == .niu,
+                   sessionID == niuOutputSessionID {
+                    stop()
+                    updateNiuStatus(message)
+                    updateIndependentPanelState(status: message)
+                    statusLabel.text = message
+                }
+            }
+            guard let token = niuOutputDiagnosticToken else { return }
             let tcpDone: Bool
             if let diagnostic = niuSetupDiagnostic {
                 tcpDone = diagnostic.entries.contains {
@@ -7474,6 +7518,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             alert.addAction(UIAlertAction(title: CWL("打开小牛账号"), style: .default) { [weak self] _ in
                 guard let self else { return }
                 let page = NiuAccountController()
+                page.canSwitchVehicle = { [weak self] in self?.canSwitchAccountVehicle == true }
                 page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
                 page.onChange = { [weak self] in self?.reloadVisibleSettings() }
                 self.settingsNavigation?.pushViewController(page, animated: true)
@@ -7928,6 +7973,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false,
                       preserveIndependentPreview: Bool = true) {
         if outputMode == .niu {
+            phoneRetrySource = nil
+            phoneRetryGeneration = nil
+            pendingPhoneRoute = nil
             niuOutputSessionID = nil
             niuOutputDiagnosticToken = nil
             niuRuntimeStatus = nil
@@ -9917,6 +9965,7 @@ extension ReceiverViewController {
                 NiuKqiCredentialVault.shared.selectedVehicle()
             }) { [weak self] in
                 let page = NiuAccountController()
+                page.canSwitchVehicle = { [weak self] in self?.canSwitchAccountVehicle == true }
                 page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
                 page.onChange = { [weak self] in
                     guard let self else { return }
@@ -10656,6 +10705,11 @@ extension ReceiverViewController {
         alert(CWL("已导入自定义配置"), CWL("已新增并选中本地自定义配置；不会覆盖同名配置或改动本机网络绑定与私有权限。"))
     }
 
+    private var canSwitchAccountVehicle: Bool {
+        !running && !waitingForNetwork && !independentCoordinator.isCastingIndependent &&
+            activeNiuAutoProvisioning == nil && pendingNiuProvisioning == nil && niuSetup == nil
+    }
+
     private func applyNiuRecommendation(_ advice: NiuProjectionRecommendation) -> Bool {
         guard let preset = advice.preset else { return false }
         let mode = advice.preferredMode ?? NiuWifiLinkMode.modelSelectionDefault(for: preset.modelIdentity)
@@ -10863,6 +10917,7 @@ extension ReceiverViewController {
             case .wind: icon = "niu_nx_wind"
             case .play: icon = "niu_nxt_play"
             case .mtSport2026: icon = "niu_mt_sport"
+            case .fxtSport: icon = "niu_fxt_sport"
             }
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
                 guard let self, !self.running, !self.waitingForNetwork else { return }

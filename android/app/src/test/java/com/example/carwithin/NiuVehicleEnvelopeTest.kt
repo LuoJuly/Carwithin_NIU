@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuVehicleEnvelopeTest {
+    @Test fun switcherRequiresTwoDistinctVehiclesAndAnExactCurrentSerial() {
+        val a = NiuKqiBoundVehicle("FIRST1234", "同名", "U MAX")
+        val b = a.copy(sn = "OTHER1234")
+        assertEquals(a.selectionLabel, b.selectionLabel)
+        assertTrue(niuSwitchableVehicles(listOf(a), a.sn).isEmpty())
+        assertTrue(niuSwitchableVehicles(listOf(a, a), a.sn).isEmpty())
+        assertTrue(niuSwitchableVehicles(listOf(a, b), "1234").isEmpty())
+        assertEquals(listOf(a, b), niuSwitchableVehicles(listOf(a, b, a), b.sn))
+    }
+
     @Test fun vehicleListRetryIsBoundedAndDoesNotExposeRawErrors() {
         kotlinx.coroutines.runBlocking {
             var calls = 0

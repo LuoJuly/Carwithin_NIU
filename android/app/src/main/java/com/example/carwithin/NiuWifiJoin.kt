@@ -1605,6 +1605,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     @Volatile private var stopped = false
     private val stateLock = Any()
     private var submitting = false
+    @Volatile private var lastPhoneRoute: NiuNetworkWaitRoute? = null
     private var nextFxPollToken = 0L
     private var activeFxPollToken = 0L
     private var activeFxPollGeneration = -1L
@@ -1718,6 +1719,7 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         synchronized(stateLock) {
             if (submitting) return NiuNetworkReply.Rejected
             submitting = true
+            lastPhoneRoute = null
         }
         try {
             return submitNetworkInternal(request, generation, timeoutMillis)
@@ -1757,7 +1759,29 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
         } else if (vehicleNetwork == true) {
             link.startVehicleNetworkGuarded(profile, bound, timeoutMillis, stillValid)
         } else link.startHotConfigGuarded(profile, 1, bound, timeoutMillis, stillValid)
+        if (request is NiuNetworkRequest.JoinPhoneHotspot && stillValid() &&
+            (reply === NiuNetworkReply.Accepted || reply === NiuNetworkReply.Observing ||
+                reply === NiuNetworkReply.Reusing || useFxPhone && reply === NiuNetworkReply.WriteUnacknowledged)) {
+            lastPhoneRoute = if (useFxPhone) NiuNetworkWaitRoute.FX_HOTSPOT else networkWaitRoute
+        }
         return if (supportsSetup(mode)) reply else NiuNetworkReply.Rejected
+    }
+
+    // Only read the status for the already provisioned branch. Never submit credentials here.
+    fun recheckPhoneStatus(session: NiuProjectionSessionCoordinator, timeoutMs: Long): NiuVehicleProjectionInfo? {
+        val token = synchronized(stateLock) {
+            if (submitting || activeFxPollToken != 0L || session.networkSetup !== this ||
+                !supportsSetup(NiuConnectionMode.PHONE_HOTSPOT) || lastPhoneRoute == null) return null
+            if (lastPhoneRoute == NiuNetworkWaitRoute.FX_HOTSPOT) {
+                beginFxPhoneAttempt().takeIf { it > 0L } ?: return null
+            } else 0L
+        }
+        if (token == 0L) return session.queryProjectionInfo(timeoutMs)
+        return try {
+            session.queryFxProjectionInfo(token, timeoutMs, allowMissingPhoneTcp = true)
+        } finally {
+            endFxPhoneAttempt(token)
+        }
     }
 
     @Synchronized override fun requestProjectionStatus(timeoutMillis: Long): NiuAuthorizedProjectionStatusReply? {

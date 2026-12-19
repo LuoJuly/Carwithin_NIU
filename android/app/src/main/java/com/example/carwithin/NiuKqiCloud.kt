@@ -45,6 +45,12 @@ internal data class NiuKqiBoundVehicle(
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
 }
 
+// Keep the full serial in memory only. Names and masked serials can collide.
+internal fun niuSwitchableVehicles(vehicles: List<NiuKqiBoundVehicle>, currentSn: String): List<NiuKqiBoundVehicle> {
+    val unique = vehicles.filter { it.sn.isNotBlank() }.distinctBy { it.sn }
+    return if (unique.size > 1 && unique.any { it.sn == currentSn }) unique else emptyList()
+}
+
 // Only the saved-vehicle card expands the existing compact selection label.
 internal fun niuSavedVehicleSummary(label: String): String {
     val marker = " · SN …"

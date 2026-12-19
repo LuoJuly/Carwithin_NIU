@@ -106,8 +106,8 @@ class NiuWifiJoinTest {
     }
 
     @Test fun mtSportPhotoDefaults() {
-        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
-        assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
+        assertEquals(listOf(NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
         assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
         assertEquals(345, options[NiuPhotoField.WIDTH])
@@ -118,6 +118,16 @@ class NiuWifiJoinTest {
         assertEquals(501, options[NiuPhotoField.PAYLOAD])
         assertEquals(9216, options[NiuPhotoField.LIMIT])
         assertEquals(false, options.skipSame)
+    }
+
+    @Test fun allBleModelsUseSameDefaultImageSize() {
+        for (model in NiuPhotoModel.entries) {
+            val options = NiuPhotoOptions(model)
+            val actual = options.applyTo(NiuBleSettings())
+            assertEquals(345, actual.imageWidth)
+            assertEquals(255, actual.imageHeight)
+            assertEquals(300, options[NiuPhotoField.INTERVAL])
+        }
     }
 
     private class Vehicle : NiuAuthorizedVehicleProjectionSession, NiuAuthorizedNetworkSetup {

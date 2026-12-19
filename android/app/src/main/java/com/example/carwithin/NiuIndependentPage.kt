@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -103,6 +104,42 @@ internal fun niuSourceStartButtonTitle(mode: NiuWifiSourceMode): String = when (
     NiuWifiSourceMode.NAVIGATION -> "启动地图"
     NiuWifiSourceMode.DASHBOARD -> "启动仪表"
     NiuWifiSourceMode.SCREEN -> "启动投屏"
+}
+
+@Composable
+private fun NiuMapZoomControl(step: Int, onChange: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = listOf("0.25×", "0.5×", "自动", "2×", "4×")[step + 2]
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("地图缩放", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Surface(shape = CircleShape, color = colors.surface) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZoomStepButton(false, step > -2) { onChange(step - 1) }
+                Box(Modifier.clickable(role = Role.Button, onClickLabel = "恢复自动缩放") { onChange(0) }
+                    .padding(vertical = 6.dp).widthIn(min = 68.dp).heightIn(min = 36.dp)
+                    .background(colors.primary.copy(alpha = 0.12f), CircleShape).padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        color = colors.primary, maxLines = 1)
+                }
+                ZoomStepButton(true, step < 2) { onChange(step + 1) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomStepButton(increase: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val color = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.3f)
+    IconButton(enabled = enabled, onClick = onClick) {
+        Canvas(Modifier.size(14.dp), contentDescription = if (increase) "放大地图" else "缩小地图") {
+            val stroke = 2.dp.toPx()
+            val round = androidx.compose.ui.graphics.StrokeCap.Round
+            drawLine(color, Offset(0f, center.y), Offset(size.width, center.y), stroke, round)
+            if (increase) drawLine(color, Offset(center.x, 0f), Offset(center.x, size.height), stroke, round)
+        }
+    }
 }
 
 @Composable
@@ -749,15 +786,7 @@ internal fun NiuIndependentPage(
             }
             NiuSourcePreview(service, state, selected, Modifier.fillMaxWidth())
             if (isMap) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("地图缩放", Modifier.weight(1f))
-                    val zoom = nav.mapZoomStep
-                    TextButton(enabled = zoom > -2, onClick = { NiuNavigationStore.setMapZoom(context, zoom - 1) }) { Text("−") }
-                    TextButton(onClick = { NiuNavigationStore.setMapZoom(context, 0) }) {
-                        Text(listOf("0.25×", "0.5×", "自动", "2×", "4×")[zoom + 2])
-                    }
-                    TextButton(enabled = zoom < 2, onClick = { NiuNavigationStore.setMapZoom(context, zoom + 1) }) { Text("＋") }
-                }
+                NiuMapZoomControl(nav.mapZoomStep) { NiuNavigationStore.setMapZoom(context, it) }
             }
         }
 

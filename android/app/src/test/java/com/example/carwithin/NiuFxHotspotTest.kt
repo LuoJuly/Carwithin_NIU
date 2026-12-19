@@ -656,6 +656,29 @@ class NiuFxHotspotTest {
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.BROWSER, NiuConnectionMode.PHONE_HOTSPOT))
     }
 
+    @Test fun tcpRetryReadsNewAddressWithoutRepeatingSetupOrUsingStaleSession() {
+        val link = FakeLegacy(fxSupported = true)
+        val adapter = NiuHotspotAdapter(link)
+        val session = NiuProjectionSessionCoordinator(adapter, 7)
+        val attempt = NiuNetworkSetupAttempt(session, NiuConnectionMode.PHONE_HOTSPOT,
+            InstrumentModel.NIU_NX_PRO_2025, adapter)
+        assertNull(adapter.recheckPhoneStatus(session, 1000L))
+        val request = attempt.request(session, profile) as NiuNetworkRequest.JoinPhoneHotspot
+        assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(request, 7, 5000L))
+        assertNull(adapter.recheckPhoneStatus(session, 1000L))
+        attempt.endFxPolling()
+        link.statusData = readyStatus("192.168.43.7")
+        assertEquals(NiuIpv4.parse("192.168.43.7"), adapter.recheckPhoneStatus(session, 1000L)?.serverAddress)
+        link.fxStatusMiss = true
+        assertNull(adapter.recheckPhoneStatus(session, 1000L))
+        link.fxStatusMiss = false
+        link.statusData = readyStatus("192.168.43.8")
+        assertEquals(NiuIpv4.parse("192.168.43.8"), adapter.recheckPhoneStatus(session, 1000L)?.serverAddress)
+        link.generation++
+        assertNull(adapter.recheckPhoneStatus(session, 1000L))
+        assertEquals(listOf("fxPhone", "readFx", "readFx", "readFx"), link.events)
+    }
+
     @Test fun adapterPollingTokenIsAttemptScopedAndStaleTokenCannotRead() {
         val link = FakeLegacy(fxSupported = true)
         link.statusData = readyStatus()

@@ -643,7 +643,7 @@ class MainActivity : ComponentActivity() {
         var bleConnection by remember { mutableStateOf(false) }
         var attemptedBle by rememberSaveable { mutableStateOf(false) }
         val bleModel = state.model == InstrumentModel.NIU_BLE
-        val selectedPreset = remember(service, presetPicker) { service?.let { NiuBlePresets.selected(it) } }
+        val selectedPreset = remember(service, presetPicker, page) { service?.let { NiuBlePresets.selected(it) } }
         val presetCapabilityMode = if (state.model.usesNiu) {
             service?.let { runCatching { it.niuSettings(state.model).connectionMode }.getOrNull() }
         } else null
@@ -1120,10 +1120,17 @@ class MainActivity : ComponentActivity() {
                                 Page.NIU_ACCOUNT -> NiuKqiCredentialScreen(
                                     standalone = true,
                                     onVehicleListFailure = { service?.record("小牛账户 · $it") },
+                                    canSwitchVehicle = {
+                                        !bleConnection && autoProvisionRequest == null && service?.canEditNiuPresets() == true
+                                    },
                                     onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },
                                     onBusyChanged = { if (page == Page.NIU_ACCOUNT) accountBusy = it },
                                     onDismiss = ::back,
                                     onLoaded = {},
+                                    onVehicleSwitched = {
+                                        service?.niuWifiOwner?.stop()
+                                        service?.releaseNiuSetupBleLink()
+                                    },
                                 )
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
@@ -2355,6 +2362,7 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
                         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
                         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
+                        NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
                     },
                     label = photo.title,
                     subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +

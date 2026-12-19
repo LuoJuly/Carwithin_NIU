@@ -67,6 +67,36 @@ internal object NiuKqiCredentialVault {
         runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
     }
 
+    // The pair is an identity token too: even another login for the same SN invalidates it.
+    fun switchingLogin(): Pair<NiuKqiCloudSession, String>? = synchronized(lock) {
+        val current = credentials ?: return@synchronized null
+        val login = account ?: storage?.restoreLogin(current.normalizedMac)?.also {
+            account = it
+            NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
+        } ?: return@synchronized null
+        if (login.first.expiresAt <= System.currentTimeMillis()) {
+            resetLogin()
+            return@synchronized null
+        }
+        login
+    }
+
+    fun switchVehicle(
+        expected: Pair<NiuKqiCloudSession, String>,
+        selected: NiuKqiBoundVehicle,
+        value: NiuKqiCredentials,
+    ): Boolean = synchronized(lock) {
+        val previous = credentials ?: return@synchronized false
+        if (account !== expected || activePhotoStreams.isNotEmpty() ||
+            selected.sn.isBlank() || selected.sn == expected.second ||
+            expected.first.expiresAt <= System.currentTimeMillis() ||
+            value.normalizedMac == previous.normalizedMac || storage == null) return@synchronized false
+        if (!store(value)) return@synchronized false
+        // Re-bind even when persistence is disabled. In that case only this process stays signed in.
+        bindLogin(value, expected.first, selected.sn)
+        true
+    }
+
     fun refreshBoundVehicle(
         context: android.content.Context,
         expected: NiuKqiCredentials? = null,

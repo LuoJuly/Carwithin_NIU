@@ -276,11 +276,17 @@ private final class NiuOutboundLink: @unchecked Sendable {
     }
 }
 
-/// Dedicated redacted stage events from the real NIU TCP output session.
-/// They carry only a local session UUID and a fixed kind; no address, SSID,
-/// error description or frame data is included.
+/// The address reply is scoped to one retry gap. Late replies cannot change a later attempt.
+final class NiuPhoneAddressRecheck: @unchecked Sendable {
+    private let lock = NSLock()
+    private var address: String?
+    func publish(_ ip: String) { lock.withLock { address = ip } }
+    func result() -> String? { lock.withLock { address } }
+}
+
 enum NiuOutputDiagnosticKind: String, Sendable {
     case sessionStarted
+    case phoneAddressRecheck
     case tcpConnected
     case firstFrameWritten
     case firstFrameFailed
@@ -391,6 +397,21 @@ final class NiuOutput: @unchecked Sendable {
         var phoneStartup: NiuPhoneStartup?
         private var phonePeers = NiuPhoneHotspotPeers()
 
+        private func recheckPhoneTarget(local: String, gap: TimeInterval) {
+            let request = NiuPhoneAddressRecheck()
+            emitDiagnostic(.phoneAddressRecheck, recheck: request)
+            waitOnActive(gap)
+            guard active else { return }
+            if let fresh = request.result(), sameSubnet(local, fresh), fresh != local {
+                onLog(fresh == primaryPhoneTarget ? "手机热点：蓝牙复查地址未变，继续重连" :
+                      "手机热点：仪表地址已更新，使用新地址重连 TCP 11119")
+                primaryPhoneTarget = fresh
+            } else {
+                onLog("手机热点：未获取新的有效蓝牙地址，保留当前仪表地址")
+            }
+            targetAddress = primaryPhoneTarget
+        }
+
         // Use the retry gap for discovery. A failed alternate always yields
         // the next attempt to the original address, within one shared budget.
         private func retryPhoneTarget(local: String, deadline: TimeInterval, gap: TimeInterval) {
@@ -467,15 +488,22 @@ final class NiuOutput: @unchecked Sendable {
         private var responseLog = NiuResponseLogTracker()
         private var didLogRuntimeHeartbeat = false
 
-        private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind) {
+        private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind,
+                                    recheck: NiuPhoneAddressRecheck? = nil) {
             let session = diagnosticSessionID
             let phoneTarget = linkMode == .phoneHotspot ? targetAddress : ""
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.active else { return }
+                var info: [String: Any] = [NiuOutput.diagnosticKindKey: kind.rawValue,
+                                           NiuOutput.diagnosticSessionKey: session, "phoneTarget": phoneTarget]
+                info["recheck"] = recheck
+                if self.linkMode == .phoneHotspot && (kind == .firstFrameFailed || kind == .stoppedWithoutRecovery) {
+                    info["phoneFailure"] = self.lock.withLock { self.status }
+                }
                 NotificationCenter.default.post(
                     name: NiuOutput.diagnosticNotification,
                     object: nil,
-                    userInfo: [NiuOutput.diagnosticKindKey: kind.rawValue,
-                               NiuOutput.diagnosticSessionKey: session, "phoneTarget": phoneTarget]
+                    userInfo: info
                 )
             }
         }
@@ -742,6 +770,13 @@ final class NiuOutput: @unchecked Sendable {
                            refused == nil, framesSent == previousFrames,
                            !lock.withLock({ startGate.acknowledged }),
                            let deadline = phoneConnectDeadline, ProcessInfo.processInfo.systemUptime + 2 < deadline {
+                            if NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: phonePeers.attempts,
+                                                                         remaining: deadline - ProcessInfo.processInfo.systemUptime) {
+                                finishNavigation()
+                                report("未收到启动确认，正在复查仪表地址…")
+                                recheckPhoneTarget(local: local, gap: 2)
+                                continue
+                            }
                             if phonePeers.attempts >= 4 {
                                 finishNavigation()
                                 report("未收到启动确认，继续核对手机热点内的仪表地址…")
@@ -903,7 +938,8 @@ final class NiuOutput: @unchecked Sendable {
                     catch { onLog("小牛 TCP 系统保活不可用，继续使用当前心跳设置") }
                     try socket.connect(localIP: local, remoteIP: targetAddress,
                                        port: NiuProtocol.port,
-                                       timeout: NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining))
+                                       timeout: NiuPhoneHotspotTcpWait.connectTimeout(remaining: remaining,
+                                                                                     attempt: phonePeers.attempts))
                     lock.withLock { if connectingSocket === socket { connectingSocket = nil } }
                     guard active else { socket.close(); throw NiuPhoneHotspotConnectError.cancelled }
                     let localMatches: Bool
@@ -949,7 +985,9 @@ final class NiuOutput: @unchecked Sendable {
                                                          gap: gap, address: targetAddress))
                     onLog(NiuPhoneHotspotTcpWait.diagnostic(attempt: attempt, elapsed: after - budgetStart,
                                                             remaining: left, retrying: true, gap: gap))
-                    if phonePeers.attempts >= 4 {
+                    if NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: phonePeers.attempts, remaining: left) {
+                        recheckPhoneTarget(local: local, gap: gap)
+                    } else if phonePeers.attempts >= 4 {
                         retryPhoneTarget(local: local, deadline: budgetDeadline, gap: gap)
                     } else {
                         waitOnActive(gap)

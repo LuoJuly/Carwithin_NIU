@@ -531,12 +531,12 @@ internal class NiuIndependentSession(
             val startupFailed = localConnection?.current()?.startupConnectFailed() == true
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"
-                startupFailed -> "独立发送启动失败：$raw 未自动重试，须检查热点与仪表投屏服务后手动重新启动独立源。"
+                startupFailed -> raw
                 error is IOException -> "连接中断或发送失败：$raw。未自动重试，请检查仪表 Wi-Fi/热点、仪表 IP 与占用的其它投屏后手动重新启动独立源。"
                 else -> "独立发送失败：$raw。未自动重试，须手动重新启动独立源。"
             }
             finalStatus = reason
-            finalDetail = "未确认仪表已恢复；未自动重试，须手动重新启动"
+            finalDetail = if (startupFailed) "投屏已停止，可重新启动" else "未确认仪表已恢复；未自动重试，须手动重新启动"
         } finally {
             runCatching { delayQueue?.clear() }
             running.set(false)
