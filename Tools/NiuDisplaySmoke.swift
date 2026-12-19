@@ -100,9 +100,14 @@ struct NiuDisplaySmoke {
             precondition(!NiuDashboardAP.selected(defaults: defaults))
             NiuDashboardAP.setSelected(true, defaults: defaults)
             precondition(NiuDashboardAP.selected(defaults: defaults))
-            defaults.set(NiuWifiLinkMode.wifiDirectP2P.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
             precondition(!NiuDashboardAP.selected(defaults: defaults))
-            defaults.set(NiuWifiLinkMode.instrumentWiFi.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            // iOS migrates the retired P2P mode to dashboard Wi-Fi. Keep the model's AP preference.
+            defaults.removeObject(forKey: NiuModelStore.legacyDirectSelectionKey)
+            defaults.set(NiuWifiLinkMode.wifiDirectP2P.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            precondition(NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi)
+            precondition(defaults.bool(forKey: NiuModelStore.legacyDirectSelectionKey))
+            precondition(NiuDashboardAP.selected(defaults: defaults))
             NiuDashboardAP.setSelected(false, defaults: defaults)
             precondition(!NiuDashboardAP.selected(defaults: defaults))
         }
@@ -680,9 +685,9 @@ struct NiuDisplaySmoke {
         precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
-                     "only NX Pro / FX Pro keep phone hotspot as their default")
+                     "NX Wind Pro keeps ordinary dashboard Wi-Fi on iOS")
         precondition(nx25.title.contains("800×336") && nx25.detail.contains("60 FPS") &&
-                     nx25.detail.contains("6 Mbps") && nx25.detail.contains("手机热点"))
+                     nx25.detail.contains("6 Mbps") && nx25.detail.contains(NiuDashboardAP.title))
         precondition(nx25.modelTransportDefaults == fx.modelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
