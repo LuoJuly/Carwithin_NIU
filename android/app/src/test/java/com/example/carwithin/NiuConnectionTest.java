@@ -42,15 +42,19 @@ public class NiuConnectionTest {
         assertFalse(NiuProtocol.readFrame(new java.io.ByteArrayInputStream(ack), true).checksumValid);
     }
 
-    @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
-        java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
-        NiuStreamOptions options = new NiuStreamOptions(true, true, 0, 0, false, 2, 22,
+    private static final NiuStreamOptions PHONE = new NiuStreamOptions(true, true, 0, 0, false, 2, 0,
             true, false, 3, 15, true, false, 30, false, false, false, false, false,
             false, false, false, 0, 0, 0, false, false, true, false);
+
+    @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
+        java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
+        NiuStreamOptions options = PHONE;
         runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
             assertFrame(in, NiuProtocol.START);
             out.write(reply(6, 7, 1, new byte[0], true));
             out.flush();
+            assertFrame(in, NiuProtocol.START); // one ACK for both requests
             assertFrame(in, NiuProtocol.STOP);
             out.write(reply(6, 8, 1, new byte[]{0}, true));
             out.write(reply(6, 8, 0, new byte[]{0}, false));
@@ -83,6 +87,56 @@ public class NiuConnectionTest {
     private static final NiuStreamOptions STRICT = new NiuStreamOptions(
         true, false, 0, 0, false, 1, 0,
         true, false, 2, 0, false, false, 30);
+
+    @Test public void phoneDoubleStartWaitsAndPadsOnlyTheParameterPacket() throws Exception {
+        byte[] config = {0,0,0,1,0x67,100,0,31,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
+        byte[] idr = {0,0,0,1,0x65,3};
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(4000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            long hello = System.nanoTime();
+            assertFrame(in, NiuProtocol.START);
+            long first = System.nanoTime();
+            assertTrue(first - hello >= 900_000_000L);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertTrue(System.nanoTime() - first >= 370_000_000L);
+            long second = System.nanoTime();
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            for (byte[] expected : new byte[][]{ java.util.Arrays.copyOf(config, 30), idr }) {
+                byte[] wire = new byte[NiuProtocol.timestampCountdownPackets(expected, 0).get(0).length];
+                in.readFully(wire);
+                assertTrue(System.nanoTime() - second >= 1_180_000_000L);
+                int time = java.nio.ByteBuffer.wrap(wire).getInt(7);
+                org.junit.Assert.assertArrayEquals(NiuProtocol.timestampCountdownPackets(expected, time).get(0), wire);
+            }
+            assertFrame(in, NiuProtocol.STOP);
+            out.write(reply(6, 8, 0, new byte[]{0}, true));
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, PHONE, port, 5000)) {
+                assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+            }
+        });
+    }
+
+    @Test public void phoneRefusalAfterFirstSuccessBlocksVideo() throws Exception {
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{9}, true));
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, PHONE, port, 5000)) {
+                try {
+                    connection.start();
+                    org.junit.Assert.fail("second refusal must stop startup");
+                } catch (IOException expected) {
+                    assertTrue(connection.startRejected());
+                }
+            }
+        });
+    }
 
     @Test public void ackBeforeStartCannotGrantStrictAck() {
         NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);

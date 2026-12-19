@@ -1001,6 +1001,9 @@ struct NiuDisplaySmoke {
         precondition(gate.allowsVideo(at: 309.9))
         gate.record(.refusal(status: 5), at: 300.2)
         precondition(gate.outcome(at: 300.2) == .acknowledged, "a late refusal cannot undo an ACK")
+        gate.record(.refusal(status: 5), at: 300.3, honorRepeatRefusal: true)
+        gate.record(.startAcknowledged, at: 300.4, honorRepeatRefusal: true)
+        precondition(gate.outcome(at: 300.4) == .refused(5))
 
         // A vendor heartbeat 06/09 may precede the strict start ACK on TCP; it
         // proves liveness only and must not reset/complete the start gate.
@@ -3302,6 +3305,14 @@ struct NiuDisplaySmoke {
                      "bridge100 alone must pass hotspot preflight")
         let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
         let bothInterfaces = bridgeOnly + en0Only
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                               candidates: en0Only).address == "192.168.1.20")
+        for target in ["192.168.1.20", "192.168.1.255", "192.168.2.3"] {
+            precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: target,
+                                                   candidates: en0Only).address == nil)
+        }
+        precondition(NiuLocalLinkPolicy.routes([NiuLocalLinkCandidate(interface: "en0", address: "8.8.8.8")],
+                                              for: .phoneHotspot).isEmpty)
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: bothInterfaces).address == "172.20.10.1",
@@ -3309,7 +3320,7 @@ struct NiuDisplaySmoke {
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: en0Only).address == nil,
-                     "en0 alone must not satisfy hotspot preflight")
+                     "en0 must not route a foreign hotspot address")
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: en0Only).problem != nil)
@@ -3532,8 +3543,12 @@ struct NiuDisplaySmoke {
             mode: .phoneHotspot, decision: accepted, providerReady: true,
             generation: 7, expectedGeneration: 7, info: ready,
             candidates: [wifi, cellular], active: true, sessionMatches: true) == .failure(.routeMismatch),
-            "en0 must not satisfy phone hotspot routing")
+            "en0 must not route a foreign hotspot address")
         let joinedInfo = NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50", hotspotState: .connected, tcpReady: true)
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: joinedInfo,
+            candidates: [wifi, cellular], active: true, sessionMatches: true) == .success("192.168.1.50"))
         precondition(NiuProvisioningStartGate.nonDashboardTarget(
             mode: .joinedNetwork, decision: reuse, providerReady: true,
             generation: 7, expectedGeneration: 7, info: joinedInfo,
@@ -5111,7 +5126,7 @@ struct NiuDisplaySmoke {
         precondition(messages[3].contains("车辆仪表 IP") && messages[3].contains("Wi-Fi 预设"))
         precondition(messages[4].contains("车辆加入手机热点失败"))
         precondition(messages[5].contains("TCP 11119"))
-        precondition(messages[6].contains("未检测到手机热点网络") && messages[6].contains("个人热点"))
+        precondition(messages[6].contains("外部热点") && messages[6].contains("个人热点"))
         precondition(messages.allSatisfy { !$0.contains("test-only") })
 
         // Home shortcut text uses actual SSID/name with no mode prefix and never "CarPlay".

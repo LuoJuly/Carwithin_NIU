@@ -1572,7 +1572,9 @@ internal fun NiuVideoSettingsPage(
             } else {
                 NiuSwitchRow(
                     "导航启动确认（严格）",
-                        if (dashboard) "默认关闭。开启后等待仪表确认，10 秒超时。"
+                    if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+                        "手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。"
+                    else if (dashboard) "默认关闭。开启后等待仪表确认，10 秒超时。"
                     else "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
                     icon = SettingsSymbols.ShieldCheck,
                     accent = IconBlue,
@@ -1583,7 +1585,8 @@ internal fun NiuVideoSettingsPage(
                             else draft.copy(strictNavigation = it)
                     touched()
                 }
-                Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
+                if (draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT)
+                    Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (draft.wifiDirect) {

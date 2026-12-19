@@ -87,7 +87,7 @@ internal object NiuPhoneHotspotTcpWait {
     }
 
     fun timeoutMessage(): String =
-        "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点并开启投屏，再点启动重试。"
+        "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
 
     fun nonTransientMessage(error: Throwable): String =
         "手机热点启动配置失败，已停止自动重试：${error.message ?: error.javaClass.simpleName}。未放宽凭据或会话检查，未报告已出画。"

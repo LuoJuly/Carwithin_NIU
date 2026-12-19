@@ -3674,7 +3674,7 @@ internal fun NiuNetworkSetupDialog(
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (fxPhone && !autoMode) {
-                    Text("建议使用下方的临时热点。如果系统不支持或已有热点，可在系统设置中开启个人热点并填写名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
+                    Text("可用临时热点、手机个人热点或其他设备的热点。使用外部热点时，请先让手机连上该热点，再填写相同的热点名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }

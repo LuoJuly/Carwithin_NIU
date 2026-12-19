@@ -2075,7 +2075,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 "display": displayPage, "screens": screensPage, "wifi": wifiPage, "presets": presetsPage,
                 "vehicle": vehiclePage, "sound": soundPage, "output": headUnitPage,
                 "tailing": { [unowned self] in self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.tailing.menuIndex; self.refreshVideoOutputSummary(); return self.headUnitPage() },
-                "web": headUnitPage, "log": logPage, "debug": debugModePage, "lab": diagnosticsPage, "about": aboutPage,
+                "web": headUnitPage, "log": logPage, "debug": diagnosticsPage, "lab": diagnosticsPage, "about": aboutPage,
                 "usage": usagePage, "updates": aboutPage, "https": httpsSettingsPage,
                 "thanks": { ContributionsViewController() }, "support": { DeveloperSupportViewController(openAlipayOnEntry: false) }, "support-auto": { DeveloperSupportViewController() },
                 "support-info": { SupportInformationViewController() }]
@@ -3683,7 +3683,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
         }
-        niuPhoneHotspotHintLabel.text = CWL("开始投屏时通过已授权蓝牙自动配网。iOS 需先在系统设置手动开启个人热点。")
+        niuPhoneHotspotHintLabel.text = CWL("可使用本机或外部热点。使用外部热点时，请先让 iPhone 连上该热点，再填写相同的名称和密码。")
         niuPhoneHotspotStatusLabel.isHidden = true
     }
 
@@ -3780,7 +3780,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func niuConnectionInstructions(_ mode: NiuWifiLinkMode) -> String {
         switch mode {
         case .phoneHotspot:
-            return CWL("手机热点模式下，请保持个人热点开启。获取仪表地址后会连接 TCP 11119，等待仪表确认投屏。")
+            return CWL("让仪表加入本机热点，或让 iPhone 和仪表连接同一个外部热点。获取仪表地址后将连接 TCP 11119。")
         case .instrumentWiFi:
             return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。")
         case .joinedNetwork:
@@ -3805,7 +3805,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if outputMode == .niu {
             switch NiuWifiLinkSettings.load().mode {
             case .phoneHotspot:
-                connectionHelp.text = CWL("请在系统设置开启个人热点，让仪表加入；开始投屏时会通过已授权蓝牙自动配网。")
+                connectionHelp.text = CWL("开启个人热点，或连接外部热点并选择对应的 Wi-Fi 预设。开始投屏时通过已授权蓝牙自动配网。")
             case .instrumentWiFi:
                 connectionHelp.text = CWL("先在系统设置加入仪表 Wi-Fi，再在 CarWithin 选择对应预设。")
             case .joinedNetwork:
@@ -4535,9 +4535,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
             NiuLocalLinkCandidate(interface: $0.name, address: $0.address, prefixLength: $0.prefixLength)
         }
-        return NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
-        }
+        return NiuLocalLinkPolicy.routes(candidates, for: mode)
     }
 
     /// Only an explicitly stored dashboard IP (manual field saved by the user)
@@ -4634,9 +4632,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             hasMatchingHotspotInterface = NiuLocalLinkPolicy.select(
                 candidates, for: .phoneHotspot, target: trimmed).address != nil
         } else {
-            let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-                NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-            }
+            let eligible = NiuLocalLinkPolicy.routes(candidates, for: .phoneHotspot)
             hasMatchingHotspotInterface = !eligible.isEmpty
         }
         let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource
@@ -4671,16 +4667,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if mode == .phoneHotspot, timedOut, let problem = niuPhoneHotspotStartupProblem() {
             return problem.message
         }
-        if NiuPhoneHotspotCompatibility.applies(model: NiuVideoSettings.load().model, mode: mode) {
-            return timedOut
-                ? CWL("未获得可用仪表地址。请打开 iPhone「个人热点」，确认仪表已加入后重试。")
-                : CWL("正在等待手机热点分配地址。请保持 iPhone「个人热点」开启并让仪表作为站点加入；不会在本机加入仪表热点 SSID。")
-        }
         switch mode {
         case .phoneHotspot:
             return timedOut
-                ? CWL("未获得手机热点地址。iOS 不能自动创建本机热点；请在系统设置手动开启「个人热点」并让仪表加入后重试。")
-                : CWL("正在等待手机热点分配地址。iOS 不能自动创建本机热点；请先在系统设置手动开启「个人热点」并让仪表加入。")
+                ? CWL("未获得仪表地址。请检查热点名称和密码，确认仪表已加入本机热点或与 iPhone 连接同一外部热点。")
+                : CWL("正在等待仪表获取地址。请让仪表加入本机热点，或与 iPhone 连接同一外部热点。")
         case .joinedNetwork:
             return timedOut
                 ? CWL("未获得已配置网络地址。请确认 iPhone 已加入该网络后重试。")
@@ -6373,22 +6364,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                         if extraWait > 0, live(self),
                            self.niuPhoneHotspotVehicleReadiness(source: source) != .networkFailed {
-                            let bridges = NiuLocalLinkPolicy.eligibleCandidates(self.dashboardLinks()).filter {
-                                NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-                            }
-                            guard bridges.count == 1, let local = bridges.first?.address else {
-                                let message = bridges.isEmpty
-                                    ? CWL("未检测到 iPhone 个人热点接口，请检查个人热点和仪表连接后重试。")
+                            let routes = self.niuLocalCandidates(for: .phoneHotspot)
+                            guard routes.count == 1, let route = routes.first else {
+                                let message = routes.isEmpty
+                                    ? CWL("未找到可用的热点连接。请开启 iPhone 个人热点，或将 iPhone 和仪表连接到同一个外部热点。")
                                     : CWL("检测到多个热点接口，无法确定仪表所在网络，请检查后重试。")
                                 self.failActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .networkJoin,
                                                                  detail: message)
                                 finish(self, message)
                                 return
                             }
+                            let local = route.address
+                            let sharedWiFi = NiuLocalLinkPolicy.role(forInterface: route.interface) == .wifi
                             let accepted = decision == .accepted
-                            let message = accepted
-                                ? CWL("正在继续读取仪表 IP，同时查找手机热点内的仪表。请保持 App 在前台。")
-                                : CWL("未收到配网确认，正在继续读取仪表 IP。请保持 App 在前台，不会重发密码。")
+                            let message = sharedWiFi
+                                ? CWL("已连接 Wi-Fi，正在通过蓝牙读取仪表 IP。请确认仪表与 iPhone 使用同一个热点。")
+                                : (accepted
+                                    ? CWL("正在继续读取仪表 IP，同时查找手机热点内的仪表。请保持 App 在前台。")
+                                    : CWL("未收到配网确认，正在继续读取仪表 IP。请保持 App 在前台，不会重发密码。"))
                             followUpMessage = message
                             progress.readingAddress = accepted
                             progress.message = message
@@ -6396,14 +6389,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             let expires = ProcessInfo.processInfo.systemUptime + extraWait
                             DispatchQueue.main.asyncAfter(deadline: .now() + extraWait) { [weak self] in
                                 guard let self, self.niuSetup === attempt else { return }
-                                let reason = accepted
-                                    ? CWL("未取得可用的仪表 IP 或 TCP 11119 未响应，请检查仪表连接后重试。")
-                                    : CWL("仪表未确认热点配置，也未返回可用 IP。请核对个人热点名称和密码后重试。")
+                                let reason = sharedWiFi
+                                    ? CWL("未取得同网段的仪表 IP。请核对 Wi-Fi 预设，确认 iPhone 和仪表都已连接同一热点，或在连接设置中填写仪表 IP。")
+                                    : (accepted
+                                        ? CWL("未取得可用的仪表 IP 或 TCP 11119 未响应，请检查仪表连接后重试。")
+                                        : CWL("仪表未确认热点配置，也未返回可用 IP。请核对个人热点名称和密码后重试。"))
                                 self.failActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .address, detail: reason)
                                 finish(self, reason)
                             }
                             // Without a setup ACK only the authorized vehicle's fresh status can start projection.
-                            guard accepted else { return }
+                            // External hotspots may contain unrelated clients. Only poll the authorized vehicle.
+                            guard accepted, !sharedWiFi else { return }
                             let history = self.phoneHistoryCandidate()
                             let search = Task.detached(priority: .userInitiated) { () -> String? in
                                 var peers = NiuPhoneHotspotPeers()
@@ -6425,7 +6421,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                              detail: "手机热点兼容模式等待网络/TCP/地址超时",
                                                              at: ProcessInfo.processInfo.systemUptime)
                             finish(self, startAfterProvisioning ? NiuProvisioningStartBlock.timeout.message
-                                : CWL("手机热点兼容模式未在 18 秒内确认车辆入网、TCP 11119 就绪和有效 IPv4；超时不会视为成功，未自动重发密码。请确认 iPhone 个人热点已开启且仪表已加入后手动重试。"))
+                                : CWL("18 秒内未能确认仪表地址和投屏服务，未自动重发密码。请确认仪表已加入 iPhone 个人热点，或两台设备连接了同一个允许设备互访的外部热点，再重试。"))
                             return
                         }
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（等待 TCP 状态）")
@@ -6744,7 +6740,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                                       detail: "车辆网络失败",
                                                                       at: ProcessInfo.processInfo.systemUptime)
                                     finish(owner, hotspotCompatibility
-                                        ? CWL("车辆加入手机热点失败，请核对 iPhone 个人热点名称与密码；未自动重发。")
+                                        ? CWL("车辆加入手机热点失败，请核对所用热点的名称与密码，未自动重发。")
                                         : CWL("仪表入网失败，请检查热点名称与密码。"))
                                     return
                                 case .busy:
@@ -6777,7 +6773,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     }
                                 case .usable:
                                     progress.message = hotspotCompatibility
-                                        ? CWL("正在核对车辆上报的当前 IPv4、本机热点网段和路由…")
+                                        ? CWL("正在核对车辆上报的当前 IPv4、热点网段和路由…")
                                         : CWL("正在核对本次仪表 IP、本机网段和路由…")
                                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
@@ -6867,9 +6863,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             } else {
                                                 ReceiverViewController.logNiuNetworkSetup("已获得仪表地址，待实连 TCP 11119")
                                             }
-                                            let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-                                                NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
-                                            }
+                                            let eligible = NiuLocalLinkPolicy.routes(candidates, for: mode)
                                             guard let selected = NiuLocalLinkPolicy.select(
                                                 eligible, for: mode, target: address).address,
                                                 ReceiverConfiguration.isBindable(selected) else {
@@ -9078,7 +9072,7 @@ extension ReceiverViewController {
                                                       stage: .networkJoin,
                                                       detail: "车辆网络失败")
                     let fallback = compatibility
-                        ? CWL("车辆加入手机热点失败，请核对 iPhone 个人热点名称与密码；未自动重发。")
+                        ? CWL("车辆加入手机热点失败，请核对所用热点的名称与密码，未自动重发。")
                         : CWL("仪表入网失败，请检查热点名称与密码。")
                     self.failNiuJoin(link.mode == .phoneHotspot
                         ? (self.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
@@ -9110,7 +9104,7 @@ extension ReceiverViewController {
                                                stage: .networkJoin,
                                                detail: compatibility ? "兼容模式等待网络/TCP/地址超时" : "未收到车辆地址或入网状态")
             let fallback = compatibility
-                ? CWL("未收到车辆上报的可用 IPv4，请确认仪表已加入 iPhone 个人热点后重试。")
+                ? CWL("未收到仪表地址。请确认仪表已加入 iPhone 个人热点，或两台设备已连接同一个外部热点，再重试。")
                 : CWL("未收到可用的仪表地址，请检查网络或手动填写 IPv4。")
             self?.failNiuJoin(link.mode == .phoneHotspot
                 ? (self?.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
@@ -9177,7 +9171,7 @@ extension ReceiverViewController {
                                                                      mode: mode)
             log(CWL("小牛投屏：已读取车辆地址 ") + server + CWL("（仅本次，未写入手动 IP，不会保存）"))
             updateNiuStatus(compatibility
-                ? CWL("已读取车辆当前上报 IPv4 \(server)（仅本次，不缓存、不使用默认网关）。启动时会重新校验本机热点路由；手填 IP 仍优先。")
+                ? CWL("已读取车辆当前上报 IPv4 \(server)（仅本次，不缓存、不使用默认网关）。启动时会重新校验热点路由，手填 IP 仍优先。")
                 : CWL("已读取车辆地址 \(server)（仅本次）。留空手动 IP 时，本次启动会重新校验后再使用；不会保存。"))
         case .rejected(let rejection):
             transientNiuTarget = nil
@@ -9352,9 +9346,7 @@ extension ReceiverViewController {
                 self.updateNiuStatus(CWL("仪表已入网，等待 TCP 服务就绪…"))
                 return true
             }
-            return mode == .phoneHotspot && !self.dashboardLinks().contains {
-                NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-            }
+            return mode == .phoneHotspot && self.niuLocalCandidates(for: mode).isEmpty
         }) { [weak self, weak browser] addresses in
             guard let self, let browser, self.dashboardSearch === browser else { return }
             func finish(_ message: String) {
@@ -9383,9 +9375,7 @@ extension ReceiverViewController {
                 finish(CWL("车辆会话或地址已变化，请重新查找。"))
                 return
             }
-            let available = mode == .phoneHotspot && !links.contains(where: {
-                NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
-            }) ? self.dashboardLinks() : links
+            let available = mode == .phoneHotspot ? self.dashboardLinks() : links
             if let hint, !hint.ready, self.dashboardLink(hint.ip, mode) != nil {
                 finish(CWL("仪表已入网，TCP 服务还未确认就绪。请稍后重试。"))
                 return
@@ -11029,7 +11019,7 @@ extension ReceiverViewController {
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let detail = link.mode == .instrumentWiFi
             ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
-            : CWL("手机热点发送 05/07 后等待 06/07 确认。空闲心跳开启时，仅在写空闲超过 3 秒时补发 05/09。仪表心跳超时检测独立生效。")
+            : CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
         var rows: [SettingsRow] = []
         if link.mode == .instrumentWiFi {
             rows.append(niuToggleRow(CWL("仪表热点兼容模式"), icon: ("wifi", .systemBlue),
@@ -12663,7 +12653,7 @@ extension ReceiverViewController {
             wifiRows)
         var phoneRows: [SettingsRow] = [
             modeRow(.phoneHotspot, icon: "wifi.router") {
-                CWL("请在系统设置开启个人热点，让仪表加入。")
+                CWL("可使用本机热点，也可让 iPhone 和仪表连接同一个外部热点。")
             }
         ]
         if niuExpandedPresetMode == .phoneHotspot {
@@ -14269,11 +14259,6 @@ extension ReceiverViewController {
                 .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
                     self.exportOrShareSessionLogs()
                 },
-                .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
-                    LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
-                }) { [unowned self] in
-                    self.debugModePage()
-                }
             ]
             var folderRows: [SettingsRow] = [
                 .action(CWL("选择导出目录"), icon: ("folder.badge.plus", .systemBlue), detail: { [unowned self] in
@@ -14287,24 +14272,6 @@ extension ReceiverViewController {
                     self.reloadVisibleSettings()
                 })
             }
-            return [
-                SettingsSection(footer: footer, [.view(logView)]),
-                SettingsSection(rows),
-                SettingsSection(CWL("默认导出目录"),
-                                footer: CWL("默认不启用。仅手动导出脱敏日志时保存到所选文件夹；目录失效或写入失败会自动回退系统分享，不自动上传或后台导出。"),
-                                folderRows)
-            ]
-        }
-        logView.constraints.filter { $0.firstAttribute == .height }.forEach { $0.constant = 380 }
-        controller.onAppear = { [unowned self] in
-            self.logView.text = self.lines.joined(separator: "\n")
-            if !self.logView.text.isEmpty { self.logView.scrollRangeToVisible(NSRange(location: self.logView.text.utf16.count - 1, length: 1)) }
-        }
-        return controller
-    }
-
-    fileprivate func debugModePage() -> SettingsPageController {
-        page(CWL("调试模式")) { [unowned self] in
             let sizeDetail: () -> String? = {
                 DiagnosticLogStore.formatByteCount(LocalDiagnosticLog.storageSummary().totalBytes)
             }
@@ -14313,12 +14280,8 @@ extension ReceiverViewController {
                 return count > 0 ? CWL("{1} 个文件", [String(count)]) : CWL("暂无文件")
             }
             return [
-                SettingsSection(
-                    footer: CWL("开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。"),
-                    [
-                        .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), self.debugModeSwitch)
-                    ]
-                ),
+                SettingsSection(footer: footer, [.view(logView)]),
+                SettingsSection(rows),
                 SettingsSection(
                     CWL("日志存储"),
                     footer: CWL("清理将删除已保留在存储中的全部日志文件。"),
@@ -14331,9 +14294,18 @@ extension ReceiverViewController {
                             self.clearStoredLogs()
                         }
                     ]
-                )
+                ),
+                SettingsSection(CWL("默认导出目录"),
+                                footer: CWL("默认不启用。仅手动导出脱敏日志时保存到所选文件夹；目录失效或写入失败会自动回退系统分享，不自动上传或后台导出。"),
+                                folderRows)
             ]
         }
+        logView.constraints.filter { $0.firstAttribute == .height }.forEach { $0.constant = 380 }
+        controller.onAppear = { [unowned self] in
+            self.logView.text = self.lines.joined(separator: "\n")
+            if !self.logView.text.isEmpty { self.logView.scrollRangeToVisible(NSRange(location: self.logView.text.utf16.count - 1, length: 1)) }
+        }
+        return controller
     }
 
     @objc private func debugModeChanged() {
@@ -14480,14 +14452,7 @@ extension ReceiverViewController {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
         var rows: [SettingsRow] = [
-            .page(CWL("调试模式"), icon: ("ant.fill", .systemOrange), detail: {
-                let summary = LocalDiagnosticLog.storageSummary()
-                let state = LocalDiagnosticLog.isDebugModeEnabled ? CWL("已开启") : CWL("已关闭")
-                if summary.totalBytes > 0 {
-                    return "\(state) · \(DiagnosticLogStore.formatByteCount(summary.totalBytes))"
-                }
-                return state
-            }) { [unowned self] in self.debugModePage() },
+            .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), debugModeSwitch),
             .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() }
         ]
         if supportsNinebotVehicle {
@@ -14500,7 +14465,9 @@ extension ReceiverViewController {
             .info(CWL("浏览器页面"), BrowserReceiverPage.version),
             .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
         ]
-        return SettingsSection(CWL("诊断信息"), rows)
+        return SettingsSection(CWL("诊断信息"),
+                               footer: CWL("开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。"),
+                               rows)
     }
 
     private func diagnosticsPage() -> SettingsPageController {

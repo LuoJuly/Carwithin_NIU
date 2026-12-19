@@ -1834,15 +1834,18 @@ struct NiuStartAcknowledgementGate: Equatable, Sendable {
         cancelled = false
     }
 
-    /// 只接受严格的 06/07 结果；必须在确认窗口内收到，且第一次成功/拒绝后不再改变。
+    /// 手机热点双启动期间，第二次明确拒绝仍须阻止首帧。其他模式沿用首次结果。
     /// 其他回包、CRC 错误、迟到的 ACK 和未知负载都不改变状态。
     mutating func record(_ response: NiuResponseFrameKind, at now: TimeInterval,
-                         deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline) {
-        guard !cancelled, !acknowledged, refusedStatus == nil else { return }
+                         deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline,
+                         honorRepeatRefusal: Bool = false) {
+        guard !cancelled, !acknowledged || honorRepeatRefusal, refusedStatus == nil else { return }
         guard let begunAt, now >= begunAt, now - begunAt < deadline else { return }
         switch response {
         case .startAcknowledged: acknowledged = true
-        case .refusal(let status): refusedStatus = status
+        case .refusal(let status):
+            acknowledged = false
+            refusedStatus = status
         default: break
         }
     }
@@ -1906,10 +1909,10 @@ enum NiuKeyframeSendPolicy {
     static func plan(model: NiuModelIdentity?, format: NiuFragmentFormat,
                      mergeEnabled: Bool, phoneHotspot: Bool = false) -> Plan {
         let fx = isSupported(model: model)
-        let sharedDefault = (model == .nxPro2025 || fx) && format == .timestampCountdown
+        let sharedDefault = (phoneHotspot || model == .nxPro2025 || fx) && format == .timestampCountdown
         let merge = fx && (phoneHotspot || mergeEnabled)
         let separate = sharedDefault && !merge
-        let deduplicate = sharedDefault && !merge
+        let deduplicate = sharedDefault && !merge && !phoneHotspot
         return Plan(mergesParameterSets: merge,
                     separateParameterSets: separate,
                     deduplicateParameterSets: deduplicate)
@@ -2878,7 +2881,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
         case .phoneHotspot:
-            return CWL("手机热点：iOS 不能自动开启个人热点，请在系统设置手动开启并让仪表加入；不强制蓝牙配网，IP 手填优先。")
+            return CWL("请手动开启 iPhone 个人热点让仪表加入，或让两台设备连接同一个外部热点。iOS 不能自动开启个人热点。手填仪表 IP 优先。")
         case .joinedNetwork:
             return CWL("已配置网络：先让手机和仪表加入同一 Wi-Fi；可在「车辆 Wi-Fi 配网」使用手机预设请求加入。")
         case .wifiDirectP2P:
@@ -2945,9 +2948,9 @@ enum NiuPhoneHotspotCompatibility {
         }
     }
 
-    static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
+    static let setupInstruction = CWL("停车后，可开启 iPhone「个人热点」，也可先让 iPhone 连接安卓手机等设备的热点。核对车辆后，填写该热点的名称和 WPA2 密码，让仪表加入同一网络。不要填写 NIU 仪表自身的热点。")
     static let pollNotice = CWL("热点资料只发送一次。前 18 秒每秒读取仪表状态。检测到个人热点后，若未收到确认，再只读核实最多 18 秒。收到确认后可同时在热点内查找仪表，最长 90 秒。")
-    static let guidance = CWL("开启 iPhone 个人热点，在「Wi-Fi 预设」核对热点名称和密码。启动投屏时自动配网。")
+    static let guidance = CWL("开启 iPhone 个人热点，或连接其他手机的热点。在「Wi-Fi 预设」核对该热点的名称和密码，启动投屏时自动为仪表配网。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
     /// has no bound model identity. Other Wi-Fi modes and BLE images are untouched.
@@ -3259,7 +3262,7 @@ enum NiuLocalAddressSelection: Equatable, Sendable {
         case .missingLocalAddress(let mode):
             switch mode {
             case .phoneHotspot:
-                return CWL("手机热点：系统未暴露热点接口的 IPv4。请先在系统设置开启「个人热点」，让仪表加入该热点后再启动；不会改用仪表 Wi-Fi。")
+                return CWL("请让仪表加入 iPhone 个人热点，或让 iPhone 和仪表连接同一个外部热点，再重试。")
             case .instrumentWiFi:
                 return CWL("仪表 Wi-Fi：未获得 Wi-Fi 的 IPv4。请先加入仪表热点或同一局域网。")
             case .joinedNetwork:
@@ -3271,7 +3274,7 @@ enum NiuLocalAddressSelection: Equatable, Sendable {
             let localText = local.isEmpty ? CWL("无") : local.joined(separator: "、")
             switch mode {
             case .phoneHotspot:
-                return CWL("手机热点：仪表 {2} 与本机热点地址（{3}）不在同一网段。请确认仪表已加入该热点，或改用已配置网络。",
+                return CWL("仪表 {2} 与 iPhone（{3}）不在同一网段。请确认两者使用同一个热点，并检查热点是否允许设备互访。",
                            [mode.title, target, localText])
             case .joinedNetwork:
                 return CWL("已配置网络：仪表 {2} 与本机已加入网络（{3}）不在同一网段。请确认 iPhone 已加入该网络，或改用手机热点。",
@@ -3315,11 +3318,24 @@ enum NiuLocalLinkPolicy {
         }
     }
 
+    /// Prefer iPhone tethering. With no bridge, en0 may reach a known instrument
+    /// on a shared private hotspot. Never pick cellular, VPN or other adapters.
+    static func routes(_ candidates: [NiuLocalLinkCandidate], for mode: NiuWifiLinkMode) -> [NiuLocalLinkCandidate] {
+        let all = eligibleCandidates(candidates)
+        let primary = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
+        guard mode == .phoneHotspot, primary.isEmpty else { return primary }
+        return all.filter { candidate in
+            guard candidate.interface.lowercased() == "en0",
+                  let ip = NiuIPv4.octets(candidate.address) else { return false }
+            return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1])) ||
+                (ip[0] == 192 && ip[1] == 168)
+        }
+    }
+
     static func select(_ candidates: [NiuLocalLinkCandidate],
                        for mode: NiuWifiLinkMode,
                        target: String) -> NiuLocalAddressSelection {
-        let all = eligibleCandidates(candidates)
-        let eligible = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
+        let eligible = routes(candidates, for: mode)
         let resolved = NiuLinkTargetResolver.resolve(mode: mode, manual: target, transient: nil)
         let trimmedTarget = resolved?.value ?? ""
         let targetIsEmpty = trimmedTarget.isEmpty
@@ -3343,6 +3359,12 @@ enum NiuLocalLinkPolicy {
                 return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
             }
             guard !eligible.isEmpty else { return .missingLocalAddress(mode) }
+            if mode == .phoneHotspot, eligible.first?.interface.lowercased() == "en0" {
+                guard let peer = NiuDiscoveredDashboard.link(for: trimmedTarget, mode: mode, candidates: candidates) else {
+                    return .subnetMismatch(mode, target: trimmedTarget, local: eligible.map(\.address))
+                }
+                return .selected(peer)
+            }
             if let matched = eligible.first(where: matches) { return .selected(matched) }
             return .subnetMismatch(mode, target: trimmedTarget,
                                    local: eligible.map(\.address))
@@ -3371,8 +3393,7 @@ enum NiuDiscoveredDashboard {
     static func link(for ip: String, mode: NiuWifiLinkMode, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
         guard mode == .phoneHotspot || mode == .joinedNetwork, NiuIPv4.isValid(ip),
               let octets = NiuIPv4.octets(ip), !candidates.contains(where: { $0.address == ip }) else { return nil }
-        let matches = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole &&
+        let matches = NiuLocalLinkPolicy.routes(candidates, for: mode).filter {
             NiuIPv4.sameSubnet($0.address, ip, prefixLength: $0.prefixLength)
         }
         guard matches.count == 1, let match = matches.first else { return nil }
@@ -3438,11 +3459,11 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
         case .missingVehicleAddressOrPairing:
             return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对手机热点后重新启动投屏。")
         case .vehicleNetworkFailed:
-            return CWL("车辆加入手机热点失败。请确认个人热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
+            return CWL("车辆加入手机热点失败。请确认所用热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
         case .tcpNotReady:
             return CWL("车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
         case .noHotspotNetwork:
-            return CWL("未检测到手机热点网络，请确认已开启个人热点且仪表已加入。")
+            return CWL("请让仪表加入 iPhone 个人热点，或让 iPhone 和仪表连接同一个外部热点，再重试。")
         }
     }
 }
@@ -4097,11 +4118,8 @@ enum NiuPhoneHotspotEarlyStartPolicy {
         let target = info?.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let validTarget = info != nil && NiuIPv4.isValid(target)
         let tcpReady = info?.hotspotState == .connected && info?.tcpReady == true
-        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-        }
-        let matchingSubnet = validTarget && !eligible.contains(where: { $0.address == target })
-            && eligible.contains(where: { NiuIPv4.sameSubnet($0.address, target, prefixLength: $0.prefixLength) })
+        let matchingSubnet = validTarget &&
+            NiuDiscoveredDashboard.link(for: target, mode: .phoneHotspot, candidates: candidates) != nil
         return NiuPhoneHotspotEarlyStartEvidence(
             userConfirmed: userConfirmed,
             activePhoneHotspotCompatibilityRequest: mode == .phoneHotspot && activeCompatibilityRequest,
@@ -5745,9 +5763,7 @@ enum NiuProvisioningStartGate {
             }
             return .failure(.notAccepted)
         }
-        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
-        }
+        let eligible = NiuLocalLinkPolicy.routes(candidates, for: mode)
         switch NiuWiFiProjectionGate.validate(info: info,
                                              providerReady: providerReady,
                                              generation: generation,
@@ -5768,7 +5784,6 @@ enum NiuProvisioningStartGate {
         case .usable(let server):
             let selection = NiuLocalLinkPolicy.select(eligible, for: mode, target: server)
             guard case .selected(let local) = selection,
-                  NiuLocalLinkPolicy.role(forInterface: local.interface) == mode.localLinkRole,
                   NiuIPv4.sameSubnet(local.address, server, prefixLength: local.prefixLength) else {
                 return .failure(.routeMismatch)
             }

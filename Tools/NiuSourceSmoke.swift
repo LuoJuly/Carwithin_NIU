@@ -11,6 +11,21 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        var starts = NiuPhoneHotspotStartSequence(firstStartAt: 10)
+        expect(!starts.takeSecondStart(at: 10.40), "热点第二次启动不能提前")
+        expect(starts.takeSecondStart(at: 10.42) && !starts.takeSecondStart(at: 10.9), "热点只补发一次")
+        expect(!starts.allowsVideo(at: 12), "未确认时不能发送首帧")
+        starts.confirm(at: 12)
+        expect(!starts.allowsVideo(at: 13.23) && starts.allowsVideo(at: 13.25), "最后确认后等待解码器")
+        var early = NiuPhoneHotspotStartSequence(firstStartAt: 20)
+        early.confirm(at: 20.02)
+        expect(early.takeSecondStart(at: 20.42) && early.allowsVideo(at: 21.67), "仅一次确认也能启动")
+        early.confirm(at: 20.50)
+        expect(!early.allowsVideo(at: 21.67) && early.allowsVideo(at: 21.75), "第二次确认更新首帧时间")
+        let shortConfig = Data(repeating: 1, count: 22)
+        expect(NiuPhoneHotspotStartSequence.parameterPacket(shortConfig) == shortConfig + Data(count: 8), "补齐 30 字节")
+        let longConfig = Data(repeating: 1, count: 36)
+        expect(NiuPhoneHotspotStartSequence.parameterPacket(longConfig) == longConfig, "保留完整参数集")
         let group = "group.example.niu", resigned = "group.example.niu.NEWTEAM"
         expect(NiuIndependentSettings.groupCandidates(declared: group, appID: "example.niu",
             alternatives: [resigned, "invalid"], appGroups: [group, resigned],

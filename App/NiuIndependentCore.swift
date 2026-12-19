@@ -2626,6 +2626,51 @@ struct NiuPhoneHotspotPeers {
     }
 }
 
+/// One sequence per phone-hotspot TCP connection, shared with ReplayKit.
+/// Times use system uptime. A single valid ACK is sufficient when firmware
+/// coalesces both starts. A second ACK can extend the decoder warm-up once.
+struct NiuPhoneHotspotStartSequence: Sendable {
+    static let handshakeDelay: TimeInterval = 1
+    static let repeatDelay: TimeInterval = 0.410
+    static let decoderDelay: TimeInterval = 1.240
+    static let ackTimeout: TimeInterval = 5
+
+    let firstStartAt: TimeInterval
+    private(set) var secondStartAt: TimeInterval?
+    private var confirmedAt: TimeInterval?
+    private var secondConfirmed = false
+
+    init(firstStartAt: TimeInterval) { self.firstStartAt = firstStartAt }
+
+    mutating func takeSecondStart(at now: TimeInterval) -> Bool {
+        guard secondStartAt == nil, now >= firstStartAt + Self.repeatDelay,
+              confirmedAt != nil || now < firstStartAt + Self.ackTimeout else { return false }
+        secondStartAt = now
+        return true
+    }
+
+    mutating func confirm(at now: TimeInterval) {
+        guard now >= firstStartAt, now < firstStartAt + Self.ackTimeout else { return }
+        if let secondStartAt, now >= secondStartAt {
+            guard !secondConfirmed else { return }
+            secondConfirmed = true
+        } else if confirmedAt != nil { return }
+        confirmedAt = now
+    }
+
+    func allowsVideo(at now: TimeInterval) -> Bool {
+        guard let secondStartAt, let confirmedAt else { return false }
+        return now >= max(secondStartAt, confirmedAt) + Self.decoderDelay
+    }
+
+    /// Pad the standalone Annex-B configuration only, before computing length and CRC.
+    /// Preserve every SPS/PPS byte, including larger configurations.
+    static func parameterPacket(_ original: Data) -> Data {
+        guard !original.isEmpty, original.count < 30 else { return original }
+        return original + Data(repeating: 0, count: 30 - original.count)
+    }
+}
+
 /// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
 enum NiuPhoneHotspotTcpWait {
     static let budget: TimeInterval = 90
@@ -2685,7 +2730,7 @@ enum NiuPhoneHotspotTcpWait {
         return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点并开启投屏，再点启动重试。"
+    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
 
     static func nonTransientMessage(_ error: Error) -> String {
         "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"

@@ -72,7 +72,7 @@ private final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked
 /// - 每片数据 ≤ 4096 字节；时间戳＋倒计数的单个访问单元 ≤ 2 MiB
 /// - 倒计数格式可用 CRC16（默认）或 `00 00`
 ///
-/// 严格导航启动确认（默认关闭）直接发 `05/07`，收到有效 `06/07`（序号 0、状态 0）后才
+/// 手机热点先握手并发送两次 05/07，其他严格模式直接发一次。收到有效 06/07 后才
 /// 发送视频；可选周期心跳（`05/09`）与心跳超时检测，均按连接重置。
 ///
 /// 编码要求：H.264 High、无 B 帧、无 AUD、默认 1 秒 IDR 并重复 SPS/PPS。
@@ -187,13 +187,13 @@ private final class NiuOutboundLink: @unchecked Sendable {
         }
     }
 
-    /// 心跳同样串行在整帧之间，不会插进一帧视频中间。
-    func writeHeartbeat(timeout: TimeInterval) throws {
+    /// 补发启动和心跳同样串行在整帧之间，不会插进一帧视频中间。
+    func writeControl(_ data: Data, timeout: TimeInterval) throws {
         writeLock.lock()
         defer { writeLock.unlock() }
         try ensureAccepting()
         do {
-            try socket.write(NiuProtocol.handshake, timeout: timeout)
+            try socket.write(data, timeout: timeout)
         } catch {
             markWriteFailed()
             throw error
@@ -482,6 +482,7 @@ final class NiuOutput: @unchecked Sendable {
         private var telemetry = NiuLiveResponseTelemetry()
         /// 当前连接的严格启动确认与心跳状态；只在新连接安装时重置。
         private var startGate = NiuStartAcknowledgementGate()
+        private var phoneStart: NiuPhoneHotspotStartSequence?
         private var heartbeat = NiuHeartbeatState()
         private var connectionStartedAt = 0.0
         private let diagnosticSessionID = UUID().uuidString
@@ -649,7 +650,9 @@ final class NiuOutput: @unchecked Sendable {
                     self.mapSpeed.start()
                 }
             }
-            if settings.model == .fxPro2025 || settings.model == .nxPro2025 {
+            if linkMode == .phoneHotspot {
+                onLog("手机热点：预握手 → 两次启动 → 确认后等待解码器就绪，独立参数包不足 30 B 时补齐")
+            } else if settings.model == .fxPro2025 || settings.model == .nxPro2025 {
                 let policy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                         format: settings.format,
                                                         mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
@@ -709,8 +712,14 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         report("TCP 已连接，等待导航启动与首帧写入…")
                         emitDiagnostic(.tcpConnected)
-                        if settings.strictStart {
-                            // 严格模式：不发 05/09 预握手，直接发正常导航启动 05/07。
+                        if linkMode == .phoneHotspot {
+                            try socket.write(NiuProtocol.handshake, timeout: 2)
+                            onLog("手机热点：已发送预握手 05/09，1 秒后启动")
+                            waitRetryDelay(NiuPhoneHotspotStartSequence.handshakeDelay)
+                            guard active else { socket.close(); return }
+                            try socket.write(NiuProtocol.start, timeout: 2)
+                            onLog("手机热点：已发送启动包 05/07（1/2），等待有效 06/07")
+                        } else if settings.strictStart {
                             try socket.write(NiuProtocol.start)
                             if settings.responseLogging {
                                 onLog("小牛启动阶段：已发送启动包 05/07（严格确认，等待有效 06/07 后才放行首帧）")
@@ -1094,6 +1103,7 @@ final class NiuOutput: @unchecked Sendable {
                 connectionStartedAt = now
                 let settings = self.settings
                 startGate.begin(at: now, enabled: settings.strictStart)
+                phoneStart = linkMode == .phoneHotspot ? NiuPhoneHotspotStartSequence(firstStartAt: now) : nil
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
                                               timeout: linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 ? 8 : settings.heartbeatTimeout.seconds,
@@ -1295,7 +1305,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 解析一帧仪表回包并按连接代次更新状态；旧连接的迟到回包不会影响新连接。
         private var startAckWindow: TimeInterval {
-            linkMode == .phoneHotspot ? 5 : NiuResponseFrameDecoder.acknowledgementDeadline
+            linkMode == .phoneHotspot ? NiuPhoneHotspotStartSequence.ackTimeout : NiuResponseFrameDecoder.acknowledgementDeadline
         }
 
         private func handleResponse(_ frame: Data, generation: Int) {
@@ -1320,7 +1330,11 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 startGate.record(kind, at: now,
                                  deadline: linkMode == .instrumentWiFi && !settings.strictStart ? .infinity
-                                     : startAckWindow)
+                                     : startAckWindow,
+                                 honorRepeatRefusal: phoneStart != nil && !firstFrameWritten)
+                if kind.isStartAcknowledged && startGate.acknowledged {
+                    phoneStart?.confirm(at: now)
+                }
                 if startGate.refusedStatus != nil {
                     // Explicit valid refusal: immediately forbid further frame/heartbeat writes.
                     link?.beginClosing()
@@ -1350,6 +1364,7 @@ final class NiuOutput: @unchecked Sendable {
             let generation = link.generation
             var allowed = true
             var sendBeat = false
+            var repeatStart = false
             var failure: String?
             var closeConnection = false
             var strictPending = false
@@ -1392,6 +1407,13 @@ final class NiuOutput: @unchecked Sendable {
                     strictPending = outcome == .waiting || outcome == .inactive
                     allowed = !strictPending && startGate.allowsVideo(at: now, deadline: startAckWindow)
                 }
+                if phoneStart != nil, !firstFrameWritten, failure == nil, !closeConnection {
+                    repeatStart = phoneStart?.takeSecondStart(at: now) == true
+                    if phoneStart?.allowsVideo(at: now) != true {
+                        allowed = false
+                        strictPending = true
+                    }
+                }
                 if !strictPending, failure == nil, heartbeat.isTimedOut(at: now) {
                     let timeoutSeconds = settings.periodicHeartbeat && settings.idleHeartbeatCompat &&
                         !settings.transport.phoneHotspotIdleHeartbeat
@@ -1422,8 +1444,14 @@ final class NiuOutput: @unchecked Sendable {
                 if let telemetryDiagnostic { onLog(telemetryDiagnostic) }
                 throw TailingError.protocolFailure(failure)
             }
+            if repeatStart {
+                try link.writeControl(NiuProtocol.start, timeout: 2)
+                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
+                onLog("手机热点：已发送启动包 05/07（2/2），确认后预留 1.24 秒再发送画面")
+                return false
+            }
             if sendBeat {
-                try link.writeHeartbeat(timeout: 2)
+                try link.writeControl(NiuProtocol.handshake, timeout: 2)
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
                 if logFirstRuntimeBeat {
                     onLog("小牛投屏：已发送周期心跳 05/09")
@@ -1820,6 +1848,13 @@ final class NiuOutput: @unchecked Sendable {
             let levelIDC = effectiveSPSLevelIDC
             var units = NiuSPSLevelEditor.prepare(frame.data, level: levelIDC,
                                                    separateParameterSets: keyframePolicy.separateParameterSets)
+            if linkMode == .phoneHotspot, units.count == 2 {
+                let original = units[0].count
+                units[0] = NiuPhoneHotspotStartSequence.parameterPacket(units[0])
+                if isFirstFrame {
+                    onLog("手机热点 SPS/PPS 原始 \(original) B，发送 \(units[0].count) B")
+                }
+            }
             // FX default: send each distinct decoder configuration once per TCP session.
             // Experimental merged mode skips both splitting and in-session dedupe.
             if keyframePolicy.deduplicateParameterSets, units.count == 2 {

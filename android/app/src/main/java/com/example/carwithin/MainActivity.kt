@@ -1436,6 +1436,16 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     Group("诊断信息") {
+                                        var debug by remember { mutableStateOf(NiuDiagnosticArchive.debug) }
+                                        Setting(SettingsSymbols.Stethoscope, Orange, "调试模式", trailing = {
+                                            Switch(checked = debug, onCheckedChange = { enabled ->
+                                                debug = enabled
+                                                NiuDiagnosticArchive.debug = enabled
+                                                getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("debug", enabled).apply()
+                                            })
+                                        })
+                                        Rule()
                                         Setting(SettingsSymbols.Document, Gray, "日志",
                                             "${state.logs.size} 条") { page = Page.LOGS }
                                         Rule()

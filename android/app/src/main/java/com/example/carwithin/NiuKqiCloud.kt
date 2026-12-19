@@ -256,10 +256,13 @@ internal object NiuKqiCloud {
         is NiuKqiCloudError -> when (error.message) {
             "车辆列表格式无效", "车辆条目格式无效", "车辆条目缺少 SN" ->
                 "账户已登录，车辆列表格式异常。请导出日志反馈。"
-            else -> "账户已登录，小牛云未返回可用的车辆列表。请核对账号区域后重试。"
+            else -> vehicleListRetryMessage
         }
-        else -> "账户已登录，但未能读取车辆列表。请稍后重试。"
+        else -> vehicleListRetryMessage
     }
+
+    private const val vehicleListRetryMessage =
+        "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
 
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {

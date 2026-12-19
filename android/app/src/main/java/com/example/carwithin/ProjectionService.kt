@@ -2981,7 +2981,7 @@ class ProjectionService : Service() {
         if (candidates.isEmpty()) {
             return NiuRouteAttempt(
                 null,
-                "未找到与仪表 IP $parsed 同网段的手机热点接口。请先在系统设置开启个人热点，并确认仪表已加入；不会回退到仪表 Wi-Fi。",
+                "手机与仪表 $parsed 不在同一网段。请让仪表加入本机热点，或让手机和仪表都连接同一个外部热点，再检查热点是否允许设备互访。",
             )
         }
         val apLike = candidates.filter {

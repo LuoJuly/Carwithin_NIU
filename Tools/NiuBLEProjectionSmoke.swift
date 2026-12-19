@@ -541,6 +541,8 @@ struct NiuBLEProjectionSmoke {
         precondition(NiuKqiCloud.shouldRetryVehicleList(URLError(.timedOut)))
         precondition(!NiuKqiCloud.shouldRetryVehicleList(URLError(.cancelled)))
         precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))
+        precondition(NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")) ==
+                     "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
             ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
             ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]

@@ -9940,10 +9940,10 @@ enum NiuKqiCloud {
             case .message("车辆列表格式无效"), .message("车辆条目缺少 SN"):
                 return "账户已登录，车辆列表格式异常。请导出日志反馈。"
             default:
-                return "账户已登录，小牛云未返回可用的车辆列表。请核对账号区域后重试。"
+                break
             }
         }
-        return "账户已登录，但未能读取车辆列表。请稍后重试。"
+        return "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
     }
 
     private static func readVehicleList(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {

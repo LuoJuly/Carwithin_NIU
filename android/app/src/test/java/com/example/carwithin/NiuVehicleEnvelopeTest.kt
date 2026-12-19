@@ -36,6 +36,9 @@ class NiuVehicleEnvelopeTest {
             }.exceptionOrNull()!!
             assertEquals(1, calls)
             assertFalse(NiuKqiCloud.listFailureMessage(refusal).contains("private-data"))
+            val hint = "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
+            assertEquals(hint, NiuKqiCloud.listFailureMessage(refusal))
+            assertEquals(hint, NiuKqiCloud.listFailureMessage(IllegalStateException()))
         }
     }
 
