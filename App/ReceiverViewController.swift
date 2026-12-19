@@ -470,6 +470,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var continuingNiuJoin = false
     private var networkRestartCount = 0
     private var localStartupID: UUID?
+    private var pendingCarPlayBLEStart: UUID?
     private let aspectRatioControl = ChoiceMenu(items: [CWL("预设比例")] + ReceiverConfiguration.aspectRatios.map(\.title))
     private let resolutionControl = ChoiceMenu(items: ReceiverConfiguration.resolutions.map { "\($0.label)（\($0.width)×\($0.height)）" })
     private let frameRateControl = ChoiceMenu(items: [CWL("自动"), "30 FPS", "60 FPS"])
@@ -2497,7 +2498,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
         receiver.onStartupMilestone = { [weak self] in self?.sameDevice.noteStartupMilestone($0) }
-        receiver.onControlVerified = { [weak self] in self?.sameDevice.didVerifyControl() }
+        receiver.onControlVerified = { [weak self] in
+            guard let self else { return }
+            self.sameDevice.didVerifyControl()
+            if self.pendingCarPlayBLEStart != nil { self.clearStartupHint() }
+        }
         receiver.onFirstBrowserVideo = { [weak self] in
             guard let self, self.running, self.outputMode == .browser, self.browserBackgroundRecovery != .ready else { return }
             self.browserBackgroundRecovery = .ready
@@ -2559,7 +2564,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.hondaMirrorButton.isHidden = self.outputMode != .sundiroNS125LA
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
-                self.refreshNiuBLECard()
+                    self.startCarPlayBLEIfReady()
+                    self.refreshNiuBLECard()
                     if self.widgetSession || UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
                     self.updatePictureInPicturePolicy()
                 }
@@ -3599,10 +3605,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleStatsLabel.text = bleTransferStatsText(controller.transferStatsSnapshot(nowMilliseconds: now))
     }
 
+    private func startCarPlayBLEIfReady() {
+        guard let pending = pendingCarPlayBLEStart, pending == localStartupID,
+              running, outputMode == .niuBLE, displayedVideo,
+              UIApplication.shared.applicationState == .active, presentedViewController == nil else { return }
+        pendingCarPlayBLEStart = nil
+        guard NiuBLEPreset.selected != nil else {
+            log(CWL("蓝牙投屏：CarPlay 画面已就绪，请先选择蓝牙预设"))
+            return
+        }
+        log(CWL("蓝牙投屏：CarPlay 首帧已就绪，开始匹配预设仪表"))
+        openNiuBluetooth(.projectionExperiment)
+    }
+
     private func startBLEStatsTimer() {
         guard bleStatsTimer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in self?.refreshBLEStats() }
+            DispatchQueue.main.async { [weak self] in
+                self?.startCarPlayBLEIfReady()
+                self?.refreshBLEStats()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         bleStatsTimer = timer
@@ -4303,6 +4325,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             config.usesBLELocalSession = omitWiFi
+            if localHotspot && ReceiverConfiguration.isBindable(NiuCarPlayControlRoute.localAddress) {
+                config.niuControlRoute = .hotspotLoopback
+            } else if omitWiFi && address == NiuCarPlayControlRoute.localAddress {
+                config.niuControlRoute = .bluetoothLoopback
+            }
             if omitWiFi {
                 let route = address == "127.0.0.1" ? "本机回环" :
                     (address == ReceiverConfiguration.wifiIPv4Address() ? "本机 Wi-Fi 地址" : "热点桥接地址")
@@ -4367,6 +4394,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             UIApplication.shared.isIdleTimerDisabled = true
             let startupID = UUID()
             localStartupID = startupID
+            pendingCarPlayBLEStart = localBLE ? startupID : nil
             receiver.onProjectionVideoReady = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
@@ -4374,13 +4402,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.didReceiveVideo()
                 self.updateProjectionActivity("video")
             }
-            receiver.onListening = { [weak self] port in
+            sameDevice.onLoopbackTimeout = { [weak self] in
+                guard let self, self.running, self.localStartupID == startupID, !self.displayedVideo else { return }
+                self.receiver.retryLoopbackControl()
+            }
+            var probeStarted = false
+            receiver.onListening = { [weak self] live in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
-                var live = config; live.port = port
-                self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity, preferHotspotLoopback: localHotspot)
+                if !live.niuControlRoute.loopback { self.controlBrowser.start() }
+                if probeStarted {
+                    self.sameDevice.resumeControl(on: live)
+                } else {
+                    probeStarted = true
+                    self.sameDevice.start(configuration: live, identity: identity)
+                }
             }
             prepareExternalOutput(configuration: config)
             let requestNinebotNavigation: (() -> Void)? = retriesNinebotNavigation && ninebotVehicle?.garage.selected != nil
@@ -4398,14 +4435,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            requestNinebotNavigation: requestNinebotNavigation)
             beginVehicleProjection()
-            if outputMode == .niuBLE {
-                if NiuBLEPreset.selected != nil, presentedViewController == nil,
-                   UIApplication.shared.applicationState == .active {
-                    openNiuBluetooth(.projectionExperiment)
-                } else {
-                    log(CWL("蓝牙投屏：未自动连接，请停止投屏，确认上方「蓝牙预设」后在前台重新启动。"))
-                }
-            }
             watchStartupAddress(address)
             return
         }
@@ -4433,9 +4462,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.setTitle(CWL("停止接收"), for: .normal)
         startButton.configuration?.image = UIImage(systemName: "stop.fill")
         UIApplication.shared.isIdleTimerDisabled = true; statusLabel.text = CWL("正在启动接收服务…")
-        receiver.onListening = { [weak self] port in
+        receiver.onListening = { [weak self] live in
             guard let self, self.running else { return }
-            var live = config; live.port = port
             self.statusLabel.text = CWL("正在等待 iPhone 连接")
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
@@ -7959,13 +7987,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func watchStartupAddress(_ initialAddress: String) {
         networkStartupTask?.cancel()
+        let startupID = localStartupID
         networkStartupTask = Task { [weak self] in
             var candidate: String?
             var stableSamples = 0
             var lostAddress = false
             for _ in 0..<90 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, let self, self.running, !self.displayedVideo else { return }
+                guard !Task.isCancelled, let self, self.running, self.localStartupID == startupID,
+                      !self.displayedVideo else { return }
+                if self.outputMode == .niuBLE && self.sameDevice.hasControlOrVideo { return }
                 let address = self.localCarPlayAddress
                 self.refreshNetworkAddresses()
                 if address == nil { lostAddress = true }
@@ -8019,6 +8050,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             antBMS.setReceiving(false)
         }
         localStartupID = nil
+        pendingCarPlayBLEStart = nil
+        sameDevice.onLoopbackTimeout = nil
         receiver.onProjectionVideoReady = nil
         networkStartupTask?.cancel()
         networkStartupTask = nil
@@ -8134,7 +8167,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let task = DispatchWorkItem { [weak self] in
             guard let self, self.startupHintGeneration == generation, self.running,
                   !self.displayedVideo, self.modeControl.selectedSegmentIndex == 1 else { return }
-            self.startupHint.text = CWL("连接较久时，可尝试在系统设置中关闭再打开 Wi-Fi。当前仍在继续连接。")
+            if self.pendingCarPlayBLEStart != nil {
+                guard !self.sameDevice.hasControlOrVideo else { return }
+                self.startupHint.text = CWL("正在等待本机 CarPlay 回连。请让 iPhone 连接可用 Wi-Fi，仪表仍使用蓝牙。")
+            } else if self.outputMode == .niu && NiuWifiLinkSettings.load().mode == .phoneHotspot {
+                self.startupHint.text = CWL("正在等待本机 CarPlay 回连，请保持当前热点连接。")
+            } else {
+                self.startupHint.text = CWL("连接较久时，可尝试在系统设置中关闭再打开 Wi-Fi。当前仍在继续连接。")
+            }
             self.startupHint.isHidden = false
         }
         startupHintTask = task

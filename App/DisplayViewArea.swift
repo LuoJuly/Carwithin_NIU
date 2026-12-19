@@ -1,5 +1,8 @@
 import Foundation
 import CoreFoundation
+#if canImport(Network)
+import Network
+#endif
 
 /// Part of the output frame where CarPlay draws its interface, given as margins in output pixels.
 /// The rest of the frame stays black. Useful when an instrument shows only part of the stream,
@@ -2931,20 +2934,38 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
     }
 }
 
-/// Only the iAP2 session request changes route. The instrument keeps its LAN socket.
-struct NiuHotspotCarPlayRoute {
-    private(set) var loopback: Bool
-    let retryDelays: [TimeInterval]
+/// Only controls the same-device CarPlay listener. The instrument keeps its own transport.
+enum NiuCarPlayControlRoute: Equatable {
+    case network, hotspotLoopback, bluetoothLoopback, bluetoothRetry
 
-    init(preferLoopback: Bool) {
-        loopback = preferLoopback
-        retryDelays = preferLoopback ? [3, 6, 9, 12, 15] : [3, 6, 9]
+    static let localAddress = "127.0.0.1"
+    var loopback: Bool { self != .network }
+    #if canImport(Network)
+    func makeControlListener(port: UInt16?) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        let listenPort = port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any
+        if loopback {
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(Self.localAddress), port: listenPort)
+        }
+        return try NWListener(using: parameters, on: listenPort)
     }
-
-    mutating func fallBackIfNeeded(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
-        guard loopback, delay >= 6, !verified, !video else { return false }
-        loopback = false
-        return true
+    #endif
+    var retryDelays: [TimeInterval] {
+        switch self {
+        case .hotspotLoopback, .bluetoothLoopback: return [3, 6]
+        case .network, .bluetoothRetry: return [3, 6, 9]
+        }
+    }
+    var recovery: Self? {
+        switch self {
+        case .hotspotLoopback: return .network
+        // A newly available Wi-Fi/bridge IP is handled by watchStartupAddress.
+        case .bluetoothLoopback: return .bluetoothRetry
+        case .network, .bluetoothRetry: return nil
+        }
+    }
+    func shouldRebind(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
+        recovery != nil && delay >= 6 && !verified && !video
     }
 }
 

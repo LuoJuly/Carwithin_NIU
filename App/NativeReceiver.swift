@@ -7,6 +7,7 @@ import CoreVideo
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
+    private var retryLoopback: (() -> Void)?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -114,7 +115,7 @@ final class NativeReceiver {
     // NetService must be published/stopped on a thread with a run loop (main).
     private var discoveryService: NetService?
     var onLog: ((String) -> Void)?
-    var onListening: ((UInt16) -> Void)?
+    var onListening: ((ReceiverConfiguration) -> Void)?
     var onStartupMilestone: ((CarPlayMediaSession.StartupMilestone) -> Void)?
     var onControlVerified: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
@@ -513,15 +514,36 @@ final class NativeReceiver {
         }
     }
 
-    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
+    func retryLoopbackControl() {
+        queue.async { [weak self] in self?.retryLoopback?() }
+    }
+
+    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?,
+                        onReady: ((ReceiverConfiguration) -> Void)?) {
         let generation = self.generation
-        do {
-            let parameters = NWParameters.tcp
-            if configuration.usesBLELocalSession && configuration.address == "127.0.0.1" {
-                parameters.requiredInterfaceType = .loopback
+        let route = configuration.niuControlRoute
+        // Rebind only the control listener. Keep NIU, video output and iAP2 alive.
+        retryLoopback = nil
+        if let next = route.recovery {
+            retryLoopback = { [weak self] in
+                guard let self, self.generation == generation,
+                      !self.sessions.values.contains(where: { $0.cipher != nil || $0.media != nil }) else { return }
+                self.retryLoopback = nil
+                self.listener?.cancel()
+                self.listener = nil
+                for connection in self.connections.values { connection.cancel() }
+                self.connections.removeAll()
+                self.sessions.removeAll()
+                var retry = configuration
+                retry.niuControlRoute = next
+                self.log(next.loopback ? CWL("蓝牙投屏：更换本机回环端口") : CWL("手机热点：恢复网络监听，保留仪表连接"))
+                self.listen(configuration: retry, identity: identity, port: next.loopback ? nil : configuration.port,
+                            onReady: onReady)
             }
-            let candidate = try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
-            if let airPlayIdentity {
+        }
+        do {
+            let candidate = try route.makeControlListener(port: port)
+            if let airPlayIdentity, !route.loopback {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
                     "features": String(format: "0x%x,0x%x", UInt32(truncatingIfNeeded: features), UInt32(truncatingIfNeeded: features >> 32)),
@@ -531,15 +553,18 @@ final class NativeReceiver {
                 candidate.serviceRegistrationUpdateHandler = { [weak self] change in self?.log(CWL("Bonjour 注册状态：{1}", [String(describing: change)])) }
             }
             listener = candidate
+            var didListen = false
             candidate.stateUpdateHandler = { [weak self, weak candidate] state in
                 guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                 switch state {
                 case .ready:
+                    guard !didListen else { return }
+                    didListen = true
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
-                    let advertiseDiscovery = self.airPlayIdentity != nil
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
+                    let advertiseDiscovery = !route.loopback && self.airPlayIdentity != nil
+                    DispatchQueue.main.async { [weak self, weak candidate] in
+                        guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                         if advertiseDiscovery {
                             let service = NetService(domain: "local.", type: ReceiverConfiguration.discoveryType,
                                 name: configuration.name, port: Int32(actualPort))
@@ -548,13 +573,18 @@ final class NativeReceiver {
                             self.discoveryService?.stop(); self.discoveryService = service; service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
                         }
-                        onReady?(actualPort)
+                        var live = configuration
+                        live.port = actualPort
+                        onReady?(live)
                     }
                 case .failed(let error):
                     if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
                         self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
+                    } else if let retry = self.retryLoopback {
+                        self.log(CWL("回环监听失败，尝试恢复：{1}", [error.localizedDescription]))
+                        retry()
                     } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
                 default: break
                 }
@@ -562,7 +592,11 @@ final class NativeReceiver {
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
                 guard let self, self.generation == generation, self.listener === candidate,
                       self.connections.count < 8 else { connection.cancel(); return }
-                if configuration.usesBLELocalSession {
+                if route.loopback {
+                    guard case .hostPort(let peer, _) = connection.endpoint,
+                          peer == NWEndpoint.Host(NiuCarPlayControlRoute.localAddress)
+                    else { connection.cancel(); return }
+                } else if configuration.usesBLELocalSession {
                     guard case .hostPort(let peer, _) = connection.endpoint,
                           peer == NWEndpoint.Host(configuration.address) || peer == NWEndpoint.Host("127.0.0.1")
                     else { connection.cancel(); return }
@@ -572,8 +606,8 @@ final class NativeReceiver {
                 self.sessions[id] = state
                 if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                 connection.stateUpdateHandler = { [weak self, weak connection] update in
-                    guard let self, let connection else { return }
-                    guard !self.usesKoveVideoLifecycle || (self.connections[id] === connection && self.sessions[id] === state) else { return }
+                    guard let self, let connection, self.generation == generation,
+                          self.connections[id] === connection, self.sessions[id] === state else { return }
                     switch update {
                     case .ready:
                         let viaLoopback = state.peerAddress == "127.0.0.1" || state.peerAddress == "::1"
@@ -591,12 +625,25 @@ final class NativeReceiver {
                 connection.start(queue: self.queue)
             }
             candidate.start(queue: queue)
+            // The probe's timeout only starts after .ready. Bound listener setup too.
+            if route.loopback {
+                queue.asyncAfter(deadline: .now() + 4) { [weak self, weak candidate] in
+                    guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
+                    guard !didListen else { return }
+                    if let retry = self.retryLoopback { retry() }
+                    else { self.fail(CWL("本机回环监听未就绪，请让 iPhone 连接 Wi-Fi 后重试。")) }
+                }
+            }
         } catch let error as NWError {
             if port != nil, case .posix(.EADDRINUSE) = error {
                 log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                 listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-            } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
-        } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
+            } else if let retry = retryLoopback { retry() }
+            else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
+        } catch {
+            if let retry = retryLoopback { retry() }
+            else { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
+        }
     }
     private func expireInstrumentRecovery(_ instrument: ReconnectingInstrument, run: UUID) {
         queue.async { [weak self] in
@@ -765,6 +812,7 @@ final class NativeReceiver {
         zeehoConfirmHeld = false
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
+        retryLoopback = nil
         receivedBrowserVideo = false
         lastInstrumentVideoAt = nil
         instrumentVideoStale = false
@@ -842,6 +890,7 @@ final class NativeReceiver {
                         if state.cipher == nil, let keys = state.verify?.keys {
                             // M4 is plaintext. Only subsequent bytes use the negotiated record keys.
                             state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
+                            self.retryLoopback = nil
                             input = state.parser.takeBufferedData()
                             self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
                             let run = self.generation

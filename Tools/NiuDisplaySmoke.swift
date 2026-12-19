@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 
 /// Pure settings checks for NIU Wi-Fi sizing, saved display margins, preset video defaults,
 /// fragment formats, the auto-refresh millisecond-to-second schedule, dynamic (10–60 FPS)
@@ -10,6 +13,41 @@ import Foundation
 ///   "$RUNNER_TEMP/niu-display-smoke"
 @main
 struct NiuDisplaySmoke {
+    static func carPlayRouteRecovery() {
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .bluetoothLoopback] {
+            precondition(route.loopback && route.retryDelays == [3, 6])
+            precondition(!route.shouldRebind(after: 3, verified: false, video: false))
+            precondition(!route.shouldRebind(after: 6, verified: true, video: false))
+            precondition(!route.shouldRebind(after: 6, verified: false, video: true))
+            precondition(route.shouldRebind(after: 6, verified: false, video: false))
+            guard let next = route.recovery else { preconditionFailure("missing recovery") }
+            precondition(next.recovery == nil && next.retryDelays == [3, 6, 9])
+            precondition(!next.shouldRebind(after: 6, verified: false, video: false))
+            precondition(next.loopback == (route == .bluetoothLoopback))
+        }
+        #if canImport(Network)
+        // Exercise a real replacement listener using an OS-assigned port on loopback.
+        let queue = DispatchQueue(label: "CarWithin.test.localControl")
+        let ready = DispatchSemaphore(value: 0)
+        let accepted = DispatchSemaphore(value: 0)
+        let listener = try! NiuCarPlayControlRoute.bluetoothRetry.makeControlListener(port: nil)
+        listener.newConnectionHandler = { peer in
+            defer { peer.cancel() }
+            if case .hostPort(let host, _) = peer.endpoint,
+               host == NWEndpoint.Host(NiuCarPlayControlRoute.localAddress) { accepted.signal() }
+        }
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        precondition(ready.wait(timeout: .now() + 5) == .success)
+        guard let port = listener.port else { preconditionFailure("no loopback port") }
+        let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        client.start(queue: queue)
+        defer { client.cancel() }
+        precondition(accepted.wait(timeout: .now() + 5) == .success)
+        #endif
+    }
+
     static func main() {
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
@@ -60,15 +98,7 @@ struct NiuDisplaySmoke {
         wifiProjectionGate()
         projectionSessionCoordinator()
         provisioningStartGate()
-        var localRoute = NiuHotspotCarPlayRoute(preferLoopback: true)
-        precondition(localRoute.loopback && localRoute.retryDelays == [3, 6, 9, 12, 15])
-        precondition(!localRoute.fallBackIfNeeded(after: 3, verified: false, video: false))
-        precondition(!localRoute.fallBackIfNeeded(after: 6, verified: true, video: false))
-        precondition(!localRoute.fallBackIfNeeded(after: 6, verified: false, video: true))
-        precondition(localRoute.fallBackIfNeeded(after: 6, verified: false, video: false))
-        precondition(!localRoute.loopback && !localRoute.fallBackIfNeeded(after: 9, verified: false, video: false))
-        let normalRoute = NiuHotspotCarPlayRoute(preferLoopback: false)
-        precondition(!normalRoute.loopback && normalRoute.retryDelays == [3, 6, 9])
+        carPlayRouteRecovery()
         phoneHotspotEarlyStartAndRecovery()
         provisioningAssist()
         wifiRoutingHistoryAndReasons()
