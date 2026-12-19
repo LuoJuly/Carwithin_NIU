@@ -780,6 +780,10 @@ private final class NiuBroadcastWifiSender {
     private var phoneConnectAttempt = 0
     private var terminalFailure = false
     private var adaptivePolicy: NiuPhoneHotspotAdaptivePolicy?
+    private var doubleStart: Bool {
+        phoneHotspotRuntime || (configuration.linkModeRaw == 0 && configuration.dashboardAP == true)
+    }
+
     private var phoneHotspotRuntime: Bool {
         // linkModeRaw == 1 is the phone-hotspot case; keep extension free of App-only types.
         configuration.phoneHotspotRuntime == true || configuration.linkModeRaw == 1
@@ -874,9 +878,9 @@ private final class NiuBroadcastWifiSender {
             }
             return
         }
-        if phoneHotspotRuntime && phoneStart == nil { return } // pre-handshake
+        if doubleStart && phoneStart == nil { return } // pre-handshake
         if waitingForStartAck && !startAcknowledged {
-            if now - ackStartedAt >= (phoneHotspotRuntime ? 5 : 10) || (phoneConnectDeadline.map { now >= $0 } ?? false) {
+            if now - ackStartedAt >= (doubleStart ? 5 : 10) || (phoneConnectDeadline.map { now >= $0 } ?? false) {
                 if phoneHotspotRuntime, let deadline = phoneConnectDeadline, now + 2 < deadline {
                     closeConnection(sendStop: false)
                     if phonePeers.attempts >= 4 {
@@ -889,7 +893,7 @@ private final class NiuBroadcastWifiSender {
                 }
                 if phoneHotspotRuntime || configuration.strictStart {
                     terminalFailure = true
-                    onStatus?("error", "启动确认失败：仪表未在 \(phoneHotspotRuntime ? 5 : 10) 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
+                    onStatus?("error", "启动确认失败：仪表未在 \(doubleStart ? 5 : 10) 秒内确认导航启动（06/07），已停止扩展 Wi-Fi 发送，未报告出画。")
                 } else {
                     onStatus?("error", "仪表未在 10 秒内确认导航启动，扩展 Wi-Fi 已停止本次连接。")
                 }
@@ -933,16 +937,16 @@ private final class NiuBroadcastWifiSender {
         }
         lastEncodedAt = now
         frameIndex += 1
-        let format = phoneHotspotRuntime ?
+        let format = doubleStart ?
             (configuration.fragmentFormat ?? (configuration.useTimestampCountdown ? 2 : 0)) : 0
         let timestampMs = UInt64(Date().timeIntervalSince1970 * 1000)
         var units = [annexB]
-        if phoneHotspotRuntime, format == 2, configuration.mergeKeyframeParameterSets != true,
+        if doubleStart, format == 2, configuration.mergeKeyframeParameterSets != true,
            broadcastAnnexBContainsNAL(type: 5, in: annexB),
            let parts = broadcastKeyframeParts(annexB, formatSPS: nil, formatPPS: nil) {
             units = [NiuPhoneHotspotStartSequence.parameterPacket(parts.parameters), parts.picture]
             if frameIndex == 1 {
-                NSLog("手机热点 ReplayKit SPS/PPS 原始 %ld B，发送 %ld B", parts.parameters.count, units[0].count)
+                NSLog("ReplayKit SPS/PPS 原始 %ld B，发送 %ld B", parts.parameters.count, units[0].count)
             }
         }
         let packets = units.flatMap {
@@ -1222,7 +1226,7 @@ private final class NiuBroadcastWifiSender {
             }
         }
         do {
-            if phone {
+            if doubleStart {
                 try write(NiuBroadcastWire.handshake)
                 waitingForStartAck = true
                 onStatus?("waiting", "已连接 TCP 11119，正在握手并启动仪表…")
@@ -1370,11 +1374,11 @@ private final class NiuBroadcastWifiSender {
         guard crcValid else { return }
         if type == 0x06, subtype == 0x07, sequence == 0 || phoneHotspotRuntime,
            payloadEnd - 7 == 1 || (phoneHotspotRuntime && declared <= 6) {
-            if phoneHotspotRuntime && (phoneStart == nil || startRefused != nil) { return }
+            if doubleStart && (phoneStart == nil || startRefused != nil) { return }
             let status: UInt8 = declared <= 6 ? 0 : bytes[7]
             let now = ProcessInfo.processInfo.systemUptime
             if status == 0 {
-                if phoneHotspotRuntime {
+                if doubleStart {
                     guard now < ackStartedAt + NiuPhoneHotspotStartSequence.ackTimeout else { return }
                     phoneStart?.confirm(at: now)
                 }

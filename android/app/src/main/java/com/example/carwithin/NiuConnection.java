@@ -175,6 +175,7 @@ final class NiuConnection implements AutoCloseable {
     private final int format;
     private final boolean strict;
     private final boolean phoneHotspot;
+    private final boolean doubleStart;
     private volatile boolean startupConnectFailed;
     private final boolean checksum;
     private final int spsLevel;
@@ -319,18 +320,20 @@ final class NiuConnection implements AutoCloseable {
         this.route = route;
         this.hotspotCompatibility = instrumentWifi || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
-        // Dashboard Wi-Fi uses countdown framing with its own checksum preference.
-        this.format = hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
+        // Share the capture-based video protocol, keeping socket routing independent.
+        this.doubleStart = phoneHotspot || settings.dashboardAP();
+        this.format = settings.dashboardAP() ? NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN
+            : hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
         // Older session callers may pass unrelated options with only the route flag.
         boolean useInterop = !hotspotCompatibility || settings.dashboardHotspotCompat();
         this.dashboardHeartbeat = useInterop && settings.heartbeatEnabled();
-        this.strict = phoneHotspot || (useInterop && settings.strictNavigation());
+        this.strict = doubleStart || (useInterop && settings.strictNavigation());
         this.checksum = this.format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum()
             && useInterop;
         this.spsLevel = settings.spsLevel();
-        this.separateParameterSets = phoneHotspot || settings.separateParameterSets();
-        this.sendParameterSetsOnChange = !phoneHotspot && settings.sendParameterSetsOnChange();
-        this.keyframeMergeEnabled = settings.keyframeMergeEnabled();
+        this.separateParameterSets = doubleStart || settings.separateParameterSets();
+        this.sendParameterSetsOnChange = !doubleStart && settings.sendParameterSetsOnChange();
+        this.keyframeMergeEnabled = !settings.dashboardAP() && settings.keyframeMergeEnabled();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
@@ -346,7 +349,7 @@ final class NiuConnection implements AutoCloseable {
             ? heartbeatTimeoutOverrideMillis : phoneHotspot && settings.heartbeatTimeoutMillis() > 0
                 ? 8_000L : settings.heartbeatTimeoutMillis();
         this.port = port;
-        this.ackTimeoutMillis = Math.max(1, phoneHotspot ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
+        this.ackTimeoutMillis = Math.max(1, doubleStart ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
     }
 
     void setReplyLogger(Consumer<String> logger) {
@@ -536,9 +539,9 @@ final class NiuConnection implements AutoCloseable {
             LinkObserver observer = linkObserver;
             if (observer != null) observer.tcpConnected();
             if (strict) {
-                if (phoneHotspot) {
+                if (doubleStart) {
                     write(NiuProtocol.handshake());
-                    logStage("手机热点预握手 05/09 已写入");
+                    logStage("预握手 05/09 已写入");
                     pause(PHONE_HANDSHAKE_MS);
                 }
                 drainBeforeStart();
@@ -548,19 +551,19 @@ final class NiuConnection implements AutoCloseable {
                 if (phoneStartDeadlineNanos != 0)
                     ackDeadlineNanos = Math.min(ackDeadlineNanos, phoneStartDeadlineNanos);
                 writeStart();
-                logStage(phoneHotspot ? "手机热点启动包 05/07 已写入（1/2）" : "启动包 05/07 已写入（严格确认，等待 06/07）");
+                logStage(doubleStart ? "启动包 05/07 已写入（1/2）" : "启动包 05/07 已写入（严格确认，等待 06/07）");
                 startReader();
-                if (phoneHotspot) {
+                if (doubleStart) {
                     pause(PHONE_REPEAT_MS);
                     if (failure != null) throw failure;
                     if (!ackReceived && System.nanoTime() >= ackDeadlineNanos)
-                        throw new IOException("手机热点启动确认超时");
+                        throw new IOException("启动确认超时");
                     phoneSecondStartNanos = System.nanoTime();
                     writeStart();
-                    logStage("手机热点启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
+                    logStage("启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
                 }
                 awaitNavigationAck();
-                if (phoneHotspot) {
+                if (doubleStart) {
                     // Some dashboards coalesce both ACKs. Never release video without at
                     // least one valid ACK, and allow a second refusal to abort preparation.
                     long readyAt = System.nanoTime() + PHONE_DECODER_MS * 1_000_000L;
@@ -771,11 +774,11 @@ final class NiuConnection implements AutoCloseable {
                 List<byte[]> units = NiuProtocol.separateParameterSets(framed);
                 if (units.size() == 2) {
                     configuration = units.get(0);
-                    if (phoneHotspot) {
+                    if (doubleStart) {
                         int original = configuration.length;
                         // Annex B trailing_zero_8bits only. Never truncate encoder output.
                         if (original < 30) configuration = java.util.Arrays.copyOf(configuration, 30);
-                        if (!runtimeStarted) logStage("手机热点 SPS/PPS 原始 " + original + " B，发送 " + configuration.length + " B");
+                        if (!runtimeStarted) logStage("SPS/PPS 原始 " + original + " B，发送 " + configuration.length + " B");
                         units = java.util.Arrays.asList(configuration, units.get(1));
                     }
                 }
@@ -1147,7 +1150,7 @@ final class NiuConnection implements AutoCloseable {
                 logReply(reply, "确认早于启动，已忽略", 0);
                 return;
             }
-            boolean phonePreparing = phoneHotspot && !runtimeStarted && !startRejected;
+            boolean phonePreparing = doubleStart && !runtimeStarted && !startRejected;
             if (ackReceived && !phonePreparing) {
                 logReply(reply, "重复有效确认，已忽略", lastStartSentNanos);
                 return;
@@ -1243,6 +1246,7 @@ final class NiuConnection implements AutoCloseable {
         if (phoneHotspot) {
             return "手机热点预握手 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，启用心跳时写空闲>3秒补发05/09";
         }
+        if (doubleStart) return "Wi-Fi 兼容模式 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，时间戳倒计数 CRC16";
         if (hotspotCompatibility) {
             return "仪表热点兼容（" + (strict ? "严格确认" : "旧握手") + "，标准倒计数 00 00，心跳"
                 + (dashboardHeartbeat ? "开" : "关") + "）";

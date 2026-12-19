@@ -92,6 +92,7 @@ internal fun NiuNetworkSettingsPage(
     var error by remember(model) { mutableStateOf<String?>(null) }
 
     var tempAutoRequested by remember(model, draft.connectionMode, appHotspot) { mutableStateOf(false) }
+    var showDashboardSetup by remember(model) { mutableStateOf(false) }
     var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(draft.connectionMode) }
     var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
@@ -265,6 +266,7 @@ internal fun NiuNetworkSettingsPage(
         val base = service.niuSettings(model)
         val next = base.copy(
             connectionMode = draft.connectionMode,
+            dashboardApRequested = draft.dashboardCompatibility,
             ipOverride = preview.ipOverride,
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
@@ -310,16 +312,16 @@ internal fun NiuNetworkSettingsPage(
             NiuNetworkModeRow(
                 icon = SettingsSymbols.Wifi,
                 title = mode.title,
-                subtitle = if (expandedNetworkMode == mode) dashboardSubtitle else "",
-                selected = draft.connectionMode == mode,
+                subtitle = if (expandedNetworkMode == mode && !draft.dashboardCompatibility) dashboardSubtitle else "",
+                selected = draft.connectionMode == mode && !draft.dashboardCompatibility,
                 enabled = !locked,
                 onClick = {
-                    expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
-                    draft = draft.copy(connectionMode = mode)
+                    expandedNetworkMode = if (expandedNetworkMode == mode && !draft.dashboardCompatibility) null else mode
+                    draft = draft.copy(connectionMode = mode, dashboardApRequested = false)
                     touched()
                 },
             )
-            if (expandedNetworkMode == mode) {
+            if (expandedNetworkMode == mode && !draft.dashboardCompatibility) {
                 NiuSharedNetworkRow(
                     value = dashboardPresetName ?: "未设置",
                     enabled = !locked,
@@ -345,6 +347,48 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
+    Group("兼容 Wi-Fi （蓝牙开启仪表热点）") {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val mode = NiuConnectionMode.DASHBOARD_WIFI
+            val expanded = draft.dashboardCompatibility && expandedNetworkMode == mode
+            NiuNetworkModeRow(
+                icon = SettingsSymbols.Router,
+                title = "Wi-Fi 兼容模式",
+                subtitle = if (expanded) "通过蓝牙请求仪表开启热点，再让手机加入仪表 Wi-Fi。无需开启个人热点。" else "",
+                selected = draft.dashboardCompatibility,
+                enabled = !locked,
+                onClick = {
+                    expandedNetworkMode = if (expanded) null else mode
+                    draft = draft.copy(connectionMode = mode, dashboardApRequested = true)
+                    touched()
+                },
+            )
+            if (expanded) {
+                NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked) {
+                    networkEditorMode = mode
+                }
+                TextButton(enabled = !locked && validation == null, onClick = {
+                    if (!commit()) return@TextButton
+                    if (NiuBlePresets.selected(context) == null) {
+                        error = "请先返回上一级，在「蓝牙预设」中选择本车仪表。"
+                    } else {
+                        error = null
+                        showDashboardSetup = true
+                    }
+                }) { Text("开启仪表热点") }
+                Text("使用上一级已选的蓝牙预设。是否支持开启热点取决于仪表。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    if (showDashboardSetup) {
+        NiuNetworkSetupDialog(service, model, NiuConnectionMode.DASHBOARD_WIFI, dismiss = {
+            showDashboardSetup = false
+            sharedNetworkVersion++
+        })
+    }
+
     Group("手机热点（仪表连手机）") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -357,7 +401,7 @@ internal fun NiuNetworkSettingsPage(
                 enabled = !locked,
                 onClick = {
                     expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
-                    draft = draft.copy(connectionMode = mode)
+                    draft = draft.copy(connectionMode = mode, dashboardApRequested = false)
                     touched()
                 },
             )
@@ -444,7 +488,7 @@ internal fun NiuNetworkSettingsPage(
                 enabled = !locked,
                 onClick = {
                     expandedNetworkMode = if (expandedNetworkMode == mode) null else mode
-                    draft = draft.copy(connectionMode = mode)
+                    draft = draft.copy(connectionMode = mode, dashboardApRequested = false)
                     touched()
                 },
             )
@@ -1069,7 +1113,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (niuPhoneHotspotCompatibilityModel(model)) {
-                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：默认手机热点，800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
+                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：Wi-Fi 兼容模式，800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
@@ -1280,7 +1324,7 @@ internal fun NiuVideoSettingsPage(
             Text("手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (model == InstrumentModel.NIU_FX_PRO_2025) {
+            if (model == InstrumentModel.NIU_FX_PRO_2025 && !draft.dashboardCompatibility) {
                 NiuSwitchRow(
                     "关键帧合并发送（实验）",
                     "FX Pro 2025 手机热点自动合并，其他方式默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
@@ -1374,6 +1418,7 @@ internal fun NiuVideoSettingsPage(
             Text(
                 when {
                     draft.p2pTransmitActive -> "NX 风速 Pro 直连固定使用时间戳＋倒计数和 CRC16。"
+                    draft.dashboardCompatibility -> "Wi-Fi 兼容模式固定使用时间戳＋倒计数和 CRC16。"
                     draft.dashboardHotspotCompatActive -> "仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。"
                     timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
                     timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
@@ -1454,7 +1499,7 @@ internal fun NiuVideoSettingsPage(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val dashboard = draft.dashboardHotspotCompatActive
                     val interop = draft.dashboardInterop.effective
-                    if (dashboard) {
+                    if (dashboard && !draft.dashboardCompatibility) {
                         NiuSwitchRow(
                             "仪表热点兼容模式",
                             "临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。",
@@ -1498,20 +1543,22 @@ internal fun NiuVideoSettingsPage(
             } else {
                 NiuSwitchRow(
                     "导航启动确认（严格）",
-                    if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+                    if (draft.dashboardCompatibility)
+                        "先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。"
+                    else if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
                         "手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。"
                     else if (dashboard) "默认关闭。开启后等待仪表确认，10 秒超时。"
                     else "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
                     icon = SettingsSymbols.ShieldCheck,
                     accent = IconBlue,
                     checked = draft.effectiveStrictNavigation,
-                    enabled = !locked && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT,
+                    enabled = !locked && !draft.dashboardCompatibility && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT,
                 ) {
                         draft = if (dashboard) draft.copy(dashboardInterop = interop.copy(strict = it))
                             else draft.copy(strictNavigation = it)
                     touched()
                 }
-                if (draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT)
+                if (!draft.dashboardCompatibility && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT)
                     Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

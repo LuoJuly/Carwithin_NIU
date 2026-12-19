@@ -4914,7 +4914,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let mode = NiuWifiLinkSettings.load().mode
         guard gate.mode == mode else { return false }
         if mode == .instrumentWiFi {
-            return settings.model == .nxPro2025 && NiuDashboardAP.selected()
+            return settings.model == NiuModelStore.load() && NiuDashboardAP.selected()
         }
         return mode == .phoneHotspot &&
             NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)

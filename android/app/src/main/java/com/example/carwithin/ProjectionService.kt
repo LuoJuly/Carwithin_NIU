@@ -1461,7 +1461,7 @@ class ProjectionService : Service() {
         if (state.value.needsNiuModelSelection) return false
         if (mode == NiuWifiSourceMode.CARLIFE) return false
         val model = state.value.model
-        if (model.usesNiu) record("启动独立投屏 · $mode · " + model.title + " · " + niuSettings(model).connectionMode.title)
+        if (model.usesNiu) record("启动独立投屏 · $mode · " + model.title + " · " + niuSettings(model).connectionTitle)
         val bleMap = model == InstrumentModel.NIU_BLE && mode == NiuWifiSourceMode.NAVIGATION
         if (!bleMap && !niuIndependentModelEligible(model)) {
             reportNiuIndependentNotice("当前输出不是小牛 Wi-Fi 仪表，无法启动独立源")
@@ -1818,10 +1818,11 @@ class ProjectionService : Service() {
         selectModel(model)
         if (state.value.model != model || activeNiuCustomPresetId != null) return false
         markExplicitWifiPreset()
-        if (!model.resetsToDashboardWifiOnSelection) return true
+        val ap = niuPhoneHotspotCompatibilityModel(model)
+        if (!model.resetsToDashboardWifiOnSelection && !ap) return true
         val builtIn = niuBuiltinSettings(model)
-        if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) return true
-        return applyNiuSettings(model, builtIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI),
+        if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI && builtIn.dashboardCompatibility == ap) return true
+        return applyNiuSettings(model, builtIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = ap),
             resetDisplayArea = false, manual = false)
     }
 
@@ -2889,7 +2890,7 @@ class ProjectionService : Service() {
                 it.copy(
                     connected = false,
                     connecting = true,
-                    connection = "${niu.connectionMode.title} · Wi-Fi 路由已就绪（${target.remote().hostAddress}:11119），等待小牛 TCP 连接…",
+                    connection = "${niu.connectionTitle} · Wi-Fi 路由已就绪（${target.remote().hostAddress}:11119），等待小牛 TCP 连接…",
                     output = "正在连接小牛仪表 TCP 11119…",
                 )
             }
@@ -2901,7 +2902,7 @@ class ProjectionService : Service() {
             it.copy(
                 connected = !willConnect,
                 connecting = willConnect,
-                connection = "${niu.connectionMode.title} · Wi-Fi 路由已就绪" +
+                connection = "${niu.connectionTitle} · Wi-Fi 路由已就绪" +
                     "（${target.remote().hostAddress}:11119）" +
                     if (willConnect) "，等待小牛 TCP 连接…" else "，等待投屏",
                 output = if (willConnect) "正在连接小牛仪表 TCP 11119…"
@@ -4048,7 +4049,7 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(connection = "请在 Wi-Fi 预设中选择系统热点网络") }
             return false
         }
-        if (startModel.usesNiu) record("启动 CarLife · " + startModel.title + " · " + niuSettings(startModel).connectionMode.title)
+        if (startModel.usesNiu) record("启动 CarLife · " + startModel.title + " · " + niuSettings(startModel).connectionTitle)
         if (independentBusy()) {
             record("小牛独立源正在启动或运行，请先停止后再启动 CarLife")
             mutableState.update { it.copy(output = "小牛独立源正在启动或运行，请先停止后再启动 CarLife") }

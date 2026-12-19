@@ -24,7 +24,7 @@ class NiuFiveAdaptationTest {
         for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
                 InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025)) {
             assertFalse(model.resetsToDashboardWifiOnSelection)
-            assertEquals("手机热点", NiuSettings.defaultFor(model).connectionMode.presetLabel)
+            assertEquals("Wi-Fi 兼容模式", NiuSettings.defaultFor(model).connectionTitle)
         }
     }
 

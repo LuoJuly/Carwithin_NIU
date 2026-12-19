@@ -90,14 +90,33 @@ struct NiuDisplaySmoke {
         defer { defaults.removePersistentDomain(forName: suite) }
         NiuModelStore.save(.nxPro2025, defaults: defaults)
         precondition(!NiuDashboardAP.selected(defaults: defaults))
-        defaults.set(true, forKey: NiuDashboardAP.selectionKey)
+        defaults.set(true, forKey: "niuVideo.link.nxPro2025.bluetoothAP")
         precondition(NiuDashboardAP.selected(defaults: defaults))
         defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
         precondition(!NiuDashboardAP.selected(defaults: defaults))
         defaults.set(NiuWifiLinkMode.instrumentWiFi.rawValue, forKey: NiuWifiLinkSettings.modeKey)
-        NiuModelStore.save(.fxPro2025, defaults: defaults)
-        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        for model in NiuModelIdentity.allCases where model != .nxPro2025 {
+            NiuModelStore.save(model, defaults: defaults)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+            NiuDashboardAP.setSelected(true, defaults: defaults)
+            precondition(NiuDashboardAP.selected(defaults: defaults))
+            defaults.set(NiuWifiLinkMode.wifiDirectP2P.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+            defaults.set(NiuWifiLinkMode.instrumentWiFi.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            NiuDashboardAP.setSelected(false, defaults: defaults)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+        }
+        NiuModelStore.save(.nxPro2025, defaults: defaults)
+        precondition(NiuDashboardAP.selected(defaults: defaults))
 
+        let transport = NiuTransportSettings()
+        precondition(transport.adapted(for: .instrumentWiFi, model: .nxPro2025, dashboardAP: true).strictStart)
+        precondition(!transport.adapted(for: .instrumentWiFi, model: .nxPro2025).strictStart)
+        for model in NiuModelIdentity.allCases {
+            let plan = NiuKeyframeSendPolicy.plan(model: model, format: .timestampCountdown,
+                                                  mergeEnabled: true, dashboardAP: true)
+            precondition(plan.separateParameterSets && !plan.mergesParameterSets && !plan.deduplicateParameterSets)
+        }
         let padding = Data(count: 30)
         let waiting = Data([0x4e,0x57,40,1,0,0,0,0,2,0]) + padding
         let ready = Data([0x4e,0x57,40,1,192,168,1,1,2,2]) + padding
@@ -240,20 +259,20 @@ struct NiuDisplaySmoke {
                      "NXT Hyper must never be recognized as NX Hyper")
         precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025,
                      "NX Pro 2025 must never be recognized as NX Hyper")
-        precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .instrumentWiFi)
         precondition(suggest("NX Pro 2025", "800×480", wifi).preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         var shared = wifi
         shared["sup_conf_network"] = true
-        precondition(suggest("NX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
+        precondition(suggest("NX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
         precondition(suggest("NX Pro 2025", "800×336", shared).preset == .nxPro2025)
-        precondition(suggest("NX Pro 2025", "800×336", shared).preferredMode == .phoneHotspot)
-        precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
+        precondition(suggest("NX Pro 2025", "800×336", shared).preferredMode == .instrumentWiFi)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .instrumentWiFi)
         precondition(suggest("NX Pro 2025", "800×336", wifi).preset == .nxPro2025)
         precondition(suggest("NX Pro 2025", "800×260", wifi).preset == nil)
         let fx = suggest("FX Pro 2025", "800×336", wifi)
-        precondition(fx.preset == .fxPro2025 && fx.preferredMode == .phoneHotspot &&
+        precondition(fx.preset == .fxPro2025 && fx.preferredMode == .instrumentWiFi &&
                      fx.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
-        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
+        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
         precondition(suggest("NXT Ultra", "800×480", wifi).preset == nil,
                      "other model dimension mismatch checks stay strict")
         let hintOnlyFlags = ["bluetooth_navigation": true]
@@ -281,7 +300,7 @@ struct NiuDisplaySmoke {
                      uMaxBoth.preferredMode == nil, "U MAX with Wi-Fi + hints stays 仪表 Wi-Fi")
         let compatBoth = suggest("FX Pro 2025", "800×336",
                                  ["wifi_navigation": true, "bluetooth_navigation": true])
-        precondition(compatBoth.preset == .fxPro2025 && compatBoth.preferredMode == .phoneHotspot)
+        precondition(compatBoth.preset == .fxPro2025 && compatBoth.preferredMode == .instrumentWiFi)
         let directBoth = suggest("NX 2026 风速Pro", "800×480",
                                  ["wifi_navigation": true, "p2p_navigation": true, "bluetooth_navigation": true])
         precondition(directBoth.preset == .niuOS800x480 && directBoth.title == CWL("仪表 Wi-Fi") &&
@@ -313,19 +332,19 @@ struct NiuDisplaySmoke {
         precondition(!NiuPhonePollInterruption.partialResponse.mayWait(elapsed: 1.5))
         precondition(!NiuPhonePollInterruption.invalidResponse.mayWait(elapsed: 0))
         precondition(!NiuPhonePollInterruption.sessionChanged.mayWait(elapsed: 0))
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .phoneHotspot)
-        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .phoneHotspot)
-        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .instrumentWiFi)
+        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .instrumentWiFi)
+        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxWindPro2026) == nil)
-        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025) == .phoneHotspot)
-        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025) == .phoneHotspot)
+        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025) == .instrumentWiFi)
+        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025,
                                                                preferredMode: .joinedNetwork) == .joinedNetwork)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025,
                                                                preferredMode: .instrumentWiFi) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxWindPro2026) == nil)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .instrumentWiFi)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
@@ -354,8 +373,8 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.joinedNetwork.guidance(for: nil) == NiuWifiLinkMode.joinedNetwork.guidance)
         precondition(suggest("FX 顶配版 活力橙", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2025", "800×480", wifi).preset == .fxPro2025)
-        precondition(suggest("FX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
-        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
+        precondition(suggest("FX Pro 2025", "800×480", wifi).preferredMode == .instrumentWiFi)
+        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
         precondition(suggest("FX Pro 2026", "800×480", wifi).preset == nil)
         precondition(suggest("FX 顶配版", "800×336", wifi).preset == .fxPro2025)
         precondition(suggest("FX 顶配版", "800×480", direct).preset == nil)
@@ -364,12 +383,12 @@ struct NiuDisplaySmoke {
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
         for name in ["FXT Ultra 2025", "小牛 FXT 2025款 Ultra", "FXT-Ultra"] {
             let result = suggest(name, "800×336", wifi)
-            precondition(result.preset == .fxtUltra2025 && result.preferredMode == .phoneHotspot)
+            precondition(result.preset == .fxtUltra2025 && result.preferredMode == .instrumentWiFi)
         }
         precondition(suggest("FXT Ultra 2025", "800×480", wifi).preset == nil)
         precondition(suggest("FXT Ultra 2026", "800×336", wifi).preset == nil)
         let ultra = suggest("NXT Ultra", "800×336", wifi)
-        precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .phoneHotspot &&
+        precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .instrumentWiFi &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         let u3 = suggest("U3 Pro 2026", "480×192", wifi)
         precondition(u3.preset == .u3All2026 && u3.preferredMode == .instrumentWiFi &&
@@ -643,7 +662,7 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
                                                   .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025])
         precondition(NiuPreset.niuModelCases.prefix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
-        precondition(NiuPreset.niuModelCases.suffix(4).allSatisfy { $0.defaultLinkMode == .phoneHotspot })
+        precondition(NiuPreset.niuModelCases.suffix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
         precondition(fx.modelTransportDefaults?.periodicHeartbeat == false &&
@@ -722,7 +741,7 @@ struct NiuDisplaySmoke {
         precondition(fxt.resolution == .w336 && fxt.modelTransportDefaults == ultraExpected)
         precondition(fxt.modelIdentity == .fxtUltra2025 && fxt.modelIdentity?.preset == fxt)
         precondition(fxt.modelIdentity?.modelTransportDefaults == ultraExpected)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxtUltra2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxtUltra2025) == .instrumentWiFi)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "fxtUltra") == .fxtUltra2025)
         precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: fxt) == "fxtUltra")
         precondition(NiuPreset.nxtMaster2025.isExperimentalModel &&
@@ -1614,8 +1633,8 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .phoneHotspot)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .instrumentWiFi)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
         precondition(NiuP2PCompatibility.effectiveFormat == .countdown)
         precondition(NiuP2PCompatibility.effectiveChecksum == .zero)

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import Foundation
 import VideoToolbox
 import CoreLocation
+import NetworkExtension
 import Darwin
 import UIKit
 
@@ -431,6 +432,10 @@ final class NiuOutput: @unchecked Sendable {
         }
         /// 保存的连接方式；每次重连都按它重新选择本机地址，不会回退到其他方式。
         let linkMode: NiuWifiLinkMode
+        private let dashboardAP: Bool
+        private let dashboardSSID: String?
+        private var doubleStart: Bool { linkMode == .phoneHotspot || dashboardAP }
+        private var startupLabel: String { dashboardAP ? NiuDashboardAP.title : "手机热点" }
         let settings: NiuVideoSettings
         let geometry: NiuAspectGeometry
         let independentArea: DisplayViewArea
@@ -561,7 +566,10 @@ final class NiuOutput: @unchecked Sendable {
             self.primaryPhoneTarget = targetAddress
             self.linkMode = linkMode
             self.independentSource = independent
-            let adaptedSettings = settings.adapted(for: linkMode)
+            let useAP = linkMode == .instrumentWiFi && NiuDashboardAP.selected()
+            self.dashboardAP = useAP
+            self.dashboardSSID = useAP ? NiuWiFiJoin.name(.instrumentWiFi) : nil
+            let adaptedSettings = settings.adapted(for: linkMode, dashboardAP: useAP)
             self.settings = adaptedSettings
             self.adaptivePolicy = NiuPhoneHotspotAdaptivePolicy(
                 enabled: linkMode == .phoneHotspot && adaptedSettings.phoneHotspotLowBitrateAdaptive,
@@ -650,15 +658,17 @@ final class NiuOutput: @unchecked Sendable {
                     self.mapSpeed.start()
                 }
             }
-            if linkMode == .phoneHotspot {
-                onLog("手机热点：预握手 → 两次启动 → 确认后等待解码器就绪，独立参数包不足 30 B 时补齐")
+            if doubleStart {
+                onLog("\(startupLabel)：时间戳倒计数分片 · CRC16 · 预握手 → 两次启动 → 确认后等待解码器就绪，独立参数包不足 30 B 时补齐")
             } else if settings.model == .fxPro2025 || settings.model == .nxPro2025 {
                 let policy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                         format: settings.format,
-                                                        mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
+                                                        mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot, dashboardAP: dashboardAP)
                 onLog(policy.mergesParameterSets
                     ? CWL("小牛投屏：FX Pro 关键帧合并发送（实验）已用于本次会话：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍正常分片）；写入不代表仪表已显示")
-                    : CWL("小牛投屏：2025 Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示"))
+                    : policy.separateParameterSets
+                        ? CWL("小牛投屏：2025 Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示")
+                        : CWL("小牛投屏：普通仪表分片，参数集随关键帧发送"))
             }
             report("正在连接小牛仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -712,13 +722,13 @@ final class NiuOutput: @unchecked Sendable {
                         }
                         report("TCP 已连接，等待导航启动与首帧写入…")
                         emitDiagnostic(.tcpConnected)
-                        if linkMode == .phoneHotspot {
+                        if doubleStart {
                             try socket.write(NiuProtocol.handshake, timeout: 2)
-                            onLog("手机热点：已发送预握手 05/09，1 秒后启动")
+                            onLog("\(startupLabel)：已发送预握手 05/09，1 秒后启动")
                             waitRetryDelay(NiuPhoneHotspotStartSequence.handshakeDelay)
                             guard active else { socket.close(); return }
                             try socket.write(NiuProtocol.start, timeout: 2)
-                            onLog("手机热点：已发送启动包 05/07（1/2），等待有效 06/07")
+                            onLog("\(startupLabel)：已发送启动包 05/07（1/2），等待有效 06/07")
                         } else if settings.strictStart {
                             try socket.write(NiuProtocol.start)
                             if settings.responseLogging {
@@ -775,6 +785,10 @@ final class NiuOutput: @unchecked Sendable {
                         return
                     } catch {
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
+                        if dashboardAP, active, !isRefreshing, navigationRequested,
+                           let transportError = error as? TailingError, case .timeout = transportError {
+                            checkDashboardWiFiAfterTimeout(local: local)
+                        }
                         if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
                            refused == nil, framesSent == previousFrames,
                            !lock.withLock({ startGate.acknowledged }),
@@ -1041,6 +1055,25 @@ final class NiuOutput: @unchecked Sendable {
             return localParts[0] == targetParts[0] && localParts[1] == targetParts[1] && localParts[2] == targetParts[2]
         }
 
+        // Never treat an unavailable SSID (e.g. after re-signing) as a disconnect.
+        private func checkDashboardWiFiAfterTimeout(local: String) {
+            NEHotspotNetwork.fetchCurrent { [weak self] network in
+                guard let self, self.active else { return }
+                let message: String
+                if let expected = self.dashboardSSID, let actual = network?.ssid,
+                   !actual.utf8.elementsEqual(expected.utf8) {
+                    message = "当前 Wi-Fi 与仪表预设不符"
+                } else if ReceiverConfiguration.wifiIPv4Address() != local {
+                    message = "本机 Wi-Fi 地址已变化或不可用"
+                } else if self.dashboardSSID != nil && network != nil {
+                    message = "仪表 Wi-Fi 和本机地址仍匹配，视频写入超时"
+                } else {
+                    message = "本机地址未变化，无法确认 Wi-Fi 名称"
+                }
+                self.onLog("Wi-Fi 兼容模式超时复查：" + message)
+            }
+        }
+
         private func mismatchMessage(local: String) -> String {
             switch linkMode {
             case .phoneHotspot:
@@ -1103,7 +1136,7 @@ final class NiuOutput: @unchecked Sendable {
                 connectionStartedAt = now
                 let settings = self.settings
                 startGate.begin(at: now, enabled: settings.strictStart)
-                phoneStart = linkMode == .phoneHotspot ? NiuPhoneHotspotStartSequence(firstStartAt: now) : nil
+                phoneStart = doubleStart ? NiuPhoneHotspotStartSequence(firstStartAt: now) : nil
                 heartbeat = NiuHeartbeatState(isEnabled: settings.periodicHeartbeat,
                                               interval: settings.heartbeatInterval.seconds,
                                               timeout: linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 ? 8 : settings.heartbeatTimeout.seconds,
@@ -1305,7 +1338,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 解析一帧仪表回包并按连接代次更新状态；旧连接的迟到回包不会影响新连接。
         private var startAckWindow: TimeInterval {
-            linkMode == .phoneHotspot ? NiuPhoneHotspotStartSequence.ackTimeout : NiuResponseFrameDecoder.acknowledgementDeadline
+            doubleStart ? NiuPhoneHotspotStartSequence.ackTimeout : NiuResponseFrameDecoder.acknowledgementDeadline
         }
 
         private func handleResponse(_ frame: Data, generation: Int) {
@@ -1447,7 +1480,7 @@ final class NiuOutput: @unchecked Sendable {
             if repeatStart {
                 try link.writeControl(NiuProtocol.start, timeout: 2)
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
-                onLog("手机热点：已发送启动包 05/07（2/2），确认后预留 1.24 秒再发送画面")
+                onLog("\(startupLabel)：已发送启动包 05/07（2/2），确认后预留 1.24 秒再发送画面")
                 return false
             }
             if sendBeat {
@@ -1664,7 +1697,7 @@ final class NiuOutput: @unchecked Sendable {
             lastBacklogProbe = -.infinity
             let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                              format: settings.format,
-                                                             mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot)
+                                                             mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot, dashboardAP: dashboardAP)
             var pending: H264EncodedFrame? = first
             var firstFrameQueued = false
             var next = ProcessInfo.processInfo.systemUptime
@@ -1848,11 +1881,11 @@ final class NiuOutput: @unchecked Sendable {
             let levelIDC = effectiveSPSLevelIDC
             var units = NiuSPSLevelEditor.prepare(frame.data, level: levelIDC,
                                                    separateParameterSets: keyframePolicy.separateParameterSets)
-            if linkMode == .phoneHotspot, units.count == 2 {
+            if doubleStart, units.count == 2 {
                 let original = units[0].count
                 units[0] = NiuPhoneHotspotStartSequence.parameterPacket(units[0])
                 if isFirstFrame {
-                    onLog("手机热点 SPS/PPS 原始 \(original) B，发送 \(units[0].count) B")
+                    onLog("\(startupLabel) SPS/PPS 原始 \(original) B，发送 \(units[0].count) B")
                 }
             }
             // FX default: send each distinct decoder configuration once per TCP session.
@@ -2951,7 +2984,7 @@ struct NiuVideoSettings: Equatable {
 
     mutating func updateInterop(for mode: NiuWifiLinkMode, _ change: (inout NiuVideoSettings) -> Void) {
         guard mode == .instrumentWiFi else { change(&self); return }
-        var effective = adapted(for: mode)
+        var effective = adapted(for: mode, dashboardAP: false)
         change(&effective)
         transport.dashboard = NiuDashboardInterop(
             strictStart: effective.strictStart, periodicHeartbeat: effective.periodicHeartbeat,
@@ -2960,12 +2993,12 @@ struct NiuVideoSettings: Equatable {
             crc16: effective.checksum == .crc16)
     }
 
-    func adapted(for linkMode: NiuWifiLinkMode) -> NiuVideoSettings {
+    func adapted(for linkMode: NiuWifiLinkMode, dashboardAP: Bool = NiuDashboardAP.selected()) -> NiuVideoSettings {
         var copy = self
-        copy.transport = transport.adapted(for: linkMode, model: model)
+        copy.transport = transport.adapted(for: linkMode, model: model, dashboardAP: dashboardAP)
         if linkMode == .instrumentWiFi {
-            copy.format = .countdown
-            copy.checksum = transport.dashboard.effective.crc16 ? .crc16 : .zero
+            copy.format = dashboardAP ? .timestampCountdown : .countdown
+            copy.checksum = (dashboardAP || transport.dashboard.effective.crc16) ? .crc16 : .zero
         }
         return copy
     }
@@ -3264,13 +3297,10 @@ struct NiuVideoSettings: Equatable {
         settings.responseLogging = NiuPreset.shared2025ModelTransportDefaults.responseLogging
         settings.idleHeartbeatCompat = false
         settings.aspectCompensation = .disabled
-        var link = NiuWifiLinkSettings.load(defaults: defaults)
-        if link.mode == .instrumentWiFi {
-            let target = link.target(for: .instrumentWiFi)
-            if target.isEmpty || target == NiuWifiLinkSettings.defaultDashboardTarget {
-                link.select(mode: .phoneHotspot)
-                link.saveMode(defaults: defaults)
-            }
+        // Keep manual routes when updating an old video preset.
+        let link = NiuWifiLinkSettings.load(defaults: defaults)
+        if link.mode == .instrumentWiFi, defaults.object(forKey: NiuWifiLinkSettings.modeKey) == nil {
+            NiuDashboardAP.setSelected(true, defaults: defaults)
         }
         return true
     }

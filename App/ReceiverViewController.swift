@@ -5652,10 +5652,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuProvisioningDispatchSnapshot = nil
         let mode = selectedNiuLinkMode
         guard mode == .phoneHotspot || (mode == .instrumentWiFi && NiuDashboardAP.selected() &&
-            autoContext == nil && scanned == nil && NiuVideoSettings.load().model == .nxPro2025) else {
+            autoContext == nil && scanned == nil && NiuVideoSettings.load().model == NiuModelStore.load()) else {
             logNiuBlocked(.capabilityUnknown, mode: mode)
             let message = CWL("请先选择手机热点或 Wi-Fi 兼容模式。")
             if autoContext != nil { finishNiuAutoProvisioning(message: message) } else { niuSetupNote(message) }
+            return
+        }
+        let dashboardPreset = mode == .instrumentWiFi ? NiuBLEPreset.selected : nil
+        if mode == .instrumentWiFi && dashboardPreset == nil {
+            niuSetupNote(CWL("请先返回上一级，在「蓝牙预设」中选择本车仪表。"))
             return
         }
         let targetResolution = niuResolveProvisioningTarget()
@@ -5826,6 +5831,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     owner.niuSetupNote(message)
                 }
             }
+            if dashboard && (NiuBLEPreset.selected?.digest != dashboardPreset?.digest || !NiuDashboardAP.selected()) {
+                noteOrFinish(self, CWL("蓝牙预设或连接方式已变化，请重新确认。"))
+                return
+            }
             let submitResolution = niuResolveProvisioningTarget()
             if case .conflict(let selectedName, _, let currentName, _) = submitResolution {
                 logNiuBlocked(.vehicleMismatch, mode: mode)
@@ -5903,7 +5912,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let settings = NiuVideoSettings.load()
                 return owner.outputMode == .niu && !owner.running && !owner.waitingForNetwork &&
                     owner.selectedNiuLinkMode == mode &&
-                    (!dashboard || NiuDashboardAP.selected()) &&
+                    (!dashboard || (NiuDashboardAP.selected() && NiuBLEPreset.selected?.digest == dashboardPreset?.digest)) &&
                     (!startAfterProvisioning || owner.modeControl.selectedSegmentIndex == 1) &&
                     owner.headUnitOutput.selectedTitle == modelSnapshot &&
                     settings.model == modelIdentityAtSubmit &&
@@ -9101,8 +9110,8 @@ extension ReceiverViewController {
         link.setTarget(niuAddressField.text ?? "", for: previous)
         link.saveTarget(for: previous)
         if let selectedMode = preferredMode ?? NiuWifiLinkMode.modelSelectionDefault(for: model) {
-            // NX Pro 2025 and FX Pro 2025 both default to phone-hotspot compatibility.
-            // on fresh model selection; an explicit preferred mode wins.
+            // Only a model selection applies the new default. Loading a saved mode never does.
+            NiuDashboardAP.setSelected(selectedMode == .instrumentWiFi && model?.usesPhoneHotspotCompatibility == true)
             link.select(mode: selectedMode)
             link.saveMode()
             UserDefaults.standard.removeObject(forKey: NiuModelStore.autoP2PKey)
@@ -9959,7 +9968,8 @@ extension ReceiverViewController {
         let ble = outputMode == .niuBLE
         let firstUse = needsNiuModelSelection
         let hotspot = !ble && NiuWifiLinkSettings.load().mode.currentMode == .phoneHotspot
-        let mode = ble ? CWL("蓝牙投屏") : (hotspot ? CWL("手机热点") : CWL("仪表 Wi-Fi"))
+        let dashboardAP = !ble && NiuDashboardAP.selected()
+        let mode = dashboardAP ? NiuDashboardAP.title : (ble ? CWL("蓝牙投屏") : (hotspot ? CWL("手机热点") : CWL("仪表 Wi-Fi")))
         let model = SettingsSection(CWL("1. 确认车型"),
             footer: CWL("请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"), [
                 .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue),
@@ -9975,14 +9985,18 @@ extension ReceiverViewController {
                 kind: .page({ [unowned self] in self.makeNiuBluetoothController(.presets) }),
                 subtitle: { CWL("打开仪表和手机蓝牙，在「蓝牙预设」点「扫描附近仪表」。选中自己的仪表，点「保存并自动连接」。") })
         ]
-        let showPairing = firstUse || hotspot || ble
+        let showPairing = firstUse || hotspot || ble || dashboardAP
         var steps: [SettingsRow] = showPairing ? pairing : []
         if ble {
             steps.append(.guide(CWL("启动时自动授权"), icon: ("checkmark.shield.fill", .systemTeal),
                 CWL("回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启个人热点。")))
         } else if firstUse {
             steps.append(.guide(CWL("按车型选择连接方式"), icon: ("wifi", .systemTeal),
-                CWL("仪表 Wi-Fi 可跳过账号和蓝牙步骤。手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")))
+                CWL("普通仪表 Wi-Fi 可跳过账号和蓝牙步骤。Wi-Fi 兼容模式和手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")))
+        } else if dashboardAP {
+            steps.append(SettingsRow(title: CWL("开启仪表热点"), icon: ("wifi.router.fill", .systemTeal),
+                kind: .page({ [unowned self] in self.presetsPage() }),
+                subtitle: { CWL("在「Wi-Fi 预设」选择「Wi-Fi 兼容模式」，通过蓝牙开启仪表热点。确认 iPhone 已加入仪表 Wi-Fi 后，回首页启动投屏。") }))
         } else if hotspot {
             steps.append(SettingsRow(title: CWL("设置手机热点"), icon: ("personalhotspot", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
@@ -11073,10 +11087,12 @@ extension ReceiverViewController {
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
             let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
+            let defaultTitle = preset.modelIdentity?.usesPhoneHotspotCompatibility == true
+                ? NiuDashboardAP.title : selectionMode.shortTitle
             var row = SettingsRow.action(preset.modelName ?? preset.title,
                                          icon: Self.niuModelIcon(preset)) { [weak self] in
                 self?.confirmNiuModel(preset.modelName ?? preset.title,
-                                      detail: selectionMode.shortTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
+                                      detail: defaultTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
                     self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
                 }
             }
@@ -11085,8 +11101,8 @@ extension ReceiverViewController {
                 let builtInSelected = NiuCustomPresetStore.activeRecord() == nil &&
                     (preset.modelIdentity.map { settings.model == $0 }
                         ?? (settings.model == nil && settings.preset == preset))
-                let mode = builtInSelected ? NiuWifiLinkSettings.load().mode.currentMode : selectionMode
-                return mode.shortTitle + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
+                let currentTitle = NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.currentMode.shortTitle
+                return (builtInSelected ? currentTitle : defaultTitle) + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
             }
             row.checked = { [weak self] in
                 guard let self, self.outputMode == .niu,
@@ -11180,7 +11196,7 @@ extension ReceiverViewController {
 
     /// 仅小牛 FX Pro 2025 的 Wi-Fi 输出显示：关键帧合并发送（实验，默认关，下次投屏生效）。
     private func niuFXProKeyframeSection(_ settings: NiuVideoSettings) -> SettingsSection? {
-        guard settings.model == .fxPro2025 else { return nil }
+        guard settings.model == .fxPro2025, !NiuDashboardAP.selected() else { return nil }
         if NiuWifiLinkSettings.load().mode == .phoneHotspot {
             return SettingsSection(CWL("FX Pro 关键帧策略"), footer: nil, [
                 .info(CWL("手机热点"), CWL("自动合并 SPS/PPS 与 IDR"), icon: ("rectangle.compress.vertical", .systemIndigo))
@@ -11216,11 +11232,14 @@ extension ReceiverViewController {
     private func niuTransportSection() -> SettingsSection {
         let link = NiuWifiLinkSettings.load()
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
-        let detail = link.mode == .instrumentWiFi
+        let dashboardAP = NiuDashboardAP.selected()
+        let detail = dashboardAP
+            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。")
+            : link.mode == .instrumentWiFi
             ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
             : CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
         var rows: [SettingsRow] = []
-        if link.mode == .instrumentWiFi {
+        if link.mode == .instrumentWiFi && !dashboardAP {
             rows.append(niuToggleRow(CWL("仪表热点兼容模式"), icon: ("wifi", .systemBlue),
                                      value: settings.transport.dashboard.compatibility) { [unowned self] value in
                 guard !self.waitingForNetwork else { return }
@@ -11232,7 +11251,7 @@ extension ReceiverViewController {
         rows += [
             niuToggleRow(CWL("导航启动确认"), icon: ("checkmark.shield.fill", .systemGreen),
                          value: settings.strictStart,
-                         enabled: link.mode != .phoneHotspot) { [unowned self] value in
+                         enabled: !dashboardAP && link.mode != .phoneHotspot) { [unowned self] value in
                 self.saveNiuTransport { $0.strictStart = value }
             }
         ]
@@ -11930,6 +11949,11 @@ extension ReceiverViewController {
 
     fileprivate func niuFragmentFormatPage() -> SettingsPageController {
         page(CWL("分片格式")) { [unowned self] in
+            if NiuDashboardAP.selected() {
+                return [SettingsSection(footer: CWL("Wi-Fi 兼容模式固定使用时间戳＋倒计数和 CRC16。"), [
+                    .info(CWL("分片格式"), NiuFragmentFormat.timestampCountdown.title)
+                ])]
+            }
             if NiuWifiLinkSettings.load().mode == .instrumentWiFi {
                 return [SettingsSection(footer: CWL("仪表 Wi-Fi 使用倒计数，可在分片校验中选择 CRC16 或 00 00。"), [
                     .info(CWL("分片格式"), NiuFragmentFormat.countdown.title)
@@ -12813,16 +12837,15 @@ extension ReceiverViewController {
         syncNiuPhoneHotspotFieldsIfNeeded()
         let editable = !homePresetShortcutsLocked
         let lockFooter = CWL("CarPlay 运行或等待入网/路由期间不能切换连接方式。")
-        let showAP = NiuModelStore.load() == .nxPro2025 && NiuVideoSettings.load().model == .nxPro2025
-        let apSelected = showAP && NiuDashboardAP.selected()
+        let apSelected = NiuDashboardAP.selected()
         func modeRow(_ mode: NiuWifiLinkMode, title: String? = nil, icon: String, ap: Bool = false,
                      subtitle: @escaping () -> String?) -> SettingsRow {
             var row = SettingsRow.action(title ?? mode.title, icon: (icon, .systemBlue)) { [weak self] in
                 guard let self, !self.homePresetShortcutsLocked, self.niuSetup == nil,
                       self.pendingNiuProvisioning == nil else { return }
                 let collapsing = self.niuExpandedPresetMode == mode && apSelected == ap
-                if showAP && !collapsing {
-                    UserDefaults.standard.set(ap, forKey: NiuDashboardAP.selectionKey)
+                if !collapsing {
+                    NiuDashboardAP.setSelected(ap)
                     if apSelected != ap { self.clearNiuTransientAddress(cancelAutoJoin: true) }
                 }
                 self.niuExpandedPresetMode = collapsing ? nil : mode
@@ -12862,33 +12885,25 @@ extension ReceiverViewController {
             footer: editable ? nil : lockFooter,
             wifiRows)
         var sections = [wifiSection]
-        if showAP {
-            var apRows = [
-                modeRow(.instrumentWiFi, title: NiuDashboardAP.title, icon: "wifi.router.fill", ap: true) {
-                    CWL("通过蓝牙开启 NX Pro 仪表热点，iPhone 连接仪表 Wi-Fi。无需开启个人热点。")
-                }
-            ]
-            if apSelected && instrumentExpanded {
-                if editable {
-                    apRows.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
-                        detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
-                        self.makeNiuBluetoothController(.presets)
-                    })
-                }
-                apRows += networkRows
-                if editable {
-                    apRows.append(.action(CWL("开启仪表热点"), icon: ("personalhotspot", .systemGreen)) { [weak self] in
-                        guard let self, NiuDashboardAP.selected(), self.niuSetup == nil,
-                              self.pendingNiuProvisioning == nil else { return }
-                        self.configureNiuNetwork()
-                    })
-                }
+        var apRows = [
+            modeRow(.instrumentWiFi, title: NiuDashboardAP.title, icon: "wifi.router.fill", ap: true) {
+                CWL("通过蓝牙请求仪表开启热点，再让 iPhone 加入仪表 Wi-Fi。无需开启个人热点。")
             }
-            sections.append(SettingsSection(CWL("蓝牙开启仪表热点（实验）"),
-                footer: editable ? (apSelected && instrumentExpanded
-                    ? CWL("先登录小牛账号并选择对应仪表。已绑定仪表网络时，可在确认后请求系统加入。") : nil) : lockFooter,
-                apRows))
+        ]
+        if apSelected && instrumentExpanded {
+            apRows += networkRows
+            if editable {
+                apRows.append(.action(CWL("开启仪表热点"), icon: ("personalhotspot", .systemGreen)) { [weak self] in
+                    guard let self, NiuDashboardAP.selected(), self.niuSetup == nil,
+                          self.pendingNiuProvisioning == nil else { return }
+                    self.configureNiuNetwork()
+                })
+            }
         }
+        sections.append(SettingsSection(CWL("兼容 Wi-Fi （蓝牙开启仪表热点）"),
+            footer: editable ? (apSelected && instrumentExpanded
+                ? CWL("使用上一级已选的蓝牙预设。是否支持开启热点取决于仪表。") : nil) : lockFooter,
+            apRows))
         var phoneRows: [SettingsRow] = [
             modeRow(.phoneHotspot, icon: "wifi.router") {
                 CWL("可使用本机热点，也可让 iPhone 和仪表连接同一个外部热点。")
@@ -13274,7 +13289,7 @@ extension ReceiverViewController {
                 let adapted = settings.adapted(for: link.mode)
                 let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                                 format: adapted.format,
-                                                                mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot)
+                                                                mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot, dashboardAP: NiuDashboardAP.selected())
                 wifiConfiguration = NiuBroadcastWifiConfiguration(
                     targetAddress: target, localAddress: local, linkModeRaw: link.mode.rawValue,
                     width: settings.resolution.width, height: settings.resolution.height,
@@ -13288,6 +13303,7 @@ extension ReceiverViewController {
                     mergeKeyframeParameterSets: keyframePolicy.mergesParameterSets,
                     lowBitrateAdaptive: settings.phoneHotspotLowBitrateAdaptive && link.mode == .phoneHotspot,
                     phoneHotspotRuntime: link.mode == .phoneHotspot,
+                    dashboardAP: NiuDashboardAP.selected(),
                     heartbeatEnabled: adapted.periodicHeartbeat,
                     heartbeatTimeoutSeconds: link.mode == .phoneHotspot && adapted.heartbeatTimeout.seconds > 0 ? 8 : Int(adapted.heartbeatTimeout.seconds),
                     heartbeatIntervalSeconds: adapted.heartbeatInterval.rawValue,
@@ -13353,7 +13369,7 @@ extension ReceiverViewController {
                 let current = NiuVideoSettings.load()
                 let policy = NiuKeyframeSendPolicy.plan(model: current.model,
                                                         format: current.adapted(for: link.mode).format,
-                                                        mergeEnabled: current.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot)
+                                                        mergeEnabled: current.mergeKeyframeParameterSets, phoneHotspot: link.mode == .phoneHotspot, dashboardAP: NiuDashboardAP.selected())
                 log(policy.mergesParameterSets
                     ? "小牛投屏：FX Pro 关键帧合并发送（实验）已开启；屏幕共享扩展本次确保 SPS/PPS+IDR 且避免重复前置（写入不代表仪表已显示）"
                     : "小牛投屏：FX Pro 关键帧合并发送（实验）未开启；屏幕共享扩展保持原行为（写入不代表仪表已显示）")

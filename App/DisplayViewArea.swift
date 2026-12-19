@@ -529,8 +529,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 1 秒")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .fxPro2025: return CWL("Wi-Fi 兼容模式 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .nxPro2025: return CWL("Wi-Fi 兼容模式 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
@@ -1524,11 +1524,12 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 关闭兼容后恢复原 P2P 策略（含 NX 直连时间戳＋倒计数＋CRC16）。
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?,
-                 p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false) -> NiuTransportSettings {
+                 p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false,
+                 dashboardAP: Bool = false) -> NiuTransportSettings {
         if linkMode == .instrumentWiFi {
             var copy = self
             let dashboard = self.dashboard.effective
-            copy.strictStart = dashboard.strictStart
+            copy.strictStart = dashboardAP || dashboard.strictStart
             copy.periodicHeartbeat = dashboard.periodicHeartbeat
             copy.heartbeatInterval = dashboard.heartbeatInterval
             copy.idleHeartbeatCompat = dashboard.idleHeartbeatCompat
@@ -1911,7 +1912,10 @@ enum NiuKeyframeSendPolicy {
     }
 
     static func plan(model: NiuModelIdentity?, format: NiuFragmentFormat,
-                     mergeEnabled: Bool, phoneHotspot: Bool = false) -> Plan {
+                     mergeEnabled: Bool, phoneHotspot: Bool = false, dashboardAP: Bool = false) -> Plan {
+        if dashboardAP && format == .timestampCountdown {
+            return Plan(mergesParameterSets: false, separateParameterSets: true, deduplicateParameterSets: false)
+        }
         let fx = isSupported(model: model)
         let sharedDefault = (phoneHotspot || model == .nxPro2025 || fx) && format == .timestampCountdown
         let merge = fx && (phoneHotspot || mergeEnabled)
@@ -2804,9 +2808,9 @@ struct NiuProjectionRecommendation: Equatable {
                         preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
-            return Self(title: CWL("手机热点（兼容模式）"),
-                        guidance: NiuPhoneHotspotCompatibility.guidance,
-                        preset: candidate, preferredMode: .phoneHotspot)
+            return Self(title: NiuDashboardAP.title,
+                        guidance: CWL("在「蓝牙预设」选择本车仪表，再到「Wi-Fi 兼容模式」开启仪表热点。"),
+                        preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, flags["sup_conf_network"] == true {
             return Self(title: title, guidance: CWL("请先在系统设置连接仪表 Wi-Fi。"),
@@ -2906,11 +2910,11 @@ extension NiuPreset {
 extension NiuWifiLinkMode {
     /// Mode applied when explicitly selecting a model preset; nil keeps the current choice.
     /// Dashboard models use the current Wi-Fi interface on iOS.
-    /// NX Pro / FX Pro 2025 keep phone hotspot; other models keep their current mode.
+    /// The 2025 compatibility presets join the dashboard AP using the Wi-Fi interface.
     static func modelSelectionDefault(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
         if model == .u3Pro2026 || model == .nxHyper2026 { return .instrumentWiFi }
         if model == .nxWindPro2026 { return .instrumentWiFi }
-        return model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
+        return NiuPhoneHotspotCompatibility.defaultMode(for: model)
     }
 
     /// Model-aware guidance: phone hotspot compliance copy and P2P compatibility copy
@@ -3051,18 +3055,13 @@ enum NiuPhoneHotspotCompatibility {
         mode == .phoneHotspot
     }
 
-    /// NX Pro, FX Pro, NXT Ultra 2025 and FXT Ultra 2025 default to phone hotspot.
     static func defaultMode(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
-        model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
+        model?.usesPhoneHotspotCompatibility == true ? .instrumentWiFi : nil
     }
 
-    /// Fresh model selection defaults to phone hotspot for NX Pro, FX Pro, NXT Ultra 2025 and FXT Ultra 2025;
-    /// an explicit preferred mode still wins as a manual override. Other models keep
-    /// their existing default while still supporting an active phone-hotspot attempt.
     static func selectedMode(model: NiuModelIdentity?,
                              preferredMode: NiuWifiLinkMode? = nil) -> NiuWifiLinkMode? {
-        guard model?.usesPhoneHotspotCompatibility == true else { return preferredMode }
-        return preferredMode ?? .phoneHotspot
+        preferredMode ?? defaultMode(for: model)
     }
 }
 
@@ -3600,12 +3599,21 @@ enum NiuPhoneHotspotStartupDiagnosis {
 /// An explicit AP preparation option. Once the iPhone has
 /// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
 enum NiuDashboardAP {
-    static let selectionKey = "niuVideo.link.nxPro2025.bluetoothAP"
+    private static func selectionKey(_ defaults: UserDefaults) -> String {
+        let model = NiuModelStore.load(defaults: defaults)
+        // Keep the existing NX Pro preference without enabling it for other presets.
+        let scope = model == .nxPro2025 ? "nxPro2025" : (model?.rawValue ?? "unassigned")
+        return "niuVideo.link.\(scope).bluetoothAP"
+    }
+
+    static func setSelected(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: selectionKey(defaults))
+    }
+
     static var title: String { CWL("Wi-Fi 兼容模式") }
 
     static func selected(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: selectionKey) &&
-            NiuModelStore.load(defaults: defaults) == .nxPro2025 &&
+        defaults.bool(forKey: selectionKey(defaults)) &&
             NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi
     }
 
@@ -4755,7 +4763,7 @@ enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
                                 session: Int, credential: Int) -> Bool {
         guard [20, 21].contains(session) else { return false }
-        if mode == .instrumentWiFi && model == .nxPro2025 && NiuDashboardAP.selected() {
+        if mode == .instrumentWiFi && NiuDashboardAP.selected() {
             // Peer identity and any v20/v21 credential transition are independently
             // verified by the same v21 GATT authorization flow before submission.
             return session == 21 && (credential == 21 || credential == 20)
@@ -7295,7 +7303,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Only NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 keep phone hotspot as their fresh-selection
+    /// These four former phone-hotspot presets now use dashboard AP compatibility as their
     /// default and recommendation. Active phone-hotspot attempts for every NIU preset (including
     /// presets without a bound model identity) use `NiuPhoneHotspotCompatibility.applies`.
     var usesPhoneHotspotCompatibility: Bool {

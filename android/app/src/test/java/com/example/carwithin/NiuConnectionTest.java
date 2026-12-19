@@ -89,8 +89,15 @@ public class NiuConnectionTest {
         true, false, 2, 0, false, false, 30);
 
     @Test public void phoneDoubleStartWaitsAndPadsOnlyTheParameterPacket() throws Exception {
+        checkDoubleStartVideo(PHONE);
+    }
+
+    static void checkDoubleStartVideo(NiuStreamOptions options) throws Exception {
         byte[] config = {0,0,0,1,0x67,100,0,31,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
-        byte[] idr = {0,0,0,1,0x65,3};
+        byte[] idr = new byte[0x4535];
+        idr[3] = 1;
+        idr[4] = 0x65;
+        java.util.Arrays.fill(idr, 5, idr.length, (byte) 0x55);
         runPeer((socket, in, out) -> {
             socket.setSoTimeout(4000);
             assertFrame(in, NiuProtocol.HANDSHAKE);
@@ -104,16 +111,20 @@ public class NiuConnectionTest {
             long second = System.nanoTime();
             out.write(reply(6, 7, 0, new byte[]{0}, true));
             for (byte[] expected : new byte[][]{ java.util.Arrays.copyOf(config, 30), idr }) {
-                byte[] wire = new byte[NiuProtocol.timestampCountdownPackets(expected, 0).get(0).length];
+                java.util.List<byte[]> chunks = NiuProtocol.timestampCountdownPackets(expected, 0);
+                assertEquals(expected == idr ? 5 : 1, chunks.size());
+                byte[] wire = new byte[chunks.get(0).length];
                 in.readFully(wire);
                 assertTrue(System.nanoTime() - second >= 1_180_000_000L);
                 int time = java.nio.ByteBuffer.wrap(wire).getInt(7);
-                org.junit.Assert.assertArrayEquals(NiuProtocol.timestampCountdownPackets(expected, time).get(0), wire);
+                java.util.List<byte[]> packets = NiuProtocol.timestampCountdownPackets(expected, time);
+                org.junit.Assert.assertArrayEquals(packets.get(0), wire);
+                for (int i = 1; i < packets.size(); i++) assertFrame(in, packets.get(i));
             }
             assertFrame(in, NiuProtocol.STOP);
             out.write(reply(6, 8, 0, new byte[]{0}, true));
         }, (route, port) -> {
-            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, PHONE, port, 5000)) {
+            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 5000)) {
                 assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
             }
         });

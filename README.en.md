@@ -91,10 +91,10 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
-| 小牛 FX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
-| 小牛 NXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
-| 小牛 FXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NX Pro 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FX Pro 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NXT Ultra 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FXT Ultra 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Pending |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -161,11 +161,11 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
-### NX Pro 2025 Wi-Fi compatibility mode (experimental on iOS)
+### Wi-Fi compatibility mode (enable the dashboard hotspot via Bluetooth)
 
-Park first. Select the NX Pro 2025 preset, sign in to NIU and select your dashboard in Bluetooth presets. Under **Wi-Fi presets → Wi-Fi compatibility mode (Wi-Fi 兼容模式)**, confirm the request to enable the dashboard hotspot over Bluetooth. The app sends no phone hotspot credentials.
+All NIU Wi-Fi presets show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra enables it by default. Phone hotspot remains available. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Under **Wi-Fi presets → Wi-Fi compatibility mode (Wi-Fi 兼容模式)**, confirm the request to enable the dashboard hotspot over Bluetooth. The app sends no phone hotspot credentials.
 
-With a saved dashboard network, choose the option to enable and join it. Otherwise wait for the dashboard to report readiness, join its Wi-Fi in iPhone Settings, then select that network in CarWithin and start projection. Stopping projection does not request a hotspot shutdown.
+With a saved dashboard network, choose the option to enable and join it. Otherwise wait for the dashboard to report readiness, join its Wi-Fi in your phone’s settings, then select that network in CarWithin and start projection. After connecting to TCP 11119, the sender sends one 05/09 and two 05/07 messages. It waits for a valid 06/07 and decoder startup before sending separate SPS/PPS and keyframe packets with timestamps, fragment countdowns and CRC16. Stopping projection does not request a hotspot shutdown.
 
 These instructions describe the current source tree. Published builds may have fewer features. Park before testing and select the profile for the dashboard actually installed.
 
@@ -231,7 +231,7 @@ Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [d
 
 On **Instrument Wi-Fi**, iOS and Android first use the vehicle’s configured transport. If TCP connection, startup confirmation or the first frame write fails, the app can reopen the same Wi-Fi route and target IP with the iOS NX Wind Pro compatibility handshake. This switch is skipped if compatibility is already active, the dashboard explicitly refuses, the user stops or the first frame has been written. The saved mode, SSID and vehicle settings stay unchanged.
 
-All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra use phone hotspot, 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 uses **480×192**. You can still enter a custom size. Its fresh selection uses instrument Wi-Fi with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
+All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra use Wi-Fi compatibility mode, 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 uses **480×192**. You can still enter a custom size. Its fresh selection uses instrument Wi-Fi with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
 
 ### Standalone navigation
 
