@@ -5322,6 +5322,7 @@ struct NiuDisplaySmoke {
             selection: NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "MyPhone"))
         precondition(shortcut == "Wi-Fi 预设：MyPhone  ›")
         precondition(!shortcut.contains("CarPlay"))
+        precondition(NiuDashboardAP.title == "兼容 Wi-Fi")
         precondition(NiuWifiLinkMode.phoneHotspot.title == "外部 Wi-Fi")
         precondition(NiuWifiLinkMode.phoneHotspot.shortTitle == "外部 Wi-Fi")
         precondition(NiuHomeWiFiPresetSummary.shortcut(selection: "HomeAP", bluetoothCarPlay: true) == "外部 Wi-Fi：HomeAP  ›")

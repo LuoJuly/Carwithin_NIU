@@ -1070,7 +1070,7 @@ final class NiuOutput: @unchecked Sendable {
                 } else {
                     message = "本机地址未变化，无法确认 Wi-Fi 名称"
                 }
-                self.onLog("Wi-Fi 兼容模式超时复查：" + message)
+                self.onLog("兼容 Wi-Fi 超时复查：" + message)
             }
         }
 

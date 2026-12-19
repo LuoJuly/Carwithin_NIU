@@ -529,8 +529,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 1 秒")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .fxPro2025: return CWL("Wi-Fi 兼容模式 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("Wi-Fi 兼容模式 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .fxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .nxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
@@ -2809,7 +2809,7 @@ struct NiuProjectionRecommendation: Equatable {
         }
         if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
             return Self(title: NiuDashboardAP.title,
-                        guidance: CWL("在「蓝牙预设」选择本车仪表，再到「Wi-Fi 兼容模式」开启仪表热点。"),
+                        guidance: CWL("在「蓝牙预设」选择本车仪表，再到「兼容 Wi-Fi」开启仪表热点。"),
                         preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, flags["sup_conf_network"] == true {
@@ -3605,7 +3605,7 @@ enum NiuDashboardAP {
         defaults.set(enabled, forKey: selectionKey(defaults))
     }
 
-    static var title: String { CWL("Wi-Fi 兼容模式") }
+    static var title: String { CWL("兼容 Wi-Fi") }
 
     static func selected(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: selectionKey(defaults)) &&

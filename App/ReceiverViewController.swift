@@ -3842,7 +3842,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 connectionHelp.text = CWL("先让 iPhone 连接外部 Wi-Fi，在「Wi-Fi 预设」选择同名网络。启动时通过蓝牙让仪表加入该热点。")
             case .instrumentWiFi:
                 connectionHelp.text = NiuDashboardAP.selected()
-                    ? CWL("先在「Wi-Fi 预设 → Wi-Fi 兼容模式」开启仪表热点，再让 iPhone 加入仪表 Wi-Fi。")
+                    ? CWL("先在「Wi-Fi 预设 → 兼容 Wi-Fi」开启仪表热点，再让 iPhone 加入仪表 Wi-Fi。")
                     : CWL("先在系统设置加入仪表 Wi-Fi，再在 CarWithin 选择对应预设。")
             case .joinedNetwork:
                 connectionHelp.text = CWL("请先让手机加入目标 Wi-Fi，再在 CarWithin 选择对应预设。")
@@ -5688,7 +5688,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard mode == .phoneHotspot || (mode == .instrumentWiFi && NiuDashboardAP.selected() &&
             autoContext == nil && scanned == nil && NiuVideoSettings.load().model == NiuModelStore.load()) else {
             logNiuBlocked(.capabilityUnknown, mode: mode)
-            let message = CWL("请先选择外部 Wi-Fi 或 Wi-Fi 兼容模式。")
+            let message = CWL("请先选择「外部 Wi-Fi」或「兼容 Wi-Fi」。")
             if autoContext != nil { finishNiuAutoProvisioning(message: message) } else { niuSetupNote(message) }
             return
         }
@@ -10033,7 +10033,7 @@ extension ReceiverViewController {
         } else if dashboardAP {
             steps.append(SettingsRow(title: CWL("开启仪表热点"), icon: ("wifi.router.fill", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
-                subtitle: { CWL("在「Wi-Fi 预设」选择「Wi-Fi 兼容模式」，通过蓝牙开启仪表热点。确认 iPhone 已加入仪表 Wi-Fi 后，回首页启动投屏。") }))
+                subtitle: { CWL("在「Wi-Fi 预设」选择「兼容 Wi-Fi」，通过蓝牙开启仪表热点。确认 iPhone 已加入仪表 Wi-Fi 后，回首页启动投屏。") }))
         } else if hotspot {
             steps.append(SettingsRow(title: CWL("外部 Wi-Fi（手机连外部热点）"), icon: ("personalhotspot", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
@@ -10044,7 +10044,7 @@ extension ReceiverViewController {
                 subtitle: { CWL("打开仪表热点，在 iPhone「设置」中加入该网络。回到「Wi-Fi 预设」选择同名网络，无需登录小牛账号或连接蓝牙。") }))
         }
         let connection = SettingsSection(firstUse ? CWL("2. 连接仪表") : CWL("2. 连接仪表 · {1}", [mode]),
-            footer: firstUse ? CWL("Wi-Fi 兼容模式、外部 Wi-Fi 配网和蓝牙投屏需要完成账号授权。") : nil, steps)
+            footer: firstUse ? CWL("兼容 Wi-Fi、外部 Wi-Fi 配网和蓝牙投屏需要完成账号授权。") : nil, steps)
         let sources = SettingsSection(CWL("3. 回首页选择画面"), [
             .guide(CWL("本机 CarPlay"), icon: ("car.fill", .systemBlue),
                    CWL("在「小牛独立投屏来源」选 CarPlay，点「启动本机 CarPlay」。首次使用请先检查「MFi 身份」。")),
@@ -11985,7 +11985,7 @@ extension ReceiverViewController {
     fileprivate func niuFragmentFormatPage() -> SettingsPageController {
         page(CWL("分片格式")) { [unowned self] in
             if NiuDashboardAP.selected() {
-                return [SettingsSection(footer: CWL("Wi-Fi 兼容模式固定使用时间戳＋倒计数和 CRC16。"), [
+                return [SettingsSection(footer: CWL("兼容 Wi-Fi 固定使用时间戳＋倒计数和 CRC16。"), [
                     .info(CWL("分片格式"), NiuFragmentFormat.timestampCountdown.title)
                 ])]
             }
@@ -12940,7 +12940,7 @@ extension ReceiverViewController {
                 })
             }
         }
-        sections.append(SettingsSection(CWL("兼容 Wi-Fi （蓝牙开启仪表热点）"),
+        sections.append(SettingsSection(CWL("兼容 Wi-Fi（蓝牙开启仪表热点）"),
             footer: editable ? (apSelected && instrumentExpanded
                 ? CWL("使用上一级已选的蓝牙预设。是否支持开启热点取决于仪表。") : nil) : lockFooter,
             apRows))
